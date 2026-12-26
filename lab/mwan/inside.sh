@@ -95,9 +95,9 @@ ns lan sysctl -qw net.ipv6.conf.eth0.accept_ra=2 # SLAAC from the router's RAs (
 # Inline counters survive "nft reset counters", so a reset loads the table again.
 reset_counts() {
 	for n in isp1 isp2; do
-		ns $n nft delete table inet count 2>/dev/null
+		ns $n nft delete table inet tally 2>/dev/null
 		ns $n nft -f - <<'EOF'
-table inet count {
+table inet tally {
   chain c {
     type filter hook forward priority 0;
     ip daddr 203.0.113.11 icmp type echo-request counter
@@ -113,7 +113,7 @@ EOF
 }
 reset_counts
 count() { # count NS RULE-INDEX (1 ping, 2 tcp 7000, 3 ping6, 4 un-NATed, 5/6 from ISP1's/ISP2's prefix)
-	ns "$1" nft list chain inet count c | grep counter | sed -n "${2}p" | sed 's/.*packets \([0-9]*\).*/\1/'
+	ns "$1" nft list chain inet tally c | grep counter | sed -n "${2}p" | sed 's/.*packets \([0-9]*\).*/\1/'
 }
 hold() { [ "${HOLD:-}" = "$1" ] && sleep 100000; } # HOLD=start|ipv6|pd|end keeps the lab there
 # servers in "inet": a TCP sink on 7000 and UDP sinks

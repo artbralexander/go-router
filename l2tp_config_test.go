@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"net/netip"
 	"reflect"
@@ -214,6 +216,76 @@ func TestL2TPNFTScript(t *testing.T) {
 	}
 	if s := l2tpNFT([]l2tpDPPlan{p("192.0.2.1", "192.0.2.3", false)}); strings.Contains(s, "output") {
 		t.Error(s)
+	}
+}
+
+// The tc program that sets the DF bit, on Ethernet and on devices without a header.
+func TestL2TPDFProgram(t *testing.T) {
+	path := l2tpPath{Local: ip("192.0.2.1"), Remote: ip("192.0.2.3")}
+	h := newVMHash(l2tpDFKeyLen, 4)
+	h.hash[string(l2tpDFKey(path))] = []byte{1, 0, 0, 0}
+	packet := func(proto byte, frag uint16, src, dst string) []byte {
+		p := make([]byte, 60)
+		p[0], p[8], p[9] = 0x45, 64, proto
+		binary.BigEndian.PutUint16(p[2:], 60)
+		binary.BigEndian.PutUint16(p[4:], 0xfff0)
+		binary.BigEndian.PutUint16(p[6:], frag)
+		copy(p[12:], ip(src).AsSlice())
+		copy(p[16:], ip(dst).AsSlice())
+		binary.BigEndian.PutUint16(p[10:], ipChecksum(p[:20]))
+		return p
+	}
+	for _, l3 := range []int16{0, 14} {
+		code, err := l2tpDFProgram(5, l3).assemble()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			name     string
+			proto    byte
+			frag     uint16
+			src, dst string
+			want     uint16
+		}{
+			{"data", 115, 0, "192.0.2.1", "192.0.2.3", 0x4000},
+			{"has it", 115, 0x4000, "192.0.2.1", "192.0.2.3", 0x4000},
+			{"first fragment", 115, 0x2000, "192.0.2.1", "192.0.2.3", 0x2000},
+			{"last fragment", 115, 185, "192.0.2.1", "192.0.2.3", 185},
+			{"another peer", 115, 0, "192.0.2.1", "192.0.2.4", 0},
+			{"other direction", 115, 0, "192.0.2.3", "192.0.2.1", 0},
+			{"another protocol", 47, 0, "192.0.2.1", "192.0.2.3", 0},
+		} {
+			frame := append(make([]byte, l3), packet(c.proto, c.frag, c.src, c.dst)...)
+			res, err := (&bpfVM{maps: map[int]*vmMap{5: h}}).runProg(code, vmRun{frame: frame, tc: true, ifindex: 1})
+			if err != nil || int32(res.verdict) != tcActUnspec {
+				t.Fatalf("%d %s: verdict %d, %v", l3, c.name, int32(res.verdict), err)
+			}
+			want := append(make([]byte, l3), packet(c.proto, c.want, c.src, c.dst)...)
+			if !bytes.Equal(res.frame, want) {
+				t.Errorf("%d %s:\n% x, want\n% x", l3, c.name, res.frame, want)
+			}
+		}
+	}
+}
+
+func TestRouteOIFs(t *testing.T) {
+	one := rtattr(make([]byte, 12), rtaOIFAttr, nlU32(4))
+	if got := routeOIFs(one); !reflect.DeepEqual(got, []int{4}) {
+		t.Error(got)
+	}
+	var nhs []byte
+	for _, i := range []uint32{7, 9, 7} {
+		gw := rtattr(nil, rtaGateway, []byte{192, 0, 2, byte(i)})
+		nh := make([]byte, 8)
+		binary.NativeEndian.PutUint16(nh, uint16(8+len(gw)))
+		binary.NativeEndian.PutUint32(nh[4:], i)
+		nhs = append(append(nhs, nh...), gw...)
+	}
+	if got := routeOIFs(rtattr(make([]byte, 12), rtaMultipath, nhs)); !reflect.DeepEqual(got, []int{7, 9}) {
+		t.Error(got)
+	}
+	if got := routeOIFs([]byte{1, 2}); got != nil {
+		t.Error(got)
 	}
 }
 

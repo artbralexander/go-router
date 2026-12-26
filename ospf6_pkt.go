@@ -132,6 +132,8 @@ type lsa6 struct {
 	baseAge  uint16
 	at       time.Time
 	raw      []byte
+	legacy   *lsa6 // of an extended LSA: its RFC 5340 form, once read (ospf6_ext.go)
+	read     bool
 }
 
 func (l *lsa6) Age() uint16 {

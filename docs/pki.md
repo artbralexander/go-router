@@ -204,7 +204,7 @@ came with it. Whatever fails, the certificate in use stays.
 | The CA was not reached, or something on the router is missing | after 15 seconds, doubling up to an hour |
 | The CA says when to come back (`Retry-After`, `rateLimited`) | not before that; `crypto pki enroll` is refused until then too |
 | URL, name or key pair changed after a certificate was issued | at once, unless that attempt failed before or the CA asked to wait |
-| Any ACME setting changed after a failure | at once, unless the CA asked to wait |
+| Any ACME setting changed after a failure, or the server, zone or key of the `dns01` update method | at once (one attempt), unless the CA asked to wait |
 
 All of it is on disk, so a restart neither asks again nor forgets to wait, and an order that
 a restart interrupted is finished instead of placed again. So a mistake costs at most about

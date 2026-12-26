@@ -1032,7 +1032,7 @@ connections { r1 {
     esp_proposals = aes256gcm16 } } } }
 ```
 
-with `charon.install_routes = no`. Tested: strongSwan of Alpine 3.21, and bgprouter
+with `charon.install_routes = no`. Tested: strongSwan of Alpine 3.25 (6.1), and bgprouter
 itself. Other vendors are untested.
 
 ## Design

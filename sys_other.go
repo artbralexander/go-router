@@ -24,6 +24,7 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+func openBabelSocket(*babelLink) (babelConn, error) { return nil, errNotLinux } // babel_linux.go
 // ppp_aaa_linux.go
 type noPPP struct{}
 
@@ -356,6 +357,8 @@ func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, e
 
 func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
+func babelDropLeftovers(uint32) {} // babel_linux.go
+
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
 func igpKernelRoutes(string) ([]grKey, error)   { return nil, errNotLinux }
@@ -391,7 +394,14 @@ func (natOutNone) attach()                                        {}
 func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
-func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
+func (f *udpForwarder) Run(ctx context.Context) error                  { return errNotLinux } // udp_forward.go
+func runNBARLog(context.Context, func([]byte, *CTEntry), func()) error { return errNotLinux } // nbar_linux.go
+type nbarKern struct{ nbarMaps }
+
+func (*nbarKern) setApp(nbarConn, int) (bool, error) { return false, errNotLinux }
+func (*nbarKern) forget(func(int) bool) error        { return errNotLinux }
+func (*nbarKern) close()                             {}
+
 func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
@@ -420,6 +430,15 @@ func kernelIfName(int) (string, error)                       { return "", errors
 func kernelIfIndex(string) (int, error)                      { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
+
+// rsvp_linux.go
+type rsvpSockets struct{}
+
+func newRSVPSockets(*TE) *rsvpSockets              { return &rsvpSockets{} }
+func (*rsvpSockets) send(rsvpPacket) error         { return errNotLinux }
+func (*rsvpSockets) run(ctx context.Context) error { <-ctx.Done(); return nil }
+func (*rsvpSockets) close()                        {}
+func setTunnelCarrier(map[string]bool)             {}
 
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}

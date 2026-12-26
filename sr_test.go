@@ -308,14 +308,61 @@ func TestSRLabelers(t *testing.T) {
 	}
 }
 
+// TestSRRepairPaths: a label another router put on follows the RIB to the repair path when
+// the link or the neighbor fails, before the IGP computes again, and back.
+func TestSRRepairPaths(t *testing.T) {
+	t.Parallel()
+	m := newMainRIB(newFakeFIB())
+	s, f, _ := testSR(m)
+	s.configure(testSRParams(), nil, nil)
+	p := pfx("192.0.2.5/32")
+	v := srTestView()
+	v.Nodes["r3"].SRGB = []SRBlock{{30000, 30999}}
+	v.Prefixes[p] = &srPrefix{Paths: []PathNH{{Addr: ip("10.0.0.2"), Ifindex: 2}}, Adverts: []srAdvert{srAd("r5", 5, 20)}}
+	s.publish("isis", v, nil)
+	route := func(nh string, i int) *Route {
+		return &Route{Prefix: p, Proto: "isis", Distance: 115, NextHop: ip(nh), Ifindex: i}
+	}
+	r := route("10.0.0.2", 2)
+	r.repair, r.Backup = true, route("10.0.0.3", 3)
+	m.Set(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	is := func(what string, ifindex int, label uint32) {
+		t.Helper()
+		eventually(t, 4*time.Second, what, func() bool { // less than the manager's tick
+			x, _ := f.get(16005)
+			return len(x) == 1 && x[0].Ifindex == ifindex && slices.Equal(x[0].Out, []uint32{label})
+		})
+	}
+	is("the shortest path", 2, 16005)
+	m.FailLink(2, true)
+	is("link down: the repair path with its neighbor's label", 3, 30005)
+	m.FailLink(2, false)
+	is("link up again", 2, 16005)
+	m.FailNeighbor(2, ip("10.0.0.2"), true)
+	is("neighbor gone", 3, 30005)
+	// the IGP converges: first its view, then its route
+	v2 := *v
+	v2.Prefixes = map[netip.Prefix]*srPrefix{p: {Paths: []PathNH{{Addr: ip("10.0.0.4"), Ifindex: 4}}, Adverts: v.Prefixes[p].Adverts}}
+	v2.NbrNode = map[netip.Addr]string{ip("10.0.0.4"): "r3"}
+	s.publish("isis", &v2, nil)
+	m.Set(route("10.0.0.4", 4))
+	is("converged", 4, 30005)
+}
+
 // ---------------------------------------------------------------- the manager
 
 type srLFIB struct {
-	mu sync.Mutex
-	m  map[uint32][]lfibPath
+	kernel stall // late_test.go
+	mu     sync.Mutex
+	m      map[uint32][]lfibPath
 }
 
 func (f *srLFIB) Replace(l uint32, p []lfibPath) error {
+	f.kernel.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.m[l] = p
@@ -323,6 +370,7 @@ func (f *srLFIB) Replace(l uint32, p []lfibPath) error {
 }
 
 func (f *srLFIB) Delete(l uint32) error {
+	f.kernel.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.m, l)
@@ -361,16 +409,14 @@ func TestSRManagerWaitsForLabels(t *testing.T) {
 	v := srTestView()
 	v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
 	s.publish("isis", v, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
+	s.dpw.flush()
 	if _, ok := f.get(16002); !ok {
 		t.Error("label 16002 not installed")
 	}
 	s.configure(nil, nil, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
+	s.dpw.flush()
 	if _, ok := f.get(16002); ok || len(a.Blocks()) != 0 {
 		t.Errorf("left behind after the configuration went: %v %v", f.m, a.Blocks())
 	}
@@ -433,10 +479,10 @@ func TestSRSweep(t *testing.T) {
 	v := srTestView()
 	v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
 	s.publish("ospf", v, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
-	s.sweep()
+	s.dpw.flush()
+	eventually(t, 10*time.Second, "the sweep", func() bool { s.sweep(); return s.swept })
+	s.dpw.flush()
 	if _, ok := f.m[16500]; ok {
 		t.Error("label 16500 of the earlier process is still there")
 	}

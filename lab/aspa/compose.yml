@@ -3,7 +3,7 @@ x-frr: &frr
   image: quay.io/frrouting/frr:10.2.1
   privileged: true
 x-cache: &cache
-  image: alpine:3.21
+  image: alpine:3.25
   init: true
 services:
   go:

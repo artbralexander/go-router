@@ -316,6 +316,25 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+#### Application recognition
+
+```
+ip nbar custom backup composite server-name *.backup.example.com
+ip nbar custom backup tcp 9102
+ip nbar custom voice udp range 16384 16483
+interface eth1
+ ip nbar protocol-discovery
+class-map match-any streaming
+ match protocol netflix
+route-map second-line permit 10
+ match protocol backup
+```
+
+`ip nbar protocol-discovery` counts the traffic of an interface per application. `ip nbar
+custom NAME` defines an application by server names (`composite server-name`) or ports.
+`match protocol` uses applications in class-maps and in route-maps for policy routing. All of
+it, with its limits, is in [nbar.md](nbar.md). JSON: `nbar` (`custom`, `discovery`).
+
 ### RESTCONF and telemetry
 
 [restconf.md](restconf.md) explains both. `restconf` needs `ip http server` and `ip http
@@ -1937,7 +1956,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|babel|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -2057,7 +2076,7 @@ segment-routing mpls                              ! off by default
  global-block 16000 23999                         ! labels of prefix SIDs (SRGB), the default
  local-block 15000 15999                          ! SRLB, the default
  connected-prefix-sid-map
-  address-family ipv4                             ! or ipv6 (IS-IS)
+  address-family ipv4                             ! or ipv6 (IS-IS, OSPFv3)
    192.0.2.1/32 index 1 range 1                   ! or: 192.0.2.1/32 absolute 16001 range 1
   exit-address-family
  set-attributes
@@ -2071,18 +2090,24 @@ segment-routing mpls                              ! off by default
     198.51.100.0/32 index 200 range 50
    exit-address-family
 !
-router isis                                       ! or router ospf N
+router isis                                       ! or router ospf N, ipv6 router ospf N, router ospfv3 N
  segment-routing mpls
  segment-routing prefix-sid-map advertise-local   ! send the mapping server's entries
  segment-routing prefix-sid-map receive disable   ! ignore those of others
 interface Loopback1
  isis prefix-attributes n-flag-clear              ! an anycast address
  ip ospf prefix-attributes n-flag-clear
+ ipv6 ospf prefix-attributes n-flag-clear         ! or: ospfv3 [N [ipv4|ipv6]] prefix-attributes n-flag-clear
+ipv6 router ospf 1                                ! or router ospfv3 N, or an address family of it
+ extended-lsa only                                ! RFC 8362 LSAs instead of RFC 5340's, on every router
 ```
 
 Every router gets its own index. Changes apply without resetting an adjacency. A label range
 that is already in use is reported by `show segment-routing mpls state` and segment routing
-waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
+waits for it. OSPFv3 carries SIDs in extended LSAs, by default beside the usual ones: use
+`extended-lsa only` only if all its routers do ([why](segment-routing.md#ospfv3)).
+In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and `ospf6`
+(there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
 
@@ -2124,6 +2149,51 @@ A block that is not complete is not used, and `show isis flex-algo` or
 `ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
 `performance_measurement`, `srlg`, and `flex_algo` in the address families of
 `segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
+### MPLS traffic engineering
+
+```
+mpls traffic-eng tunnels                          ! off by default
+mpls traffic-eng reoptimize timers frequency 3600 ! seconds, the default; 0 never
+ip rsvp signalling hello                          ! find lost neighbors (4 hellos)
+ip rsvp signalling refresh interval 30000         ! ms, the default
+ip rsvp signalling refresh misses 4               ! the default
+ip rsvp signalling refresh reduction              ! RFC 2961
+ip explicit-path name south
+ index 10 next-address 10.0.2.3                   ! index is optional; also: next-address strict
+ index 20 next-address loose 192.0.2.9
+ index 30 exclude-address 10.0.7.1
+interface GigabitEthernet0/0
+ mpls traffic-eng tunnels                         ! tunnels may use the link
+ mpls traffic-eng administrative-weight 20        ! default: the IGP's metric
+ mpls traffic-eng attribute-flags 0x1
+ mpls traffic-eng backup-path Tunnel9             ! link protection
+ ip rsvp bandwidth 100000 50000                   ! kb/s in all [and per reservation]; default 75 %
+interface Tunnel1
+ ip unnumbered Loopback0
+ tunnel mode mpls traffic-eng
+ tunnel destination 192.0.2.4
+ tunnel mpls traffic-eng path-option 10 explicit name south lockdown
+ tunnel mpls traffic-eng path-option 20 dynamic
+ tunnel mpls traffic-eng bandwidth 20000
+ tunnel mpls traffic-eng priority 5 4             ! setup and hold, default 7 7
+ tunnel mpls traffic-eng affinity 0x1 mask 0xFF   ! default 0x0 mask 0xFFFF
+ tunnel mpls traffic-eng path-selection metric igp ! default: te
+ tunnel mpls traffic-eng autoroute announce
+ tunnel mpls traffic-eng autoroute metric relative -5 ! or: metric absolute 10
+ tunnel mpls traffic-eng record-route
+ tunnel mpls traffic-eng fast-reroute
+router ospf 1
+ mpls traffic-eng area 0
+ mpls traffic-eng router-id Loopback0             ! default: the OSPF router ID
+router isis
+ mpls traffic-eng level-2                         ! or level-1
+ mpls traffic-eng router-id Loopback0
+```
+
+Changes apply without resetting an adjacency; a tunnel moves without loss. In JSON:
+`mpls_traffic_eng`, at the top level, in a tunnel's `gre`, and under `ospf` and `isis`. [mpls-te.md](mpls-te.md)
+explains the commands, their limits and how to check a tunnel.
 
 ### LDP label allocation
 
@@ -2969,7 +3039,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | ospfv3 N | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis | babel ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -3011,6 +3081,46 @@ Refused in a VRF instance: an interface the configuration puts in another table,
 `mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
 OSPF virtual links, and an area that is not a dotted quad. See
 [vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
+
+## Babel
+
+[babel.md](babel.md) explains every command, its default and what can go wrong.
+
+```text
+router babel                                 ! optional; "router babel vrf red" for a VRF
+ router-id 02:00:00:00:00:00:00:01           ! default: a new one at every start
+ passive-interface default
+ no passive-interface eth0
+ redistribute static metric 10 route-map RM
+ redistribute connected
+ default-information originate always metric 5 route-map RM
+ default-metric 128
+ distance 120
+ distribute-list prefix PL in
+ distribute-list prefix PL out eth0
+ bfd all-interfaces
+!
+interface eth0
+ babel enable                                ! starts the instance of the interface's table
+ babel link-type tunnel                      ! wired, wireless or tunnel
+ babel cost 200
+ babel hello-interval 2                      ! seconds; or: babel hello-interval msec 250
+ babel update-interval 20
+ no babel split-horizon
+ babel rtt-cost 100 min 5 max 50             ! milliseconds
+ babel authentication mode blake2s-128       ! or hmac-sha-256, the default
+ babel authentication key-chain KC
+ babel authentication accept-unauthenticated ! while the neighbors change over
+ babel bfd                                   ! or: babel bfd disable
+```
+
+JSON: `babel` at the top level and in `vrfs[]`, with `router_id`,
+`passive_interface_default`, `passive_interfaces`, `no_passive_interfaces`, `redistribute`,
+`redistribute_options`, `default_information`, `default_metric`, `distance`,
+`distribute_lists` (`prefix_list`, `out`, `interface`) and `bfd`; the interface commands are
+in `babel_interfaces[]` (`name`, `enable`, `link_type`, `cost`, `hello_interval_ms`,
+`update_interval`, `split_horizon`, `rtt_cost`, `authentication_mode`,
+`authentication_key_chain`, `authentication_accept_unauthenticated`, `bfd`).
 
 ## OSPFv3
 
@@ -3095,6 +3205,7 @@ and shown in the form above.
 | `mtu-ignore [disable]` | As `ip ospf mtu-ignore` |
 | `authentication key-id N hash-algo ALG key SECRET` | RFC 7166 trailer, as for [`ipv6 ospf`](#ospfv3-authentication) |
 | `authentication key-chain NAME` | The same with a [key chain](#key-chains-and-ospf-hmac-sha-authentication): keys can be rolled over. It needs key ids 1-65535 and an `hmac-sha-` algorithm |
+| `prefix-attributes n-flag-clear` | The interface's SIDs are for an anycast address ([segment routing](#segment-routing)) |
 | `authentication null` | None, whatever a wider scope says |
 
 **Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
@@ -3102,7 +3213,8 @@ and shown in the form above.
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
 arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`,
 `area A authentication key-chain NAME` (of the area's interfaces without a line of their own),
-`log-adjacency-changes`, `prefix-suppression`.
+`log-adjacency-changes`, `prefix-suppression`, [`segment-routing`](#segment-routing),
+`extended-lsa only`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
 `maximum-paths`, `default-metric`, `distribute-list`, `summary-prefix`, `discard-route`,
 `area A range|filter-list|virtual-link|sham-link`, `area A nssa range`, `domain-id`,

@@ -84,6 +84,14 @@ func TestPWKernelVerifier(t *testing.T) {
 	pwKernelLoad(t, bpfProgSchedCl, pwEncProgram(tx), pwEncName)
 	pwKernelLoad(t, bpfProgXDP, pwDecProgram(rx, pwKernelPairs(t)), pwDecName)
 	pwKernelLoad(t, bpfProgSchedCl, pwXCProgram(xc), pwXCName)
+	m, err := bpfMapNewNamed(bpfMapHash, l2tpDFKeyLen, 4, 16, 0, l2tpDFName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(m) })
+	for _, l3 := range []int16{0, 14} {
+		pwKernelLoad(t, bpfProgSchedCl, l2tpDFProgram(m, l3), l2tpDFName)
+	}
 }
 
 // TestPWKernelDecapTestRun runs the decapsulation program on frames with
@@ -250,6 +258,8 @@ func pwTestVethPairMTU(t *testing.T, nl *nlSock, a, b string, mtu int) [2]int {
 		if err := l2nlNoIPv6(nl, x); err != nil {
 			t.Fatal(err)
 		}
+		// Without an address too, the kernel sends multicast listener reports, which the tests count.
+		_ = os.WriteFile("/proc/sys/net/ipv6/conf/"+n+"/disable_ipv6", []byte("1"), 0o644)
 		if err := l2nlSetUp(nl, x, true); err != nil {
 			t.Fatal(err)
 		}

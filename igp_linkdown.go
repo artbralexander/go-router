@@ -501,9 +501,15 @@ func (r *Router) igps() []linkFollower {
 			out = append(out, s)
 		}
 	}
+	if r.babel != nil {
+		out = append(out, r.babel) // babel_late.go
+	}
 	add(r.ospf, r.isis, r.ospf6, r.ospf6v4)
 	for _, h := range r.vrfIGPs {
 		add(h.ospf, h.isis, h.ospf6, h.ospf6v4)
+		if h.babel != nil {
+			out = append(out, h.babel)
+		}
 	}
 	return out
 }

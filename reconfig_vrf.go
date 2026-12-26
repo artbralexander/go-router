@@ -84,6 +84,7 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name), GW: c.vrfGateways(name), Bord: c.borderPlan(),
 		Table: c.VRFs[i].tableID(), Label: c.VRFs[i].labelID()}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
+	s.V.Babel = nil                               // babel_config.go
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
 	}

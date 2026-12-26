@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -318,6 +320,91 @@ func TestDDNSClientSchedule(t *testing.T) {
 	c.poll(ctx)
 	if len(sent) != n+1 || c.Status()[0].Methods[0].Updates != 1 {
 		t.Fatalf("reconfigure lost the state: %v", c.Status())
+	}
+}
+
+// A configuration change keeps the state of a method that stays as it is. The records of one
+// that changes are deleted with the settings they were written with, when their address goes.
+func TestDDNSReconfigureRFC2136(t *testing.T) {
+	clk := newClock()
+	conf := func(server, key string, more ...DDNSMethod) *DDNSConfig {
+		return &DDNSConfig{Methods: append([]DDNSMethod{{Name: "ns", DDNS: &DDNSUpdate{Server: server, Zone: "example.net", KeyName: key}}}, more...),
+			Interfaces: []DDNSInterface{{Interface: "eth0", Hostname: "gw.example.net", Methods: []string{"ns"}}}}
+	}
+	vrf := map[string]string{"eth0": "inet"}
+	c := newDDNSClient(conf("192.0.2.53", "k1"), vrf)
+	c.log, c.now = discardLogger(), clk.now
+	p4, p6, p4b := netip.MustParsePrefix("198.51.100.4/24"), netip.MustParsePrefix("2001:db8::4/64"), netip.MustParsePrefix("198.51.100.5/24")
+	addrs := []netip.Prefix{p4, p6}
+	c.addrs = func(string) ([]netip.Prefix, error) { return addrs, nil }
+	var sent []string
+	during := func() {}
+	c.send = func(_ context.Context, m *DDNSMethod, vrf, host string, v4, v6 netip.Addr, _ *ddnsMethodState) (string, error) {
+		during()
+		sent = append(sent, fmt.Sprintf("%s/%s %s %s", m.DDNS.Server, m.DDNS.KeyName, ddnsAddrString(v4), ddnsAddrString(v6)))
+		return "NOERROR", nil
+	}
+	var fail error
+	c.forget = func(_ context.Context, l *ddnsLeft) error {
+		sent = append(sent, fmt.Sprintf("-%s/%s %s %s %s", l.Server, l.KeyName, l.vrf, l.host, l.addr))
+		return fail
+	}
+	poll := func(want ...string) {
+		t.Helper()
+		clk.add(time.Hour)
+		sent = nil
+		c.poll(context.Background())
+		slices.Sort(sent)
+		slices.Sort(want)
+		if !slices.Equal(sent, want) {
+			t.Fatalf("sent %q\nwant %q", sent, want)
+		}
+	}
+	poll("192.0.2.53/k1 198.51.100.4 2001:db8::4")
+	// another method comes: this one has the same values behind another pointer
+	c.Reconfigure(conf("192.0.2.53", "k1", DDNSMethod{Name: "other", HTTP: []string{"http://x/?a=<a>"}}), vrf)
+	poll()
+	// another server, and the IPv6 address goes: only its record is deleted at the old one
+	c.Reconfigure(conf("192.0.2.54", "k2"), vrf)
+	addrs = []netip.Prefix{p4}
+	fail = errors.New("timeout")
+	poll("192.0.2.54/k2 198.51.100.4 ", "-192.0.2.53/k1 inet gw.example.net 2001:db8::4")
+	fail = nil
+	poll("-192.0.2.53/k1 inet gw.example.net 2001:db8::4") // again after the failure
+	poll()
+	// later the IPv4 address changes: the old server's record is outdated as well
+	addrs = []netip.Prefix{p4b}
+	poll("192.0.2.54/k2 198.51.100.5 ", "-192.0.2.53/k1 inet gw.example.net 198.51.100.4")
+	poll()
+	// the same place with another key: replaced by the next update, nothing left to delete
+	c.Reconfigure(conf("192.0.2.54", "k3"), vrf)
+	poll("192.0.2.54/k3 198.51.100.5 ")
+	addrs = []netip.Prefix{p4}
+	poll("192.0.2.54/k3 198.51.100.4 ")
+	// the settings change while an update is on its way: what it wrote is not forgotten
+	addrs = []netip.Prefix{p4b}
+	during = func() { during = func() {}; c.Reconfigure(conf("192.0.2.55", "k4"), vrf) }
+	poll("192.0.2.54/k3 198.51.100.5 ")
+	addrs = nil
+	poll("-192.0.2.54/k3 inet gw.example.net 198.51.100.4", "-192.0.2.54/k3 inet gw.example.net 198.51.100.5")
+	poll()
+}
+
+func TestDDNSForgetMessage(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	srv := &tsigServer{key: "home-key", secret: secret, sign: true}
+	ap := srv.serve(t)
+	u := DDNSUpdate{Server: ap.Addr().String(), Port: int(ap.Port()), Zone: "dyn.example", KeyName: "home-key", Secret: base64.StdEncoding.EncodeToString(secret)}
+	for i, a := range []string{"198.51.100.4", "2001:db8::4"} {
+		if err := ddnsForget(context.Background(), &ddnsLeft{ddnsTarget: ddnsTarget{u, "", "gw.dyn.example"}, addr: netip.MustParseAddr(a)}); err != nil {
+			t.Fatal(err, srv.errs)
+		}
+		srv.mu.Lock()
+		rrs := srv.updates[i]
+		srv.mu.Unlock()
+		if len(rrs) != 1 || rrs[0].Class != 254 || rrs[0].TTL != 0 || rrs[0].Type != []uint16{dnsTypeA, dnsTypeAAAA}[i] || rrs[0].rdataString() != a {
+			t.Errorf("%+v", rrs)
+		}
 	}
 }
 

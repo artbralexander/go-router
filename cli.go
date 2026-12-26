@@ -234,7 +234,7 @@ func cliTree() *cliNode {
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
 			repairPathsNode(fam), // igp_frr_show.go
 		}
-		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp", "pppoe"} {
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "babel", "dhcp", "pppoe"} {
 			p := p
 			proto := p
 			if fam == "ipv6" && p == "ospf" {
@@ -378,6 +378,7 @@ func cliTree() *cliNode {
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			lispShowNode(), // cli_lisp.go
 			kw("ip", "IP information",
+				rsvpShowNode(), explicitPathsShowNode(), // cli_te.go
 				lispIPShowNode("ipv4"),
 				ddnsShowNode(),
 				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
@@ -410,6 +411,7 @@ func cliTree() *cliNode {
 				prefixList(false),
 				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 				natShowNode(),
+				nbarShowNode(), // nbar_unit.go
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -513,7 +515,7 @@ func cliTree() *cliNode {
 			hostsShowNode(),
 			dhcpShowNode(),
 			srShowNode(), // cli_sr.go
-			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
+			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode(), teShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
 			mvpnShowNode(),                     // mvpn_unit.go
@@ -529,12 +531,16 @@ func cliTree() *cliNode {
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
 			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis"))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			kw("babel", "Babel information", append(babelShowNodes(), vrfNode(func() *cliNode { // babel_status.go
+				return kw("", "", babelShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showBabel() })
+			}))...).do(func(c *cliCtx, _ []string) error { return c.showBabel() }),
 		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
+		teExecNode(),         // cli_te.go
 		redundancyExecNode(), // HA (cli_cfgsync.go)
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
@@ -565,6 +571,7 @@ func cliTree() *cliNode {
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
+			babelClearNode(), // babel_status.go
 			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go
 			vpdnClearNode(),  // cli_vpdn.go
@@ -572,6 +579,7 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
+				nbarClearNode(), // nbar_unit.go
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
 				lispClearCacheNode("ipv4"),

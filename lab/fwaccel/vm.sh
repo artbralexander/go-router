@@ -20,7 +20,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"   # mkimage.sh builds the live system too
   docker run --rm --privileged -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
@@ -32,7 +32,7 @@ modprobe -r tun 2>/dev/null   # the router must load it itself when NAT64 needs 
 echo "=== $marker START ==="
 BENCH_SIZES="${BENCH_SIZES:-10 100 1000 10000}" BENCH_SECS=${BENCH_SECS:-5} BENCH_QUEUES=${BENCH_QUEUES:-4} PROBE=/mnt/probe sh /mnt/$script
 X
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
 qemu='qemu-system-x86_64 -m 2048 -smp 4 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic none -serial mon:stdio'
@@ -52,7 +52,7 @@ expect {
 send "poweroff\r"
 sleep 3
 X
-docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n "/=== $marker START/,\$p"
 grep -q "$marker DONE.*failed=0\|FWACCEL BENCH DONE" "$work/out.txt"

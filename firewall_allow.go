@@ -159,7 +159,7 @@ func (a *allowList) bfd() {
 			dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
 		}
 	}
-	if dynamic {
+	if dynamic || babelWantsBFD(a.c) {
 		a.add("bfd", "%s%s", a.notWAN(), ports)
 	}
 }
@@ -189,6 +189,7 @@ func (a *allowList) protocols() {
 			}
 		}
 	})
+	a.babel() // babel_status.go
 	if len(ospf) > 0 {
 		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
 	}
@@ -218,6 +219,9 @@ func (a *allowList) protocols() {
 	}
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
 		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
+	}
+	if names := c.teIfaces(); len(names) > 0 {
+		a.add("rsvp", "%smeta nfproto ipv4 meta l4proto 46", a.ifaces(names))
 	}
 	for _, p := range c.L2VPN.l2tpPeers() { // L2TPv3 pseudowires: control and data (l2tp_run.go)
 		if m, ok := fromPeer(p); ok {

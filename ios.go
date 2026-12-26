@@ -107,6 +107,7 @@ type iosB struct {
 	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
 	vpdnName  string // current "vpdn-group" (vpdn.go)
 	bdomain   int    // current "bridge-domain"
+	babelVRF  string // VRF of the current "router babel" (ios_babel.go)
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -132,6 +133,7 @@ type iosB struct {
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
+	tePath   string       // current "ip explicit-path" (ios_te.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
 	flexst   iosFlex      // flexible algorithms: current algorithm (flexalgo_config.go)
 }
@@ -433,7 +435,7 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "dhcp"}
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "babel", "dhcp"}
 
 func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
 	var out []*cliNode
@@ -1518,7 +1520,8 @@ func buildIOSGrammar() map[string]*cliNode {
 			}).many(),
 			vrfRedistIGP("ospf", "OSPF routes of the VRF's instance"), // igp_vrf.go
 			vrfRedistIGP("ospf6", "OSPFv3 routes of the VRF's instance"),
-			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance")))
+			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance"),
+			vrfRedistIGP("babel", "Babel routes of the VRF's instance")))
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
 
 	// ---- vrf definition
@@ -1932,6 +1935,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
 	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
+	addNBARGrammar(g)                                                      // application recognition (nbar_config.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
@@ -1973,8 +1977,10 @@ func buildIOSGrammar() map[string]*cliNode {
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addBabelGrammar(g)       // router babel, interface babel (ios_babel.go)
 	addLISPGrammar(g)        // router lisp (ios_lisp.go)
 	addSRGrammar(g)          // segment-routing (ios_sr.go)
+	addTEGrammar(g)          // mpls traffic-eng, ip rsvp, ip explicit-path (ios_te.go)
 	addFlexAlgoGrammar(g)    // flexible algorithms, after segment-routing (flexalgo_config.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
@@ -2444,7 +2450,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
-	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
+	renderNBAR(w, sep, c) // application recognition (nbar_config.go)
+	renderCallHome(w, c)  // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
@@ -2560,6 +2567,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderQoSInterfaces(c.QoS, add) // QoS area (ios_qos.go)
+	renderNBARInterfaces(c, add)    // ip nbar protocol-discovery (nbar_config.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "client" {
 			for _, line := range p.clientLines() {
@@ -2760,6 +2768,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	for i := range c.BabelIfaces { // ios_babel.go
+		for _, ln := range babelIfaceLines(&c.BabelIfaces[i]) {
+			add(c.BabelIfaces[i].Name, ln)
+		}
+	}
 	if ra := c.RA; ra != nil {
 		for _, r := range ra.Interfaces {
 			ref := ifLabel(r.Name, r.Address)
@@ -2809,6 +2822,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(n, "no mpls ldp igp sync")
 		}
 	}
+	if c.TE != nil { // ios_te.go
+		for _, i := range c.TE.Interfaces {
+			for _, l := range i.lines() {
+				add(i.Name, l)
+			}
+		}
+	}
 	for _, n := range c.MPLSBGPForwarding { // mpls_bgp.go
 		add(n, "mpls bgp forwarding")
 	}
@@ -2843,6 +2863,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderMPLS(w, sep, c.MPLS)
 	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
+	renderTE(w, sep, c.TE)                         // ios_te.go
 	renderPerfMeasure(w, sep, c.PerfMeasure)       // flexalgo_config.go
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
@@ -3170,8 +3191,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.GRHelperDisable {
 				w(1, "graceful-restart helper disable")
 			}
-			renderIGPGR(w, "nsf ietf", o.GR)     // ios_igpgr.go
-			for _, l := range srIGPLines(o.SR) { // ios_sr.go
+			renderIGPGR(w, "nsf ietf", o.GR)                                  // ios_igpgr.go
+			for _, l := range append(srIGPLines(o.SR), teIGPLines(o.TE)...) { // ios_sr.go, ios_te.go
 				w(1, "%s", l)
 			}
 			for _, l := range o.FlexAlgoIGP.lines(true) { // flexalgo_config.go
@@ -3230,6 +3251,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
+	renderBabel(c, w, sep)                                              // ios_babel.go
 	if renderPIMGlobal(c, func(f string, a ...any) { w(0, f, a...) }) { // multicast (ios_pim.go)
 		sep()
 	}

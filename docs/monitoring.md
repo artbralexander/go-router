@@ -683,6 +683,7 @@ scrape_configs:
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface`; `address_family="ipv4"` for OSPFv3 neighbors of the IPv4 family |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |
+| `bgprouter_babel_neighbor_up`, `bgprouter_babel_neighbor_cost`, `bgprouter_babel_neighbor_rtt_seconds` | `vrf`, `neighbor`, `interface` |
 | `bgprouter_rib_routes` | `vrf`, `protocol` (selected routes) |
 | `bgprouter_conntrack_entries`, `bgprouter_conntrack_max` | |
 | `bgprouter_cgnat_subscribers`, `_port_blocks`, `_port_blocks_used`, `_refused_total`, `_exhausted_total` | `pool`: [carrier-grade NAT](cgnat.md). Alert when `_refused_total` grows |
@@ -694,6 +695,7 @@ scrape_configs:
 | `bgprouter_dns_blocklist_names`, `_blocked_total`, `_last_success_timestamp_seconds`, `_failures_total` | `list`: [DNS blocklists](dns.md#blocklists) |
 | `bgprouter_dns_filter_queries_total`, `_blocked_total`, `_paused` | `filter`: DNS filters |
 | `bgprouter_flow_tracked_connections`, `_lost_events_total`, `_export_{packets,records,errors}_total` | `exporter`, when flow export runs |
+| `bgprouter_application_bytes_total`, `bgprouter_application_packets_total` | `interface`, `application`, `direction` (`in`, `out`): interfaces with `ip nbar protocol-discovery` ([nbar.md](nbar.md)), read every 30 seconds |
 
 Interface counters are the raw kernel (or VPP) counters, never reset by `clear counters`.
 

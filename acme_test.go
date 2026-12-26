@@ -20,8 +20,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -539,6 +541,74 @@ func TestACMENeverLoops(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The back-off ends when the update method of dns01 is corrected, once, and the attempt uses
+// the new method although the running configuration still has the old one.
+func TestACMEDNSMethodEndsBackoff(t *testing.T) {
+	dns, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer dns.Close()
+	var asked atomic.Int32
+	go func() { // refuses every update
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := dns.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			b := append([]byte(nil), buf[:n]...)
+			b[2], b[3] = b[2]|0x80, rcodeRefused
+			_, _ = dns.WriteTo(b, from)
+		}
+	}()
+	g := newACMERig(t, " subject-alt-name gw.example.net\n enrollment protocol acme authentication dns01 DYN\n")
+	with := func(change func(m *DDNSMethod)) *Config {
+		c := *g.cfg
+		d := *c.DDNS
+		d.Methods = slices.Clone(d.Methods)
+		u := *d.Methods[0].DDNS
+		d.Methods[0].DDNS = &u
+		change(&d.Methods[0])
+		c.DDNS = &d
+		return &c
+	}
+	g.set(with(func(m *DDNSMethod) { m.DDNS.Server = "127.0.0.1"; m.DDNS.Port = 1 })) // nobody there
+	if err := g.m.enroll("WEB", true); err == nil {
+		t.Fatal("no error")
+	}
+	waits := func(what string) {
+		t.Helper()
+		if at, _ := g.due(); !at.After(g.clk) {
+			t.Fatal("due at once " + what)
+		}
+	}
+	waits("after a failure")
+	g.set(with(func(m *DDNSMethod) { m.IntervalMax = 3600 }))
+	waits("after a change that cannot matter")
+
+	old := g.cfg
+	fixed := with(func(m *DDNSMethod) { m.DDNS.Port = dns.LocalAddr().(*net.UDPAddr).Port })
+	if jsonOf(pkiSpec(old)) == jsonOf(pkiSpec(fixed)) {
+		t.Error("the pki unit does not notice the change")
+	}
+	g.m.running = func() *Config { return old }
+	g.m.configure(fixed)
+	if at, _ := g.due(); at.After(g.clk) {
+		t.Fatalf("still waiting until %s", at)
+	}
+	if err := g.m.enroll("WEB", true); err == nil || asked.Load() == 0 {
+		t.Fatalf("the new method's server was asked %d times: %v", asked.Load(), err)
+	}
+	waits("after the attempt with the new method")
+	g.m.configure(fixed)
+	waits("with the same method again")
+	g.cfg = fixed
+	g.boot(t)
+	waits("after a restart")
 }
 
 func TestACMERateLimit(t *testing.T) {

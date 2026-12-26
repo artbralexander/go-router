@@ -57,6 +57,7 @@ func b2f(b bool) float64 {
 
 // metricsInput is everything the exposition reports; tests fill it by hand.
 type metricsInput struct {
+	Babel      map[string]*BabelStatus // by VRF
 	Interfaces []mibIface
 	CGN        *CGNStatus
 	VPPPorts   map[string]bool
@@ -74,6 +75,8 @@ type metricsInput struct {
 	Flow       *FlowStatus
 	// AddressLists are the lists fetched from URLs
 	AddressLists []AddressListStatus
+	// NBAR is the traffic by application, as read in the last half minute
+	NBAR []NBARInterface
 	// DNSBlock are the DNS blocklists and filters, nil without the forwarder
 	DNSBlock *DNSBlockStatus
 	Uptime   time.Duration
@@ -146,6 +149,9 @@ func renderMetrics(in metricsInput) string {
 	for _, a := range in.ISIS {
 		p.m("bgprouter_isis_adjacency_up", "gauge", "1 if the IS-IS adjacency is up", b2f(strings.EqualFold(a.State, "up")),
 			"system", a.System, "interface", a.Interface, "level", a.Level)
+	}
+	for _, vrf := range sortedKeys(in.Babel) {
+		p.babel(vrf, in.Babel[vrf]) // babel_status.go
 	}
 	for _, vrf := range sortedKeys(in.Routes) {
 		for _, proto := range sortedKeys(in.Routes[vrf]) {
@@ -226,6 +232,18 @@ func renderMetrics(in metricsInput) string {
 			p.m("bgprouter_flow_export_errors_total", "counter", "Export packets that could not be sent", float64(x.Errors), "exporter", x.Name)
 		}
 	}
+	for _, i := range in.NBAR { // nbar_unit.go
+		for _, a := range i.Applications {
+			for _, d := range []struct {
+				name           string
+				packets, bytes uint64
+			}{{"in", a.InPackets, a.InBytes}, {"out", a.OutPackets, a.OutBytes}} {
+				l := []string{"interface", i.Interface, "application", a.Application, "direction", d.name}
+				p.m("bgprouter_application_packets_total", "counter", "Forwarded packets by application", float64(d.packets), l...)
+				p.m("bgprouter_application_bytes_total", "counter", "Forwarded bytes by application", float64(d.bytes), l...)
+			}
+		}
+	}
 	return p.b.String()
 }
 
@@ -277,6 +295,7 @@ func (r *Router) metricsInput() metricsInput {
 	if r.isis != nil {
 		in.ISIS = r.isis.Status().Adjacency
 	}
+	in.Babel = r.babelStatuses()
 	in.CTCount, in.CTMax = conntrackLimits()
 	if !cgn.idle() {
 		st := cgn.status(nil)
@@ -290,6 +309,7 @@ func (r *Router) metricsInput() metricsInput {
 		}
 	}
 	in.AddressLists = addressListStatus(c)
+	in.NBAR = nbar.traffic()
 	if d := r.dnsServer(); d != nil {
 		b := blockStatus(c, d, 0)
 		in.DNSBlock = &b

@@ -897,7 +897,7 @@ list or map permits (a route-map's sets applied to the copy shown).
 
 ### A link that goes down
 
-OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
+OSPFv2, OSPFv3, IS-IS and Babel follow the link of their interfaces, always; there is no command for
 it. When an interface loses its carrier, is shut down or is deleted
 ([igp_linkdown.go](../igp_linkdown.go)):
 
@@ -906,6 +906,7 @@ it. When an interface loses its carrier, is shut down or is deleted
   LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
   [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
   second, as with FRR.
+  Babel drops the routes through those neighbors and tells the others in the same moment.
 - **When the link returns** the interface starts over: hellos at once, and on a broadcast
   network the state `Waiting`, so that the router does not take the DR's role from another.
 - **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered
@@ -1204,7 +1205,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering routers without taking part.
   It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
-  router information, extended prefix and extended link LSAs.
+  router information, extended prefix and extended link LSAs, and with
+  [traffic engineering](mpls-te.md) on, TE LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1272,7 +1274,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
+- Not implemented: demand circuits, multi-area adjacencies.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1380,12 +1382,13 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
   for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
 - **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
   IPv4 address of its interface. It need not be in one of our subnets: the route is then
-  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
-  this only when its own address on the link is a /32: with different subnets on the two
-  ends it has no routes through us.
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD 3
+  does the same; BIRD 2 only when its own address on the link is a /32: with different
+  subnets on the two ends it has no routes through us.
 - **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
   link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
-  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  Linux and VPP forward. BIRD 3 announces another address of its own instead, if it has
+  one, and we use that. RFC 5838 leaves this case open, and others may not do it: BIRD 2
   drops the routes through a router without IPv4 on the link. Give both ends an address,
   or borrow a loopback's with `ip unnumbered`.
 - **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
@@ -1406,7 +1409,7 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
 - **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
   IPv6 MTU TLV.
 
-Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+Tested against BIRD 2 and 3, which implement RFC 5838 (FRR does not), as DR and not, on a LAN
 and a point-to-point link, with areas and externals in both directions:
 `bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 

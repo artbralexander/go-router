@@ -37,7 +37,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"   # mkimage.sh builds the live system too
   docker run --rm --privileged -e EXTRA_PKGS="frr ethtool" -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here"/setup.sh "$here"/test.sh "$here"/bench-vm.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
@@ -49,7 +49,7 @@ if [ $mode = bench ]; then
     go test -c -o /o/bgprouter.test .
   smp=4 disk=96M
 fi
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s $disk /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"
 
 # The test files go on a virtio disk: the image boots from /dev/sda, and a second SCSI or
@@ -74,7 +74,7 @@ X
   # named after the worktree, so another agent's debug VM is left alone
   vm=$(basename "$root")-mplsvm
   docker rm -f $vm >/dev/null 2>&1 || true
-  docker run -d --name $vm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+  docker run -d --name $vm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
     sh -c 'apk add -q qemu-system-x86_64 expect openssh-client sshpass >/dev/null && expect /work/shell.exp' >/dev/null
   echo "VM booting; when \"docker logs $vm\" shows SSH READY:"
   echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
@@ -92,7 +92,7 @@ expect {
 send "poweroff\r"
 sleep 3
 X
-docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== MPLS VM TEST START/,$p'
 if [ $mode = bench ]; then
