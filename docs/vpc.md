@@ -186,8 +186,8 @@ Troubleshooting is in [operations.md](operations.md#multichassis-port-channels).
 - **One gateway address on both routers with routing through either**: use [VRRP](vrrp.md) or [HSRP](hsrp.md)
   on the VLAN interfaces. The virtual router's packets that arrive at the backup cross the peer link.
   `peer-gateway` and object tracking (`track`) are missing.
-- **VPP.** On `dataplane vpp` the kernel forwards the ports of vPCs and of the peer link (reason `vpc` in
-  `show dataplane`).
+- **VPP.** On `dataplane vpp` the kernel forwards the ports of vPCs and of the peer link (`show dataplane`
+  gives the reason `port-channel member`, or `vpc` for a peer link that is a single port).
 
 ## How it works
 
