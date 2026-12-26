@@ -151,14 +151,17 @@ type ptpTestClock struct {
 	statuss int
 }
 
-func (c *ptpTestClock) now() int64 {
+func (c *ptpTestClock) now() int64 { return c.when(time.Now()) }
+
+// when is what the clock shows at a moment. The tests read all clocks at the same one, so that
+// a busy machine adds no error.
+func (c *ptpTestClock) when(now time.Time) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.at()
+	return c.at(now)
 }
 
-func (c *ptpTestClock) at() int64 {
-	now := time.Now()
+func (c *ptpTestClock) at(now time.Time) int64 {
 	if !c.last.IsZero() {
 		c.off += now.Sub(c.last).Seconds() * (c.osc + c.freq)
 	}
@@ -172,7 +175,7 @@ func (c *ptpTestClock) set(f func()) error {
 	if c.fail != nil {
 		return c.fail
 	}
-	c.at()
+	c.at(time.Now())
 	f()
 	return nil
 }
@@ -203,8 +206,11 @@ type ptpTestCard struct {
 	sys *ptpTestClock
 }
 
-func (c ptpTestCard) Step(d float64) error           { return c.shift(d) }
-func (c ptpTestCard) Compare() (int64, int64, error) { return c.now(), c.sys.now(), nil }
+func (c ptpTestCard) Step(d float64) error { return c.shift(d) }
+func (c ptpTestCard) Compare() (int64, int64, error) {
+	now := time.Now()
+	return c.when(now), c.sys.when(now), nil
+}
 
 // ptpTestNet joins runners.
 type ptpTestNet struct {
@@ -238,22 +244,23 @@ type ptpTestConn struct {
 
 func (c *ptpTestConn) index() int { return 7 }
 func (c *ptpTestConn) Close()     { c.closing.Do(func() { close(c.done) }) }
-func (c *ptpTestConn) stamp() int64 {
+func (c *ptpTestConn) stamp(now time.Time) int64 {
 	if c.hw {
-		return c.h.card.now()
+		return c.h.card.when(now)
 	}
-	return c.h.sys.now()
+	return c.h.sys.when(now)
 }
 
 func (c *ptpTestConn) send(b []byte, typ uint8, _ netip.Addr) (int64, bool, error) {
-	at := c.stamp()
+	now := time.Now()
+	at := c.stamp(now)
 	c.h.n.mu.Lock()
 	defer c.h.n.mu.Unlock()
 	for _, o := range c.h.n.conns {
 		if o.h == c.h {
 			continue
 		}
-		at := o.stamp()
+		at := o.stamp(now.Add(5 * time.Microsecond))
 		select {
 		case o.in <- func(got func([]byte, int64, bool, netip.Addr)) { got(b, at, true, c.h.addr) }:
 		default:
@@ -338,7 +345,10 @@ const (
 	ptpTestGM    = "ptp clock ordinary domain 0\n priority1 10\n clock-port a master\n  transport ipv4 multicast interface eth1\n" + ptpFast
 )
 
-func ptpApart(a, b *ptpTestClock) float64 { return math.Abs(float64(a.now()-b.now())) - 3e6 } // reading both takes time
+func ptpApart(a, b *ptpTestClock) float64 {
+	now := time.Now()
+	return math.Abs(float64(a.when(now) - b.when(now)))
+}
 
 func TestPTPRunner(t *testing.T) {
 	t.Parallel()
@@ -356,7 +366,7 @@ func TestPTPRunner(t *testing.T) {
 	if !st.SetsClock || st.Parent == nil || st.Ports[0].State != "Slave" || st.Ports[0].Stamps != "software" || st.Clocks[0].Steps != 1 {
 		t.Errorf("%+v", st)
 	}
-	if d := ptpApart(s.sys, m.sys); d > 5e6 {
+	if d := ptpApart(s.sys, m.sys); d > 1e6 {
 		t.Errorf("%s apart", ptpDuration(d))
 	}
 	eventually(t, 5*time.Second, "NTP's reference", func() bool { return s.clock.ref.Load() != nil })
@@ -423,17 +433,23 @@ func TestPTPRunnerHardware(t *testing.T) {
 	ctx := t.Context()
 	go m.run.run(ctx)
 	go s.run.run(ctx)
+	defer func() {
+		if t.Failed() {
+			t.Logf("master %+v\nslave %+v", m.run.status(), s.run.status())
+		}
+	}()
 	eventually(t, 60*time.Second, "the system clock follows", func() bool {
 		st := s.run.status()
 		return st.State == "PHASE_ALIGNED" && len(st.Clocks) == 2 && st.Clocks[0].Name == "system" && st.Clocks[0].State == "PHASE_ALIGNED"
 	})
-	if d := ptpApart(sc, mc); d > 5e6 {
+	if d := ptpApart(sc, mc); d > 1e5 {
 		t.Errorf("cards %s apart", ptpDuration(d))
 	}
-	if d := ptpApart(s.sys, m.sys); d > 5e6 {
+	if d := ptpApart(s.sys, m.sys); d > 1e6 {
 		t.Errorf("system clocks %s apart", ptpDuration(d))
 	}
-	if d := float64(sc.now()-s.sys.now()) - 37e9; math.Abs(d) > 10e6 {
+	now := time.Now()
+	if d := float64(sc.when(now)-s.sys.when(now)) - 37e9; math.Abs(d) > 1e6 {
 		t.Errorf("the card is not 37 s ahead: %s", ptpDuration(d))
 	}
 	if st := s.run.status(); st.Ports[0].Stamps != "hardware (ptp0)" || !st.Properties.PTPTimescale {

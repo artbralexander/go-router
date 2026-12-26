@@ -362,6 +362,10 @@ func (r *ptpRun) base(dev string) (*ptpBase, error) {
 
 func (r *ptpRun) openPort(p *ptpPortRun, now time.Time) {
 	b := r.bases[ptpSystem]
+	if idx, up, _ := r.os.iface(p.pl.Iface); idx == 0 || !up { // before the card is told to stamp
+		p.err = "interface " + p.pl.Iface + map[bool]string{true: " does not exist", false: " is down"}[idx == 0]
+		return
+	}
 	switch {
 	case p.pl.Software:
 		p.noHW = "\"time-stamping software\""
