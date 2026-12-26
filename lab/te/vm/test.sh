@@ -33,6 +33,8 @@ wait_for() { # SECONDS NAME COMMAND
 check() { wait_for 0 "$1" "$2"; }
 ns() { _n=$1; shift; ip netns exec "$_n" "$@"; }
 gcli() { ns $1 bgprouter cli -a /run/te-$1.sock -c "$2"; }
+# a tunnel stays on a path that works until it is asked to look for a better one
+reopt() { gcli pe1 "mpls traffic-eng reoptimize"; gcli pe2 "mpls traffic-eng reoptimize"; sleep 2; } >/dev/null
 gapi() { ns $1 bgprouter api -a /run/te-$1.sock "$2"; }
 gconf() { _r=$1; shift; { echo "configure terminal"; for _l; do echo "$_l"; done; echo end; } | ns $_r bgprouter cli -a /run/te-$_r.sock; }
 vty() { vtysh -N $1 -c "$2"; }
@@ -186,8 +188,8 @@ controlplane() {
     wait_for 20 "and builds its TE database of them" "vty f 'show ip ospf mpls-te database vertex' | grep -c '192.0.2' | grep -E '^ *[5-9]'"
   fi
   # a tunnel that came up over p2 before p1's adjacencies were there stays until it is asked to look again
-  wait_for 30 "Tunnel1 is up over p1" "{ gcli pe1 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4 192.0.2.4' ] || [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4' ]"
-  wait_for 30 "and the one back" "{ gcli pe2 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; tun pe2 1 | grep '^up 10.80.3.2'"
+  wait_for 30 "Tunnel1 is up over p1" "reopt; [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4 192.0.2.4' ] || [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4' ]"
+  wait_for 30 "and the one back" "reopt; tun pe2 1 | grep '^up 10.80.3.2'"
   check "p1 has reserved its bandwidth" "[ \$(free p1 eth2) = 40000 ]"
   wait_for 20 "and the database says so everywhere" "gcli pe2 'show mpls traffic-eng topology' | grep -A4 'Intf Address:10.80.3.2' | grep 'bw\\[7\\] 40000'"
   check "show ip rsvp: hellos and refresh reduction with p1" "gcli pe1 'show ip rsvp neighbor' | grep -E '^10.80.1.2 .* yes +up'"
@@ -209,10 +211,9 @@ controlplane() {
   wait_for 40 "priority 3 takes the bandwidth of a tunnel of priority 7" "tun pe1 3 | grep '^up'"
   gconf pe1 "no interface Tunnel3" "no interface Tunnel4" >/dev/null
   # Tunnel1 may have taken Tunnel2's links before p1 told that its own are free again
-  wait_for 60 "without it the others are back" "{ gcli pe1 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; tun pe1 1 | grep '^up' && tun pe1 2 | grep '^up'"
+  wait_for 60 "without it the others are back" "reopt; tun pe1 1 | grep '^up' && tun pe1 2 | grep '^up'"
   wait_for 20 "and its state is gone" "! gcli p1 'show mpls traffic-eng tunnels brief' | grep Tunnel3 && ! gcli p2 'show mpls traffic-eng tunnels brief' | grep -E 'Tunnel[34]'"
-  gcli pe1 "mpls traffic-eng reoptimize" >/dev/null
-  wait_for 30 "Tunnel1 is on its best path" "tun pe1 1 | grep '^up 10.80.1.2'"
+  wait_for 30 "Tunnel1 is on its best path" "reopt; tun pe1 1 | grep '^up 10.80.1.2'"
 }
 
 traffic() {
@@ -261,8 +262,7 @@ traffic() {
   pinging "p1's link to pe2 fails, no protection: the head moves the tunnel" 400 'ns p1 ip link set eth2 down; sleep 6'
   check "it is on p2" "tun pe1 1 | grep '^up 10.80.2.3'"
   ns p1 ip link set eth2 up; sleep 8
-  gcli pe1 "mpls traffic-eng reoptimize" >/dev/null; gcli pe2 "mpls traffic-eng reoptimize" >/dev/null
-  wait_for 40 "link back, reoptimized: over p1" "tun pe1 1 | grep '^up 10.80.1.2' && tun pe2 1 | grep '^up 10.80.3.2' && hping"
+  wait_for 40 "link back, reoptimized: over p1" "reopt; tun pe1 1 | grep '^up 10.80.1.2' && tun pe2 1 | grep '^up 10.80.3.2' && hping"
   # with it: both directions
   { echo "ip explicit-path name around"; echo "exclude-address 10.80.3.4"; tunnel 9 4 "explicit name around"; echo "interface eth2"; echo " mpls traffic-eng backup-path Tunnel9"; } > /tmp/lines
   (IFS='
@@ -275,14 +275,12 @@ traffic() {
   pinging "the link fails again, protected" 15 'ns p1 ip link set eth2 down; sleep 8'
   wait_for 20 "the heads have moved the tunnels then" "tun pe1 1 | grep '^up 10.80.2.3' && tun pe2 1 | grep '^up 10.80.4.3'"
   ns p1 ip link set eth2 up; sleep 8
-  gcli pe1 "mpls traffic-eng reoptimize" >/dev/null; gcli pe2 "mpls traffic-eng reoptimize" >/dev/null
-  wait_for 40 "back over p1" "tun pe1 1 | grep '^up 10.80.1.2' && tun pe2 1 | grep '^up 10.80.3.2' && hping"
+  wait_for 40 "back over p1" "reopt; tun pe1 1 | grep '^up 10.80.1.2' && tun pe2 1 | grep '^up 10.80.3.2' && hping"
   kill -9 $(cat /tmp/te-p1.pid)
   wait_for 40 "p1's process is killed: the tunnels go over p2" "tun pe1 1 | grep '^up 10.80.2.3' && hping"
   start_go p1 2
   wait_for 60 "p1 is back" "[ \$(gapi p1 /api/mpls/traffic-eng/topology | jq '(.[0].nodes | length)') = 5 ]"
-  sleep 3; gcli pe1 "mpls traffic-eng reoptimize" >/dev/null; gcli pe2 "mpls traffic-eng reoptimize" >/dev/null
-  wait_for 40 "and used again" "tun pe1 1 | grep '^up 10.80.1.2' && hping"
+  wait_for 40 "and used again" "reopt; tun pe1 1 | grep '^up 10.80.1.2' && hping"
 }
 
 off() {
