@@ -167,7 +167,13 @@ func (d *linuxEVPNDataplane) McApply(st mcState) error {
 	if !st.On {
 		// nothing is touched where this feature never was
 		var errs []error
-		if v != nil || err2 == nil && l2tcHasAt(m.nl, vx, tcEgressParent, mcProgName) {
+		left := v != nil
+		if !left && err2 == nil {
+			fs, err := l2tcFiltersAt(m.nl, vx, tcEgressParent)
+			// what cannot be listed may be there
+			left = err != nil || slices.ContainsFunc(fs, func(f l2tcFilter) bool { return f.Name == mcProgName })
+		}
+		if left {
 			errs = append(errs, m.clean(st, v))
 		}
 		for _, p := range st.Ports {
@@ -560,7 +566,10 @@ func (m *linuxMcast) clean(st mcState, v *linuxMcVNI) error {
 		errs = append(errs, m.portRouter(p, brMcRouterAuto))
 	}
 	if vx, err := ifIndex(st.VXLAN); err == nil {
-		msgs, _ := m.nl.dump(rtmGetMDB, append([]byte{7}, make([]byte, brPortMsgLen-1)...))
+		msgs, err := m.nl.dump(rtmGetMDB, append([]byte{7}, make([]byte, brPortMsgLen-1)...))
+		if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) {
+			errs = append(errs, err)
+		}
 		for _, x := range msgs {
 			mdbParse(x.Data, vx, func(_ int, e mdbEntry) {
 				if err := m.nl.request(rtmDelMDB, 0, mdbMsg(vx, vx, e)); err != nil && !errors.Is(err, syscall.ENOENT) {
@@ -575,12 +584,20 @@ func (m *linuxMcast) clean(st mcState, v *linuxMcVNI) error {
 		}
 	}
 	for _, p := range append(slices.Clone(st.Ports), st.VXLAN) { // the VXLAN device last: it tells a later start that there is something to clean
-		if idx, err := ifIndex(p); err == nil && l2tcHasAt(m.nl, idx, tcEgressParent, mcProgName) {
+		if idx, err := ifIndex(p); err == nil {
+			if p == st.VXLAN && errors.Join(errs...) != nil {
+				break // tried again, also by a later start
+			}
 			errs = append(errs, l2tcDetachAt(m.nl, idx, tcEgressParent, mcProgName))
 		}
 	}
-	delete(m.vnis, st.VNI)
-	return errors.Join(errs...)
+	err = errors.Join(errs...)
+	if err != nil {
+		m.vnis[st.VNI] = &linuxMcVNI{at: map[string]int{}, groups: map[string]map[string]byte{}, flags: map[string]uint32{}} // something is left
+	} else {
+		delete(m.vnis, st.VNI)
+	}
+	return err
 }
 
 // McCounters are the classifier's, of the VXLAN device: frames sent by the lists, dropped, and

@@ -247,6 +247,8 @@ type mcPort struct {
 	left   map[netip.Addr]time.Time // segment: until when a join from another VTEP may be older than a leave heard here
 	linger map[mcKey]mcLinger7
 	ended  []mcEnded // joins of others that went right after a leave
+	alone  string    // segment: its VTEPs, when one of them does not have the feature and keeps what it hears
+	blind  time.Time // segment: that VTEP is gone; until its hosts have answered here
 	asks   []mcAsk
 	over   bool      // more groups than the limit
 	probe  time.Time // over, but fewer now: the hosts were asked again, this is when they have answered
@@ -1128,6 +1130,9 @@ func (x *evpnMcast) portTimers(v *mcVNI, p *mcPort, now time.Time) (changed bool
 			changed = true
 		}
 	}
+	if !p.blind.IsZero() && !now.Before(p.blind) {
+		p.blind, changed = time.Time{}, true
+	}
 	keep := p.asks[:0]
 	for _, a := range p.asks {
 		if !now.Before(a.next) {
@@ -1225,6 +1230,15 @@ func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 		r := v.routerOn(p, now)
 		// A VTEP of the segment without the feature keeps to itself what it hears.
 		mute := onSeg && seg.Up && !v.told(seg)
+		if p.alone != "" && p.alone != seg.Peers && !mute && onSeg && seg.Up {
+			p.blind = now.Add(mcLinger) // what its hosts want is not known yet
+			p.askAll(0, now)
+			p.askAll(1, now)
+		}
+		if p.alone = ""; mute {
+			p.alone = seg.Peers
+		}
+		mute = mute || onSeg && seg.Up && now.Before(p.blind)
 		if p.name != "" && (p.over || mute || slices.Contains(v.plan.Routers, p.name) || onSeg && (r[0] || r[1])) {
 			every = append(every, p.name)
 		}

@@ -518,6 +518,33 @@ func TestMcastRejoinThenVTEPFails(t *testing.T) {
 	}
 }
 
+// The other VTEP of a segment does not have the feature, so it tells nobody what its hosts
+// want; when it fails, they have not answered here yet.
+func TestMcastOffThenVTEPFails(t *testing.T) {
+	for _, off := range []string{"10.0.0.1", "10.0.0.2"} {
+		for seed := int64(1); seed <= 12; seed++ {
+			r := newMcRig(t, seed)
+			r.addHosts()
+			r.run(45 * time.Second)
+			r.nodes[off].e.SetMcast(mcPlan{})
+			r.run(20 * time.Second)
+			r.join(r.host("both"), "239.1.1.1", anySource())
+			r.run(time.Duration(seed%4+1) * 5 * time.Second)
+			r.check("joined", false)
+			r.step, r.think = 100*time.Millisecond, 2*time.Second
+			r.off[off], r.dead[off] = true, true
+			r.nodes[off].up["po1"] = false
+			r.sync()
+			for i := range 150 {
+				r.run(100 * time.Millisecond)
+				r.check(fmt.Sprintf("seed %d, %d00 ms after the failure of %s", seed, i+1, off), false)
+			}
+			r.run(15 * time.Second)
+			r.check("later", true)
+		}
+	}
+}
+
 func TestMcastOnOff(t *testing.T) {
 	for _, vtep := range []string{"10.0.0.3", "10.0.0.1", "10.0.0.2"} {
 		for seed := int64(1); seed <= 4; seed++ { // which link of the segment carries a report
