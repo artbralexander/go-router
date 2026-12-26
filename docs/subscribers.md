@@ -277,7 +277,19 @@ interface` which interfaces are closed, and what is missing or does nothing. `cl
 - A session stays in the VRF of its interface.
 - No access lists from the server itself (`ip:inacl#`), only lists by name, and only for what the host sends.
 - No synchronisation of sessions between two routers.
-- **At most 16384 sessions** on all interfaces together. PPP sessions do not count.
+- **At most 16384 sessions** on all interfaces together. PPP sessions do not count. Measured were 5000, not more
+  (`bash lab/subscriber/verify.sh scale`): one l2-connected interface, a speed in both directions and accounting
+  with interim records every minute for each session, FreeRADIUS beside it; a virtual machine with 28 processors
+  of a Xeon E5-2697 v4, busy with other work, Linux 6.12, virtual Ethernet, no hardware port:
+
+  | What | Measured |
+  |---|---|
+  | 5000 hosts come at once, until the last is in | 26 s; the limits against floods set the pace |
+  | Memory of the program | 130 MB, 66 MB of it without sessions |
+  | Its processor time at rest | 1 % of one processor |
+  | Forwarded from all hosts, one sender | 68000 packets per second of 64 octets, 67000 of 1442: all that the sender sent, so the limit is higher |
+  | The program is killed and started | all 5000 sessions taken over, 5 s |
+  | All sessions ended at once | 2 s, and 6 s more until the server had each Stop |
 - **Forwarding is not accelerated on VLAN interfaces and subinterfaces with subscribers**: the
   [flowtable](firewall-acceleration.md) works on the port below them, where a shortcut would go past the
   programs. On physical ports it is used, except for hardware offload, which is off everywhere as
