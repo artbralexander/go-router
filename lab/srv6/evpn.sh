@@ -168,10 +168,10 @@ both() { mac | grep 'ffff::1' | grep -q 'ffff::2'; }
 bum() {
   local h bad= out= p=() want i f="ether broadcast and icmp and src $3"
   for h in srv:s-a srv:s-b sa:e0 h1:e0 h2:e0; do N ${h%:*} tcpdump -Q in -p -lni ${h#*:} "$f" > /tmp/c-$h 2>/dev/null & p+=($!); done
-  sleep 1; N $1 ping -b -q -c 50 -i 0.02 -W 1 192.168.10.255 >/dev/null 2>&1; sleep 1; kill -INT ${p[@]}; wait ${p[@]}
+  sleep 1; N $1 ping -b -q -c 50 -i 0.02 -W 1 192.168.10.255 >/dev/null 2>&1; sleep 1; kill -INT ${p[@]} 2>/dev/null; wait ${p[@]}
   cat /tmp/c-srv:s-a /tmp/c-srv:s-b > /tmp/c-srv; mv /tmp/c-sa:e0 /tmp/c-sa; mv /tmp/c-h1:e0 /tmp/c-h1; mv /tmp/c-h2:e0 /tmp/c-h2
   for h in srv sa h1 h2; do
-    i=$(wc -l < /tmp/c-$h); out="$out $h:$i"; want=50; { [ $h = $1 ] || [ $h = h2 ]; } && want=0
+    i=$(grep -c "echo request" /tmp/c-$h); out="$out $h:$i"; want=50; { [ $h = $1 ] || [ $h = h2 ]; } && want=0
     [ $i = $want ] || bad=1
   done
   echo "counted:$out"; [ -z "$bad" ]
