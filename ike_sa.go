@@ -283,6 +283,7 @@ type ikeSA struct {
 	unusedAt   time.Time // lost against our own rekey: when to delete it ourselves
 	gkm        *gkmSA    // groups the peer is a member of (gkm_ks.go)
 	authed     bool      // the peer has proved who it is, on this SA or on the one that it replaces
+	leaving    bool      // not registered on it: it only tells the key server why, and the next attempt is set
 	minNonce   []byte    // lower nonce of the exchange that made this SA
 }
 
@@ -773,6 +774,9 @@ func (sa *ikeSA) unanswered() {
 	case saUp:
 		if sa.successor != nil { // our rekey was not answered, but the peer's was
 			sa.adopt()
+			break
+		}
+		if sa.leaving {
 			break
 		}
 		sa.e.log(c).Warn("ipsec peer does not answer", "exchange", ikeExchangeNames[sa.pending.exchange])
@@ -1804,7 +1808,9 @@ func (sa *ikeSA) established() {
 	sa.hear(sa.created)
 	sa.schedule(sa.created)
 	sa.initMsg, sa.peerInit = nil, nil
-	c.fails, c.lastErr = 0, ""
+	if c.conf.GKM.Member == "" { // a member has got nowhere until it is registered
+		c.fails, c.lastErr = 0, ""
+	}
 	c.upCount++
 	log := sa.e.log(c)
 	if c.client != nil {
@@ -1888,7 +1894,7 @@ func (sa *ikeSA) deletedByPeer() {
 	if sa.successor != nil { // the peer's rekey won; ours was not answered
 		sa.adopt()
 	}
-	up := sa.state == saUp && !sa.othersUp()
+	up := sa.state == saUp && !sa.othersUp() && !sa.leaving
 	sa.kill(ikeWhyDeleted)
 	if up {
 		c.lastErr, c.errAt = "the peer deleted the IKE SA", sa.e.env.Now()
