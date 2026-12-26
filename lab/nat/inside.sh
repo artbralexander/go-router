@@ -165,6 +165,12 @@ check "the outside host connects to $M port 8080" sh -c "ip netns exec wan nc -w
 check "no checksum errors at the receivers" sh -c "[ \$(ip netns exec srv awk '\$1==\"Icmp6InCsumErrors\"||\$1==\"Udp6InCsumErrors\"{s+=\$2} END{print s+0}' /proc/net/snmp6) = $e_srv ] && [ \$(ip netns exec wan awk '\$1==\"Icmp6InCsumErrors\"||\$1==\"Udp6InCsumErrors\"{s+=\$2} END{print s+0}' /proc/net/snmp6) = $e_wan ] && ! ip netns exec wan nstat -az TcpInCsumErrors 2>/dev/null | grep -E 'TcpInCsumErrors +[1-9]'"
 check "show ip nat statistics counts packets both ways" sh -c 'bgprouter cli -c "show ip nat statistics" | tee /dev/stderr | grep -E "checksum-neutral +[1-9][0-9]* +[1-9]"'
 check "running-config has it" sh -c 'bgprouter cli -c "show running-config" | grep -qx "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64 checksum-neutral"'
+check "queues for received traffic on the same port" cfg -c "class-map match-any IQ" -c "match dscp ef" -c "policy-map INQ" -c "class IQ" -c "bandwidth 1000" -c "class class-default" -c "fair-queue" -c "interface wan0" -c "service-policy input INQ" -c "exit"
+sleep 3
+check "... the translator still works inbound" seen srv 2001:db8:2::2 ns wan ping -6 -Q 0xb8 -c5 -i0.2 -W2 $M
+check "... behind it the packets take the queue of their class" sh -c 'tc -s class show dev ifb-wan0 | grep -A1 "4246:100 " | tee /dev/stderr | grep -Eq "Sent [0-9]+ bytes ([5-9]|1[0-9]) pkt"'
+check "... and outbound" seen wan $M ns srv ping -6 -c2 -W2 2001:db8:2::2
+check "without them again" cfg -c "interface wan0" -c "no service-policy input INQ" -c "no policy-map INQ" -c "no class-map match-any IQ"
 check "a translator removed behind the router's back is attached again" sh -c 'tc qdisc del dev wan0 clsact; sleep 5; tc filter show dev wan0 ingress | grep -q bgprouter_npt && tc filter show dev wan0 egress | grep -q bgprouter_npt'
 check "back to the stateful statement" cfg -c "no nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64 checksum-neutral" \
   -c "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64" -c "firewall" -c "no rule forward accept in wan0 dst fd00:10::2/128 proto tcp dport 8080" -c "exit"

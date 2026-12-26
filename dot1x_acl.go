@@ -17,7 +17,15 @@ import (
 	"strings"
 )
 
-const dot1xTable = "bgprouter_dot1x"
+const (
+	dot1xTable = "bgprouter_dot1x"
+	// dot1xHook is the chains' priority on the port's ingress hook. All tables there have
+	// different ones, so that their order does not depend on which was loaded first:
+	// subscribers -160, sessions -150, this one, the queues for received packets
+	// (qosIFBHook), the flowtable 0. The last two take packets away from the hook, so
+	// whatever filters must be before them (TestIngressHookOrder).
+	dot1xHook = -10
+)
 
 // dot1xACLProgs compiles the lists of a grant; nil for a family without one. A list
 // that does not exist or has no entries is an error: it must never mean "everything".
@@ -141,7 +149,7 @@ func dot1xACLScript(hosts []dot1xACLHost, groups *ogSet) string {
 	}
 	for i, port := range ports {
 		w("  chain port%d {", i)
-		w("    type filter hook ingress device %s priority 0; policy accept;", nftQuote(port))
+		w("    type filter hook ingress device %s priority %d; policy accept;", nftQuote(port), dot1xHook)
 		for _, j := range jumps[port] {
 			w("    %s", j)
 		}
