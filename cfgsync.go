@@ -163,7 +163,7 @@ var csRules = map[string]string{
 // csIfPolicyLines are the interface lines of the section "interface-policy".
 var csIfPolicyLines = []string{"ip access-group", "ipv6 traffic-filter", "mac access-group", "ip nat", "nat66", "nat64",
 	"zone-member", "firewall", "service-policy", "ip policy", "ipv6 policy", "ip verify", "ipv6 verify", "ip helper-address",
-	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns"}
+	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns", "ip nbar"}
 
 // csKept are lines inside a synchronised block that stay each router's own.
 var csKept = map[string][]string{
