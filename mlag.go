@@ -44,6 +44,10 @@ const (
 	vpcAckWait   = time.Second     // a bundle that formed must be opened within this time
 	vpcRetryWait = 3 * time.Second // the link is down this long before the next try
 	vpcAskEvery  = 100 * time.Millisecond
+	// after a few seconds without an answer both ends send LACP every 30 s only. A closed leg
+	// that waited longer than this is taken down for a moment first: that starts it anew
+	vpcLACPQuiet = 3 * time.Second
+	vpcFlap      = 500 * time.Millisecond
 	vpcSlip      = 2 * time.Second // a gap between two ticks: the process did not run
 )
 
@@ -67,6 +71,8 @@ type vpcHeard struct {
 	Port string // "" for an address of the router
 	At   time.Time
 }
+
+const vpcWhyAgain = "starting LACP again"
 
 // vpcObsLeg is what the kernel has for a leg.
 type vpcObsLeg struct {
@@ -136,6 +142,7 @@ type vpcLegState struct {
 	joined time.Time // the bundle formed
 	why    string    // why it does not carry traffic
 	pinged uint32    // the session ping that must be answered before the bundle may form
+	heldUp time.Time // since when a closed leg has a carrier
 
 	said  string // state last told to the other router
 	seq   uint32
@@ -699,7 +706,7 @@ func (l *vpcLegState) to(c *vpcCore, p vpcPhase, now time.Time) {
 	} else if l.phase == phaseOpen {
 		c.note(now, "vpc %d is closed: %s", l.ID, l.why)
 	}
-	l.phase, l.ver, l.since, l.joined, l.pinged = p, c.ver, now, time.Time{}, 0
+	l.phase, l.ver, l.since, l.joined, l.pinged, l.heldUp = p, c.ver, now, time.Time{}, 0, time.Time{}
 }
 
 // seen returns the observation of a leg, if it was made after its last change.
@@ -886,7 +893,9 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 		case l.delay && now.Before(c.restoreAt):
 			l.why = fmt.Sprintf("delay restore, %d s left", int(c.restoreAt.Sub(now)/time.Second)+1)
 		case now.Before(l.retry):
-			l.why = "the other router did not answer in time; next try soon"
+			if l.why != vpcWhyAgain {
+				l.why = "the other router did not answer in time; next try soon"
+			}
 		case fresh && l.said == vpcClosed:
 			l.delay = false
 			l.to(c, phaseClosed, now)
@@ -900,6 +909,19 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 		if fresh && x.Gate == vpcGateClosed {
 			c.say(l, vpcClosed)
 		}
+		if fresh && !x.Carrier {
+			l.heldUp = time.Time{}
+		} else if fresh && l.heldUp.IsZero() {
+			l.heldUp = now
+		}
+		join := func() {
+			if now.Sub(l.heldUp) > vpcLACPQuiet {
+				l.why, l.retry = vpcWhyAgain, now.Add(vpcFlap)
+				l.to(c, phaseHeld, now)
+				return
+			}
+			l.to(c, phaseJoining, now)
+		}
 		switch {
 		case !fresh:
 		case !x.Carrier:
@@ -908,7 +930,7 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 			l.why = orStr(c.reason, "waiting for the other router")
 		case l.said != vpcClosed:
 		case free:
-			l.to(c, phaseJoining, now)
+			join()
 		case l.pinged == 0:
 			// a daemon that hangs has a session too. Once the bundle forms, the partner
 			// sends frames here: the other router must be there to answer
@@ -918,7 +940,7 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 			l.why = "asking the other router"
 		case c.pong >= l.pinged:
 			l.pinged = 0
-			l.to(c, phaseJoining, now)
+			join()
 		}
 	case phaseJoining:
 		switch {

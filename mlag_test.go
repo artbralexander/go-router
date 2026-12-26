@@ -222,7 +222,7 @@ func (w *vsWorld) step() {
 				w.lacp[k], w.silent[k] = w.lacp[k]+vsTick, 0
 			default:
 				if w.silent[k] += vsTick; w.silent[k] > 3*time.Second {
-					w.lacp[k] = 0
+					w.lacp[k] = -28 * time.Second // both ends send every 30 s only, until the link flaps
 				}
 			}
 		}

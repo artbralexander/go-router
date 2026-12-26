@@ -206,7 +206,8 @@ and the next one reads it.
 
 **A leg in use is closed by taking its links down**, not by dropping frames: the device goes on sending into a link that
 has a carrier until LACP times out. A leg that is closed and waits has its links up with everything dropped, LACP too, so the device
-does not select the link and the router still sees the carrier.
+does not select the link and the router still sees the carrier. After a few seconds without an answer both ends send LACP
+every 30 s only; a leg that waited longer is therefore taken down for half a second before it opens, which starts LACP anew.
 
 **LACP.** Both bonds get the same system MAC, and the vPC number as the key, so links of two vPCs never form
 one bundle. Port numbers must differ within a system: `bgpr_vpc_lacp` changes the high octet of this router's in
