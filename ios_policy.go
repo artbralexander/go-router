@@ -443,7 +443,7 @@ func routeMapGrammar() *cliNode {
 				kw("soo", "Site-of-Origin extended community",
 					param("LINE", "ASN:NN, ASN4:NN or A.B.C.D:NN").set(extVals("soo", func(e *RouteMapEntry, v []string) { e.Set.ExtCommunitySoO = v }))),
 				kw("color", "Color extended community: the segment routing policy to use (RFC 9012)",
-					param("<1-4294967295>", "Colour").set(rm(func(e *RouteMapEntry, t []string) error { e.Set.ExtCommunityColor = []uint32{asnArg(t[3])}; return nil }))),
+					param("<1-4294967295>", "Colour").set(rm(func(e *RouteMapEntry, t []string) error { e.Set.ExtCommunityColor = asnArg(t[3]); return nil }))),
 				kw("bandwidth", "Link bandwidth extended community",
 					bandwidthForms()...), // bgp_linkbw.go
 				kw("none", "No extended community attribute").set(rm(func(e *RouteMapEntry, _ []string) error { e.Set.ExtCommunityNone = true; return nil }))),
@@ -787,8 +787,8 @@ func routeMapLines(e RouteMapEntry) []string {
 	if len(s.ExtCommunitySoO) > 0 {
 		add("set extcommunity soo %s", strings.Join(s.ExtCommunitySoO, " "))
 	}
-	for _, v := range s.ExtCommunityColor {
-		add("set extcommunity color %d", v)
+	if s.ExtCommunityColor != 0 {
+		add("set extcommunity color %d", s.ExtCommunityColor)
 	}
 	if s.ExtBandwidth > 0 {
 		add("set extcommunity bandwidth %d%s", s.ExtBandwidth, transitiveWord(s.ExtBandwidthTransitive))

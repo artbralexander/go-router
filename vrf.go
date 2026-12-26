@@ -644,7 +644,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		}
 	}
 	cp := *r
-	cp.Onlink = true
+	cp.Onlink, cp.Color = true, 0
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Alt = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, paths[0].Weight, nil
 	if len(paths) > 1 {
 		cp.Alt = paths[1:]

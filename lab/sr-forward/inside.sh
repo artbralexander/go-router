@@ -242,6 +242,142 @@ forwarding() {
 	esac
 }
 
+# Policies (docs/segment-routing.md#policies): d is a BGP neighbor of s and gives colour 10
+# to 198.18.1.0/24 and, in VRF red, to 10.50.4.1; 198.18.2.0/24 has none. The policy goes
+# through a, where nothing else goes.
+policy() { cli -c "show segment-routing traffic-eng policy name P"; }
+says() { local w=$1; shift; "$@" 2>&1 | grep -qE -- "$w"; }
+lacks() { local w=$1; shift; ! "$@" 2>&1 | grep -qE -- "$w"; }
+srte() { cfg "segment-routing traffic-eng" "$@" >/dev/null; }
+bgp_d() {
+	nsx d ip addr add 198.18.1.1/24 dev lo; nsx d ip addr add 198.18.2.1/24 dev lo
+	nsx d ip link add red type vrf table 10; nsx d ip link set red up
+	nsx d sysctl -qw net.ipv4.raw_l3mdev_accept=1 net.ipv4.tcp_l3mdev_accept=1 net.mpls.conf.red.input=1
+	nsx d ip link add red0 type dummy; nsx d ip link set red0 master red up; nsx d ip addr add 10.50.4.1/32 dev red0
+	nsx d /usr/lib/frr/bgpd -d -N d --log file:/tmp/frr-d-bgpd.log </dev/null >/dev/null 2>&1
+	sleep 1
+	cat >/tmp/bgpd.conf <<X
+route-map COLOUR permit 10
+ match ip address prefix-list NONE
+exit
+ip prefix-list NONE seq 5 permit 198.18.2.0/24
+route-map COLOUR permit 20
+ set extcommunity color 01:10
+exit
+router bgp 65000
+ bgp router-id 203.0.113.4
+ no bgp default ipv4-unicast
+ timers bgp 3 9
+ neighbor 203.0.113.1 remote-as 65000
+ neighbor 203.0.113.1 update-source lo
+ address-family ipv4 unicast
+  network 198.18.1.0/24
+  network 198.18.2.0/24
+  neighbor 203.0.113.1 activate
+  neighbor 203.0.113.1 route-map COLOUR out
+ exit-address-family
+ address-family ipv4 vpn
+  neighbor 203.0.113.1 activate
+  neighbor 203.0.113.1 route-map COLOUR out
+ exit-address-family
+exit
+router bgp 65000 vrf red
+ bgp router-id 203.0.113.4
+ address-family ipv4 unicast
+  redistribute connected
+  label vpn export auto
+  rd vpn export 65000:2
+  rt vpn both 65000:1
+  export vpn
+  import vpn
+ exit-address-family
+exit
+X
+	vtysh -N d -f /tmp/bgpd.conf >/tmp/vtysh-d-bgp.log 2>&1 || { echo "vtysh d (bgp) failed"; tail -n 5 /tmp/vtysh-d-bgp.log; }
+	cfg "vrf definition red" "rd 65000:1" "route-target both 65000:1" "interface Loopback5" "vrf forwarding red" "ip address 10.50.1.1 255.255.255.255" \
+		"router bgp 65000" "no bgp default ipv4-unicast" "timers bgp 3 9" "neighbor 203.0.113.4 remote-as 65000" "neighbor 203.0.113.4 update-source Loopback0" \
+		"address-family ipv4 unicast" "neighbor 203.0.113.4 activate" "exit-address-family" \
+		"address-family vpnv4 unicast" "neighbor 203.0.113.4 activate" "exit-address-family" \
+		"address-family ipv4 vrf red" "redistribute connected" "exit-address-family" >/dev/null
+}
+bgp_d_off() {
+	cfg "no segment-routing traffic-eng" "no router bgp 65000" "no interface Loopback5" "no vrf definition red" >/dev/null
+	kill $(cat /var/run/frr/d/bgpd.pid) 2>/dev/null; rm -f /var/run/frr/d/bgpd.pid
+	nsx d ip link del red0; nsx d ip link del red; nsx d ip addr del 198.18.1.1/24 dev lo; nsx d ip addr del 198.18.2.1/24 dev lo
+}
+policies() {
+	local f0=$fail bsid n
+	section "$IGP, $B: segment routing policies"
+	bgp_d
+	wait_for 60 "BGP: d's routes, two of them with FRR's colour" sh -c 'bgprouter cli -c "show ip bgp 198.18.1.0/24" | grep -q "Color:10" && ping_ok() { ip netns exec h1 ping -c1 -W1 -I 198.51.100.10 $1; }; ping_ok 198.18.1.1 && ping_ok 198.18.2.1'
+	seen e eth0 p4 10 198.18.1.1
+	check "without a policy a colour changes nothing: d's label, through e" has "MPLS \(label 16004.*198.51.100.10 > 198.18.1.1: ICMP echo request"
+	srte "segment-list name VIA-A" "index 10 mpls label 16003" "index 20 mpls label 16004" \
+		"policy P" "color 10 end-point ipv4 203.0.113.4" "binding-sid mpls 15001" "candidate-paths" "preference 100" "explicit segment-list VIA-A"
+	wait_for 10 "the policy is up" says "Status: up" policy
+	seen a eth0 p4 10 198.18.1.1
+	check "the coloured route goes through a, under d's label" has "MPLS \(label 16004.*198.51.100.10 > 198.18.1.1: ICMP echo request"
+	seen e eth0 p4 10 198.18.2.1
+	check "the other one through e as before" has "MPLS \(label 16004.*198.51.100.10 > 198.18.2.1: ICMP echo request"
+	lsend 203.0.113.4 15001
+	seen a eth0 p4 11 203.0.113.4
+	check "a packet with the binding SID takes the policy" has "MPLS \(label 16004.*198.51.100.11 > 203.0.113.4: ICMP echo request"
+	check "show mpls has it" says "^15001 " cli -c "show mpls forwarding-table"
+	if [ "$B" = vpp ]; then
+		n=$(rx vpp0)
+		check "100 pings into the policy, none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.10 198.18.1.1 | grep ' 100 received'"
+		check "100 pings with the binding SID, none lost" sh -c "ip netns exec h1 ping -q -c 100 -i 0.02 -W 1 -I 198.51.100.11 203.0.113.4 | grep ' 100 received'"
+		n=$(($(rx vpp0) - n))
+		check "VPP forwarded them: the kernel saw $n of 200" [ $n -lt 30 ]
+	else
+		wait_for 30 "the VPN works" $S ip vrf exec red ping -c1 -W1 -I 10.50.1.1 10.50.4.1
+		seen a eth0 $S ip vrf exec red ping -c 3 -i 0.05 -W 1 -I 10.50.1.1 10.50.4.1
+		check "its coloured route goes through a, d's label over the VPN's" has "MPLS \(label 16004.*\(label [0-9]+.*10.50.1.1 > 10.50.4.1: ICMP echo request"
+	fi
+
+	# e - a - e - a - d: four labels are left when s has taken its neighbor's off
+	srte "segment-list name LONG" "index 1 mpls label 16003" "index 2 mpls label 16002" "index 3 mpls label 16003" "index 4 mpls label 16002" "index 5 mpls label 16004" \
+		"policy P" "candidate-paths" "preference 200" "explicit segment-list LONG"
+	wait_for 10 "five segments: s pushes four labels" says "labels 16002 16003 16002 16004" policy
+	seen a eth0 p4 11 203.0.113.4 5
+	check "they are on the wire, in order" has "MPLS \(label 16002.*\(label 16003.*\(label 16002.*\(label 16004.*198.51.100.11 > 203.0.113.4" 1
+	check "and lead to d" p4 11 203.0.113.4
+	case $B in ebpf-*) check "more than the fast path pushes: the kernel's work, and shown as that" says "4 labels pushed \(the fast path takes 3\)" cli -c "show mpls acceleration errors" ;; esac
+	srte "policy P" "candidate-paths" "no preference 200"
+
+	srte "segment-list name VIA-E" "index 10 mpls label 16002" "index 20 mpls label 16004" "policy P" "candidate-paths" "preference 100" "explicit segment-list VIA-E weight 3"
+	wait_for 10 "two weighted lists: both neighbors" says "via 192.0.2.18, .*weight 1" policy
+	check "with their weights" says "via 192.0.2.2, .*weight 3" policy
+	seen a eth0 sh -c 'for i in $(seq 40); do ip netns exec h1 ping -c1 -W1 -I 198.51.100.10 198.18.1.$i & done; wait'
+	check "some of 40 flows go through a" has "> 198.18.1.[0-9]+: ICMP echo request" 1
+	check "but not all" [ "$(grep -c "> 198.18.1.*echo request" /tmp/cap)" -lt 40 ]
+	srte "policy P" "candidate-paths" "preference 100" "no explicit segment-list VIA-E weight 3"
+
+	# over the link to a and no other way: the link fails, and with it the policy
+	srte "segment-list name LINK-A" "index 10 mpls adjacency 192.0.2.18" "index 20 mpls label 16004" "policy P" "candidate-paths" "preference 300" "explicit segment-list LINK-A" "exit" "no preference 100"
+	wait_for 10 "a path over an adjacency" says "Explicit: segment-list LINK-A" policy
+	seen a eth0 p4 10 198.18.1.1
+	check "goes through a" has "198.51.100.10 > 198.18.1.1: ICMP echo request"
+	nsx h1 ping -i 0.01 -c 800 -W 1 -I 198.51.100.10 198.18.1.1 >/tmp/p4.pol 2>&1 & n=$!
+	sleep 2; nsx a ip link set eth0 down; wait $n
+	check "the link to a fails: the policy is down" says "Status: down" policy
+	check "and says where its traffic goes" says "takes the IGP's path" policy
+	check "of 800 pings 10 ms apart $(lost /tmp/p4.pol) were lost, at most 150" [ "$(lost /tmp/p4.pol)" -le 150 ]
+	seen e eth0 p4 10 198.18.1.1
+	check "traffic through e" has "MPLS \(label 16004.*198.51.100.10 > 198.18.1.1: ICMP echo request"
+	check "its binding SID forwards nothing" lacks "^15001 " cli -c "show mpls forwarding-table"
+	check "one line in the log" [ "$(grep -c 'msg="policy down' /tmp/router.log)" = 1 ]
+	nsx a ip link set eth0 up; nsx a ip -6 addr replace 2001:db8:13::2/64 dev eth0 nodad
+	wait_for 60 "the link is back, and the policy" says "Status: up" policy
+	seen a eth0 p4 10 198.18.1.1
+	check "through a again" has "198.51.100.10 > 198.18.1.1: ICMP echo request"
+	[ $fail = $f0 ] || { head -6 /tmp/cap.bad; cli -c "show segment-routing traffic-eng policy" -c "show ip route" -c "show mpls forwarding-table" -c "show ip bgp summary" -c "show running-config"; tail -5 /tmp/router.log; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	bgp_d_off
+	wait_for 10 "without policies their label is gone" lacks "^15001 " cli -c "show mpls forwarding-table"
+	lsend 203.0.113.4 16004
+	wait_for 60 "everything is as before" ready
+}
+
 fib_via() { # LABEL PORT-NUMBER, with 1 the shortest path
 	label_out $1 | grep -q "$I$2" && ! label_out $1 | grep -q "$I$((3 - $2))"
 }
@@ -314,6 +450,7 @@ for IGP in ${IGPS:-isis ospf}; do
 	f0=$fail
 	forwarding
 	[ $fail = $f0 ] || { echo "the last capture that lacked something:"; head -8 /tmp/cap.bad; cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	policies
 	reroute
 	kill $pid; wait $pid 2>/dev/null
 	check "$IGP: no labels left after the stop" sh -c '! ip netns exec s ip -f mpls route show | grep .'

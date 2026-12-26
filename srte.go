@@ -459,6 +459,10 @@ func (s *SR) policies() []srtePolicyIn {
 // bindingSID takes a policy's label. A label of the local block is there for the taking;
 // one of the global block means something else on every router.
 func (s *SR) bindingSID(ps *srParams, used map[uint32]bool) func(srteKey, uint32) (uint32, string) {
+	holder := make(map[uint32]srteKey, len(s.pol.ids))
+	for k, l := range s.pol.ids {
+		holder[l] = k
+	}
 	return func(k srteKey, want uint32) (uint32, string) {
 		have := s.pol.ids[k]
 		if have != 0 && !used[have] && (want == have || want == 0 && s.pol.dynamic[have]) {
@@ -473,7 +477,7 @@ func (s *SR) bindingSID(ps *srParams, used map[uint32]bool) func(srteKey, uint32
 				return 0, "out of labels"
 			}
 			dyn = true
-		case used[want] || slices.ContainsFunc(slices.Collect(maps.Keys(s.pol.ids)), func(o srteKey) bool { return o != k && s.pol.ids[o] == want }):
+		case used[want] || holder[want].Endpoint.IsValid() && holder[want] != k:
 			return 0, fmt.Sprintf("binding SID %d belongs to another policy", want)
 		case want >= ps.Global.Lo && want <= ps.Global.Hi:
 			return 0, fmt.Sprintf("binding SID %d is in the global block", want)

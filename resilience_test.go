@@ -255,6 +255,8 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
+		"sr policy":           func(b []byte) { decodeSRPolicyAttr(b) },
+		"sr policy routes":    func(b []byte) { decodeSRPolicyNLRI(famSRPol4, b); decodeSRPolicyNLRI(famSRPol6, b) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
 		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
 		"conntrack":   func(b []byte) { parseCTEntry(b) },

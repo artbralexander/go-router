@@ -1592,7 +1592,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | l2vpn evpn | l2vpn vpls | link-state link-state
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | ipv4 sr-policy | ipv6 sr-policy | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1952,6 +1952,7 @@ route-map NAME permit|deny SEQ
  set large-community GA:LD1:LD2... [additive] | set large-community none
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
  set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
+ set extcommunity color N                        ! for a segment routing policy
  set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
@@ -2110,6 +2111,44 @@ In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and 
 (there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### Segment routing policies
+
+```
+segment-routing traffic-eng                       ! needs segment-routing mpls to run
+ segment-list name VIA-P2
+  index 10 mpls label 16003                       ! a prefix, adjacency or binding SID
+  index 20 mpls adjacency 198.51.100.9            ! or the link to the neighbor with this address
+ policy TO-PE2
+  color 10 end-point ipv4 192.0.2.4               ! or ipv6; BGP routes with colour 10 and this next hop
+  binding-sid mpls 15001                          ! default: a dynamic label
+  shutdown                                        ! take it out of use
+  candidate-paths
+   preference 200                                 ! 1-65535, the highest valid one is used
+    explicit segment-list VIA-P2 weight 3         ! several lists share the traffic; default weight 1
+   preference 150
+    constraints
+     segments
+      algorithm 128                               ! the end point's SID of a flexible algorithm
+    dynamic
+   preference 100
+    dynamic                                       ! the end point's node SID
+     metric
+      type igp                                    ! te and delay only with an algorithm
+!
+route-map GOLD permit 10
+ set extcommunity color 10                        ! replaces the colour of the route
+router bgp 65000
+ address-family ipv4 sr-policy                    ! or ipv6: policies from a controller (SAFI 73)
+  neighbor 192.0.2.99 activate
+```
+
+A segment list has at most 12 segments; two policies cannot share a colour and end point, or a
+binding SID. A policy that cannot work (an unknown list, no valid path) loads and is shown as
+down with the reason, and its traffic takes the IGP's path. In JSON:
+`segment_routing.traffic_eng`, `extcommunity_color` in a route-map's `set`, and
+`ipv4-sr-policy` and `ipv6-sr-policy` in a neighbor's `families`. See
+[segment-routing.md](segment-routing.md#policies).
 
 #### Flexible algorithms
 

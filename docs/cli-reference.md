@@ -680,6 +680,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state` | The same as `show bgp link-state link-state` |
 | `show bgp ipv4 mvpn`, `show bgp ipv6 mvpn` | Routes of [multicast VPNs](mvpn.md) (RFC 6514), written `[type][RD]...` with next hop, label and communities |
 | `show bgp ipv4 mvpn summary`, `show bgp ipv6 mvpn summary` | The neighbors of that address family |
+| `show bgp ipv4 sr-policy`, `show bgp ipv6 sr-policy` | [Segment routing policies](segment-routing.md#policies-from-bgp) (SAFI 73), written `[discriminator][color][end point]`, and whether each is for this router |
+| `show bgp ipv4 sr-policy summary`, `show bgp ipv6 sr-policy summary` | The neighbors of that address family |
 | `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
 | `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
 | `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
@@ -898,7 +900,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
-| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj` ([segment routing](segment-routing.md): its two blocks as ranges, and adjacency SIDs) |
+| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj`, `sr-policy` ([segment routing](segment-routing.md): its two blocks as ranges, adjacency SIDs, and binding SIDs outside of the local block) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use; with `mpls ldp label` set, the allocation filter first (JSON `label_allocation`) |
@@ -919,6 +921,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
 | `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels |
 | `show segment-routing mpls mapping-server ipv4`, `show segment-routing mpls mapping-server ipv6` | Mapping server entries, configured and received |
+| `show segment-routing traffic-eng policy`, `show segment-routing traffic-eng policy all` | [Segment routing policies](segment-routing.md#policies): up or down with the reason and since when, binding SID, candidate paths of the configuration and of BGP with their labels, the next hops in use |
+| `show segment-routing traffic-eng policy name WORD` | One policy |
+| `show segment-routing traffic-eng policy summary` | One line per policy |
 | `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain`, an attachment circuit `VPP, bridge-domain N` or `VPP, point-to-point service`. Ethernet over MPLS: the tunnels, labels and MAC addresses in VPP, the labels handed to the kernel, and what VPP refused |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
@@ -1419,6 +1424,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
 | `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
 | `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
+| `/api/segment-routing/policies` | Segment routing policies: state, reason, binding SID, candidate paths and segment lists as labels, next hops; `bgp_paths_over_limit` |
 | `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |

@@ -285,6 +285,35 @@ traffic() {
   wait_for 40 "and used again" "reopt; tun pe1 1 | grep '^up 10.80.1.2' && hping"
 }
 
+# Tunnels and segment routing policies lead to the same next hop: a route with a policy's
+# colour takes the policy, then the tunnel, then segment routing's own path.
+policies() {
+  echo "== $IGP: with a segment routing policy =="
+  for x in "pe1 1" "p1 2" "p2 3" "pe2 4"; do
+    gconf ${x% *} "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv4" "192.0.2.${x#* }/32 index ${x#* } range 1" "$([ $IGP = isis ] && echo router isis || echo router ospf 1)" "segment-routing mpls" >/dev/null
+  done
+  red() { ns pe1 ip route show vrf red 10.82.2.0/24; }
+  wait_for 40 "segment routing runs: pe1 knows pe2's SID" "gapi pe1 /api/segment-routing | jq -e '.prefix_sids[] | select(.prefix == \"192.0.2.4/32\" and .label == 16004)'"
+  check "the VPN goes on over the tunnel" "red | grep -E 'encap mpls *$(ns pe1 ip route show 192.0.2.4 | grep -o 'mpls *[0-9]*' | tr -dc 0-9)/[0-9]+ via 10.80.1.2' && hping"
+  gconf pe1 "route-map COLOUR permit 10" "set extcommunity color 10" "router bgp 65000" "address-family vpnv4 unicast" "neighbor 192.0.2.4 route-map COLOUR in" >/dev/null
+  gconf pe1 "segment-routing traffic-eng" "segment-list name OVER-P2" "index 10 mpls label 16003" "index 20 mpls label 16004" \
+    "policy SOUTH" "color 10 end-point ipv4 192.0.2.4" "candidate-paths" "preference 100" "explicit segment-list OVER-P2" >/dev/null
+  wait_for 20 "the policy goes before the tunnel" "red | grep -E 'encap mpls *16004/[0-9]+ via 10.80.2.3 dev eth2'"
+  seen pe1 eth2 mpls hping > /tmp/s4
+  check "on the wire, over p2" "hping && grep -E 'label 16004,.*label [0-9]+,.*10.82.1.10 > 10.82.2.10: ICMP echo request' /tmp/s4"
+  check "the route without a colour stays on the tunnel" "ns pe1 ip route show 192.0.2.4 | grep 'encap mpls *[0-9]* via 10.80.1.2'"
+  pinging "the policy is shut down: the tunnel takes over" 3 'gconf pe1 "segment-routing traffic-eng" "policy SOUTH" "shutdown"; sleep 3'
+  check "the VPN is on it" "red | grep 'via 10.80.1.2' && ! red | grep 'mpls *16004/'"
+  pinging "the tunnel too: segment routing's path" 3 'gconf pe1 "interface Tunnel1" "shutdown"; sleep 4'
+  check "the VPN is on it" "red | grep -E 'mpls *16004/[0-9]+ via 10.80.1.2'"
+  pinging "all back" 3 'gconf pe1 "interface Tunnel1" "no shutdown" "segment-routing traffic-eng" "policy SOUTH" "no shutdown"; sleep 6'
+  check "the VPN is on the policy" "red | grep -E 'mpls *16004/[0-9]+ via 10.80.2.3'"
+  gconf pe1 "no segment-routing traffic-eng" >/dev/null
+  wait_for 20 "without policies: the tunnel" "red | grep 'via 10.80.1.2' && ! red | grep 'mpls *16004/' && hping"
+  for r in pe1 p1 p2 pe2; do gconf $r "no segment-routing mpls" >/dev/null; done
+  wait_for 20 "no segment routing: its labels are gone" "! ns pe1 ip -f mpls route show | grep '^16'"
+}
+
 off() {
   gconf p1 "no mpls traffic-eng tunnels" >/dev/null
   wait_for 30 "no mpls traffic-eng tunnels on p1: tunnels avoid it, its links are gone from the database" "tun pe1 1 | grep '^up 10.80.2.3' && gapi p1 /api/mpls/traffic-eng | grep -E '\"enabled\": ?false'"
@@ -306,7 +335,7 @@ for IGP in ${IGPS:-ospf isis}; do
   start_go pe1 1; start_go p1 2; start_go p2 3; start_go pe2 4; start_frr
   for r in pe1 p1 p2 pe2; do wait_for 60 "$r started" "gcli $r 'show version'" || tail -5 /var/log/te-$r.log; done
   controlplane
-  if [ $MODE = mpls ] || [ -d /proc/sys/net/mpls ]; then traffic; else echo "  SKIP  $IGP: traffic: this kernel has no MPLS"; fi
+  if [ $MODE = mpls ] || [ -d /proc/sys/net/mpls ]; then traffic; policies; else echo "  SKIP  $IGP: traffic: this kernel has no MPLS"; fi
   off
   teardown
   for r in pe1 p1 p2 pe2; do

@@ -39,15 +39,13 @@ func routeColor(cs []uint64) uint32 {
 	return out
 }
 
-// setColors is "set extcommunity color": it replaces the colours a route has.
-func setColors(a *pathAttrs, vals []uint32) {
-	if len(vals) == 0 {
+// setColor is "set extcommunity color": it replaces the colours a route has.
+func setColor(a *pathAttrs, v uint32) {
+	if v == 0 {
 		return
 	}
 	a.ExtCommunities = slices.DeleteFunc(slices.Clone(a.ExtCommunities), func(c uint64) bool { return c>>48 == ecColor })
-	for _, v := range vals {
-		a.ExtCommunities = append(a.ExtCommunities, colorCommunity(v))
-	}
+	a.ExtCommunities = append(a.ExtCommunities, colorCommunity(v))
 }
 
 // SetPolicies installs the lookup of segment routing policies; f must not block.

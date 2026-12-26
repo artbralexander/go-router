@@ -74,7 +74,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
 | Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
-| SR policies | `segment-routing traffic-eng` | wave 3 |
+| SR policies (RFC 9256) with explicit segment lists, dynamic paths by node SID or flexible algorithm, binding SIDs, steering of BGP, VPN and labeled unicast routes by colour, policies received and reflected in BGP (RFC 9830). Left out: originating them in BGP, null end point, `steering invalid drop`, segment types other than labels, SRv6 | `segment-routing traffic-eng` | done |
 | SRv6 | `segment-routing srv6` | wave 3 |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
@@ -314,7 +314,7 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
+| Segment routing with MPLS: BGP prefix SIDs | sr-more |
 | SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
 | Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
@@ -328,7 +328,7 @@ These follow when what they build on is merged, in this order:
 | Feature | Size | Needs before the work |
 |---|---|---|
 | TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
-| SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
+| SR policies with SRv6 segment lists; with MPLS they are done | M | `srv6` |
 | Flex-Algo (RFC 9350) with SRv6 locators; with MPLS it is done | S | `srv6` |
 | Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 
