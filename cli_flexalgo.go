@@ -52,7 +52,7 @@ func (w flexShown) area(a string) string {
 }
 
 func (c *cliCtx) showFlex(proto string, algo int, f func(*cliCtx, flexShown)) error {
-	return c.withSR(func(st SRStatus) {
+	show := func(st SRStatus) {
 		var all []FlexAlgoStatus
 		w := flexShown{proto: proto, names: map[string]string{}, sids: st.SIDs}
 		for _, g := range st.IGPs {
@@ -84,7 +84,10 @@ func (c *cliCtx) showFlex(proto string, algo int, f func(*cliCtx, flexShown)) er
 			w.areas = slices.DeleteFunc(slices.Clone(all), func(x FlexAlgoStatus) bool { return x.Algorithm != n })
 			f(c, w)
 		}
-	})
+	}
+	return c.withSRStatus(func(st SRStatus) bool { // they run for SRv6 without labels too
+		return st.State != "disabled" || slices.ContainsFunc(st.IGPs, func(g SRIGPStatus) bool { return g.Proto == proto && len(g.Flex) > 0 })
+	}, show)
 }
 
 func (c *cliCtx) showFlexAlgo(w flexShown) {
@@ -203,6 +206,29 @@ func (c *cliCtx) showFlexRIB(w flexShown) {
 			}
 		}
 		t.Flush()
+		if len(a.Locators) == 0 {
+			continue
+		}
+		fmt.Fprintf(c.out, "\nFlex-algo %d, %s, SRv6 locators\n", w.algo, w.area(a.Area))
+		t = c.tab()
+		fmt.Fprintln(t, "Locator\tMetric\tSource\tNext-Hop\tInterface")
+		for _, l := range a.Locators {
+			head := fmt.Sprintf("%s\t%d\t%s", l.Prefix, l.Metric, w.node(l.Node))
+			if l.Unused != "" {
+				fmt.Fprintf(t, "%s\tno route\t-\n", head)
+				continue
+			}
+			for _, r := range flexPathRows(l.Paths) {
+				fmt.Fprintf(t, "%s\t%s\t%s\n", head, r[0], r[1])
+				head = "\t\t"
+			}
+		}
+		t.Flush()
+		for _, l := range a.Locators {
+			if l.Unused != "" {
+				fmt.Fprintf(c.out, "%% %s has no route of the algorithm: %s\n", l.Prefix, l.Unused)
+			}
+		}
 	}
 	for _, s := range w.sids {
 		if s.Proto == w.proto && s.Algo == w.algo && s.Problem != "" {

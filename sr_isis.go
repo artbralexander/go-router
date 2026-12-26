@@ -16,7 +16,7 @@ import (
 // capabilityTLVs are the Router Capability TLVs of our LSPs (fragment 0).
 func (s *ISIS) capabilityTLVs(lv *isisLevel) [][]byte {
 	subs := s.srCapSubTLVs(lv)
-	for _, x := range s.srv6Caps() { // srv6_isis.go
+	for _, x := range s.srv6Caps(lv) { // srv6_isis.go
 		// both data planes name the algorithms, which may be said once (RFC 8667 3.2)
 		if !slices.ContainsFunc(subs, func(o []byte) bool { return o[0] == x[0] }) {
 			subs = append(subs, x)
@@ -43,7 +43,7 @@ func (s *ISIS) adjSubTLVs(level int, c *isisCircuit, adjs []*isisAdj, mt uint16)
 	}
 	out = append(out, s.srAdjSubTLVs(c, adjs, mt)...)
 	for _, a := range adjs {
-		out = append(out, s.srv6EndX(c, a, mt)...) // srv6_isis.go
+		out = append(out, s.srv6EndX(level, c, a, mt)...) // srv6_isis.go
 	}
 	return out
 }
