@@ -18,7 +18,8 @@ package main
 // Where the configuration has a forwarder, only the forwarder is asked: at startup
 // the resolver runs before it, and the system's servers would answer that a local
 // name does not exist. Names are looked up again as soon as the forwarder starts or
-// changes (fqdnRecheck).
+// changes (fqdnRecheck), also when that happens while a lookup is running: its result
+// may be from before the change (fqdnStore.settle).
 //
 // The addresses become members of every nftables set the group is declared as
 // (og4_NAME and og6_NAME, in the firewall's table and in any other bgprouter
@@ -111,8 +112,9 @@ type fqdnEntry struct {
 }
 
 type fqdnStore struct {
-	mu sync.Mutex
-	m  map[string]*fqdnEntry
+	mu  sync.Mutex
+	m   map[string]*fqdnEntry
+	gen uint64 // counts recheck calls
 }
 
 var fqdnCache = &fqdnStore{m: map[string]*fqdnEntry{}}
@@ -171,7 +173,26 @@ func (s *fqdnStore) fail(name string, err error, now time.Time) {
 func (s *fqdnStore) recheck() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gen++
 	for _, e := range s.m {
+		e.Next = time.Time{}
+	}
+}
+
+// generation is taken before a name is looked up, for settle.
+func (s *fqdnStore) generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
+}
+
+// settle is called after set or fail with the generation from before the lookup. If
+// recheck was called in between, set or fail has overwritten what it did, with a result
+// that may be from before the change: the name is due again.
+func (s *fqdnStore) settle(name string, gen uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.m[name]; e != nil && s.gen != gen {
 		e.Next = time.Time{}
 	}
 }
@@ -397,7 +418,9 @@ func (f *fqdnResolver) configure(c *Config) {
 	f.mu.Lock()
 	f.names, f.groups = fqdnNames(c), ogs
 	f.mu.Unlock()
-	f.forwarder.Store(c.DNS != nil)
+	if on := c.DNS != nil; f.forwarder.Swap(on) != on {
+		fqdnCache.recheck() // other servers are asked now
+	}
 	fqdnCache.forget(fqdnNames(c))
 	f.poke()
 }
@@ -417,6 +440,7 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 		due, next := fqdnCache.due(names, time.Now())
 		if len(due) > 0 {
 			for _, n := range due {
+				gen := fqdnCache.generation()
 				lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				addrs, ttl, err := fqdnLookup(lctx, n, f.exchange)
 				cancel()
@@ -425,6 +449,7 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 				}
 				if err != nil {
 					fqdnCache.fail(n, err, time.Now())
+					fqdnCache.settle(n, gen)
 					if errors.Is(err, errFQDNNoForwarder) { // its start wakes the resolver
 						slog.Debug("fqdn lookup waits", "name", n, "err", err)
 						continue
@@ -432,7 +457,9 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 					slog.Warn("fqdn lookup failed; keeping the previous addresses", "name", n, "err", err)
 					continue
 				}
-				if fqdnCache.set(n, addrs, ttl, time.Now()) {
+				changed := fqdnCache.set(n, addrs, ttl, time.Now())
+				fqdnCache.settle(n, gen)
+				if changed {
 					slog.Info("fqdn addresses changed", "name", n, "addresses", fmt.Sprint(addrs), "ttl", ttl)
 				}
 			}
