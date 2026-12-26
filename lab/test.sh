@@ -326,6 +326,8 @@ wait_tests() {
   fi
   grep -E -A12 -- "--- FAIL|^[0-9.# ]*(panic|DATA RACE)" "$1/image-tests.log" | head -n 80
   tail -n 30 "$1/image-tests.log"
+  # every one of them, and last: whoever keeps only the end of this output keeps the names
+  sed -nE 's/^#[0-9]+ [0-9.]+ ( *--- FAIL: .*)/\1/p' "$1/image-tests.log" | sort -u
   if go_failure "$1/image-tests.log"; then echo "  FAIL  go vet or go test; see image-tests.log"; return 1; fi
   infra "go vet and go test did not run; see image-tests.log"
   [ "$2" -eq 0 ] && return 2 || return "$2"
