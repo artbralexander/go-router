@@ -19,6 +19,7 @@ a) addr ctl 192.0.2.1/30 ;;
 b) addr ctl 192.0.2.5/30 ;;
 d) addr ca 192.0.2.2/30; addr cb 192.0.2.6/30 ;;
 esac
+[ $side = d ] || ip link set ka up # the router leaves that to the system
 for v in 10 20; do
   ip netns add h$v; ip link add p$v type veth peer name eth0 netns h$v; ip link set p$v up
   ip netns exec h$v ip addr add 10.10.$v.$n/24 dev eth0; ip netns exec h$v ip link set eth0 up

@@ -17,7 +17,7 @@ want() {
   done
   bad "$2"; tail -5 /tmp/chk; show_all
 }
-on() { local a=192.0.2.1; [ $1 = b ] && a=192.0.2.5; shift; echo "$*" | nc $a 9999; }
+on() { local a=192.0.2.1; [ $1 = b ] && a=192.0.2.5; shift; echo "$*" | timeout 60 nc $a 9999; } # nothing may hang
 cli() { bgprouter cli -c "$*"; }
 conf() { # a|b|d LINE...
   local r=$1 l t='configure terminal\n'; shift
@@ -38,7 +38,7 @@ pings() { ping_ a 10 && ping_ b 10 && ping_ a 20 && ping_ b 20 && on a "ip netns
 flood() {
   local s=$(ip_of $1) v=$2 r c
   for r in a b d; do
-    c="timeout 5 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s' 2>/dev/null | grep -c 'echo request'"
+    c="timeout 5 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s and dst 10.10.$v.255' 2>/dev/null | grep -c 'echo request'"
     if [ $r = d ]; then eval "$c" > /tmp/n.$r & else on $r "$c" > /tmp/n.$r & fi
   done
   sleep 2

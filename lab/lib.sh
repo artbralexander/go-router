@@ -68,6 +68,20 @@ _lab_meta() {
   } > "$LAB_OUT/meta.txt"
 }
 
+# await SECONDS PID...: wait for background jobs of the lab, but not for ever: what has not
+# ended by then is killed, and the check that needs its result fails
+await() {
+  local end=$((SECONDS + $1)); shift
+  while kill -0 "$@" 2>/dev/null; do
+    if [ $SECONDS -ge $end ]; then
+      echo "  ----  a background job of the lab did not end in time: killed"
+      kill -KILL "$@" 2>/dev/null; break
+    fi
+    sleep 0.1
+  done
+  wait "$@" 2>/dev/null || true
+}
+
 # ---- checks ---------------------------------------------------------------------
 # Every check runs its command with the output captured. A failure prints the command,
 # the exit status and the first lines of what it printed, and stores all of it with

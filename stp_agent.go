@@ -508,7 +508,8 @@ func stpSpec(c *Config) any {
 		STP   STPConf
 		VLANs []int
 		Ports []port
-	}{STP: *c.L2.STP}
+		VPC   any
+	}{STP: *c.L2.STP, VPC: vpcTreesSpec(c)}
 	if s.STP.Mode == "rapid-pvst" {
 		s.VLANs = stpVLANs(c)
 	}

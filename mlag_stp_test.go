@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -551,5 +554,52 @@ func TestVPCSpanningTreeRandom(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// peer-switch and system-mac typed on a running router: the spanning tree unit must see a
+// change, and the engine must take the bridge ID at once, and give it back.
+func TestVPCPeerSwitchLive(t *testing.T) {
+	with := func(mode, more string) *Config {
+		return mustIOS(t, strings.Replace(vpcTestConfig, "vlan 20\n", "vlan 20\n!\nspanning-tree mode "+mode+"\n", 1)+more)
+	}
+	for _, mode := range []string{"rstp", "mst", "rapid-pvst"} {
+		before := with(mode, "")
+		r := newRSTP(before, newFakeVHost("a", 1, []int{1, 10, 20}))
+		id := func() string {
+			switch e := r.engine().(type) {
+			case *rstpBridge:
+				return strings.ToLower(e.Status().BridgeID)
+			case *mstpBridge:
+				return strings.ToLower(e.Status()[0].BridgeID)
+			case *pvstBridge:
+				return strings.ToLower(e.Status()[0].BridgeID)
+			}
+			return ""
+		}
+		r.tick = 10 * time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { r.Run(ctx); close(done) }()
+		rstpWait(t, mode+" running", func() bool { return r.pair() != nil && id() != "" })
+		r.pair().update(vpcSTPView{Run: true, Session: 1, LinkUp: true})
+		own := id()
+		for _, x := range []struct{ more, mac string }{
+			{"vpc domain 7\n peer-switch\n", "027670630007"},
+			{"vpc domain 7\n peer-switch\n system-mac 0200.5e00.0009\n", "02005e000009"},
+			{"", ""},
+		} {
+			cfg := with(mode, x.more)
+			if reflect.DeepEqual(stpSpec(r.config()), stpSpec(cfg)) {
+				t.Errorf("%s: %q is no change for the unit", mode, x.more)
+			}
+			r.reconfigure(ctx, cfg)
+			got := id()
+			if x.mac == "" && got != own || x.mac != "" && !strings.Contains(got, x.mac) {
+				t.Errorf("%s: after %q the bridge is %s, want %s (own %s)", mode, x.more, got, x.mac, own)
+			}
+		}
+		cancel()
+		<-done
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -943,6 +944,27 @@ func (r *RSTP) pairUp(cfg *Config, e stpEngine, mac [6]byte) {
 	}
 }
 
+// vpcTreesSpec is what of a vPC domain the spanning tree follows: a change of it is a
+// change for the unit.
+func vpcTreesSpec(c *Config) any {
+	p, idle := planVPC(c)
+	if idle != "" {
+		return nil
+	}
+	s := struct {
+		Link, MAC string
+		Switch    bool
+		Src, Dst  netip.Addr
+		Legs      []string
+	}{Link: p.PeerLink, MAC: p.SystemMAC, Switch: p.PeerSwitch, Src: p.Src, Dst: p.Dst}
+	for _, l := range p.Legs {
+		if l.Reason == "" {
+			s.Legs = append(s.Legs, fmt.Sprint(l.ID, " ", l.Port))
+		}
+	}
+	return s
+}
+
 // pairChange follows a change of the configuration.
 func (r *RSTP) pairChange(cfg *Config, e stpEngine) {
 	p, idle := planVPC(cfg)
@@ -983,6 +1005,7 @@ func (r *RSTP) pairChange(cfg *Config, e stpEngine) {
 		for _, x := range again {
 			r.configurePort(cfg, e, x)
 		}
+		t.settle() // the bridge ID follows peer-switch and system-mac
 		t.op.Unlock()
 	case idle == "":
 		mac, err := r.host.BridgeMAC()

@@ -54,6 +54,7 @@ for mode in $MODES; do
     watch $r 10; watch d 10; sleep 1; on $r "pkill -9 bgprouter"; sleep 1
     on $r "sh /tmp/run"
     want 60 "$mode: $r's daemon was killed and is back" tidy
+    kill -INT $(cat /tmp/pidd10)
     echo "lost, of 0.1 s: $(lost $r 10) to $r; twice $(dup $r 10)"; dups $r 10
     chk "$mode: nothing arrived twice" "[ $(dup $r 10) = 0 ]"
   done

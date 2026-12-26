@@ -65,8 +65,9 @@ vpc domain 7
 end
 X
 }
-x() { local n=$1; shift; docker exec "vpc-$n" "$@"; }
-sh_() { local n=$1; shift; docker exec "vpc-$n" sh -c "$*"; }
+# nothing may hang: the longest event takes about a minute
+x() { local n=$1; shift; timeout -k 5 300 docker exec "vpc-$n" "$@"; }
+sh_() { local n=$1; shift; timeout -k 5 300 docker exec "vpc-$n" sh -c "$*"; }
 cli() { local n=$1; shift; docker exec "vpc-$n" bgprouter cli -c "$*"; }
 has() { local n=$1 re=$2; shift 2; cli "$n" "$*" | tee /dev/stderr | grep -qE -- "$re"; }
 hasnt() { local out; out=$(cli "$1" "$3") || return 1; echo "$out"; ! grep -qE -- "$2" <<<"$out"; }
@@ -136,8 +137,14 @@ new_tmp() { tmp=$(mktemp -d); }
 wire_of() { case $1 in srv|up) echo s-a,s-b ;; *) echo eth0 ;; esac; }
 dev_of() { case $1 in srv|up) echo bond0 ;; *) echo eth0 ;; esac; }
 finish() { # count|sink PID...
-  local h what=$1; shift; sleep 1
-  for h in srv up sa sb; do x $h pkill -TERM -f "probe.py $what"; done; wait "$@"
+  local h what=$1 end=$((SECONDS + 60)); shift; sleep 1
+  # again until they have ended: one that was only starting misses the signal
+  while kill -0 "$@" 2>/dev/null && [ $SECONDS -lt $end ]; do
+    for h in srv up sa sb; do x $h pkill -TERM -f "probe.py $what"; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$@" 2>/dev/null || break; sleep 0.1; done
+  done
+  kill -0 "$@" 2>/dev/null && for h in srv up sa sb; do x $h pkill -KILL -f "probe.py $what"; done
+  await 5 "$@"
 }
 ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
 # bum NAME FROM DSTMAC [HOSTS]: 300 flooded frames; each of HOSTS (default: all others) gets
@@ -181,7 +188,7 @@ event() {
   x up python3 /probe.py send bond0 $BC UP $n 200 & senders+=($!)
   sleep 3
   "$@"
-  wait "${senders[@]}"
+  await $((secs + 60)) "${senders[@]}"
   finish count "${counters[@]}"; finish sink "${sinks[@]}"
   for p in $pairs; do
     IFS=: read -r a b port <<<"$p"; r=$(grep flows= "$tmp/$port")
@@ -417,7 +424,7 @@ crossed() {
   new_tmp; : > "$tmp/s"; x sb python3 /probe.py sink 9111 > "$tmp/s" 2>&1 & local s=$!
   ready "$tmp/s"
   x srv python3 /probe.py flows "$(addr sb)" 9111 16 50 5
-  sleep 1; x sb pkill -TERM -f "probe.py sink"; wait $s
+  sleep 1; x sb pkill -TERM -f "probe.py sink"; await 20 $s
   crossed=$(($(x vb cat /sys/class/net/po10/statistics/tx_packets) - n))
   measure "to va's MAC address: packets vb gave to va" "$crossed" "of 4000"
   cat "$tmp/s"; grep -q "received=4000 lost=0 dup=0" "$tmp/s"
