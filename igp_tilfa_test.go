@@ -880,3 +880,38 @@ func TestMicroloopFarEndISIS(t *testing.T) {
 		return Route{}, false
 	}, p, func() { gone.Store(true) })
 }
+
+// TestTILFAVPP: the repair with its label stack in VPP, for routes and for labelled packets.
+func TestTILFAVPP(t *testing.T) {
+	d, f, log := vppRig(t)
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	m := newMainRIB(&vppTeeFIB{inner: orderFIB{log}, dp: d, table: 0})
+	p := pfx("192.0.2.2/32")
+	m.SetSRLabeler(func(q netip.Prefix, _ netip.Addr) (uint32, bool) { return 16002, q == p },
+		func(q netip.Prefix, _ string) (uint32, bool) { return 16002, q == p }, [2]bool{})
+	r := &Route{Prefix: p, Proto: "isis", Distance: 115, Metric: 10, NextHop: ip("10.1.0.2"), Ifindex: 5, repair: true}
+	b := *r
+	b.NextHop, b.Ifindex, b.Labels, b.end, b.Metric = ip("10.2.0.2"), 6, []uint32{16003, 24001}, "d", 130
+	r.Backup = &b
+	want := func(when string, sw uint32, labels ...uint32) {
+		t.Helper()
+		d.sync()
+		if x := f.route(0, p.String()); x == nil || len(x.Paths) != 1 || x.Paths[0].SwIfIndex != sw || !slices.Equal(x.Paths[0].Labels, labels) {
+			t.Errorf("%s: %+v, want interface %d and %v", when, x, sw, labels)
+		}
+	}
+	m.Replace("isis", map[netip.Prefix]*Route{p: r})
+	want("before", 1, 16002)
+	m.FailLink(5, true)
+	want("repaired", 2, 16003, 24001, 16002)
+	m.FailLink(5, false)
+	want("back", 1, 16002)
+
+	ws, why := vppLabelRoutes(&mplsFwdEntry{Label: 16002, Paths: []lfibPath{{NextHop: ip("10.2.0.2"), Ifindex: 6, Out: []uint32{16003, 24001, 16002}}}},
+		func(int) (string, bool) { return "eth2", true })
+	if why != "" || len(ws) != 2 || !slices.Equal(ws[0].Paths[0].Labels, []uint32{16003, 24001, 16002}) || !slices.Equal(ws[1].Paths[0].Labels, []uint32{16003, 24001, 16002}) {
+		t.Errorf("labelled packets: %+v %q", ws, why)
+	}
+}
