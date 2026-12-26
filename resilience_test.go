@@ -136,6 +136,7 @@ func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
 		"lisp": lispFuzz, // lisp_test.go
 		"mvpn": mvFuzz,   // mvpn_msg_test.go
+		"vpc":  vpcFuzz,  // mlag_run_test.go
 		"gnmi": gnmiFuzz, // gnmi_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
