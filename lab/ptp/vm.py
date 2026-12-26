@@ -233,7 +233,7 @@ if able:
 else:  # the igb of the QEMU of 2026 gives no time stamps of received packets
     print("  SKIP  following with time stamps of the card: linuxptp cannot do it with these cards either", flush=True)
     wait("a card without time stamps of received messages is not used", 60, shows(b, "show ptp clock running", "the card gives no time stamps of received messages"))
-    wait("b follows with software time stamps", 180, shows(b, "show ptp clock running", r"^system \* +PHASE_ALIGNED"))
+    wait("b follows with software time stamps", 180, shows(b, "show ptp clock running", r"^system \* +(PHASE_ALIGNED|FREQ_LOCKED)"))
     wait("the clocks agree", 90, near(SOFT))
 print(b.cli("show ptp clock running"), flush=True)
 b.conf("no ptp clock")

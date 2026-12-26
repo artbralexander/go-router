@@ -502,8 +502,10 @@ func (r *ptpRun) noStamps(p *ptpPortRun, c ptpConn, what string) {
 	}
 	switch {
 	case p.hw != "":
+		dev := p.hw
 		r.closePort(p, p.hw+" gives no time stamps of "+what+" messages: software time stamps are used")
 		p.noHW, p.missed = "the card gives no time stamps of "+what+" messages", 1
+		r.forget(dev)
 	case !p.sched:
 		p.sched = true
 		r.closePort(p, "the driver gives no time stamps of sent messages: those of the send queue are used")
@@ -512,6 +514,24 @@ func (r *ptpRun) noStamps(p *ptpPortRun, c ptpConn, what string) {
 		return // nothing else is left; the engine counts what is missing
 	}
 	p.again = time.Time{}
+}
+
+// forget lets go of a card's clock that no port uses any more.
+func (r *ptpRun) forget(dev string) {
+	b := r.bases[dev]
+	if b == nil || b.phc == nil || slices.ContainsFunc(r.ports, func(p *ptpPortRun) bool { return p.hw == dev }) {
+		return
+	}
+	r.eng.mu.Lock()
+	if r.eng.lostTB == b.ptpTimebase {
+		r.eng.lostTB = nil
+	}
+	r.eng.mu.Unlock()
+	if r.lead == b.ptpTimebase {
+		r.lead = r.bases[ptpSystem].ptpTimebase
+	}
+	b.phc.Close()
+	delete(r.bases, dev)
 }
 
 // ---------------------------------------------------------------- clocks

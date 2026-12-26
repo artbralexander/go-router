@@ -521,6 +521,9 @@ func TestPTPRunnerDeafCard(t *testing.T) {
 		st := s.run.status()
 		return st.State == "PHASE_ALIGNED" && st.Ports[0].Stamps == "software" && strings.Contains(st.Ports[0].StampsNote, "received")
 	})
+	if st := s.run.status(); len(st.Clocks) != 1 {
+		t.Errorf("the clock of the card is still there: %+v", st.Clocks)
+	}
 }
 
 // ---------------------------------------------------------------- the owner of the clock
