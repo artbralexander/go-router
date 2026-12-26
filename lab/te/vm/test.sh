@@ -202,7 +202,7 @@ controlplane() {
   { tunnel 3 4 dynamic "bandwidth 60000"; tunnel 4 4 dynamic "bandwidth 100" "affinity 0x2 mask 0x2"; } > /tmp/lines
   (IFS='
 '; gconf pe1 $(cat /tmp/lines) >/dev/null)
-  wait_for 20 "a tunnel that finds no bandwidth says so" "gcli pe1 'show mpls traffic-eng tunnels Tunnel3' | grep -i 'bandwidth'  && [ \"\$(tun pe1 3)\" = down ]"
+  wait_for 20 "a tunnel that finds no bandwidth says so" "gcli pe1 'show mpls traffic-eng tunnels Tunnel3' | grep -i 'Reason.*bandwidth' && [ \"\$(tun pe1 3)\" = down ]"
   wait_for 20 "affinity: only links of colour 2" "tun pe1 4 | grep '^up 10.80.2.3 10.80.4.4'"
   gconf pe1 "interface Tunnel3" "tunnel mpls traffic-eng priority 3 3" >/dev/null
   wait_for 40 "priority 3 takes the bandwidth of a tunnel of priority 7" "tun pe1 3 | grep '^up'"
