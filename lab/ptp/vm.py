@@ -118,7 +118,8 @@ for vm, n in ((a, 1), (b, 2)):
                   "interface " + SW, "ip address 198.51.100.%d 255.255.255.0" % n, "no shutdown", "exit")
     print(out, flush=True)
 for vm, n in ((a, 1), (b, 2)):  # sessions that a step of the clock must not touch
-    vm.conf("router ospf 1", "exit", "interface " + HW, "ip ospf 1 area 0", "ip ospf bfd", "exit", "router bgp %d" % (65000 + n),
+    # both boot with the router ID of the image, with which they would be no OSPF neighbors
+    vm.conf("router ospf 1", "router-id 192.0.2.%d" % n, "exit", "interface " + HW, "ip ospf 1 area 0", "ip ospf bfd", "exit", "router bgp %d" % (65000 + n),
             "neighbor 192.0.2.%d remote-as %d" % (3 - n, 65003 - n), "neighbor 192.0.2.%d timers 1 3" % (3 - n), "neighbor 192.0.2.%d fall-over bfd" % (3 - n), "exit")
 judge = "[global]\ndomainNumber 99\nnetwork_transport L2\nlogSyncInterval -2\nlogMinDelayReqInterval -2\nlogAnnounceInterval -1\nsummary_interval -4\n"
 for vm, extra in ((a, "serverOnly 1"), (b, "clientOnly 1")):
@@ -128,7 +129,7 @@ for vm, extra in ((a, "serverOnly 1"), (b, "clientOnly 1")):
 print("== software time stamps ==", flush=True)
 wait("a BGP session with BFD", 90, shows(b, "show bfd peers brief", r"192\.0\.2\.1 .*[Uu]p"))
 wait("... is up", 90, lambda: (lambda o: ("Established" in o, o))(b.cli("show ip bgp neighbors")))
-wait("an OSPF neighbor", 90, shows(b, "show ip ospf neighbor", "FULL"))
+wait("an OSPF neighbor", 120, shows(b, "show ip ospf neighbor", "FULL"))
 down = "grep -acE 'session down|adjacency lost|neighbor down|bfd.*down' /var/log/bgprouter* /var/log/messages 2>/dev/null; bgprouter cli -c 'show logging' | grep -aiE 'session down|neighbor.*down|bfd.*down'"
 before = b.sh(down)
 FAST = ["sync interval -3", "announce interval -1", "delay-req interval -3"]
