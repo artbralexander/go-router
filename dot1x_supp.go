@@ -43,6 +43,71 @@ type suppBackend interface {
 	Close()
 }
 
+// lateSupp is a kernel that does not keep the supplicant waiting (late.go): the lock is also
+// the one an answer to the switch needs, which gives up on a login after some seconds.
+type lateSupp struct {
+	suppBackend
+	links late[suppDev, dot1xLink]
+	socks late[suppDev, suppSock]
+}
+
+type suppDev struct { // a port whose device is created again is another one
+	port string
+	idx  int
+}
+
+type suppSock struct {
+	c   io.Closer
+	err error
+}
+
+type suppCloser struct {
+	io.Closer
+	wait time.Duration
+}
+
+func (c suppCloser) Close() error {
+	done := make(chan struct{})
+	go func() { defer close(done); _ = c.Closer.Close() }()
+	lateWaitFor(done, c.wait)
+	return nil
+}
+
+// Link is not up until the kernel has answered once.
+func (k *lateSupp) Link(port string) dot1xLink {
+	l, _ := k.links.ask(suppDev{port, k.Index(port)}, func() dot1xLink { return k.suppBackend.Link(port) })
+	return l
+}
+
+func (k *lateSupp) Listen(port string, fn func(dst, src [6]byte, pdu []byte)) (io.Closer, error) {
+	s, ok := k.socks.take(suppDev{port, k.Index(port)}, func() (s suppSock) {
+		s.c, s.err = k.suppBackend.Listen(port, fn)
+		return s
+	})
+	switch {
+	case !ok:
+		return nil, errNotYet
+	case s.err != nil:
+		return nil, s.err
+	}
+	return suppCloser{s.c, k.socks.wait}, nil
+}
+
+// keep ends the questions about ports that are not wanted.
+func (k *lateSupp) keep(want func(suppDev) bool) {
+	k.links.forget(want, func(dot1xLink) {})
+	k.socks.forget(want, func(s suppSock) {
+		if s.c != nil {
+			_ = s.c.Close()
+		}
+	})
+}
+
+func (k *lateSupp) Close() {
+	k.keep(nil)
+	k.suppBackend.Close()
+}
+
 type suppPortRT struct {
 	conf    SupplicantPort
 	eap     eapClientConf
@@ -74,6 +139,7 @@ type suppRuntime struct {
 	mu         sync.Mutex
 	open       func() (suppBackend, error)
 	now        func() time.Time
+	patience   time.Duration // instead of lateGrace; for tests that have a clock of their own
 	be         suppBackend
 	ports      map[string]*suppPortRT
 	err        string
@@ -212,9 +278,14 @@ func (d *suppRuntime) step() error {
 			d.err = err.Error()
 			return err
 		}
-		d.be, d.err = be, ""
+		k := &lateSupp{suppBackend: be}
+		k.links.wait, k.socks.wait = d.patience, d.patience
+		d.be, d.err = k, ""
 	}
 	now := d.now()
+	if k, ok := d.be.(*lateSupp); ok {
+		k.keep(func(x suppDev) bool { p := d.ports[x.port]; return p != nil && (p.idx == 0 || p.idx == x.idx) })
+	}
 	for name, p := range d.ports {
 		if idx := d.be.Index(name); idx != p.idx {
 			d.closePort(p)

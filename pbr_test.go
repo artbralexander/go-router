@@ -307,6 +307,9 @@ func (f *fakePBR) DelRule(r pbrRule) error {
 	return nil
 }
 func (f *fakePBR) SetRoute(r pbrRoute) error {
+	if f.fail != nil {
+		return f.fail
+	}
 	f.routes[pbrTableKey{r.V6, r.Table}] = r
 	return nil
 }
@@ -354,6 +357,21 @@ func TestPBRManager(t *testing.T) {
 	m.sync()
 	if fmt.Sprint(be.rules) != before {
 		t.Error("sync without change rewrote rules")
+	}
+	// a link went and came back between two looks, and took the routes with it
+	clear(be.routes)
+	m.sync()
+	if len(be.routes) != 0 {
+		t.Error("routes written again although nothing was lost")
+	}
+	m.lost.Store(true)
+	be.fail = errors.New("no such device")
+	m.sync()
+	be.fail = nil
+	clear(be.routes)
+	m.sync()
+	if len(be.routes) == 0 || m.lost.Load() {
+		t.Errorf("lost routes not written again: %+v", be.routes)
 	}
 	// next hops go away: their rules and routes go, the vrf and table actions stay
 	connected = false

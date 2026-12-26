@@ -88,7 +88,10 @@ type FirewallConfig struct {
 	natRouteMaps map[string][]RouteMapEntry
 	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
 	cryptoMapIfs []string
-	getvpn       bool // some of them for a GETVPN group (gkm_config.go)
+	// subIfs are the interfaces with subscribers whose traffic no flowtable may take, subAll
+	// all of them (subscriber_config.go)
+	subIfs, subAll []string
+	getvpn         bool // some of them for a GETVPN group (gkm_config.go)
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -117,6 +120,8 @@ func bindObjectGroups(c *Config) error {
 				f.cryptoMapIfs = append(f.cryptoMapIfs, b.Interface)
 			}
 		}
+		f.subAll = subPorts(c)
+		f.subIfs = subNoShortcut(c)
 		if err := f.normalize(); err != nil {
 			return err
 		}

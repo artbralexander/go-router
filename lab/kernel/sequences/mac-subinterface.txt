@@ -1,0 +1,4 @@
+# A subinterface kept the MAC address its port had before "mac-address" and "no mac-address".
+cfg: interface lan0.100 / encapsulation dot1q 100 / ip address 10.3.0.1 255.255.255.0
+cfg: interface lan0 / mac-address 0200.5e10.0001
+cfg: interface lan0 / no mac-address

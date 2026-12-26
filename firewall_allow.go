@@ -219,6 +219,9 @@ func (a *allowList) protocols() {
 	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
 		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
 	}
+	if names := c.teIfaces(); len(names) > 0 {
+		a.add("rsvp", "%smeta nfproto ipv4 meta l4proto 46", a.ifaces(names))
+	}
 	for _, p := range c.L2VPN.l2tpPeers() { // L2TPv3 pseudowires: control and data (l2tp_run.go)
 		if m, ok := fromPeer(p); ok {
 			a.add("l2tpv3 peer", "%smeta l4proto 115", m)
@@ -316,6 +319,7 @@ func (a *allowList) protocols() {
 		}
 	}
 	a.slaResponderAllow()
+	a.twampAllow()
 	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
 		for _, in := range a.boundMatches(c.TFTPServer.bind()) {
 			a.add("tftp server", "%sudp dport 69", in)

@@ -1,0 +1,3 @@
+# known bug: a manual L2TPv3 pseudowire that is up stays up when the route to its peer goes, and carries traffic again at once when it returns; the kernel cannot make its tunnel without a route, so after a fresh boot it comes up with the route
+cfg: interface Loopback0 / ip address 10.255.0.1 255.255.255.255 / pseudowire-class STATIC / encapsulation l2tpv3 / protocol none / ip local interface Loopback0 / interface lan1 / no ip address / xconnect 192.0.2.9 101 encapsulation l2tpv3 manual pw-class STATIC / l2tp id 101 201
+cfg: interface up0 / no ip address

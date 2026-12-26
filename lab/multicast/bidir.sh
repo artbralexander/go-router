@@ -118,7 +118,7 @@ pimbd6() { # NODE IF...
 	kind[$n]=pimbd
 	while read -r r; do [ -z "$r" ] || ip -n "$n" -6 route add ${r% *} via ${r#* }; done <<<"${routes[$n]//;/$'\n'}"
 	ip netns exec "$n" pimbd -s "/run/$n.sock" -l "/tmp/$n.log" -L 7 >"/tmp/$n.err" 2>&1 &
-	sleep 1
+	wait_for 30 "$n: pimbd answers" P "$n" rpa list
 	for i in "$@"; do check "$n: pimbd runs PIM on $i" P "$n" link set "$i" pim on mld on hello 5; done
 	check "$n: pimbd has the RP address" P "$n" rpa add $BRP6 ff0e::/16
 }

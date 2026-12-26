@@ -813,7 +813,7 @@ func init() {
 	macsecRT.ip = newMACsecIP()
 	errDisabled.mayUp = func(name string) bool {
 		i := sysfsIfindex(name)
-		return dot1xRT.mayUp(name, i) && macsecRT.mayUp(name, i)
+		return dot1xRT.mayUp(name, i) && macsecRT.mayUp(name, i) && subscriberRT.mayUp(name, i)
 	}
 }
 

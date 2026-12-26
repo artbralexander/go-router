@@ -271,6 +271,13 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		typ := d.u32()
 		v6, proto, port := d.u8(), d.u8(), d.u16()
 		f.punts = append(f.punts, fmt.Sprintf("type %d v6 %d proto %d port %d", typ, v6, proto, port))
+	case vppMsgPuntRedirect:
+		add, rx, af, n := d.u8() == 1, d.u32(), d.u8(), d.u32()
+		p := d.path()
+		if !add || af != 0 || n != 1 || p.Type != vppPathDVR {
+			return fmt.Errorf("punt redirect: %v %d %d %+v", add, af, n, p)
+		}
+		f.punts = append(f.punts, fmt.Sprintf("options from %d to %d", rx, p.SwIfIndex))
 	case vppMsgLCPOSIProto:
 		f.punts = append(f.punts, fmt.Sprintf("osi %#02x", d.u8()))
 	case vppMsgLCPEthertype:
@@ -1064,8 +1071,9 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	if st := d.Status(); st.Modes["eth2"] != "NAT" || st.ToKernel != 1 || st.Wanted != 1 {
 		t.Errorf("status %+v", st)
 	}
-	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
+	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off; packets
+	// with IP options from the mirror leave through the port
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83", "options from 11 to 1"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}
@@ -1184,6 +1192,45 @@ func TestVPPFIBConnected(t *testing.T) {
 	d.sync()
 	if f.route(0, "10.30.0.0/16") == nil {
 		t.Error("a non-connected route was removed")
+	}
+}
+
+// While a port has no link, its subnet is a protocol's route through another port. When that
+// route goes, the port's address is set again: VPP forgets the source of its ARP requests.
+func TestVPPFIBSubnetResetsAddress(t *testing.T) {
+	d, f, _ := vppRig(t)
+	p := netip.MustParsePrefix
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.9.1/24"), p("2001:db8:1::1/64")}}, "eth2": {Table: 1001, Addrs: []netip.Prefix{p("10.1.0.1/24")}}})
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	for _, c := range []struct{ net, addr string }{{"10.1.0.0/24", "10.1.0.1/24"}, {"2001:db8:1::/64", "2001:db8:1::1/64"}} {
+		k := vppKey{0, p(c.net)}
+		d.mu.Lock()
+		d.have[k] = &vppRouteWant{Paths: []vppPathWant{{Port: "eth1"}}}
+		ops, after := d.routeOps(k, nil, nil)
+		d.mu.Unlock()
+		var got []string
+		for _, o := range ops {
+			got = append(got, o.Desc)
+		}
+		if len(got) != 3 || len(after) != 3 || got[1] != "address reset eth1 "+c.addr+" add=false" || got[2] != "address reset eth1 "+c.addr+" add=true" {
+			t.Errorf("%s: %q", c.net, got)
+		}
+		d.mu.Lock()
+		delete(d.have, k)
+		d.mu.Unlock()
+	}
+	// any other route leaves the addresses alone
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	_ = tee.Replace(rt("10.30.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	f.take()
+	_ = tee.Delete(rt("10.30.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	if got := f.take(); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "address") }) {
+		t.Errorf("addresses touched: %q", got)
 	}
 }
 

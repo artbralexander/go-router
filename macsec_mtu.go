@@ -186,17 +186,32 @@ func (k *macsecIP) set(port string, v6, v4 int) {
 			if args == nil {
 				continue
 			}
-			// "change" takes the first route to the subnet: leave it alone when another
-			// interface is attached to the same one
+			// "change" takes the first route to the subnet. When that is another interface's,
+			// attached to the same one, this port's route gets a new one behind it instead.
 			q := []string{"ip", "-4", "route", "show", "exact", args[0]}
 			if i := slices.Index(args, "table"); i > 0 {
 				q = append(q, args[i:i+2]...)
 			}
-			if all, err := k.run(q...); err != nil || len(strings.Split(strings.TrimSpace(string(all)), "\n")) != 1 {
-				slog.Debug("macsec: more than one route to a subnet", "interface", port, "prefix", args[0], "err", err)
+			all, err := k.run(q...)
+			if err != nil {
+				slog.Debug("macsec: the routes to a subnet", "interface", port, "prefix", args[0], "err", err)
 				continue
 			}
-			if out, err := k.run(append([]string{"ip", "-4", "route", "change"}, args...)...); err != nil {
+			first, _, _ := strings.Cut(strings.TrimSpace(string(all)), "\n")
+			steps := [][]string{append([]string{"ip", "-4", "route", "change"}, args...)}
+			if f := strings.Fields(first); !slices.Contains(f, port) {
+				old := args
+				if v4 != 0 {
+					old = args[:len(args)-2] // a deletion takes the first that matches: the old one
+				}
+				steps = [][]string{append([]string{"ip", "-4", "route", "append"}, args...), append([]string{"ip", "-4", "route", "del"}, old...)}
+			}
+			for _, s := range steps {
+				if out, err = k.run(s...); err != nil {
+					break
+				}
+			}
+			if err != nil {
 				slog.Warn("macsec: the MTU of a route is not set", "interface", port, "prefix", args[0], "err", strings.TrimSpace(string(out)))
 			}
 		}

@@ -195,6 +195,7 @@ func (s *ISIS) Status() ISISStatus {
 			st.Adjacency = append(st.Adjacency, as)
 		}
 	}
+	st.Circuits = append(st.Circuits, s.downCircuits()...) // igp_linkdown.go
 	for n := 1; n <= 2; n++ {
 		lv := s.lv[n]
 		if lv == nil {

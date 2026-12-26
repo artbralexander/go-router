@@ -76,6 +76,10 @@ LDP, BGP, the VRFs, L2VPN and [segment routing](segment-routing.md) take labels 
 `mpls label range` (default 16-1048575); a VRF's label is the configured number.
 `show mpls label table` lists every label and its owner.
 
+Labels that a crashed process left in the kernel's table stay for three minutes, because neighbors
+that keep its routes still send them; those that nobody has written again are deleted then
+(log: `labels of an earlier process deleted`).
+
 ## Choosing which prefixes get labels
 
 - Labels are allocated only for routes actually advertised to a labelled neighbor with

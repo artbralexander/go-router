@@ -287,6 +287,7 @@ type splitL2DP struct {
 	core    []string
 	coreVPP bool            // some core interface is VPP's
 	hand    map[uint32]bool // labels VPP hands to the kernel
+	mvpn    map[uint32]bool // those of multicast VPNs, which are always the kernel's (vpp_mvpn.go)
 }
 
 func newSplitL2DP(k l2Dataplane, d *vppDP, mac func() [6]byte) *splitL2DP {
@@ -337,6 +338,9 @@ func (s *splitL2DP) handOver() (changed bool) {
 			if !p.VPP && p.RxLabel != 0 {
 				want[p.RxLabel] = true
 			}
+		}
+		for l := range s.mvpn {
+			want[l] = true
 		}
 	}
 	for l := range s.hand {
@@ -606,6 +610,8 @@ func (s *splitL2DP) MACs(bridge int) ([]L2VPNMAC, error) {
 	return out, nil
 }
 
+func (s *splitL2DP) ACIndex(name string) int { return s.k.ACIndex(name) }
+
 func (s *splitL2DP) ACUp(name string) bool { return s.k.ACUp(name) } // a VPP port's mirror
 
 func (s *splitL2DP) Close() {
@@ -638,6 +644,9 @@ func (s *splitL2DP) Close() {
 }
 
 // ---------------------------------------------------------------- EVPN
+
+// openEVPN asks at run time whether the dataplane can do it, so the compiler has to be told.
+var _ evOps = (*splitL2DP)(nil)
 
 var errNoEVOps = fmt.Errorf("this dataplane cannot run EVPN over MPLS")
 
@@ -706,6 +715,14 @@ func (s *splitL2DP) SetSegments(ports []evESPort) error {
 		return errNoEVOps
 	}
 	return s.kev.SetSegments(ports)
+}
+
+// SetLease: the segments' ports are the kernel's.
+func (s *splitL2DP) SetLease(until time.Time) error {
+	if s.kev == nil {
+		return errNoEVOps
+	}
+	return s.kev.SetLease(until)
 }
 
 func (s *splitL2DP) SplitDrops(port string) uint64 {
