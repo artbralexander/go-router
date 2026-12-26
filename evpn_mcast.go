@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -1140,6 +1141,18 @@ func (v *mcVNI) serves(p *mcPort) bool {
 	return !ok || s.Up && s.DF
 }
 
+// told reports whether every other VTEP of a segment tells this one what it hears.
+func (v *mcVNI) told(s mcSeg) bool {
+	peers := v.others()
+	for _, a := range strings.Fields(strings.Trim(s.Peers, "[]")) {
+		ip, _ := netip.ParseAddr(a)
+		if p := peers[ip]; p == nil || !p.proxy[0] || !p.proxy[1] {
+			return false
+		}
+	}
+	return true
+}
+
 func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 	v.dirty = false
 	own, all := mcSets{}, false
@@ -1153,7 +1166,9 @@ func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 			here.merge(a, g.wants(a, now))
 		}
 		r := v.routerOn(p, now)
-		if p.name != "" && (p.over || slices.Contains(v.plan.Routers, p.name) || onSeg && (r[0] || r[1])) {
+		// A VTEP of the segment without the feature keeps to itself what it hears.
+		mute := onSeg && seg.Up && !v.told(seg)
+		if p.name != "" && (p.over || mute || slices.Contains(v.plan.Routers, p.name) || onSeg && (r[0] || r[1])) {
 			every = append(every, p.name)
 		}
 		if onSeg {
@@ -1190,7 +1205,7 @@ func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 		if !v.serves(p) {
 			continue
 		}
-		all = all || r[0] || r[1] || p.over
+		all = all || r[0] || r[1] || p.over || mute
 		for g, s := range here {
 			own.merge(g, s)
 		}

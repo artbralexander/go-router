@@ -470,20 +470,32 @@ func TestMcastSegmentVTEPFails(t *testing.T) {
 }
 
 func TestMcastOnOff(t *testing.T) {
-	r := newMcRig(t, 4)
+	for _, vtep := range []string{"10.0.0.3", "10.0.0.1", "10.0.0.2"} {
+		for seed := int64(1); seed <= 4; seed++ { // which link of the segment carries a report
+			testMcastOnOff(t, vtep, seed)
+		}
+	}
+}
+
+func testMcastOnOff(t *testing.T, vtep string, seed int64) {
+	r := newMcRig(t, seed)
 	r.addHosts()
 	for _, h := range r.hosts {
 		r.join(h, "239.1.1.1", anySource())
 	}
 	r.run(45 * time.Second)
 	r.check("on", true)
-	c := r.nodes["10.0.0.3"].e
+	c := r.nodes[vtep].e
 	c.SetMcast(mcPlan{})
 	for i := range 20 {
 		r.run(time.Second)
-		r.check(fmt.Sprint(i, " s after it was turned off at one vtep"), false)
+		r.check(fmt.Sprint(i, " s after it was turned off at ", vtep), false)
 	}
-	if st := r.dps["10.0.0.3"].st[mhVNI]; st.On {
+	r.join(r.host("both"), "232.1.1.2", anySource()) // perhaps to the one that tells nobody
+	r.join(r.host("both2"), "239.1.1.1", mcSet{})
+	r.run(20 * time.Second)
+	r.check("a join while it is off", false)
+	if st := r.dps[vtep].st[mhVNI]; st.On {
 		t.Error("the dataplane still has it")
 	}
 	for n := range c.bgp.dests {
@@ -494,7 +506,7 @@ func TestMcastOnOff(t *testing.T) {
 		}
 	}
 	for a := range r.nodes {
-		delete(r.nodes["10.0.0.3"].seen, a) // the instance asks for the routes again
+		delete(r.nodes[vtep].seen, a) // the instance asks for the routes again
 	}
 	c.SetMcast(mcPlan{mhVNI: r.plan})
 	for i := range 60 {

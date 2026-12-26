@@ -59,6 +59,10 @@ neighbor discovery work as before. Only IGMP and MLD messages themselves are han
 **On a segment, flooding never causes duplicates.** The filters of multihoming (designated
 forwarder and split horizon) are separate, come first and stay in force.
 
+**All VTEPs of a segment need the feature.** One without it keeps to itself what it hears from the
+segment's hosts. While there is one, and while one is still learning, the others ask for every
+group and give the segment every group.
+
 **A receiver that joins at a VTEP whose own daemon stands still** is not known to the other
 VTEPs until their BGP session with it ends; they then stop sending it anything selectively. How long
 that takes is the hold time, or less with BFD.

@@ -27,7 +27,7 @@ MAGIC = b"MCLB"
 
 class Count:
     def __init__(self):
-        self.seen, self.last, self.gap = collections.Counter(), None, 0
+        self.seen, self.last, self.gap, self.at = collections.Counter(), None, 0, 0
         self.t0, self.first = time.monotonic(), None
 
     def add(self, b):
@@ -37,7 +37,8 @@ class Count:
         if self.last is None:
             self.first = now - self.t0
         else:
-            self.gap = max(self.gap, now - self.last)
+            if now - self.last > self.gap:
+                self.gap, self.at = now - self.last, time.time() - (now - self.last)
         self.last = now
         self.seen[struct.unpack("!I", b[4:8])[0]] += 1
 
@@ -45,7 +46,7 @@ class Count:
         s = self.seen
         lost = max(s) - min(s) + 1 - len(s) if s else 0
         first = -1 if self.first is None else int(self.first * 1000)
-        print(f"got={len(s)} dup={sum(s.values()) - len(s)} lost={lost} gap={int(self.gap * 1000)} first={first}", flush=True)
+        print(f"got={len(s)} dup={sum(s.values()) - len(s)} lost={lost} gap={int(self.gap * 1000)} first={first} at={time.strftime('%H:%M:%S', time.gmtime(self.at))}.{int(self.at * 1000 % 1000):03d}", flush=True)
 
 
 def recv(iface, group, port):

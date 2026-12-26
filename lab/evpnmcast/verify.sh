@@ -197,11 +197,11 @@ section dead "A daemon that is killed, and one that stands still" && {
   quiet_wait 90 all_selective
   recv old hc 239.1.5.1 5001; recv srv srv 239.1.5.1 5001; sleep 3
   send sa 239.1.5.1 5001 200 20 & p=$!; sleep 2
-  sh_ va 'touch /hold; pkill -9 bgprouter'; sleep 2
+  sh_ va 'touch /hold; date -u +"        killed %T.%3N" >&2; pkill -9 bgprouter'; sleep 2
   recv new hc 239.1.5.2 5001
   send sa 239.1.5.2 5001 200 3; fin new
   all new 600 # who joins while it is dead
-  sh_ va 'rm /hold'; wait $p; fin old srv
+  sh_ va 'rm /hold; date -u +"        started %T" >&2'; wait $p; fin old srv; cat "$tmp/old"
   measure "longest gap at a receiver, sender's VTEP killed and started" "$(val old gap)" ms
   check "it loses nothing to speak of" short 1000 old
   same "the multihomed host gets nothing twice" 0 "$(val srv dup)"
