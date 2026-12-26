@@ -172,6 +172,8 @@ teardown() {
   check "s leaves no labels after a stop" "! ns s ip -f mpls route show | grep ."
   for r in d e c b; do for f in /var/run/frr/$r/*.pid; do kill $(cat $f) 2>/dev/null; done; done
   sleep 3
+  # the kernel takes a namespace's links away later: the next network has the same names
+  for x in s e; do ip link del br1-$x; done
   for n in $N; do ip netns del $n; done
   ip link del br1; rm -rf /etc/ti; for r in d e c b; do rm -rf /var/run/frr/$r; done; rm -f /run/ti-*.sock
 }
@@ -207,7 +209,7 @@ measure() {
   watch_on
   sleep 2
   case $2 in silent) silent on ;; far) ip link set br1-e down ;; *) ip link set br1-s down ;; esac
-  _t0=$(date +%s.%N); sample & sampler=$!
+  _t0=$(cut -d" " -f1 /proc/uptime) _at=$(date +%H:%M:%S); sample & sampler=$!
   sleep 1.4; gcli s "show ip route 192.0.2.4" > /tmp/during; ns s ip -f mpls route show 16004 > /tmp/during.mpls
   wait $p1 $p2 $p3; kill $sampler; wait $sampler 2>/dev/null; sleep 1; watch_off; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
   set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
@@ -217,6 +219,8 @@ measure() {
   for _h in "$3 $4" "$6 $7" "$9 ${10}"; do # 2 s after the start of the flows something fails, not before
     [ ${_h% *} -eq 0 ] || [ ${_h% *} -lt 100 ] || [ ${_h#* } -ge 1500 ] || { bad "$1: the traffic flows before the failure"; { evidence; cat /tmp/samples; ns s ip neigh; ns s ip route; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; break; }
   done
+  _d=$(sed -n 's/^\([0-9]*\) packets* dropped by kernel.*/\1/p' /tmp/av.err /tmp/a4.err /tmp/a6.err | awk '{n+=$1} END {print n+0}')
+  [ $_d = 0 ] || bad "$1: the captures saw every packet ($_d dropped)"
   alive > /tmp/alive || { bad "FRR's daemons are all alive"; sed 's/^/    | /' /tmp/alive | cut -c1-240; }
 }
 # what the kernels of the routers changed, as they say it themselves, and whether this machine
@@ -227,22 +231,22 @@ watch_on() {
     ip netns exec $_r ip -ts -f $_f monitor route > /tmp/mon.$_r.$_f 2>&1 & watchers="$watchers $!"
   done; done
   { while :; do
-      read -r _u _x < /proc/uptime; awk -v t=$(date +%s.%N) -v u=$_u 'NR == 1 {print t, u, $9}' /proc/stat; sleep 0.1
+      read -r _u _x < /proc/uptime; awk -v u=$_u 'NR == 1 {print u, $9}' /proc/stat; sleep 0.1
     done; } > /tmp/beat & watchers="$watchers $!"
 }
 watch_off() { kill $watchers 2>/dev/null; wait $watchers 2>/dev/null; }
 evidence() { # after a check that failed; times are seconds after the failure
-  awk -v t=$_t0 'NR > 1 && $1 - p > 0.5 {printf "stood still for %.1f s until %+.1f s (stolen %d ticks)\n", $1 - p, $1 - t, $3 - s} {p=$1; s=$3} END {print NR, "beats"}' /tmp/beat
+  awk -v t=$_t0 'NR > 1 && $1 - p > 0.5 {printf "stood still for %.1f s until %+.1f s (stolen %d ticks)\n", $1 - p, $1 - t, $2 - s} {p=$1; s=$2} END {print NR, "beats"}' /tmp/beat
   for _r in s b c d; do for _f in inet mpls; do
     awk -v r=$_r '/^\[/ {split($0, a, /[]T:.]/); at=a[2] ":" a[3] ":" a[4] "." substr(a[5], 1, 3); sub(/^\[[^]]*\] */, "")} /192.0.2.[34] |^(Deleted )?(16003|16004|50[0-9][0-9]) / {print at, r ": " $0}' /tmp/mon.$_r.$_f
   done; done | sort | head -60
-  echo "failure at $(date -u -d @${_t0%.*} +%H:%M:%S).$(echo ${_t0#*.} | cut -c1-3)"
+  echo "failure at $_at"
 }
 sample() { # how the routers forward, whenever that changes
   : > /tmp/samples; rm -f /tmp/was
   while :; do
     { ns s ip route show 192.0.2.4; for _r in s b c d; do ns $_r ip -f mpls route show 16004 | sed "s/^/$_r: /"; done; gcli s "show bfd peers" | grep -ciw up; } 2>&1 | tr -s ' ' > /tmp/now
-    cmp -s /tmp/now /tmp/was || { date +%s.%N | awk -v t=$_t0 '{printf "+%.1f s\n", $1 - t}'; cat /tmp/now; } >> /tmp/samples
+    cmp -s /tmp/now /tmp/was || { awk -v t=$_t0 '{printf "+%.1f s\n", $1 - t}' /proc/uptime; cat /tmp/now; } >> /tmp/samples
     cp /tmp/now /tmp/was; sleep 0.2
   done
 }
@@ -259,22 +263,23 @@ ready() { ns s ip route show 192.0.2.4 | grep 'dev eth2' && ns s ip -f mpls rout
 heal() { ip link set br1-s up; ip link set br1-e up; silent off; wait_for 90 "$1: the link is used again" ready; sleep 6; }
 FRR() { gcli s "show $SHOW fast-reroute 192.0.2.4" | tr -s '\n ' '  '; }
 
-lost() { check "$1" "less $2" || { evidence; cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; }
+# lost NAME MS WHAT HOW: measure WHAT HOW, at most MS may be lost
+lost() {
+  measure "$3" $4
+  check "$1" "less $2" || { evidence; cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'
+}
 avoid() { # the failures, with microloop avoidance
-  measure "carrier lost, TI-LFA and microloop avoidance" carrier
-  lost "at most 0.2 s of traffic lost" 200
+  lost "at most 0.2 s of traffic lost" 200 "carrier lost, TI-LFA and microloop avoidance" carrier
   check "s's routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
   check "and so were labelled packets" "grep -E 'as to 16003/[0-9]+ .*dev eth3' /tmp/during.mpls"
   check "after the delay they are on the new path" "ns s ip route show 192.0.2.4 | grep -E 'encap mpls *16004 .*dev eth3' && ns s ip -f mpls route show 16004 | grep 'as to 16004 .*dev eth3'"
   heal "carrier"
   wait_for 20 "the repair is back" "FRR | grep 'TI-LFA segments: $1, $1-$2'"
-  measure "carrier lost at e's end only" far
-  lost "e's link state or BFD (0.9 s) starts the repair, at most 0.4 s more lost" 1300
+  lost "e's link state or BFD (0.9 s) starts the repair, at most 0.4 s more lost" 1300 "carrier lost at e's end only" far
   check "far end: the routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
   heal "far end"
   wait_for 20 "far end: the repair is back" "FRR | grep 'TI-LFA segments: $1, $1-$2'"
-  measure "failure behind the switch, BFD" silent
-  lost "at most the detection time of BFD (0.9 s) and 0.4 s lost" 1300
+  lost "at most the detection time of BFD (0.9 s) and 0.4 s lost" 1300 "failure behind the switch, BFD" silent
   heal "BFD"
 }
 
@@ -305,6 +310,9 @@ run() {
 
 # ---- run
 rc-service bgprouter stop >/dev/null 2>&1
+# The captures go to memory: while a busy host keeps the VM's disk waiting, tcpdump waits with
+# its file, the kernel drops what it does not read, and that looks like seconds of lost traffic.
+mount -t tmpfs tmpfs /tmp || exit 1
 for m in mpls_router mpls_iptunnel mpls_gso vrf dummy veth bridge; do modprobe $m 2>/dev/null; done
 [ -x $here/bgprouter ] && cp $here/bgprouter "$(command -v bgprouter)"
 addgroup -S frr 2>/dev/null; addgroup -S frrvty 2>/dev/null; adduser -S -D -H -G frr frr 2>/dev/null; addgroup frr frrvty 2>/dev/null

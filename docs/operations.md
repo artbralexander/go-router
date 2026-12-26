@@ -1425,6 +1425,11 @@ the microloop; 0 to 20 ms with microloop avoidance as well. A loss of carrier at
 only costs 0.05 to 0.8 s, until its link state arrives or BFD (3 x 300 ms) notices, and a failure
 that only BFD notices 0.6 to 0.9 s.
 
+The captures that count the packets are kept in memory, and one that dropped a packet fails the run.
+On the disk they once showed 3 to 11 s of loss that no router had: the disk of the VM waited for a
+busy host, `tcpdump` waited with its file, and the kernel dropped what it did not read. A failed
+check prints the changes in the routers' kernels and the times when the machine stood still.
+
 ## BGP options lab
 
 `bash lab/bgpextras/verify.sh` (in the private daemon, after `docker compose build`; about
