@@ -170,7 +170,7 @@ type staticState struct {
 
 // newStatics makes the static route manager of a table.
 func (r *Router) newStatics(m *MainRIB, vrf string) *staticLinks {
-	s := newStaticLinks(m, kernelLink)
+	s := newStaticLinks(m, r.te.staticLink) // kernelLink, but for tunnels without a path
 	s.vrf, s.tracker, s.ribOf = vrf, r.tracker, r.ribOf
 	s.extra = func() []StaticRoute { return natOut.routes(vrf) } // "add-route" (nat_outside_run.go)
 	natOut.watch(vrf, s.poke)

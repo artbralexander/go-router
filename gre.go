@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -52,6 +54,9 @@ type GREConfig struct {
 	MAP   *MAPTunnel   `json:"map,omitempty"`
 	SixRD *SixRDTunnel `json:"six_rd,omitempty"`
 
+	// TE is "tunnel mpls traffic-eng ..." (te_config.go).
+	TE *TETunnel `json:"mpls_traffic_eng,omitempty"`
+
 	mcastDev string // run time: the underlay device of a VXLAN group
 }
 
@@ -86,6 +91,7 @@ var tunnelModes = map[string]tunnelMode{
 	modeDSLite:       {words: "ds-lite", kind: "ip6tnl", outer6: true, inner4: true, proto: "4", overhead: 40}, // dslite.go
 	modeMAPT:         {words: "nat64 map-t", kind: "tun", outer6: true, inner4: true, overhead: 20},            // map_run.go
 	modeMAPE:         {words: "map-e", kind: "ip6tnl", outer6: true, inner4: true, proto: "4", overhead: 40},
+	modeMPLSTE:       {words: "mpls traffic-eng", kind: "dummy", inner4: true, overhead: 4},       // te.go
 	mode6RD:          {words: "ipv6ip 6rd", kind: "sit", inner6: true, proto: "41", overhead: 20}, // sixrd.go
 	"geneve":         {words: "geneve", kind: "geneve", inner4: true, inner6: true, overhead: 50, l2: true, udp: 6081},
 }
@@ -124,6 +130,12 @@ func validateGRE(c *Config) error {
 		}
 		if !greName.MatchString(ic.Name) || managedRE.MatchString(ic.Name) || tunnelFallback[ic.Name] || (c.L2.port(ic.Name) != nil && !m.l2) {
 			return fmt.Errorf("interface %s: GRE needs a dedicated routed interface name", ic.Name)
+		}
+		if g.Mode == modeMPLSTE { // te_config.go
+			if g.MTU != 0 && (g.MTU < 68 || g.MTU > 65535) {
+				return fmt.Errorf("interface %s: tunnel MTU must be 68-65535", ic.Name)
+			}
+			continue
 		}
 		if g.access() { // v6access.go
 			if err := g.validateAccess(c, ic); err != nil {
@@ -321,7 +333,10 @@ func (g *GREConfig) lines() []string {
 	if g.mode().udp != 0 {
 		return g.overlayLines() // tunnel_l2.go
 	}
-	lines := []string{"tunnel mode " + g.mode().words, "tunnel source " + g.Source}
+	lines := []string{"tunnel mode " + g.mode().words}
+	if g.Source != "" || g.Mode != modeMPLSTE {
+		lines = append(lines, "tunnel source "+g.Source)
+	}
 	if g.Destination != "" {
 		lines = append(lines, "tunnel destination "+g.Destination)
 	}
@@ -363,7 +378,7 @@ func (g *GREConfig) lines() []string {
 	if k := g.Keepalive; k != nil {
 		lines = append(lines, fmt.Sprintf("keepalive %d %d", k.Period, k.Retries))
 	}
-	return append(lines, g.NHRP.lines()...) // nhrp.go
+	return append(append(lines, g.TE.lines()...), g.NHRP.lines()...) // ios_te.go, nhrp.go
 }
 
 const greAlias = "bgprouter:gre"
@@ -382,8 +397,8 @@ func cleanGRE(run l2Runner) error {
 	for _, m := range tunnelModes {
 		kinds[m.kind] = true
 	}
-	for name, link := range links {
-		if kinds[link.Kind] && link.Alias == greAlias {
+	for _, name := range slices.Sorted(maps.Keys(links)) {
+		if link := links[name]; kinds[link.Kind] && link.Alias == greAlias {
 			if err := greLink(run, "delete", "dev", name); err != nil {
 				return err
 			}
@@ -445,6 +460,12 @@ func (g *GREConfig) create(name string, run l2Runner) error {
 		return g.createOverlay(name, run) // tunnel_l2.go
 	}
 	args := []string{"add", "name", name, "type", m.kind}
+	if g.Mode == modeMPLSTE { // a dummy for the address: packets take the LSP (te_rib.go)
+		if err := greLink(run, args...); err != nil {
+			return err
+		}
+		return g.finishLink(name, run)
+	}
 	// one mode each, as IOS: Linux's default "any" would make sit take IPv4 in IPv4
 	// and ipip take MPLS in IPv4
 	switch m.kind {

@@ -317,7 +317,11 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 		}
 		s.Conds = append(s.Conds, chIGPConds(proto, vrf, as)...)
 	}
-	inst := func(vrf string, o *OSPF, o6, o6v4 *OSPF6, i *ISIS) {
+	inst := func(vrf string, o *OSPF, o6, o6v4 *OSPF6, i *ISIS, b *Babel) {
+		if b != nil {
+			ifs, as := b.adjStates()
+			add("Babel", vrf, ifs, as)
+		}
 		if o != nil {
 			ifs, as := o.adjStates()
 			add("OSPF", vrf, ifs, as)
@@ -335,10 +339,20 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 			add("IS-IS", vrf, ifs, as)
 		}
 	}
-	inst("", k.r.ospf, k.r.ospf6, k.r.ospf6v4, k.r.isis)
+	dv := func(vrf string, d dvIGP) { // RIP has no adjacencies
+		for name, p := range map[string]*EIGRP{"EIGRP": d.eigrp, "EIGRP-IPv6": d.eigrp6} {
+			if p != nil {
+				ifs, as := p.adjStates()
+				add(name, vrf, ifs, as)
+			}
+		}
+	}
+	inst("", k.r.ospf, k.r.ospf6, k.r.ospf6v4, k.r.isis, k.r.babel)
+	dv("", k.r.dvIGP)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
-			inst(vrf, h.ospf, h.ospf6, h.ospf6v4, h.isis)
+			inst(vrf, h.ospf, h.ospf6, h.ospf6v4, h.isis, h.babel)
+			dv(vrf, h.dv)
 		}
 	}
 }

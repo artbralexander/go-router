@@ -157,7 +157,7 @@ cat >/tmp/kea6.json <<'EOC'
 }}
 EOC
 mkdir -p /run/kea /var/lib/kea /var/run/kea
-KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none ip netns exec kea kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
+KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none KEA_LOG_FILE_DIR=/tmp ip netns exec kea kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
 cfgx /run/bgprouter-relay/api.sock "interface acc" "no ipv6 dhcp relay destination 2001:db8:9::1" "ipv6 dhcp relay destination 2001:db8:a::2" >/dev/null
 sleep 2
 check "cpe2 asks again" pd_on /run/bgprouter-cpe2/api.sock

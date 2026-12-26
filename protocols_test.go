@@ -108,7 +108,7 @@ func TestProtocolsIOSErrors(t *testing.T) {
 		"metric too big":        "router ospf 1\n redistribute static metric 16777215\n",
 		"distance 0":            "router ospf 1\n distance 0\n",
 		"on-startup 2":          "router ospf 1\n max-metric router-lsa on-startup 2\n",
-		"bad source-protocol":   "route-map A permit 10\n match source-protocol rip\n",
+		"bad source-protocol":   "route-map A permit 10\n match source-protocol odr\n",
 		"bad set metric-type":   "route-map A permit 10\n set metric-type type-3\n",
 		"ospf redistributes v3": "ipv6 router ospf 1\n redistribute ospf6 metric 3\n",
 	} {
@@ -117,7 +117,7 @@ func TestProtocolsIOSErrors(t *testing.T) {
 		}
 	}
 	// JSON: options for a protocol that is not redistributed are kept, but a bad key is not
-	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","ospf":{"area":"0.0.0.0","redistribute_options":{"rip":{}}}}`)); err == nil {
+	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","ospf":{"area":"0.0.0.0","redistribute_options":{"odr":{}}}}`)); err == nil {
 		t.Error("unknown protocol accepted")
 	}
 }

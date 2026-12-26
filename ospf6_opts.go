@@ -22,6 +22,7 @@ package main
 // prefix-suppression" on an interface decides for itself.
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 )
@@ -32,6 +33,8 @@ type OSPF6Options struct {
 	Summaries         []OSPFSummaryAddr `json:"summary_prefixes,omitempty"`
 	Discard           *OSPFDiscard      `json:"discard_route,omitempty"`
 	PrefixSuppression bool              `json:"prefix_suppression,omitempty"`
+	SR                *SRIGPConfig      `json:"segment_routing,omitempty"`   // sr_ospf6.go
+	ExtendedOnly      bool              `json:"extended_lsa_only,omitempty"` // ospf6_ext.go
 }
 
 func (o OSPF6Options) under(a OSPF6Options) OSPF6Options {
@@ -42,6 +45,12 @@ func (o OSPF6Options) under(a OSPF6Options) OSPF6Options {
 		o.Discard = a.Discard
 	}
 	o.PrefixSuppression = o.PrefixSuppression || a.PrefixSuppression
+	o.ExtendedOnly = o.ExtendedOnly || a.ExtendedOnly
+	if o.SR == nil || a.SR == nil {
+		o.SR = cmp.Or(o.SR, a.SR)
+	} else {
+		o.SR = &SRIGPConfig{MPLS: o.SR.MPLS || a.SR.MPLS, AdvertiseMap: o.SR.AdvertiseMap || a.SR.AdvertiseMap, IgnoreMap: o.SR.IgnoreMap || a.SR.IgnoreMap}
+	}
 	return o
 }
 

@@ -20,6 +20,9 @@ const (
 	distEBGP      = 20
 	distOSPF      = 110
 	distISIS      = 115
+	distRIP       = 120
+	distEIGRP     = 90
+	distEIGRPExt  = 170
 	distIBGP      = 200
 	distDHCP      = 254
 )
@@ -164,15 +167,17 @@ type MainRIB struct {
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
-	srl     srLabelers // LDP's and segment routing's, which labeler combines (sr_rib.go)
+	tunnels func() map[int]teForward // traffic engineering tunnels by ifindex (te_rib.go)
+	srl     srLabelers               // LDP's and segment routing's, which labeler combines (sr_rib.go)
 
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
 	// is called with mu held and locks that table)
-	deadIf map[int]bool
-	npic   int
-	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
-	reach  func(pe netip.Addr, mpls bool) bool
+	deadIf   map[int]bool
+	npic     int
+	switched func()           // called, with mu held, when paths failed or came back: must not block (sr_rib.go)
+	deadNb   map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
+	reach    func(pe netip.Addr, mpls bool) bool
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu
@@ -449,6 +454,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoPPP || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
+	if want != nil {
+		want = m.teTails(want) // te_rib.go
+	}
 	overBGP := false
 	if want != nil && want.needsResolve() {
 		want, overBGP = m.resolveRoute(p, want)
@@ -457,7 +465,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want != nil && m.labeler != nil && !overBGP {
 		want = m.labelRoute(p, want)
 	}
-	want = want.fibRoute()
+	want = m.teRoute(want).fibRoute()
 	if want != nil && inst != nil && want.same(inst) {
 		return
 	}
@@ -566,7 +574,9 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 			continue
 		}
 		for p, r := range m.selSet[proto] {
-			out[p] = *r
+			if !r.babelHeld() {
+				out[p] = *r
+			}
 		}
 		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
 			for p, r := range m.selSet[protoPPP] {

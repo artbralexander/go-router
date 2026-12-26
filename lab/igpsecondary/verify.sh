@@ -36,7 +36,8 @@ wait_for 30 "FRR: OSPF route to the loopback's secondary" ospf 192.0.2.2/32
 wait_for 30 "FRR: OSPF route to the link's secondary network" ospf 198.51.100.0/24
 wait_for 15 "traffic from FRR to the loopback's secondary" docker exec igpsec-fa ping -c1 -W1 192.0.2.2
 wait_for 15 "traffic from FRR to the link's secondary" docker exec igpsec-fa ping -c1 -W1 198.51.100.1
-check "redistribute connected: no external LSA for what OSPF advertises itself" sh -c '! docker exec igpsec-fa vtysh -c "show ip ospf database external" | grep -E "Link State ID: (192.0.2.|198.51.100.|10.96.0.)"'
+# FRR shows a flushed LSA for up to a minute, and one may have been out before OSPF had its networks
+wait_for 75 "redistribute connected: no external LSA for what OSPF advertises itself" sh -c '! docker exec igpsec-fa vtysh -c "show ip ospf database external" | grep -E "Link State ID: (192.0.2.|198.51.100.|10.96.0.)"'
 
 echo "== IS-IS =="
 wait_for 60 "FRR: IS-IS adjacency up" sh -c 'docker exec igpsec-fa vtysh -c "show isis neighbor" | grep -q " Up "'

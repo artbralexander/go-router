@@ -534,6 +534,59 @@ wait_for 60 "IS-IS over a VPP port: IPv4 route from FRR in VPP" sh -c "$V show i
 wait_for 30 "IS-IS multi-topology: route of the IPv6 topology in VPP" sh -c "$V show ip6 fib 2001:db8:96:9::1/128 | grep -q 'fe80::.*host-veth1'"
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
+echo "== RIP through the mirrors =="
+# networks that nothing but the protocol under test should bring: its distance beats OSPF,
+# which announces them as external routes
+for dm in ripd ripngd; do
+  ip netns exec peer /usr/lib/frr/$dm -d -N peer -i /run/peer/$dm.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+done
+ip netns exec peer sh -c 'ip link add dvrip type dummy; ip link set dvrip up; ip addr add 198.51.100.1/24 dev dvrip; ip -6 addr add 2001:db8:5100::1/64 dev dvrip nodad'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router rip" -c "version 2" -c "network 10.91.2.0/24" -c "network dvrip" -c "exit" \
+  -c "router ripng" -c "network eth0" -c "network dvrip" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router rip" -c "version 2" -c "network 10.0.0.0" -c "distance 80" \
+  -c "ipv6 router rip HOME" -c "distance 80" -c "interface vpp2" -c "ipv6 rip HOME enable" -c "interface vpp1" -c "ipv6 rip HOME enable" -c "end" >/dev/null 2>&1
+# FRR also sends its updates from its second address on this link, 192.0.2.2 (the TCP MD5
+# checks): two equal paths, so the route may have two next hops
+wait_for 60 "RIP: route from FRR in the kernel (multicast punted to Linux)" sh -c 'r=$(ip route show 198.51.100.0/24); echo "$r" | grep -qE "proto (rip|189)" && echo "$r" | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 30 "RIP: bgprouter wrote the route to VPP" sh -c "$V show ip fib 198.51.100.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 60 "RIP: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show ip rip" | grep -qE "10.91.1.0/24 +10.91.2.1"'
+wait_for 60 "RIPng: route from FRR in the kernel (ff02::9 punted to Linux)" sh -c 'ip -6 route show 2001:db8:5100::/64 | grep -qE "via fe80::.* dev vpp2 proto (rip|ripng|1[0-9][0-9])"'
+wait_for 30 "RIPng: bgprouter wrote the route to VPP" sh -c "$V show ip6 fib 2001:db8:5100::/64 | grep -q 'fe80::.*host-veth2'"
+check "RIP: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 198.51.100.1
+bgprouter cli -c "configure terminal" -c "no router rip" -c "no ipv6 router rip HOME" -c "end" >/dev/null 2>&1
+ip netns exec peer ip link del dvrip
+wait_for 20 "RIP removed: the route is gone from VPP" sh -c "! $V show ip fib 198.51.100.0/24 | grep -q '^198.51.100.0/24'"
+
+echo "== EIGRP through the mirrors =="
+ip netns exec peer /usr/lib/frr/eigrpd -d -N peer -i /run/peer/eigrpd.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+ip netns exec peer sh -c 'ip link add dveigrp type dummy; ip link set dveigrp up; ip addr add 10.92.7.1/24 dev dveigrp'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router eigrp 100" -c "network 10.91.2.0/24" -c "network 10.92.7.0/24" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router eigrp 100" -c "network 10.91.0.0 0.0.3.255" -c "end" >/dev/null 2>&1
+wait_for 60 "EIGRP: neighbor FRR (224.0.0.10 and unicast protocol 88 punted to Linux)" sh -c 'bgprouter cli -c "show ip eigrp neighbors" | grep -qE "10.91.2.10 +vpp2"'
+wait_for 30 "EIGRP: route from FRR in the kernel" sh -c 'ip route show 10.92.7.0/24 | grep -qE "via 10.91.2.10 dev vpp2 proto (eigrp|192)"'
+wait_for 30 "EIGRP: bgprouter wrote the route to VPP" sh -c "$V show ip fib 10.92.7.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 30 "EIGRP: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show ip eigrp topology" | grep -A1 "10.91.1.0/24" | grep -q "10.91.2.1 "'
+check "EIGRP: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 10.92.7.1
+bgprouter cli -c "configure terminal" -c "no router eigrp 100" -c "end" >/dev/null 2>&1
+ip netns exec peer ip link del dveigrp
+wait_for 20 "EIGRP removed: the route is gone from VPP" sh -c "! $V show ip fib 10.92.7.0/24 | grep -q '^10.92.7.0/24'"
+
+echo "== Babel through the mirrors =="
+ip netns exec peer /usr/lib/frr/babeld -d -N peer -i /run/peer/babeld.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+ip netns exec peer sh -c 'ip link add dvbab type dummy; ip link set dvbab up; ip addr add 198.18.5.1/24 dev dvbab; ip -6 addr add 2001:db8:5200::1/64 dev dvbab nodad'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router babel" -c "network eth0" -c "network dvbab" -c "redistribute ipv4 connected" \
+  -c "redistribute ipv6 connected" -c "exit" -c "interface eth0" -c "babel wired" -c "babel hello-interval 2000" -c "babel update-interval 8000" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router babel" -c "distance 80" -c "interface vpp2" -c "babel enable" -c "babel hello-interval 2" -c "interface vpp1" -c "babel enable" -c "end" >/dev/null 2>&1
+wait_for 60 "Babel: neighbor up on vpp2 (ff02::1:6 punted to Linux)" sh -c 'bgprouter cli -c "show babel neighbors" | grep -q " vpp2 *up "'
+wait_for 30 "Babel: IPv4 route from FRR in the kernel" sh -c 'ip route show 198.18.5.0/24 | grep -E "proto (babel|42)" | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 30 "Babel: bgprouter wrote it to VPP" sh -c "$V show ip fib 198.18.5.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 30 "Babel: IPv6 route from FRR in VPP" sh -c "$V show ip6 fib 2001:db8:5200::/64 | grep -q 'fe80::.*host-veth2'"
+wait_for 30 "Babel: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show babel route" | grep -q "10.91.1.0/24"'
+check "Babel: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 198.18.5.1
+bgprouter cli -c "configure terminal" -c "no router babel" -c "end" >/dev/null 2>&1
+ip netns exec peer sh -c 'kill $(cat /run/peer/babeld.pid); ip link del dvbab'
+wait_for 20 "Babel removed: the route is gone from VPP" sh -c "! $V show ip fib 198.18.5.0/24 | grep -q '^198.18.5.0/24'"
+
 echo "== Forwarding in VPP =="
 DIAG=diag
 # Linux answers ARP for a local address on every interface, so the kernel's side of

@@ -76,7 +76,7 @@ func (m *MainRIB) pathForwards(r *Route, h PathNH) bool {
 	case "wireguard":
 		return true
 	}
-	if h.Ifindex != 0 && m.deadIf[h.Ifindex] {
+	if h.Ifindex != 0 && (m.deadIf[h.Ifindex] || m.teDown(h)) {
 		return false
 	}
 	if !r.needsResolve() || !h.Addr.IsValid() {
@@ -121,7 +121,7 @@ func (m *MainRIB) active(r *Route) *Route {
 // resolves is usable without the backup.
 func (m *MainRIB) resolves(r *Route) bool {
 	if !r.needsResolve() {
-		return true
+		return m.teUsable(r)
 	}
 	return slices.ContainsFunc(r.paths(), func(h PathNH) bool { return m.resolvePath(r, h).ok })
 }
@@ -213,6 +213,9 @@ func (m *MainRIB) switchover() int {
 	}
 	if n > 0 {
 		m.notify()
+		if m.switched != nil {
+			m.switched()
+		}
 	}
 	return n
 }

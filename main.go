@@ -29,6 +29,7 @@ type Router struct {
 	fwdSaved    map[string]string
 	access      accessDHCP                  // v6access.go
 	twamp       atomic.Pointer[twampRun]    // twamp_unit.go
+	ptp         atomic.Pointer[ptpRun]      // ptp_unit.go
 	gnmi        atomic.Pointer[gnmiServer]  // gnmi.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
@@ -44,6 +45,8 @@ type Router struct {
 	lsProd     lsProducer // distribute link-state (bgp_ls.go)
 	ospf6v4    *OSPF6     // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis       *ISIS
+	dvIGP      dvIGP              // RIP, RIPng, EIGRP (rip_config.go)
+	babel      *Babel             // babel.go
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
 	pims       pimRunning // multicast instances (pim_unit.go)
@@ -67,6 +70,7 @@ type Router struct {
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	sr         *SR         // segment routing (sr.go)
+	te         *TE         // traffic engineering (te.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -421,6 +425,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
+	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
+	r.te.attachRIB(r.mrib)
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -706,6 +712,10 @@ func (r *Router) apiHandler() http.Handler {
 		if r.isis != nil {
 			protos = append(protos, "isis")
 		}
+		protos = append(protos, r.dvIGP.protocols()...) // rip_status.go
+		if r.babel != nil {
+			protos = append(protos, "babel")
+		}
 		if r.evpn != nil {
 			protos = append(protos, "evpn")
 		}
@@ -856,13 +866,15 @@ func (r *Router) apiHandler() http.Handler {
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
-	registerMonitorAPI(mux)     // layer 2: port mirroring (span.go)
-	registerSFlowAPI(mux)       // monitoring: sFlow agent (sflow_unit.go)
-	registerEEMAPI(mux)         // monitoring: event manager applets (eem_unit.go)
-	registerCallHomeAPI(mux)    // monitoring: alerts by webhook and e-mail (callhome_unit.go)
-	registerHistoryAPI(mux)     // monitoring: history graphs (history_unit.go)
-	r.registerTelemetryAPI(mux) // management: RESTCONF and telemetry status (telemetry_unit.go)
-	r.registerQoSAPI(mux)       // QoS area: policy-maps and their counters (cli_qos.go)
+	registerMonitorAPI(mux)        // layer 2: port mirroring (span.go)
+	r.registerPTPAPI(mux)          // ptp_unit.go
+	registerSFlowAPI(mux)          // monitoring: sFlow agent (sflow_unit.go)
+	registerNBARAPI(mux, r.config) // monitoring: application recognition (nbar_unit.go)
+	registerEEMAPI(mux)            // monitoring: event manager applets (eem_unit.go)
+	registerCallHomeAPI(mux)       // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	registerHistoryAPI(mux)        // monitoring: history graphs (history_unit.go)
+	r.registerTelemetryAPI(mux)    // management: RESTCONF and telemetry status (telemetry_unit.go)
+	r.registerQoSAPI(mux)          // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
@@ -942,6 +954,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	r.registerSRAPI(mux) // segment routing (sr_unit.go)
+	r.registerTEAPI(mux) // traffic engineering (te_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)
@@ -1087,6 +1100,9 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.ripAPI(mux, js)      // rip_status.go
+	r.eigrpAPI(mux, js)    // eigrp_status.go
+	r.babelAPI(mux, js)    // babel_status.go
 	r.registerISISAPI(mux) // isis_opts.go
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// a long-running request (ping, traceroute, tech-support) holds no lock: a

@@ -134,10 +134,14 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"lisp": lispFuzz, // lisp_test.go
-		"mvpn": mvFuzz,   // mvpn_msg_test.go
-		"vpc":  vpcFuzz,  // mlag_run_test.go
-		"gnmi": gnmiFuzz, // gnmi_test.go
+		"rip": func(b []byte) { parseRIP(b) }, "ripng": func(b []byte) { parseRIPng(b) },
+		"eigrp": func(b []byte) { parseEIGRP(b, false) }, "eigrp6": func(b []byte) { parseEIGRP(b, true) },
+		"lisp":                    lispFuzz, // lisp_test.go
+		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
+		"babel":                   func(b []byte) { fuzzBabel(b) },
+		"gnmi":                    gnmiFuzz, // gnmi_test.go
+		"application recognition": nbarFuzz, // nbar_test.go
+		"vpc":                     vpcFuzz,  // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
@@ -161,6 +165,10 @@ func wireParsers() map[string]func([]byte) {
 				ncFilter(f.Kids, tree, yangSchemaOf().mods)
 			}
 		},
+		"rsvp":                 func(b []byte) { _, _ = decodeRSVP(b) },
+		"rsvp packet":          func(b []byte) { readRSVPPacket(b) },
+		"ospf te":              func(b []byte) { _, _ = decodeOSPFTE(b) },
+		"isis te":              func(b []byte) { decodeISISTE(b) },
 		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
@@ -228,8 +236,9 @@ func wireParsers() map[string]func([]byte) {
 		"ospf grace reason": func(b []byte) { graceReason(b) },
 		"ospf3":             func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
 		"ospf3 lsa": func(b []byte) { parseLSA6(b) }, "ospf3 router": func(b []byte) { decodeRouter6LSA(b) },
-		"ospf3 ipv4":    parseOSPF6v4, // ospf6_af_test.go
-		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
+		"ospf3 ipv4":     parseOSPF6v4,   // ospf6_af_test.go
+		"ospf3 extended": parseExtended6, // sr_ospf6_test.go
+		"ospf3 network":  func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
 		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExt6(b) },
 		"pim bootstrap": func(b []byte) { parseBSM(b) }, "pim candidate rp": func(b []byte) { parseCRPAdv(b) },
@@ -342,6 +351,7 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"acme answer":         acmeAnswers, // PKI
 		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
+		"ptp":                 ptpFuzz,
 		"nft set elements":    func(b []byte) { parseNftKeys(b) },
 		"cgnat state":         func(b []byte) { _, _ = decodeCGNState(b) },
 		"address list":        addrListParseAny, // lists from URLs

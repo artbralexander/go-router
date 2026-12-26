@@ -49,10 +49,10 @@ has() { show "$1" | tee /dev/stderr | grep -Eq "$2"; }
 # class POLICY-OUTPUT CLASS LINE: the first number of a line of a class of a show command
 class() { show "$1" | sed -n "/Class-map: $2 /,/Class-map:/p" | sed -n "s/^ *$3 \([0-9]*\).*/\1/p" | head -1; }
 pkts() { show "$1" | sed -n "/Class-map: $2 /,\$p" | sed -n '2s/^ *\([0-9]*\) packets.*/\1/p'; }
-nft_count() { ns "$1" nft list table inet count | sed -n "s/.*counter packets \([0-9]*\) bytes \([0-9]*\) .*\"$2\".*/\\$3/p"; }
+nft_count() { ns "$1" nft list table inet tally | sed -n "s/.*counter packets \([0-9]*\) bytes \([0-9]*\) .*\"$2\".*/\\$3/p"; }
 got() { nft_count "$1" "$2" 1; }
 bytes() { nft_count "$1" "$2" 2; }
-zero() { ns "$1" nft reset counters table inet count >/dev/null 2>&1; ns "$1" nft flush chain inet count in; ns "$1" nft -f "/tmp/count-$1"; }
+zero() { ns "$1" nft reset counters table inet tally >/dev/null 2>&1; ns "$1" nft flush chain inet tally in; ns "$1" nft -f "/tmp/count-$1"; }
 
 echo "== setup"
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.disable_ipv6=0 2>/dev/null
@@ -77,7 +77,7 @@ ns lan ip route add default via 10.20.0.1 table 20
 for n in peer red; do ns $n ip addr add 192.0.2.2/24 dev eth0; done
 ns peer ip route add 10.0.0.0/8 via 192.0.2.1
 cat >/tmp/count-peer <<'X'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		ip protocol icmp ip saddr 10.10.0.2 ip dscp ef counter comment "v10ef"
@@ -95,7 +95,7 @@ table inet count {
 }
 X
 cat >/tmp/count-lan <<'X'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		tcp sport 7001 counter comment "down"

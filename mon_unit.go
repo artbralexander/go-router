@@ -443,11 +443,13 @@ func (a *allowList) monitoring() {
 // monitoringVPPModes keeps the ports with flow monitors in the kernel: flow
 // export reads the kernel's connection tracking, which VPP's forwarding bypasses.
 func monitoringVPPModes(c *Config, set func(name, why string)) {
+	nbarVPPModes(c, set)  // application recognition (nbar_config.go)
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
 	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
 	vpcVPPModes(c, set)   // multichassis port-channels (mlag_run.go)
+	ptpVPPModes(c, set)   // PTP over Ethernet (ptp_config.go)
 	if c.Flow == nil {
 		return
 	}

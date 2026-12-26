@@ -28,7 +28,12 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show logging persistent` | The last 500 lines of the persistent log files |
 | `show startup-config` | Contents of startup configuration |
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
-| `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show clock detail` | Also the time source: NTP, PTP, another NTP client, or none |
+| `show ptp clock running`, `show ptp clock running domain <0-127>` | The [PTP](ptp.md) clock: state, who sets the system clock, ports with role, state and time stamps, peers, and the clocks that PTP reads or sets |
+| `show ptp clock dataset default`, `show ptp clock dataset current`, `show ptp clock dataset parent`, `show ptp clock dataset time-properties` | This clock; steps, offset and delay to the master; the master and grandmaster; UTC offset and leap seconds |
+| `show ptp port dataset port`, `show ptp port dataset foreign-master` | Each clock port with its settings; the masters it hears (`*`: followed) |
+| `show ptp port counters` | PTP messages by type, ignored, malformed, over the rate limit, without a time stamp |
+| `ptp clock step` | Accept the time of a master that is refused because it is over 128 ms away, once, within the next minute |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
 | `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
 | `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
@@ -717,6 +722,24 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
+| `show ip rip`, `show ip rip vrf NAME` | RIP state: timers, next update, versions per interface, gateways (`/api/rip`, `?vrf=NAME`) |
+| `show ip rip database`, `show ip rip vrf NAME database` | Every prefix RIP knows: connected, redistributed, learned with hop count, next hop and age, or held down |
+| `show ip rip neighbors`, `show ip rip vrf NAME neighbors` | Routers heard from: version, distance, last update, bad packets and routes |
+| `show ip rip interface`, `show ip rip vrf NAME interface` | Interfaces in RIP: versions, authentication, split horizon, updates received, sent and ignored |
+| `show ipv6 rip`, `show ipv6 rip vrf NAME` | RIPng state (`/api/ripng`, `?vrf=NAME`); `database`, `neighbors` and `interface` as for RIP |
+| `show ipv6 rip database`, `show ipv6 rip neighbors`, `show ipv6 rip interface` | RIPng prefixes, neighbors and interfaces, also with `vrf NAME` |
+| `show ip route rip`, `show ipv6 route rip` | Routes from RIP and RIPng |
+| `show ip eigrp neighbors`, `show ip eigrp neighbors detail`, `show ip eigrp vrf NAME neighbors` | EIGRP neighbors: hold time, uptime, SRTT, RTO, queue (`/api/eigrp`, `?vrf=NAME`); `detail` adds version, stub, BFD and retransmissions |
+| `show ip eigrp topology`, `show ip eigrp vrf NAME topology` | Destinations with successors and feasible successors |
+| `show ip eigrp topology all-links`, `show ip eigrp topology active` | Also the paths that are not feasible; only the routes that are being computed, with the neighbors they wait for |
+| `show ip eigrp topology A.B.C.D`, `show ip eigrp topology A.B.C.D/M` | Every path of one destination with its metric components and external data |
+| `show ip eigrp interfaces`, `show ip eigrp interfaces detail`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
+| `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
+| `show ipv6 eigrp neighbors detail`, `show ipv6 eigrp interfaces detail`, `show ipv6 eigrp topology all-links`, `show ipv6 eigrp topology active`, `show ipv6 eigrp topology X:X::X`, `show ipv6 eigrp topology X:X::X/M` | The detailed forms, as for IPv4 |
+| `show ip route eigrp`, `show ipv6 route eigrp` | Routes from EIGRP |
+| `clear ip eigrp neighbors [ADDRESS\|IF]`, `clear ip eigrp vrf NAME neighbors` | Reset EIGRP adjacencies (`POST /api/eigrp/clear?neighbor=ADDRESS&interface=IF`) |
+| `clear ipv6 eigrp neighbors [ADDRESS\|IF]`, `clear ipv6 eigrp vrf NAME neighbors` | The same for IPv6 (`POST /api/eigrp6/clear`) |
 | `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) and the [OSPFv2 options](configuration.md#ospfv2-options) in effect: ABR type, RFC 1583, prefix suppression, `max-lsa` (LSAs now, time until OSPF starts again), redistribution limit. `/api/ospf`: `options`, and per interface `options` |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
@@ -756,6 +779,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
 | `show ipv6 ospf fast-reroute`, `show ipv6 ospf fast-reroute PREFIX`, `show ipv6 ospf fast-reroute prefix-summary`, `show ospfv3 fast-reroute`, `show ospfv3 fast-reroute PREFIX`, `show ospfv3 fast-reroute prefix-summary` | Repair paths of OSPFv3, as for `show ip ospf fast-reroute` |
 | `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
+| `show ipv6 ospf segment-routing`, `show ospfv3 segment-routing` | [Segment routing in OSPFv3](segment-routing.md#ospfv3): nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
 | `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
 | `show ospfv3 database detail`, `show ospfv3 database detail adv-router A.B.C.D`, `show ospfv3 database detail self-originate` | The same per address family |
@@ -825,6 +849,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
+| `show babel`, `show babel vrf NAME` | Babel instance: router-id, sequence number, interfaces, neighbors, requests (`/api/babel`, `?vrf=NAME`). See [babel.md](babel.md) |
+| `show babel interface`, `show babel vrf NAME interface` | Interfaces with `babel enable`: state and why one does not run, link type, cost, intervals, authentication, packets |
+| `show babel neighbors`, `show babel vrf NAME neighbors` | Neighbors: Hello history, cost in each direction, round-trip time, routes in use and known, BFD |
+| `show babel topology`, `show babel vrf NAME topology` | Every prefix with all its routes: metric, advertised metric, router-id, sequence number, feasibility |
+| `show ip route babel`, `show ipv6 route babel` | Routes from Babel (code `A`) |
+| `clear babel neighbors [IF]`, `clear babel vrf NAME neighbors [IF]` | Forget the neighbors and find them again (`POST /api/babel/clear`, `interface`, `vrf`) |
 
 `show ip protocols` lists every instance; a VRF's carries its VRF and its own router ID
 (`Routing Protocol is "ospf 2" (vrf red)`, `Routing Protocol is "isis CE" (vrf red)`).
@@ -904,6 +934,16 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
+| `show mpls traffic-eng tunnels`, `show mpls traffic-eng tunnels IFNAME` | Traffic engineering tunnels that start here: state and the reason when down, path options, bandwidth, path with labels and backup, history; then the paths that pass or end here ([mpls-te.md](mpls-te.md#checking-it)) |
+| `show mpls traffic-eng tunnels brief` | One line per tunnel and path |
+| `show mpls traffic-eng topology` | The traffic engineering database of each OSPF area and IS-IS level: links with metrics, attribute flags and free bandwidth per priority |
+| `show mpls traffic-eng link-management`, `show mpls traffic-eng link-management bandwidth-allocation` | This router's links: what can be reserved, what is, flags, weight, backup tunnel, and why a link is not used |
+| `show ip explicit-paths` | The configured `ip explicit-path` lists |
+| `show ip rsvp interface` | RSVP per interface: bandwidth allocated and allowed |
+| `show ip rsvp neighbor` | RSVP neighbors: refresh reduction, hello state, when last heard |
+| `show ip rsvp sender`, `show ip rsvp reservation` | The paths (Path messages) and the reservations with labels (Resv messages) |
+| `show ip rsvp counters` | Messages by type, malformed and refused ones, timers |
+| `mpls traffic-eng reoptimize`, `mpls traffic-eng reoptimize TunnelN` | Look for better paths now |
 | `show segment-routing mpls state` | Segment routing: enabled, or `WAITING` for its label blocks and who holds labels in them; conflicts between SIDs; labels the kernel refused |
 | `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
 | `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels |
@@ -1111,6 +1151,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear ip nbar protocol-discovery`, `clear ip nbar protocol-discovery interface WORD` | Start the traffic counts per application again |
 | `clear ip nat port-mapping *`, `clear ip nat port-mapping host ADDRESS`, `clear ip nat port-mapping tcp <1-65535>`, `clear ip nat port-mapping udp <1-65535>`, `clear ip nat port-mapping vrf WORD` | Close ports that inside hosts opened, with their connections |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
@@ -1156,6 +1197,11 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter` | Destination, VRF, port, protocol, packets and records sent, send errors, last error |
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
+| `show ip nbar protocol-discovery` | Traffic of each application on the interfaces with `ip nbar protocol-discovery`, the most traffic first ([nbar.md](nbar.md)) |
+| `show ip nbar protocol-discovery interface WORD`, `show ip nbar protocol-discovery interface WORD top-n <1-255>` | One interface |
+| `show ip nbar protocol-discovery top-n <1-255>` | Only the applications with the most traffic |
+| `show ip nbar protocol-id`, `show ip nbar protocol-id WORD` | Applications that `match protocol` knows, with their numbers |
+| `show ip nbar statistics` | Application recognition: whether it runs and for whom, lines that cannot match, connections recognised and unknown, limits hit |
 | `show restconf` | Whether RESTCONF answers and where, number of YANG modules, open event streams ([restconf.md](restconf.md)) |
 | `show netconf-yang status` | Whether NETCONF answers, its port and datastores ([netconf.md](netconf.md)) |
 | `show netconf-yang sessions` | NETCONF sessions: user, address, counters |
@@ -1212,6 +1258,7 @@ See [diagnostics.md](diagnostics.md). The exec commands `ping`, `traceroute`, `m
 | `show control-plane host open-ports` | The router's TCP and UDP sockets with state, VRF or device, and process; `vrf NAME` limits to one VRF |
 | `show mac address-table address H.H.H` | The VLAN and port where a MAC address was learned |
 | `show monitor capture`, `show monitor capture WORD` | Capture points: interfaces, filter, limits, state, packets captured and seen, why it stopped |
+| `monitor ip nbar`, `monitor ip nbar host A.B.C.D \| X:X::X`, `monitor ip nbar seconds <1-3600>`, `monitor ip nbar host A.B.C.D \| X:X::X seconds <1-3600>` | Connections as their application is recognised, with the name of the server, until Ctrl-C. Personal data: nothing of it is stored ([nbar.md](nbar.md#privacy)) |
 | `show monitor capture WORD buffer`, `show monitor capture WORD buffer brief` | One line per captured packet: time, interface, direction, addresses, ports, protocol, length |
 | `show monitor capture WORD buffer dump` | The same with the bytes in hexadecimal |
 | `show debugging` | The debug topics that are on |
@@ -1398,6 +1445,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table (each entry with `owner` `ldp`, `vrf` or `bgp`, and for BGP `rd` and `not_installed`), `label_allocation`, `kernel` and `kernel_reason`, `label_space` (every label and its owner) and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local LDP label. Answers without LDP when BGP uses labels or `mpls bgp forwarding` is set (404 without any MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without any MPLS) |
+| `/api/mpls/traffic-eng` | Traffic engineering: tunnels, transit paths, links, explicit paths |
+| `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
+| `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
+| `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
 | `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
@@ -1530,14 +1581,20 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logs/clear` | POST: `clear logging` |
 | `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
-| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
-| `/api/ntp` | NTP status and associations; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
+| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `ptp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
+| `/api/ptp` | The [PTP](ptp.md) clock: state, offset, master, time properties, ports, clocks; 404 without `ptp clock` |
+| `/api/ptp/step` | POST, local socket only: `ptp clock step` |
+| `/api/ntp` | NTP status and associations; `clock_owner` is `ptp` while PTP sets the clock, `ptp_differs` when the servers have another time; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
 | `/api/snmp/access` | Views, groups, communities, users and contexts (`show snmp view`, `group`, `community`, `user`, `context`), and `missing_views` |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/nbar` | `show ip nbar`: `active`, `error`, `used_by`, `interfaces` (each with `applications`: packets, bytes and rates in and out), `counters`, `problems` |
+| `/api/nbar/applications` | `show ip nbar protocol-id`: `name`, `id`, `description`, `custom` |
+| `/api/nbar/clear` | `POST`: `clear ip nbar protocol-discovery` (query `interface`) |
+| `/api/nbar/names` | `POST`: `monitor ip nbar`: a stream of JSON lines with `time`, `client`, `server`, `protocol`, `application`, `name`; body `host`, `seconds`. Local API socket only |
 | `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
 | `/api/gnmi` | `show gnxi state`: `enabled`, servers with ports, `listeners`, `connections`, `methods` with counters, `subscribers` (paths without keys) |
 | `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |

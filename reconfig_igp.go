@@ -107,6 +107,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.dirty, o.spfDirty = true, true
 	o.syncFast() // ospf_ifopts.go
 	o.srAttach() // sr_ospf.go
+	o.teAttach() // te_ospf.go
 	o.updateRedist()
 	o.timers()
 }
@@ -119,6 +120,7 @@ func (o *OSPF) shutdown() {
 	}
 	o.grShutdown()      // ospf_gr.go
 	o.sr.detach("ospf") // sr.go
+	o.te.detach("ospf") // te.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -192,6 +194,8 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 		}
 	}
 	o.lastWatch = time.Time{}
+	o.viewed = nil                   // ospf6_ext.go
+	o.srAttach()                     // sr_ospf6.go
 	o.dirty, o.spfDirty = true, true // spf: the distance may have changed
 	o.updateRedist()
 	o.timers()
@@ -202,7 +206,8 @@ func (o *OSPF6) shutdown() {
 	for _, i := range slices.Clone(o.ifaces) {
 		o.detach(i)
 	}
-	o.grShutdown() // ospf6_gr.go
+	o.grShutdown()        // ospf6_gr.go
+	o.sr.detach(o.name()) // sr.go
 	o.mu.Unlock()
 	o.mrib.FlushFamily("ospf6", o.v4)
 }
@@ -289,6 +294,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 	}
 	s.lastWatch = time.Time{}
 	s.srAttach() // sr_isis.go
+	s.teAttach() // te_isis.go
 	s.markDirty()
 	s.markSPF()
 	s.updateRedist()
@@ -302,6 +308,7 @@ func (s *ISIS) shutdown() {
 	}
 	s.mu.Unlock()
 	s.sr.detach("isis") // sr.go
+	s.te.detach("isis") // te.go
 	s.mrib.Flush("isis")
 }
 
@@ -381,6 +388,8 @@ func (r *Router) ospfUnit() *unit {
 			if err == nil {
 				o.sr = r.sr // segment routing (sr_ospf.go)
 				o.srAttach()
+				o.te = r.te // traffic engineering (te_ospf.go)
+				o.teAttach()
 			}
 			return o, err
 		},
@@ -394,7 +403,12 @@ func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
 			cfg := c.ospf6In("", v4)
 			warnDefaultIGPInVRF(c, name, ospf6IfaceRefs(cfg))
 			warnPEInDefault(name, cfg.PE, len(cfg.shams()) > 0)
-			return newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
+			o, err := newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
+			if err == nil {
+				o.sr = r.sr // segment routing (sr_ospf6.go)
+				o.srAttach()
+			}
+			return o, err
 		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPF6Config) []string { return append(c.policyRefs(), c.filterLists()...) })
@@ -413,6 +427,8 @@ func (r *Router) isisUnit() *unit {
 			if err == nil {
 				s.sr = r.sr // segment routing (sr_isis.go)
 				s.srAttach()
+				s.te = r.te // traffic engineering (te_isis.go)
+				s.teAttach()
 			}
 			return s, err
 		},

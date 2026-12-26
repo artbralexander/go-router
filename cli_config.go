@@ -43,6 +43,8 @@ type cfgSession struct {
 	entered bool     // the last line only entered a sub-mode
 	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
+	took    bool     // a line was applied
+	refused []string // why lines were refused, during a replay
 
 	offline  bool   // editing a candidate in the daemon (cfgmerge.go): no router to talk to
 	deferred bool   // commit mode: nothing applies until "commit"
@@ -134,6 +136,10 @@ func (s *cfgSession) root() *cliNode {
 		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
 	case modeBGPPolTmpl:
 		ch = append(ch, kw("exit-peer-policy", "Exit from template configuration mode"))
+	case modeEIGRPIf:
+		ch = append(ch, kw("exit-af-interface", "Exit from address family interface configuration mode"))
+	case modeEIGRPTopo:
+		ch = append(ch, kw("exit-af-topology", "Exit from address family topology configuration mode"))
 	}
 	return &cliNode{children: ch}
 }
@@ -245,7 +251,7 @@ func (s *cfgSession) incompleteInterface() bool {
 // isAFMode reports whether a mode is a BGP, OSPFv3 or IS-IS address family, which IOS leaves with
 // exit-address-family as well as exit.
 func isAFMode(m string) bool {
-	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || m == modeISISAF || m == modeVRFAF || isSRAFMode(m)
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || m == modeISISAF || m == modeRIPVRF || m == modeEIGRPVRF || m == modeEIGRPAF || m == modeVRFAF || isSRAFMode(m)
 }
 
 // handle runs one configuration-mode line; done ends the session.
@@ -272,6 +278,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
+	}
+	if m := s.mode(); m == modeEIGRPIf && strings.EqualFold(first, "exit-af-interface") || m == modeEIGRPTopo && strings.EqualFold(first, "exit-af-topology") {
+		first = "exit" // ios_eigrp.go
 	}
 	if isLISPExit(s.mode(), first) || isFlexExit(s.mode(), first) { // ios_lisp.go, flexalgo_config.go
 		first = "exit"
@@ -387,6 +396,7 @@ func (s *cfgSession) flush() {
 	}
 	err := s.apply(s.cur)
 	if err == nil {
+		s.took = true
 		s.dirty, s.batch, s.good = false, nil, s.snapshot()
 		if s.source == "" && s.commitModeOn() {
 			s.startCommitMode() // "service commit-mode" was just applied: the next lines wait for "commit"
@@ -414,16 +424,22 @@ func (s *cfgSession) flush() {
 	// replaying a batch that failed to start would restart the router once per line
 	var failed startError
 	if s.force || len(lines) <= 1 || errors.As(err, &failed) {
+		s.refused = append(s.refused, err.Error())
 		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
 		return
 	}
-	s.force = true
+	s.force, s.took, s.refused = true, false, nil
 	defer func() { s.force = false }()
 	for _, l := range lines {
 		s.handle(l)
 		if s.dirty {
 			s.flush()
 		}
+	}
+	// Lines that need each other are all refused one by one, as incomplete: that says
+	// nothing about what was wrong with them together.
+	if why := err.Error(); !s.took && !slices.Contains(s.refused, why) {
+		fmt.Fprintf(s.c.out, "%% Configuration rejected: %s\n", why)
 	}
 }
 

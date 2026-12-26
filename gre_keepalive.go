@@ -166,6 +166,7 @@ type tunnelMonitor struct {
 	ops      tunnelMonOps
 	shut     func() bool // "shutdown": never bring it up
 	resolveT time.Duration
+	retryT   time.Duration // after a first lookup that failed; doubles up to resolveT
 	tick     time.Duration // the keepalive period (tests shorten it)
 
 	mu     sync.Mutex
@@ -175,7 +176,11 @@ type tunnelMonitor struct {
 	isUp   bool // what the monitor last set
 }
 
-const tunnelResolveEvery = time.Minute
+const (
+	tunnelResolveEvery = time.Minute
+	// at startup the first lookup may come before the router's own forwarder or its uplink
+	tunnelResolveFirst = time.Second
+)
 
 // unresolvedRemote is the destination of a tunnel whose host name has not resolved
 // yet: the device exists (so addresses and bridge ports can be set) but stays down.
@@ -187,7 +192,7 @@ func unresolvedRemote(v6 bool) string {
 }
 
 func newTunnelMonitor(name string, g GREConfig, ops tunnelMonOps, shut func() bool) *tunnelMonitor {
-	t := &tunnelMonitor{name: name, g: g, ops: ops, shut: shut, resolveT: tunnelResolveEvery, isUp: true}
+	t := &tunnelMonitor{name: name, g: g, ops: ops, shut: shut, resolveT: tunnelResolveEvery, retryT: tunnelResolveFirst, isUp: true}
 	if a, err := netip.ParseAddr(g.Destination); err == nil {
 		t.remote = a
 	}
@@ -283,13 +288,24 @@ func (t *tunnelMonitor) run(done <-chan struct{}) {
 		tunnelRuntimes.Unlock()
 	}()
 	var resolveC <-chan time.Time
-	answers, asking := make(chan tunnelResolved, 1), false // the keepalives do not wait for a name server
+	var again func()                        // sets the time of the next lookup, once the last one has ended
+	answers := make(chan tunnelResolved, 1) // the keepalives do not wait for a name server
 	if t.g.hostDestination() {
 		r := t.lookup()
 		t.resolved(r.a, r.err)
-		rt := time.NewTicker(t.resolveT)
+		rt, retry := time.NewTimer(time.Hour), min(t.retryT, t.resolveT)
 		defer rt.Stop()
 		resolveC = rt.C
+		again = func() {
+			wait := t.resolveT
+			t.mu.Lock()
+			if !t.remote.IsValid() { // the tunnel is down until there is an address
+				wait, retry = retry, min(2*retry, t.resolveT)
+			}
+			t.mu.Unlock()
+			rt.Reset(wait)
+		}
+		again()
 	}
 	var kaC <-chan time.Time
 	var conn kaConn
@@ -315,13 +331,10 @@ func (t *tunnelMonitor) run(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-resolveC:
-			if !asking {
-				asking = true
-				go func() { answers <- t.lookup() }()
-			}
+			go func() { answers <- t.lookup() }()
 		case r := <-answers:
-			asking = false
 			t.resolved(r.a, r.err)
+			again()
 		case <-kaC:
 			t.mu.Lock()
 			if t.ka.tick() {

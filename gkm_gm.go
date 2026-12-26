@@ -267,7 +267,7 @@ func (sa *ikeSA) gkmRegistered(ps []ikePayload, ns ikeNotifies, now time.Time) {
 	}
 	if err := m.registered(sa, ps, ns, now); err != nil {
 		sa.conn.retry(sa.e, err.Error())
-		if len(sa.tasks) == 0 { // else it goes when the server knows why
+		if !sa.leaving { // else it goes when the server knows why
 			sa.close("not registered")
 		}
 	}
@@ -287,11 +287,13 @@ func (m *gkmMember) registered(sa *ikeSA, ps []ikePayload, ns ikeNotifies, now t
 		if errors.As(err, &unfit) {
 			typ = ikeNNoProposal
 		}
+		sa.leaving = true
 		sa.tasks = append(sa.tasks, &ikeTask{kind: taskLeaveGroup, gkm: m.conf.Name, group: typ})
 		return err
 	}
 	m.stats.registrations++
 	m.since = now
+	sa.conn.fails, sa.conn.lastErr = 0, ""
 	m.log().Info("getvpn registered", "server", sa.remote.Addr().String(), "keys", len(p.SAs))
 	m.take(p, steps, true, now)
 	return nil
@@ -305,7 +307,7 @@ func (m *gkmMember) register(sa *ikeSA, ask askFunc) {
 		}
 		if err := m.registered(sa, ps, ns, sa.e.env.Now()); err != nil {
 			sa.conn.retry(sa.e, err.Error())
-			if len(sa.tasks) == 0 {
+			if !sa.leaving {
 				sa.close("not registered")
 			}
 		}
@@ -325,8 +327,11 @@ func (sa *ikeSA) runLeave(t *ikeTask, ask askFunc) {
 
 // gkmRekeyed answers GSA_INBAND_REKEY: new keys, or the end of old ones.
 func (sa *ikeSA) gkmRekeyed(ps []ikePayload, ns ikeNotifies, reply func([]ikePayload), now time.Time) {
+	if !sa.authed {
+		return
+	}
 	m := sa.e.gkm.members[sa.conn.conf.GKM.Member]
-	if m == nil {
+	if m == nil || !sa.gkmInUse() || sa.leaving { // the next registration brings what is in force then
 		reply(nil)
 		return
 	}

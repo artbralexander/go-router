@@ -117,7 +117,17 @@ func (c *Config) srMPLS() *SRMPLSConfig {
 
 // srWanted reports whether segment routing runs: the global block and an IGP.
 func (c *Config) srWanted() bool {
-	return c.srMPLS() != nil && (c.OSPF != nil && c.OSPF.SR.on() || c.ISIS != nil && c.ISIS.SR.on())
+	return c.srMPLS() != nil && (c.OSPF != nil && c.OSPF.SR.on() || c.ISIS != nil && c.ISIS.SR.on() || len(c.srOSPF6()) > 0)
+}
+
+// srOSPF6 are the OSPFv3 instances of the default table that run segment routing.
+func (c *Config) srOSPF6() (out []*OSPF6Config) {
+	for _, v4 := range []bool{false, true} {
+		if o := c.ospf6In("", v4); o != nil && o.SR.on() {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 func (b *SRBlock) validate(what string) error {
@@ -146,7 +156,8 @@ func (m SRMap) validate(what string, v6 bool) error {
 
 func (c *Config) validateSR() error {
 	for _, in := range c.igpInstances() {
-		if in.VRF != "" && (in.OSPF != nil && in.OSPF.SR != nil || in.ISIS != nil && in.ISIS.SR != nil) {
+		if in.VRF != "" && (in.OSPF != nil && in.OSPF.SR != nil || in.ISIS != nil && in.ISIS.SR != nil ||
+			slices.ContainsFunc(in.ospf6s(), func(o *OSPF6Config) bool { return o.SR != nil && !o.v3 })) {
 			return fmt.Errorf("vrf %s: segment routing runs in the default table's IGPs only", in.VRF)
 		}
 	}
@@ -392,6 +403,11 @@ func (c *Config) srIfaces() []string {
 					}
 				}
 			}
+		}
+	}
+	for _, o := range c.srOSPF6() {
+		for _, i := range o.Interfaces {
+			add(i.Name, "", i.Passive || i.Inactive || o.passiveByDefault(i.Name, i.Name))
 		}
 	}
 	if i := c.ISIS; i != nil && i.SR.on() {

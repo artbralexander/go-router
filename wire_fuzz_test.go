@@ -35,10 +35,11 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
 	lsNLRIs, lsBodies := lsFuzzSeeds() // bgp_ls_test.go
 	return map[string][][]byte{
-		"mvpn":           mvSeeds(),
-		"vpc":            vpcSeeds(),
-		"netconf frames": {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
-		"netconf hello":  {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
+		"mvpn":                    mvSeeds(),
+		"application recognition": nbarSeeds(t),
+		"netconf frames":          {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
+		"netconf hello":           {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
+		"vpc":                     vpcSeeds(),
 		"netconf rpc": {[]byte(ncTestRPC(`<get><filter type="subtree"><interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"><interface><name>eth0</name><description/></interface></interfaces></filter></get>`)),
 			[]byte(ncTestRPC(`<edit-config><target><running/></target><config xmlns:nc="` + ncBase + `">` + ncTestIface("eth0", `<description nc:operation="replace">x</description>`) + `</config></edit-config>`))},
 		"bgp link state": lsNLRIs, "link state databases": lsBodies,
@@ -56,6 +57,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"sr isis tlvs":       {srISISSeed()}, "sr ospf ri": {encodeOSPFRI(ospfSRInfo{Algos: []uint8{0}, SRGB: []SRBlock{{16000, 23999}}, SRLB: []SRBlock{{15000, 15999}}, Defs: []flexDef{{Algo: 128, Metric: 1, ExcludeAny: flexGroup{1}, PrefixMetric: true}}})},
 		"sr ospf prefix": {encodeOSPFExtPrefix(ospfExtPrefix{RouteType: 1, Prefix: v4[0], SIDs: []srPrefixSID{{Index: 5}}, FAPM: []ospfFAPM{{Algo: 128, Metric: 7}}}), encodeOSPFExtPrefix(ospfExtPrefix{Prefix: v4[0], Range: 9, SIDs: []srPrefixSID{{Index: 5}}})},
 		"sr ospf link":   {encodeOSPFExtLink(ospfExtLink{Type: 2, ID: 1, Data: 2, SIDs: []srAdjSID{{Label: 24001}, {Label: 24002, LAN: true, NbrRID: 3}}, Attr: flexAttr{Group: flexGroup{1, 2}, SRLG: []uint32{7}, TE: 5, HasTE: true, Delay: 9, HasDelay: true}})},
+		"ospf3 extended": ext6Seeds(),
 		"ospf":           {buildOSPF(ospfHello, 1, 0, hello)}, "ospf hello": {hello},
 		"ospf lsa":          {buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(2, links)).raw},
 		"ospf router lsa":   {encodeRouterLSA(2, links)},
@@ -63,6 +65,12 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
 		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
+		"rip": {encodeRIP(ripResponse, 2, []ripRTE{{Prefix: v4[0], Metric: 2, NextHop: ip("10.0.0.2")}, {Prefix: v4[1], Metric: 3}}, ripSign{Type: ripAuthMD5, KeyID: 1, Key: "k"}),
+			encodeRIP(ripResponse, 1, []ripRTE{{Prefix: v4[0], Metric: 2}}, ripSign{}), encodeRIPWholeRequest(2, ripSign{Type: ripAuthText, Key: "k"})},
+		"eigrp":    eigrpSeeds(false),
+		"eigrp6":   eigrpSeeds(true),
+		"ripng":    {encodeRIPng(ripResponse, []ripRTE{{Prefix: prefixes[0], Metric: 2}, {Prefix: prefixes[1], Metric: 3, NextHop: ip("fe80::2")}}), encodeRIPngWholeRequest()},
+		"babel":    babelSeedPackets(),
 		"isis lsp": isisFuzzSeeds(), "isis restart": {{1, 0, 30}, {2, 0, 30, 0, 0, 0, 0, 0, 2}},
 		"hsrp":        {hsrpTestMsg(false).encode(hsrpSigner{text: "cisco"}), hsrpTestMsg(true).encode(hsrpSigner{md5: true, key: "k"}), hsrpTestMsg(true).encode(hsrpSigner{text: "cisco"})},
 		"hsrp packet": {hsrpPacket(ip("192.0.2.1"), true, hsrpTestMsg(true).encode(hsrpSigner{})), hsrpPacket(ip("fe80::1"), true, hsrpTestMsg(true).encode(hsrpSigner{}))},
@@ -119,12 +127,14 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ip sla control":       {slaTestRequest().pack()},
 		"ip sla responder":     {slaTestRequest().pack(), packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
 		"twamp":                twampSeeds(),
+		"ptp":                  ptpSeeds(),
 		"ip sla measurement":   {packSLAMeasure(slaMeasure{Sent: 1, Seq: 1}, 124)},
 		"icmp timestamp reply": {append([]byte{14, 0}, icmpTimestamp(1, 2, 3)[2:]...)},
 		"eap":                  {eapPacket{Code: eapResponse, ID: 1, Type: eapIdentity, Data: []byte("user")}.encode()},
 		"ikev2 cfg":            {{ikeCfgRequest, 0, 0, 0, 0, ikeCfgIP4, 0, 0, 0, ikeCfgIP4DNS, 0, 4, 10, 0, 0, 1}},
 		"lisp":                 lispSeeds(),
 		"gnmi":                 gnmiSeeds(),
+		"rsvp":                 rsvpSeeds(), "rsvp packet": {ipPacketSeed()}, "ospf te": {encodeOSPFTE(ospfTELSA{Router: ip("192.0.2.1")}), encodeOSPFTE(ospfTELSA{IsLink: true, Type: 1, ID: 7, teAttrs: teSeed()})}, "isis te": encodeISISTE(teSeed()),
 		"l2tp": {l2tpSeedMsg().encodeSigned([]L2TPDigest{{Secret: "x"}}, nil), l2tpHiddenSeed(), (&l2tpMsg{Ver: 2, ID: 1}).addU16(avpMessageType, true, l2tpHello).encode(),
 			l2tp2Msg(l2tpSCCRQ).add(avpHostName, true, []byte("lac")).addU16(avpAssignedTunnel, true, 7).addU16(avpRecvWindow, true, 4).add(avpChallenge, true, l2tpRandom(16)).encode()},
 		"port mapping nat-pmp": {mustHex("00020000005013880000003c"), {0, 0}},
@@ -278,4 +288,13 @@ func TestTryParserNotices(t *testing.T) {
 			t.Errorf("%s: a panic is not told from a good run", name)
 		}
 	}
+}
+
+func eigrpSeeds(v6 bool) (out [][]byte) {
+	for _, r := range eigrpRouteSamples(v6) {
+		for _, wide := range []bool{false, true} {
+			out = append(out, encodeEIGRP(eigrpUpdate, 0, 5, 6, 100, encodeERoute(r, wide), eigrpSign{Type: eigrpAuthSHA, Key: "k", Src: netip.MustParseAddr("192.0.2.1")}))
+		}
+	}
+	return append(out, encodeEIGRP(eigrpHello, 0, 0, 0, 100, eigrpParamTLV([6]uint8{1, 0, 1}, 15), eigrpSign{Type: eigrpAuthMD5, KeyID: 1, Key: "k"}))
 }

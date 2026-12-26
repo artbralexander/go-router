@@ -197,10 +197,40 @@ func (tp TrustPoint) acmeWants() string {
 }
 
 // acmeSettings identifies everything that can make an attempt fail: when it changes, the
-// next attempt does not wait for the back-off.
-func (tp TrustPoint) acmeSettings() string {
+// next attempt does not wait for the back-off. With dns01 that is also the server, zone and
+// key of the update method, which c has.
+func (tp TrustPoint) acmeSettings(c *Config) string {
 	tp.Certificate, tp.CACertificates, tp.AutoEnroll = "", nil, 0
+	if m := tp.acmeDNSMethod(c); m != nil {
+		return acmeHash([]any{tp, m.DDNS})
+	}
 	return acmeHash(tp)
+}
+
+// acmeDNSMethod is the update method that dns01 uses, nil without.
+func (tp TrustPoint) acmeDNSMethod(c *Config) *DDNSMethod {
+	if tp.Enrollment != "acme" || tp.ACME == nil || tp.ACME.Auth != "dns01" {
+		return nil
+	}
+	return ddnsMethodOf(c, tp.ACME.DDNSMethod)
+}
+
+// pkiSpec is the pki unit's slice of the configuration: the trustpoints, and the update
+// methods with which they answer dns01 challenges.
+func pkiSpec(c *Config) any {
+	if c.PKI == nil {
+		return nil
+	}
+	var ms []*DDNSUpdate
+	for _, tp := range c.PKI.TrustPoints {
+		if m := tp.acmeDNSMethod(c); m != nil {
+			ms = append(ms, m.DDNS)
+		}
+	}
+	return struct {
+		PKI     any
+		Methods []*DDNSUpdate
+	}{c.PKI, ms}
 }
 
 // acmeAccountID names an account: one per CA and external account.
@@ -245,7 +275,8 @@ func (st *acmeState) leaf() *x509.Certificate {
 }
 
 // due is when the next automatic attempt is to be made and why; ok is false for never.
-func (st *acmeState) due(tp TrustPoint, keyOK bool) (at time.Time, why string, ok bool) {
+// settings are the trustpoint's acmeSettings.
+func (st *acmeState) due(tp TrustPoint, settings string, keyOK bool) (at time.Time, why string, ok bool) {
 	if tp.AutoEnroll == 0 || tp.acmeMissing() != "" {
 		return at, "", false
 	}
@@ -261,7 +292,7 @@ func (st *acmeState) due(tp TrustPoint, keyOK bool) (at time.Time, why string, o
 		why = "renewal"
 		at = st.renewal(leaf, tp.AutoEnroll)
 	}
-	if st.Failures > 0 && st.Settings == tp.acmeSettings() && st.NextTry.After(at) {
+	if st.Failures > 0 && st.Settings == settings && st.NextTry.After(at) {
 		at = st.NextTry
 	}
 	if st.WaitURL == tp.ACME.URL && st.WaitUntil.After(at) {
@@ -283,11 +314,11 @@ func (st *acmeState) renewal(leaf *x509.Certificate, percent int) time.Time {
 }
 
 // failed notes an attempt that got nothing and when the next one may be made.
-func (st *acmeState) failed(tp TrustPoint, now time.Time, err error, spent bool) {
-	if st.Settings != tp.acmeSettings() {
+func (st *acmeState) failed(tp TrustPoint, settings string, now time.Time, err error, spent bool) {
+	if st.Settings != settings {
 		st.Failures = 0
 	}
-	st.Settings = tp.acmeSettings()
+	st.Settings = settings
 	st.Failures++
 	st.LastError = err.Error()
 	d := acmeBackoff[min(st.Failures, len(acmeBackoff))-1]
@@ -389,7 +420,7 @@ func (m *acmeManager) configure(c *Config) {
 	m.mu.Lock()
 	m.cfg = c
 	if m.busy != "" {
-		if tp := c.trustPoint(m.busy); tp == nil || tp.acmeSettings() != m.busyIs {
+		if tp := c.trustPoint(m.busy); tp == nil || tp.acmeSettings(c) != m.busyIs {
 			m.cancel()
 		}
 	}
@@ -436,7 +467,7 @@ func (m *acmeManager) next() (tp TrustPoint, at time.Time, why string, ok bool) 
 			continue
 		}
 		st := m.state(t.Name)
-		if a, w, yes := st.due(t, m.keyMatches(t, st)); yes && (!ok || a.Before(at)) {
+		if a, w, yes := st.due(t, t.acmeSettings(m.cfg), m.keyMatches(t, st)); yes && (!ok || a.Before(at)) {
 			tp, at, why, ok = t, a, w, true
 		}
 	}
@@ -511,7 +542,7 @@ func (m *acmeManager) enroll(name string, auto bool) error {
 		m.mu.Unlock()
 		return fmt.Errorf("trustpoint %s has no enrollment protocol acme", name)
 	}
-	tp, st := *ptr, m.state(name)
+	tp, st, settings := *ptr, m.state(name), ptr.acmeSettings(m.cfg)
 	if why := tp.acmeMissing(); why != "" {
 		m.mu.Unlock()
 		return errors.New(why)
@@ -521,14 +552,14 @@ func (m *acmeManager) enroll(name string, auto bool) error {
 		return fmt.Errorf("the CA asked us to wait until %s (%s)", st.WaitUntil.UTC().Format(time.RFC3339), st.LastError)
 	}
 	if auto { // the operator may have been quicker
-		if at, _, ok := st.due(tp, m.keyMatches(tp, st)); !ok || at.After(now) {
+		if at, _, ok := st.due(tp, settings, m.keyMatches(tp, st)); !ok || at.After(now) {
 			m.mu.Unlock()
 			return nil
 		}
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, acmeAttemptTimeout)
 	defer cancel()
-	m.busy, m.busyIs, m.step, m.cancel = name, tp.acmeSettings(), "contacting the CA", cancel
+	m.busy, m.busyIs, m.step, m.cancel = name, settings, "contacting the CA", cancel
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -544,7 +575,7 @@ func (m *acmeManager) enroll(name string, auto bool) error {
 			return fmt.Errorf("interrupted: %w", err) // stopping, or the settings changed: not a failure
 		}
 		var n acmeState
-		werr := m.update(name, func(st *acmeState) { st.failed(tp, m.now(), err, spent); n = *st })
+		werr := m.update(name, func(st *acmeState) { st.failed(tp, settings, m.now(), err, spent); n = *st })
 		if werr != nil {
 			m.log.Error("cannot write the state file", "err", werr)
 		}
@@ -605,10 +636,7 @@ func (m *acmeManager) attempt(ctx context.Context, tp TrustPoint, spent *bool) (
 	}
 	var solver acmeSolver = &acmeHTTP01{vrf: tp.VRF, cfg: run}
 	if a.Auth == "dns01" {
-		dm := ddnsMethodOf(run, a.DDNSMethod)
-		if dm == nil || dm.DDNS == nil { // in the same change as the trustpoint, not yet the running one
-			dm = ddnsMethodOf(cfg, a.DDNSMethod)
-		}
+		dm := ddnsMethodOf(cfg, a.DDNSMethod) // the running configuration may still have the one before the change
 		if dm == nil || dm.DDNS == nil {
 			return nil, fmt.Errorf("no ip ddns update method %s", a.DDNSMethod)
 		}
@@ -821,7 +849,7 @@ func acmeStatus() []ACMEStatus {
 		if m.busy == tp.Name {
 			s.Step = m.step
 		}
-		if at, why, ok := st.due(tp, m.keyMatches(tp, st)); ok {
+		if at, why, ok := st.due(tp, tp.acmeSettings(m.cfg), m.keyMatches(tp, st)); ok {
 			if at.Before(now) {
 				at = now
 			}

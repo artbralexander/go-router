@@ -120,7 +120,7 @@ var csRules = map[string]string{
 	"object-group": "object-groups", "address-list": "object-groups",
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "policy-map type control": "aaa", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
-	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
+	"ip nat": "nat", "ip nbar": "qos", "nat": "nat", "nat64": "nat", "nat66": "nat",
 	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
@@ -137,7 +137,7 @@ var csRules = map[string]string{
 	"snmp-server": "monitoring", "snmp": "monitoring", "flow": "monitoring", "sflow": "monitoring", "call-home": "monitoring", "history": "monitoring", "telemetry": "monitoring",
 	"restconf": "system", "netconf-yang": "system", "gnxi": "system",
 	"ip route": "static-routes", "ipv6 route": "static-routes",
-	"ntp": "time", "clock": "time",
+	"ntp": "time", "clock": "time", "ptp": "interfaces",
 	"enable": "users", "parser": "users", "privilege": "users",
 	"ip sla": "tracking", "track": "tracking",
 	"vrf": "vrf",
@@ -149,7 +149,7 @@ var csRules = map[string]string{
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces", "eap": "interfaces", "authentication": "interfaces", "mka": "keys",
 	"ipv6 neighbor": "interfaces", "pppoe": "interfaces", "ip local": "interfaces", "ipv6 local": "dhcp", "ipv6 general-prefix": "interfaces",
-	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "segment-routing": "routing", "performance-measurement": "interfaces", "l2vpn": "routing",
+	"router": "routing", "ipv6 router": "routing", "bfd": "routing", "mpls": "routing", "segment-routing": "routing", "ip rsvp": "routing", "ip explicit-path": "routing", "performance-measurement": "interfaces", "l2vpn": "routing",
 	"pseudowire-class": "routing", "l2tp-class": "routing", "vpdn": "interfaces", "vpdn-group": "interfaces", "bridge-domain": "routing", "ip pim": "routing", "ip igmp": "routing", "ip mroute": "routing", "ip msdp": "routing",
 	"ipv6 multicast-routing": "routing", "ipv6 pim": "routing", "ipv6 mld": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
@@ -163,7 +163,7 @@ var csRules = map[string]string{
 // csIfPolicyLines are the interface lines of the section "interface-policy".
 var csIfPolicyLines = []string{"ip access-group", "ipv6 traffic-filter", "mac access-group", "ip nat", "nat66", "nat64",
 	"zone-member", "firewall", "service-policy", "ip policy", "ipv6 policy", "ip verify", "ipv6 verify", "ip helper-address",
-	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns"}
+	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns", "ip nbar"}
 
 // csKept are lines inside a synchronised block that stay each router's own.
 var csKept = map[string][]string{

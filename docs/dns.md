@@ -624,6 +624,11 @@ interface eth0
   (RFC 8945) with HMAC-SHA256 (default) or HMAC-SHA512; the answer's signature is
   checked. REFUSED, NOTAUTH and NOTZONE are permanent. Truncated answers are retried
   over TCP.
+- **Changed settings**: a method that a configuration change leaves as it is keeps its state
+  and sends nothing. When the server, zone, key or host name of a DDNS method changes, the new
+  settings are used at once. The record written with the earlier ones is deleted with those,
+  and only that record, once the interface has lost its address; it is tried for about
+  8 hours. This memory does not survive a restart, or the removal of the method.
 - **When**: the interface is checked every 30 s; an update is sent when an address
   changes, but not more often than `interval minimum` (default 60 s), and again after
   `interval maximum` (default: only on change). Updates leave through the interface's

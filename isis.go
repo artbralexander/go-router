@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -122,6 +124,7 @@ type isisLevel struct {
 	spfRuns  int
 	auth     *ISISAuth
 	routes   map[netip.Prefix]*Route
+	auto     map[netip.Prefix]*Route // the same with traffic engineering tunnels (te_auto.go)
 	leakUp   map[netip.Prefix]uint32 // L1 routes the L2 LSP advertises
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
@@ -179,6 +182,7 @@ type ISIS struct {
 	resolve  func(name, addr string) (*ifaceInfo, error)
 	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context
@@ -481,6 +485,7 @@ func (s *ISIS) watchIfaces() {
 				s.markDirty()
 				s.markSPF()
 			}
+			s.setMTU(c, info.MTU)
 			continue
 		}
 		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
@@ -627,6 +632,25 @@ func (s *ISIS) send(c *isisCircuit, level int, pdu []byte) {
 	}
 	if err := c.conn.Send(dst, pdu); err != nil {
 		s.log.Debug("send", "if", c.ifc.Name, "err", err)
+		if errors.Is(err, syscall.EMSGSIZE) && len(pdu)+3 <= c.ifc.MTU {
+			s.lastWatch = time.Time{} // the MTU is not what it was: look at the next tick
+		}
+	}
+}
+
+// setMTU follows the MTU of a circuit's interface, whoever changed it. Hellos are padded to
+// it: with the old one they are too long to be sent, or do not show that long packets pass.
+// One goes out at once, since those of the last seconds may not have arrived.
+func (s *ISIS) setMTU(c *isisCircuit, mtu int) {
+	if mtu == c.ifc.MTU {
+		return
+	}
+	s.log.Info("MTU changed", "if", c.ifc.Name, "from", c.ifc.MTU, "to", mtu)
+	i := *c.ifc
+	i.MTU = mtu
+	c.ifc, c.bigLSP = &i, false
+	if !c.passive {
+		s.sendHellos(c)
 	}
 }
 

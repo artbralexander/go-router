@@ -97,7 +97,8 @@ SCAVENGER share what VOICE leaves 50:5, and everything else shares the rest per 
 | `match dscp V...` | up to 8 DSCP values, by number (0-63) or name (`ef`, `af11`...`af43`, `cs1`...`cs7`, `default`), IPv4 and IPv6 |
 | `match precedence V...` | up to 8 IP precedence values (0-7, or `routine`, `priority`, `immediate`, `flash`, `flash-override`, `critical`, `internet`, `network`): the top 3 bits of the DSCP |
 | `match access-group name NAME`, `match access-group N` | packets an access list permits: the IPv4 standard or extended list and the IPv6 list of that name (both, when both exist). Entries are evaluated in order; a `deny` entry means "not this class" |
-| `match protocol ip`, `match protocol ipv6` | the IP version (NBAR application names are not supported) |
+| `match protocol ip`, `match protocol ipv6` | the IP version |
+| `match protocol APPLICATION` | connections of an application: `netflix`, `ssh`, one of your own (`ip nbar custom`), or `unknown` ([nbar.md](nbar.md)). The first packets of a connection are `unknown`. Not in the queues of an input policy, and not in `control-plane` |
 | `match packet length [min N] [max N]` | the IP packet length in bytes |
 | `match input-interface IF` | the interface the packet arrived on, also for a member of a VRF and in an output policy (which class of the uplink a LAN gets) |
 | `match vlan V...` | the VLANs of a trunk: numbers and ranges (`10 20-29`) |
@@ -259,7 +260,7 @@ and their order, the router accepts:
 | What | Matched by | Limit |
 |---|---|---|
 | established BGP, LDP and MSDP connections | both addresses and both ports | none |
-| neighbors of OSPF, OSPFv3, PIM, VRRP, HSRP, BFD and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
+| neighbors of OSPF, OSPFv3, RIP, RIPng, EIGRP, PIM, VRRP, HSRP, BFD, Babel and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
 | IPv6 neighbor solicitations and advertisements from the link | hop limit 255 | 1000 packets/s |
 
 What is above a limit takes the policy. The router reads the sessions and neighbors once
@@ -454,7 +455,7 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 | `class-map match-all`, `match-any` | yes |
 | `match any`, `dscp`, `precedence`, `access-group`, `protocol ip\|ipv6`, `packet length`, `not` | yes |
 | `match input-interface`, `match vlan`, `match cos` | yes; `cos` on input only |
-| `match protocol` with NBAR applications | no: there is no application recognition |
+| `match protocol` with applications | yes, with the router's own recognition: fewer applications than NBAR2 and no attributes (`match protocol attribute`) ([nbar.md](nbar.md)) |
 | `match qos-group`, `match class-map`, `match mpls experimental`, `match discard-class`, `match cos inner` | no; write the matches of a nested class-map in the class itself |
 | `bandwidth KBPS`, `percent`, `remaining percent` | yes |
 | `bandwidth remaining ratio` | no; `remaining percent` divides the same capacity |
