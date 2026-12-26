@@ -1,0 +1,21 @@
+frr defaults datacenter
+hostname vd
+interface lo
+ ip address 10.0.0.4/32
+interface eth0
+ ip address 10.100.4.2/30
+ip route 10.0.0.0/24 10.100.4.1
+router bgp 65000
+ bgp router-id 10.0.0.4
+ no bgp default ipv4-unicast
+ neighbor 10.100.4.1 remote-as 65000
+ neighbor 10.100.4.1 timers 3 9
+ neighbor 10.100.4.1 timers connect 2
+ address-family l2vpn evpn
+  neighbor 10.100.4.1 activate
+  advertise-all-vni
+  vni 10100
+   route-target import 65000:10100
+   route-target export 65000:10100
+  exit-vni
+ exit-address-family

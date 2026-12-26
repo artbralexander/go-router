@@ -308,9 +308,7 @@ type evpnMcast struct {
 	out    []mcOut // to send when the lock is free
 	lease  time.Time
 	learn  time.Duration
-	ran    time.Time
 	still  time.Time // the daemon stood still: no selective sending before
-	run    bool
 
 	// toRouter gives a report to the multicast routing of this router
 	toRouter func(bridge string, v6 bool, payload []byte)

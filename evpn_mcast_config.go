@@ -308,7 +308,7 @@ func (r *Router) registerEVPNMcastAPI(mux *apiMux) {
 			http.Error(w, "evpn not configured", 404)
 			return
 		}
-		js(w, r.evpn.mcast.status())
+		apiJSON(w, r.evpn.mcast.status())
 	})
 	mux.HandleFunc("POST /api/evpn/multicast/clear", func(w http.ResponseWriter, q *http.Request) {
 		if r.evpn == nil {
@@ -320,6 +320,6 @@ func (r *Router) registerEVPNMcastAPI(mux *apiMux) {
 			http.Error(w, "bad vni", 400)
 			return
 		}
-		js(w, map[string]int{"cleared": r.evpn.mcast.clear(uint32(vni))})
+		apiJSON(w, map[string]int{"cleared": r.evpn.mcast.clear(uint32(vni))})
 	})
 }
