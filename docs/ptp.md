@@ -216,7 +216,7 @@ does not depend on a certificate or a key chain that needs the time first.
 every switch: Ethernet only, sent to the address that no bridge passes on, 16 Sync and delay
 requests and 8 Announce messages a second, and the profile's own election (no `priority1`;
 `local-priority` of the port decides between equally good masters). It needs a domain from 24
-to 43, and all ports of a clock have the same profile.
+to 43, and all ports of a clock have the same profile: the first one decides, and a port with the other profile stays idle with that reason.
 
 ```
 ptp clock boundary domain 24

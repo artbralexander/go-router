@@ -237,10 +237,9 @@ Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:0
 
 ```
 clock protocol ptp                               ! PTP sets the system clock; without it PTP only measures
-ptp clock boundary domain 24                     ! or: ptp clock ordinary domain 0
+ptp clock boundary domain 0                      ! or: ptp clock ordinary domain 0
  priority1 100
  priority2 128
- local-priority 128                              ! G.8275.1
  utc-offset 37                                   ! TAI - UTC while no master tells it
  time-properties persist 300                     ! seconds
  clock-port UP slave                             ! or master; neither: the election decides
@@ -256,8 +255,17 @@ ptp clock boundary domain 24                     ! or: ptp clock ordinary domain
  clock-port DOWN master
   transport ipv6 multicast interface eth2
   delay-mechanism p2p                            ! or e2e
+```
+
+With the telecom profile G.8275.1, which all ports of a clock have or none has:
+
+```
+ptp clock boundary domain 24                     ! 24-43
+ local-priority 128
  clock-port CORE profile g8275.1 local-priority 10
   transport ethernet multicast interface eth3
+ clock-port EDGE master profile g8275.1
+  transport ethernet multicast interface eth4
 ```
 
 JSON: `system.clock_protocol`, and `ptp` with `boundary`, `domain`, `priority1`, `priority2`,
