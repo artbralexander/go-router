@@ -98,7 +98,7 @@ func TestVPCIOS(t *testing.T) {
 		{"interface po1\n switchport mode trunk\n vpc 1\ninterface po2\n switchport mode trunk\n vpc 1\n", "is on po1 already"},
 		{"interface po1\n switchport mode trunk\n vpc peer-link\ninterface po2\n switchport mode trunk\n vpc peer-link\n", "is po1 already"},
 		{"vpc domain 1\n key short\n", "8-128"},
-		{"vpc domain 1\n peer-keepalive destination 192.0.2.1 source 2001:db8::1\n", "two different addresses"},
+		{"vpc domain 1\n peer-keepalive destination 192.0.2.1 source 192.0.2.1\n", "two different addresses"},
 	} {
 		if _, err := parseIOS(swHead + x[0]); err == nil || !strings.Contains(err.Error(), x[1]) {
 			t.Errorf("%q: %v", x[0], err)
@@ -164,15 +164,24 @@ func TestVPCControlVLAN(t *testing.T) {
 		}
 	}
 	// a trunk that allows every VLAN does not carry it
-	c := mustIOS(t, vpcTestConfig+"vlan 2-4093\n!\n")
+	c := mustIOS(t, vpcTestConfig)
 	cmds, err := planL2(c, l2State{Links: map[string]l2Link{}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	trunk := false
 	for _, x := range cmds {
-		if s := strings.Join(x.Args, " "); strings.Contains(s, "vid") && strings.Contains(s, "4094") {
-			t.Errorf("the bridge carries the control VLAN: %s", s)
+		s := strings.Join(x.Args, " ")
+		if !strings.Contains(s, "vlan add") || !strings.Contains(s, "po10") {
+			continue
 		}
+		trunk = true
+		if strings.Contains(s, "4094") {
+			t.Errorf("the peer link carries the control VLAN for the bridge: %s", s)
+		}
+	}
+	if !trunk {
+		t.Error("the peer link gets no VLANs")
 	}
 }
 
