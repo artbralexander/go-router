@@ -287,6 +287,9 @@ func (l *LDP) pwStateOf(k string, p *pwLocal) PWState {
 		if p.withdrawn {
 			st.Reason = "local fault signalled by withdrawing our label"
 		}
+		if p.released != "" {
+			st.Reason = "the peer released our label: " + p.released
+		}
 	case p.advCW != r.fec.CW:
 		st.Reason = "control word negotiation: local " + pwOnOff(p.advCW) + ", remote " + pwOnOff(r.fec.CW)
 		if p.spec.CW == pwCWInclude {
