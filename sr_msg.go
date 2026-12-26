@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"slices"
 )
 
 // Segment routing on the wire: the IS-IS sub-TLVs of RFC 8667 and the OSPFv2 opaque
@@ -341,6 +342,7 @@ type ospfSRInfo struct {
 	SRLB  []SRBlock
 	Algos []uint8
 	Pref  *uint8
+	Defs  []flexDef // flexible algorithms (flexalgo_ospf.go)
 }
 
 func ospfSRRange(t uint16, r SRBlock) []byte {
@@ -357,6 +359,9 @@ func encodeOSPFRI(i ospfSRInfo) []byte {
 	}
 	if i.Pref != nil {
 		b = appendOTLV(b, ospfTLVSRMSPref, []byte{*i.Pref, 0, 0, 0})
+	}
+	for _, d := range i.Defs {
+		b = append(b, ospfFlexDef(&d)...)
 	}
 	return b
 }
@@ -388,6 +393,10 @@ func decodeOSPFRI(b []byte) (i ospfSRInfo, err error) {
 			if len(t.v) == 4 && i.Pref == nil {
 				p := t.v[0]
 				i.Pref = &p
+			}
+		case ospfTLVFAD:
+			if d, ok := decodeOSPFFlexDef(t.v); ok && !slices.ContainsFunc(i.Defs, func(x flexDef) bool { return x.Algo == d.Algo }) {
+				i.Defs = append(i.Defs, d)
 			}
 		}
 	}
@@ -462,6 +471,7 @@ type ospfExtPrefix struct {
 	Range     uint32
 	Inter     bool // of a range: it came from another area
 	SIDs      []srPrefixSID
+	FAPM      []ospfFAPM // metrics in flexible algorithms
 }
 
 func encodeOSPFExtPrefix(p ospfExtPrefix) []byte {
@@ -487,6 +497,9 @@ func encodeOSPFExtPrefix(p ospfExtPrefix) []byte {
 	v = append(v, a[:]...)
 	for _, s := range p.SIDs {
 		v = append(v, ospfPrefixSID(s)...)
+	}
+	for _, m := range p.FAPM {
+		v = append(v, ospfPrefixMetric(m)...)
 	}
 	return appendOTLV(nil, t, v)
 }
@@ -524,10 +537,15 @@ func decodeOSPFExtPrefix(b []byte) (out []ospfExtPrefix, err error) {
 		}
 		p.Prefix = netip.PrefixFrom(netip.AddrFrom4([4]byte(addr)), bits).Masked()
 		for _, s := range subs {
-			if s.t == ospfSubPfxSID {
+			switch s.t {
+			case ospfSubPfxSID:
 				if sid, ok := decodeOSPFPrefixSID(s.v); ok {
 					sid.Node = p.Node
 					p.SIDs = append(p.SIDs, sid)
+				}
+			case ospfSubFAPM:
+				if m, ok := decodeOSPFPrefixMetric(s.v); ok {
+					p.FAPM = append(p.FAPM, m)
 				}
 			}
 		}
@@ -541,12 +559,17 @@ type ospfExtLink struct {
 	Type     uint8 // of the link in the router LSA
 	ID, Data uint32
 	SIDs     []srAdjSID
+	Attr     flexAttr   // to send, for flexible algorithms
+	ASLA     []flexASLA // received (flexalgo_ospf.go)
 }
 
 func encodeOSPFExtLink(l ospfExtLink) []byte {
 	v := []byte{l.Type, 0, 0, 0}
 	v = binary.BigEndian.AppendUint32(v, l.ID)
 	v = binary.BigEndian.AppendUint32(v, l.Data)
+	if !l.Attr.empty() {
+		v = append(v, ospfASLA(l.Attr)...)
+	}
 	for _, a := range l.SIDs {
 		t, s := uint16(ospfSubAdjSID), []byte{0x60, 0, 0, a.Weight} // V and L: a label of this router
 		if a.LAN {
@@ -573,6 +596,12 @@ func decodeOSPFExtLink(b []byte) (l ospfExtLink, err error) {
 			return l, errors.New("malformed extended link LSA")
 		}
 		for _, s := range subs {
+			if s.t == ospfSubASLA {
+				if a, ok := decodeOSPFASLA(s.v); ok {
+					l.ASLA = append(l.ASLA, a)
+				}
+				continue
+			}
 			n := 4
 			if s.t == ospfSubLANAdj {
 				n = 8

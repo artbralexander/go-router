@@ -7,7 +7,10 @@ package main
 // fast-external-fallover" turns it off per instance. An interface neighbor (bgp_unnum.go)
 // is on the link whatever its AS, so its iBGP sessions are reset as well.
 
-import "log/slog"
+import (
+	"log/slog"
+	"net"
+)
 
 // linkChanged is called by the link monitor with every report about an interface.
 func (r *Router) linkChanged(index int, up bool) {
@@ -17,10 +20,27 @@ func (r *Router) linkChanged(index int, up bool) {
 	r.portLinkChanged(index, up)
 }
 
-// portLinkChanged is linkChanged for the interface that counts.
+// portLinkChanged is linkChanged for the interface that counts, and for the subinterfaces on
+// it when VPP drives the port: nothing else tells of them.
 func (r *Router) portLinkChanged(index int, up bool) {
-	n := 0
-	for _, m := range r.ribs() { // the default table first: the VRFs' tunnels stand on it
+	r.oneLinkChanged(index, up)
+	rt := r.vpp.Load()
+	if rt == nil {
+		return
+	}
+	ifs, _ := net.Interfaces()
+	all := make([]int, len(ifs))
+	for n, i := range ifs {
+		all[n] = i.Index
+	}
+	for _, i := range rt.links.over(index, all) {
+		r.oneLinkChanged(i, up && r.linkIsUp(i))
+	}
+}
+
+func (r *Router) oneLinkChanged(index int, up bool) {
+	n, to := 0, r.linkTargetsNow()
+	for _, m := range to.ribs {
 		if m != nil {
 			n += m.FailLink(index, !up) // rib_pic.go
 		}
@@ -28,20 +48,11 @@ func (r *Router) portLinkChanged(index int, up bool) {
 	if n > 0 {
 		slog.Info("backup paths: forwarding changed", "ifindex", index, "up", up, "prefixes", n)
 	}
-	if !up {
-		r.linkDown(index)
+	igpLinkChanged(to.igps, index, up) // igp_linkdown.go, after the repair paths
+	if up {
+		return
 	}
-}
-
-// linkDown handles an interface that went down.
-func (r *Router) linkDown(index int) {
-	r.stateMu.RLock()
-	bs := []*BGP{r.bgp}
-	for _, v := range r.vrfs.list() {
-		bs = append(bs, v.bgp)
-	}
-	r.stateMu.RUnlock()
-	for _, b := range bs {
+	for _, b := range to.bgps {
 		if b != nil {
 			b.fastFallover(index)
 		}

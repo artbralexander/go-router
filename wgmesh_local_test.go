@@ -26,7 +26,7 @@ func localSiteRig(t *testing.T) (*e2eRig, *keyStore, time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := testCert("10.255.0.2", pub, sign, certRoleSpoke, "203873:100", "203873:999", "203873:200")
+	cert := testCert("10.255.0.2", pub, sign, certRoleSpoke, "65550:100", "65550:999", "65550:200")
 	cert.ASN = 4200000002
 	now := time.Now().UTC().Truncate(time.Second)
 	cert.NotBefore, cert.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
@@ -164,7 +164,7 @@ func TestWGLocalAdvertisement(t *testing.T) {
 			t.Fatal(row)
 		}
 	}
-	entries := []wgVRFEntry{{RT: mustRT("203873:100"), Port: 51901}}
+	entries := []wgVRFEntry{{RT: mustRT("65550:100"), Port: 51901}}
 	s, err := m.localAdvert(keys, c.BGP.ASN, entries, addrs, now)
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestWGLocalChecks(t *testing.T) {
 		{"signing kind", "cannot load signing", func(c *Config) { c.WGMesh.SigningKey = "MESH-B" }},
 		{"signing mismatch", "bad or missing signature", func(c *Config) { c.WGMesh.SigningKey = "wrong-sign" }},
 		{"certificate missing", "cannot load site certificate", func(c *Config) { c.WGMesh.Certificate = "absent" }},
-		{"unauthorized export", "not allowed", func(c *Config) { c.VRFs[0].ExportRT = []string{"203873:111"} }},
+		{"unauthorized export", "not allowed", func(c *Config) { c.VRFs[0].ExportRT = []string{"65550:111"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := parseIOS(renderIOS(e.r.config()))
@@ -249,7 +249,7 @@ func TestWGLocalOverlayIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.VRFs[0].ImportRT = []string{"203873:123"}
+	c.VRFs[0].ImportRT = []string{"65550:123"}
 	c.VRFs[1].WG.ListenPort = 0
 	st := localMeshStatus(c, keys, now, func(string) []netip.Addr { return nil })
 	if st.State != "prepared" || len(st.Overlays[0].Reasons) != 0 || len(st.Overlays[1].Reasons) == 0 || len(st.Endpoints) != 1 {

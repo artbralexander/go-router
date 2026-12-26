@@ -546,6 +546,23 @@ func TestNetconfLocks(t *testing.T) {
 	ncWait(t, "the lock to be free", func() bool { return !cm.lockStatus().Locked })
 }
 
+// The answer to kill-session comes when the locks are free (RFC 6241 section 7.9), also when
+// the session that ends needs its time.
+func TestNetconfKillWaitsForLocks(t *testing.T) {
+	g := newNCRig(t, ncCandidate)
+	a, b := g.connect(ncBase11), g.connect(ncBase11)
+	a.ok(`<lock><target><candidate/></target></lock>`)
+	a.ok(`<lock><target><running/></target></lock>`)
+	netconfRT.candMu.Lock()
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		netconfRT.candMu.Unlock()
+	}()
+	b.ok(`<kill-session><session-id>` + a.id + `</session-id></kill-session>`)
+	b.ok(`<lock><target><running/></target></lock>`)
+	b.ok(`<lock><target><candidate/></target></lock>`)
+}
+
 func TestNetconfCandidate(t *testing.T) {
 	g := newNCRig(t, ncCandidate)
 	a, b := g.connect(ncBase11), g.connect(ncBase11)

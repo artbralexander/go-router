@@ -283,7 +283,7 @@ func ipsecClearNode() *cliNode {
 	one := func(what string) *cliNode {
 		return kw("interface", "Of one tunnel", interfaceParam("Tunnel interface").do(do(what)))
 	}
-	return kw("crypto", "IPsec sessions",
+	return kw("crypto", "IPsec sessions", gkmClearNode(), // cli_gkm.go
 		kw("pki", "Public Key Infrastructure", kw("crls", "Forget CRLs and OCSP answers; they are fetched again when needed").do(func(c *cliCtx, _ []string) error {
 			return c.post("/api/pki/crls/clear")
 		})),
@@ -299,7 +299,7 @@ func ipsecClearNode() *cliNode {
 // notifications, never contents.
 func ikeDescribe(ps []ikePayload) string {
 	names := map[uint8]string{ikePSA: "SA", ikePKE: "KE", ikePIDi: "IDi", ikePIDr: "IDr", ikePCert: "CERT", ikePCertReq: "CERTREQ", ikePAuth: "AUTH",
-		ikePNonce: "NONCE", ikePDelete: "DELETE", ikePVendor: "VENDOR", ikePTSi: "TSi", ikePTSr: "TSr", ikePCP: "CP", ikePEAP: "EAP"}
+		ikePNonce: "NONCE", ikePIDg: "IDg", ikePGSA: "GSA", ikePKD: "KD", ikePDelete: "DELETE", ikePVendor: "VENDOR", ikePTSi: "TSi", ikePTSr: "TSr", ikePCP: "CP", ikePEAP: "EAP"}
 	var out []string
 	for _, p := range ps {
 		n := names[p.Type]

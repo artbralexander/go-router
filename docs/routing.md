@@ -40,6 +40,15 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
+  <a id="one-subnet-on-two-interfaces"></a>When several interfaces of a table have the same
+  subnet (IOS refuses that), one of them carries it: a port rather than a loopback, and else the
+  interface whose name sorts first, whatever order they came up in. That holds for IPv4 and
+  IPv6, for every next hop in the subnet, and for the subnet's own hosts, a BGP neighbor say:
+  the router puts the kernel's connected routes in this order, because the kernel uses the
+  first of them. Avoid such configurations all the same. Hosts behind the other interface are
+  not reached, and an address on a second interface can move the traffic of a running router
+  to it: name the interface in the static route (`ip route 0.0.0.0 0.0.0.0 up0 192.0.2.9`), or
+  bridge two ports of one network ([layer2.md](layer2.md)).
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
 - **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol
@@ -792,6 +801,13 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
   peer's next OPEN decides: families without the F bit are flushed at once, the others on
   End-of-RIB or after `stalepath-time`.
+- **A NOTIFICATION is always read.** A neighbor that stops for good sends one and closes
+  the connection. If a message of ours cannot be written because of that, the session
+  still reads what the neighbor sent before it ends, so the routes of a router that is
+  gone are not kept as those of one that restarts.
+- **Connection collisions.** When both routers connect at once, the connection that loses
+  (by router ID) never comes up, even if the neighbor's KEEPALIVE arrives before it is
+  closed: it cannot leave stale routes behind.
 - **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
@@ -879,6 +895,48 @@ list or map permits (a route-map's sets applied to the copy shown).
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
 
+### A link that goes down
+
+OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
+it. When an interface loses its carrier, is shut down or is deleted
+([igp_linkdown.go](../igp_linkdown.go)):
+
+- **Its neighbors go down at once,** without waiting for the dead interval or the hold time.
+  The router gives up the role of DR or DIS there. The link and its network leave the router
+  LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
+  [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
+  second, as with FRR.
+- **When the link returns** the interface starts over: hellos at once, and on a broadcast
+  network the state `Waiting`, so that the router does not take the DR's role from another.
+- **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered
+  links. The kernel reports each of these itself. On VPP the port's own link counts, for its
+  subinterfaces too; see [vpp.md](vpp.md).
+- **Passive interfaces and loopbacks** have no neighbors: only their network is withdrawn.
+  A bridge or VLAN interface without any active port has no link, so its network is not
+  advertised either, as on IOS.
+- **Not covered:** sham links and virtual links, which depend on a route, not on an interface.
+- **A failure behind a switch** leaves the carrier up. Only BFD or the dead interval sees it.
+- **A flapping link** does not cause a storm of SPF runs. The first event runs SPF at once; the
+  following ones wait as `timers throttle spf` says. Without that command they use a hold time
+  of 200 ms that doubles up to 5 seconds, or the protocol's own tick when that comes first:
+  once a second for OSPF, twice for IS-IS. IS-IS follows `spf-interval MAX INITIAL SECOND` or
+  `spf-delay-ietf` in the same way, and only that: with an initial delay, the first run waits
+  for it too. LSAs keep their minimum interval. There is no `carrier-delay` command.
+- **Graceful restart:** a router that helps a neighbor stops when the link to it goes down.
+  A router that restarts itself waits up to 10 seconds for a link that goes away meanwhile:
+  a flap does not end the restart, and a link that stays away does not hold it up.
+  That limit also holds when the kernel is slow to answer about the interface. An interface
+  that is only not open yet, whose link is not known to be lost, is waited for without it.
+- **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
+  act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
+  IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's
+  state asks for, and the holddown starts again.
+  None of this waits for a configuration change that is being applied.
+
+`show ip ospf interface`, `show ipv6 ospf interface` and `show isis interface` show such an
+interface as down. An event that gets lost is noticed within two seconds, by the check that
+also finds deleted interfaces.
+
 ### Fast reroute
 
 ```
@@ -900,7 +958,9 @@ All options are in [configuration.md](configuration.md#fast-reroute).
 - **What triggers the switch:** the link to the next hop loses its carrier or goes down,
   or BFD reports the neighbor (`ip ospf bfd`, `ipv6 ospf bfd`, `isis bfd`). Configure BFD
   wherever a neighbor can disappear while the link stays up, behind a switch for example.
-  Otherwise the dead interval or hold time decides, as without fast reroute.
+  Otherwise the dead interval or hold time decides, as without fast reroute. A lost link is
+  [acted on at once](#a-link-that-goes-down) without fast reroute too: what it saves then is
+  the time of the SPF run and the route updates.
 - **Equal-cost paths** need no alternate: with fast reroute, a path over a failed link or to
   a lost neighbor is left out at once and the others carry on.
 - **Which alternate:** the policy of IOS as far as it applies: a path that is a shortest path
@@ -949,6 +1009,35 @@ nodes that attach its prefix at this router's best cost, so the distance compute
 neighbor is an upper bound; it stands on the smaller side of every inequality, which keeps
 the result loop-free. `lfaCalc.beyond` is asked when no neighbor will do, and
 `lfaRepair.labels` carries a label stack: that is where TI-LFA fits in.
+
+### Stopping an IGP
+
+When the router stops, restarts without a graceful restart, or an OSPF, OSPFv3 or IS-IS
+instance is removed or has to start again, the instance says goodbye
+([igp_goodbye.go](../igp_goodbye.go)): on every interface with a neighbor it sends one more
+hello that lists no neighbor. A neighbor takes the adjacency down at once and moves its traffic
+to another path, instead of sending it to a stopped router until its dead interval (OSPF, 40 s
+by default) or hold time (IS-IS, 30 s) ends. There is nothing to configure.
+
+- OSPFv2 and OSPFv3: the empty neighbor list is the 1-WayReceived event of RFC 2328. On
+  non-broadcast networks each neighbor gets its own, virtual links and sham links are included.
+- IS-IS: on a LAN the hello of each level lacks the neighbor's address, on a point-to-point
+  circuit its three-way state is Down (RFC 5303). Its hold time is 1 s, for a neighbor
+  that does not do the three-way handshake.
+  Before that hello it purges its own LSPs (remaining lifetime 0). Without this, a LAN whose
+  designated router stops is worse off than after a crash: FRR (10.2) goes on announcing its
+  link to the pseudonode when no neighbor is left there, and all routers would compute paths
+  through the stopped one while its LSPs live, up to 20 minutes. After a restart the router
+  continues above the purges' sequence numbers, which its neighbors give back to it.
+- The goodbye is sent once. Where it is lost, the timers do their work as before.
+- With a planned [graceful restart](#igp-graceful-restart) of the instance, or of
+  [BGP](#graceful-restart), whose next hops the IGP finds, no goodbye is sent: the neighbors
+  are to keep their routes. A crash or a loss of power sends none either.
+- Protocols that share a BFD session with FRR: when one instance is removed, FRR's protocol
+  leaves the session and FRR says plain Down on it, so another IGP over the same link loses its
+  adjacency for about a second. This was so before too, at the end of the dead interval.
+
+`lab/igpgoodbye/verify.sh` measures the outage at FRR neighbors.
 
 ### IGP graceful restart
 
@@ -1411,6 +1500,9 @@ VRF is noticed about a second later.
   transmit timers, poll/final sequences, a 1 s start-up rate until the session is Up,
   detect time computed from the negotiated intervals, passive mode, admin shutdown
   signalled with the AdminDown state and diagnostic 7, diagnostics 1, 3 and 7.
+  A router that stops sends no AdminDown: a neighbor's clients must not take that for a failure
+  (RFC 5882), so one without a goodbye of its own, such as a static route, would keep sending to
+  the stopped router, where it now switches after the detection time.
 - **Defaults:** detect multiplier 3, receive and transmit interval 300 ms (as FRR).
   Intervals are 10-60000 ms, the multiplier 2-255. Profiles hold shared timers; a peer
   entry overrides the profile.
@@ -1694,6 +1786,7 @@ only), so it runs between bgprouters there.
 VRF's. The interface lines are the same as in the default table. The kernel keeps a multicast
 table per VRF (it needs `CONFIG_IP_MROUTE_MULTIPLE_TABLES`); its number is that of the
 VRF's routing table (`ip mroute show table N`). Traffic is never forwarded between VRFs.
+Between the sites of a VPN on different PEs it crosses the core with a [multicast VPN](mvpn.md).
 
 An `ip pim` line on an interface of a VRF **without** `ip multicast-routing vrf NAME` stays
 with the default instance, as in 0.3.0 and earlier, where it cannot forward to other interfaces; the

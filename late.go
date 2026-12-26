@@ -212,12 +212,18 @@ const lateBudget = 50 * time.Millisecond
 // table, or of a link that failed, the caller goes on, and works while the kernel does.
 const lateWaits = 32
 
+// lateAhead is how many urgent orders go before one that is not, while both wait: what is urgent
+// must not keep the rest waiting for ever.
+const lateAhead = 16
+
 // lateWriter carries out orders to the kernel, those about one thing (a route, a label) in the
 // order they were given. What waits is bounded by the number of things, not of orders: one that
 // sets something takes the place of those about it that have not begun.
 type lateWriter[K comparable] struct {
 	mu      sync.Mutex
 	queue   []K // the things with orders, without the one being worked on
+	first   []K // the same, for things whose first waiting order was urgent
+	ahead   int // how many of first have gone before those of queue
 	ops     map[K][]*lateOp
 	busy    bool // a goroutine works on the queue
 	running bool // it is carrying out an order, or telling of its end
@@ -239,6 +245,7 @@ type lateOp struct {
 	run     func() error
 	seq     uint64
 	sets    bool // it replaces whatever is there, so orders before it need not be carried out
+	urgent  bool
 	started bool
 	late    bool          // the caller has gone on
 	done    chan struct{} // nil: nobody waits
@@ -255,10 +262,16 @@ type lateFlush struct {
 // do carries out an order. When the kernel is slow, or there are many orders, it returns nil
 // before that is done; pending and after tell about it.
 func (w *lateWriter[K]) do(k K, sets bool, run func() error) error {
+	return w.order(k, sets, false, run)
+}
+
+// order is do; an urgent order goes before those about other things that are not. About one
+// thing the order never changes: when k has its place in the queue already, it keeps that.
+func (w *lateWriter[K]) order(k K, sets, urgent bool, run func() error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.seq++
-	op := &lateOp{run: run, sets: sets, seq: w.seq}
+	op := &lateOp{run: run, sets: sets, urgent: urgent, seq: w.seq}
 	if w.ops == nil {
 		w.ops = map[K][]*lateOp{}
 	}
@@ -266,7 +279,7 @@ func (w *lateWriter[K]) do(k K, sets bool, run func() error) error {
 	old := w.ops[k]
 	w.n++
 	if len(old) == 0 {
-		w.queue = append(w.queue, k)
+		w.enqueue(k, urgent)
 	} else if sets { // only what is under way stays before it
 		keep := 0
 		if old[0].started {
@@ -286,7 +299,7 @@ func (w *lateWriter[K]) do(k K, sets bool, run func() error) error {
 		old = old[:keep:keep]
 	}
 	w.ops[k] = append(old, op)
-	behind := w.running || len(w.queue) > 1 || len(w.ops[k]) > 1
+	behind := w.running || len(w.queue)+len(w.first) > 1 || len(w.ops[k]) > 1
 	now := time.Now()
 	if now.Sub(w.window) > time.Second {
 		w.window, w.spent, w.waits = now, 0, 0
@@ -318,12 +331,35 @@ func (w *lateWriter[K]) do(k K, sets bool, run func() error) error {
 	return nil
 }
 
+func (w *lateWriter[K]) enqueue(k K, urgent bool) {
+	if urgent {
+		w.first = append(w.first, k)
+	} else {
+		w.queue = append(w.queue, k)
+	}
+}
+
+// next takes the thing whose turn it is. One of the queues has one.
+func (w *lateWriter[K]) next() K {
+	q := &w.queue
+	if len(w.first) > 0 && (len(w.queue) == 0 || w.ahead < lateAhead) {
+		q = &w.first
+		w.ahead++
+	} else {
+		w.ahead = 0
+	}
+	k := (*q)[0]
+	if *q = (*q)[1:]; len(*q) == 0 {
+		*q = nil // let go of the array
+	}
+	return k
+}
+
 func (w *lateWriter[K]) work() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for len(w.queue) > 0 {
-		k := w.queue[0]
-		w.queue = w.queue[1:]
+	for len(w.queue)+len(w.first) > 0 {
+		k := w.next()
 		// Orders that come during its turn wait for the next one: a route that changes all the
 		// time must not keep the others waiting.
 		for turn := w.seq; ; {
@@ -331,13 +367,13 @@ func (w *lateWriter[K]) work() {
 			if !more {
 				break
 			}
-			if w.ops[k][0].seq > turn {
-				w.queue = append(w.queue, k)
+			if op := w.ops[k][0]; op.seq > turn {
+				w.enqueue(k, op.urgent)
 				break
 			}
 		}
 	}
-	w.queue, w.busy = nil, false
+	w.busy = false
 }
 
 // one carries out the first order about k, and reports whether there are more. If not, k is in

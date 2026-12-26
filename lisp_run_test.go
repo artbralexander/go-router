@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -181,9 +183,10 @@ func TestLISPNonceFile(t *testing.T) {
 	lispNonceFile = filepath.Join(t.TempDir(), "nonces.json")
 	defer func() { lispNonceFile = old }()
 	_, _, _, ms := lispThree(t)
-	s := &lispRunner{eng: ms}
+	s := &lispRunner{eng: ms, write: writeFileAtomic}
 	ms.ms.last["x"], ms.ms.unsaved = 42, true
 	s.save(true)
+	s.files.flush()
 	ms.ms.last = map[string]uint64{}
 	s.load()
 	if ms.ms.last["x"] != 42 {
@@ -213,5 +216,37 @@ func TestLISPTables(t *testing.T) {
 	c.numberVRFs(kept) // the others keep their tables
 	if got := fmt.Sprint(lispTables(c)); got != want {
 		t.Errorf("without the first VRF: tables %s, want %s", got, want)
+	}
+}
+
+// The clock goes on while the kernel does not list its addresses and the disk does not take the
+// nonces: registrations and requests are repeated.
+func TestLISPClockWithStuckKernel(t *testing.T) {
+	_, e, _, _ := lispThree(t)
+	k := newStall(t)
+	s := &lispRunner{eng: e, addrs: func(string) (map[string][]lispIfAddr, bool) { k.wait(); return nil, false },
+		write: func(string, []byte) error { k.wait(); return nil }}
+	var ticks atomic.Int32
+	e.mu.Lock()
+	e.now = func() time.Time { ticks.Add(1); return time.Now() }
+	e.ms.last, e.ms.unsaved = map[string]uint64{"x": 1}, true
+	locators := len(e.ifaddrs)
+	e.mu.Unlock()
+	k.stick()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.Run(ctx) }()
+	for start := time.Now(); ticks.Load() < 3; time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
+			t.Fatalf("%d ticks: the clock waits for the kernel", ticks.Load())
+		}
+	}
+	k.release()
+	cancel()
+	<-done
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if locators == 0 || len(e.ifaddrs) != locators {
+		t.Errorf("%d interfaces with addresses, %d before: no list is not an empty one", len(e.ifaddrs), locators)
 	}
 }

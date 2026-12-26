@@ -149,14 +149,9 @@ func (r *isisRouter) route(p string) (Route, bool) {
 
 func eventually(t *testing.T, d time.Duration, what string, f func() bool) {
 	t.Helper()
-	end := time.Now().Add(d)
-	for time.Now().Before(end) {
-		if f() {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
+	if !polls(d, 100*time.Millisecond, f) {
+		t.Fatalf("timeout waiting for %s", what)
 	}
-	t.Fatalf("timeout waiting for %s", what)
 }
 
 func isisCfg(host, sysid, isType string, ifs ...ISISIfaceConf) ISISConfig {

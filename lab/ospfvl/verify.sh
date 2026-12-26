@@ -19,6 +19,11 @@ check "go-router can ping the backbone loopback" sh -c 'docker exec ov-go ping -
 check "route to the loopback leaves via the transit router ov-fr" sh -c 'docker exec ov-go ip route show 192.168.55.1 | grep -q 10.96.1.3'
 check "go-router log: no errors" sh -c '! docker logs ov-go 2>&1 | grep -E "level=(ERROR|WARN)"'
 for c in ov-fr ov-fa ov-fb; do check "$c log: no crash" sh -c "! docker logs $c 2>&1 | grep -iE 'crashed|assert|SIGSEGV'"; done
+if [ "$fail" != 0 ]; then
+	docker exec ov-go bgprouter cli -c "show ip route" -c "show ip ospf neighbor" -c "show ip ospf database" 2>&1
+	docker exec ov-go ip route; docker exec ov-go ip -br addr; docker logs ov-go 2>&1 | tail -30
+	docker exec ov-fr vtysh -c "show ip route"
+fi
 echo; echo "passed: $pass  failed: $fail"
 docker compose down >/dev/null 2>&1
 [ "$fail" = 0 ]

@@ -5,11 +5,11 @@
 #
 #   srv 10.20.0.2 (FreeRADIUS) -- bras acc --+-- sub1, sub2, sub3      PPPoE clients
 #   v1 203.0.113.2 -- (VRF CUST)       wan ----- c1 198.51.100.11      xl2tpd; users in CUST
-#   sh ppp.sh [SECTION...]    SECTIONS: pppoe l2tp dead
+#   sh ppp.sh [SECTION...]    SECTIONS: pppoe l2tp speed dead
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- pppoe l2tp dead
+[ $# -gt 0 ] || set -- pppoe l2tp speed dead
 SECTIONS="$*"
 . $M/lib.sh
 diag() {
@@ -73,6 +73,14 @@ idle Cleartext-Password := "idles-own-8"
 lina Cleartext-Password := "linas-own-9"
   Framed-IP-Address = 10.9.3.77,
   Framed-Route = "10.93.0.0/16 0.0.0.0"
+rita Cleartext-Password := "ritas-own-10"
+  WISPr-Bandwidth-Max-Down = 4000000,
+  WISPr-Bandwidth-Max-Up = 2000000
+polly Cleartext-Password := "pollys-own-11"
+  Cisco-AVPair = "ip:sub-qos-policy-out=GOLD",
+  Cisco-AVPair += "ip:sub-qos-policy-in=UP"
+nopol Cleartext-Password := "nopols-own-12"
+  Cisco-AVPair = "ip:sub-qos-policy-out=NONE"
 X
 cat >$D/sites-enabled/lab <<X
 server lab {
@@ -146,6 +154,23 @@ aaa server radius dynamic-author
 !
 aaa attribute list ALICE
  attribute type addr 10.8.0.99
+!
+class-map match-any BULK
+ match access-group name BULK
+ip access-list extended BULK
+ permit tcp any eq 5002 any
+policy-map GOLD-QUEUES
+ class BULK
+  shape average 1000000
+ class class-default
+  fair-queue
+policy-map GOLD
+ class class-default
+  shape average 8000000
+  service-policy GOLD-QUEUES
+policy-map UP
+ class class-default
+  police 3000000
 !
 username alice password 0 alices-own-1
 username alice aaa attribute list ALICE
@@ -319,6 +344,59 @@ if want l2tp; then
   xl alice alices-own-1
   wait_for 25 "a local user: the server refuses him" sh -c "xs bras show ppp all | grep 'Virtual-Template1 user alice' | grep -q 'refused by the RADIUS server RAD'"
   check "the list has only RADIUS: he has no address" sh -c "! ip -n c1 -4 -o addr show dev l2tp0 2>/dev/null | grep inet"
+  xstop
+fi
+
+# ---------------------------------------------------------------- speed per user
+# speed NAMESPACE DEVICE down|up LOW HIGH NAME [PORT]: kbit/s of a TCP transfer, over 5 s
+speed() {
+  n_=$1 d_=$2 w_=$3 lo_=$4 hi_=$5 t_=$6 p_=${7:-5001}
+  if [ $w_ = down ]; then
+    ip netns exec srv sh -c "nc -l -p $p_ </dev/zero >/dev/null" & sp=$!
+    f_=rx_bytes at_=$n_ on_=$d_
+  else
+    ip netns exec srv sh -c "nc -l -p $p_ >/dev/null </dev/null" & sp=$!
+    f_=rx_bytes at_=srv on_=eth0
+  fi
+  sleep 0.5
+  if [ $w_ = down ]; then ip netns exec $n_ sh -c "sleep 9 | nc 10.20.0.2 $p_ >/dev/null" & else ip netns exec $n_ sh -c "timeout 9 nc 10.20.0.2 $p_ </dev/zero >/dev/null" & fi
+  cp_=$!; sleep 2
+  a_=$(ip netns exec $at_ cat /sys/class/net/$on_/statistics/$f_); sleep 5; b_=$(ip netns exec $at_ cat /sys/class/net/$on_/statistics/$f_)
+  k_=$(((b_ - a_) * 8 / 5000))
+  [ $k_ -ge $lo_ ] && [ $k_ -le $hi_ ] && ok "$t_: $k_ kbit/s" || bad "$t_: $k_ kbit/s, not $lo_-$hi_" "$(xs bras show ppp all; ip netns exec bras nft list tables; ip netns exec bras tc qdisc)"
+  for x_ in srv $n_; do for y_ in $(ip netns pids $x_); do grep -qa "^nc" /proc/$y_/cmdline 2>/dev/null && kill $y_; done; done 2>/dev/null
+  kill $cp_ $sp 2>/dev/null; sleep 0.5
+}
+if want speed; then
+  dial sub1 rita ritas-own-10; wait_for 20 "a user with plain rates" has sub1 10.8.0.
+  ip -n sub1 route add 10.20.0.0/24 dev p0
+  check "show ppp has them" sh -c "xs bras show ppp username rita | grep -q 'Speed to him: *4000000 bit/s'"
+  speed sub1 p0 down 3000 4100 "WISPr-Bandwidth-Max-Down 4 Mbit/s"
+  speed sub1 p0 up 1000 2200 "WISPr-Bandwidth-Max-Up 2 Mbit/s"
+  dial sub2 polly pollys-own-11; wait_for 20 "a user with policies" has sub2 10.8.0.
+  ip -n sub2 route add 10.20.0.0/24 dev p0
+  speed sub2 p0 down 6500 8200 "policy GOLD, 8 Mbit/s"
+  speed sub2 p0 down 700 1100 "its class with an access list, 1 Mbit/s" 5002
+  speed sub2 p0 up 1500 3300 "policy UP, 3 Mbit/s"
+  check "the other session keeps its own" sh -c "xs bras show ppp username rita | grep -q 4000000"
+  dial sub3 nopol nopols-own-12
+  wait_for 20 "a policy that does not exist refuses the user" sh -c "xs bras show ppp all | grep 'user nopol' | grep -q 'no policy-map NONE'"
+  hang sub3
+  ask coa "User-Name = rita
+WISPr-Bandwidth-Max-Down = 12000000" >/tmp/coa.out; check "CoA with another rate" grep -q CoA-ACK /tmp/coa.out
+  sleep 1; speed sub1 p0 down 9500 12300 "12 Mbit/s now"
+  ask coa "User-Name = rita
+Cisco-AVPair = \"ip:sub-qos-policy-out=NONE\"" >/tmp/coa.out; check "CoA with an unknown policy is refused" grep -q CoA-NAK /tmp/coa.out
+  printf 'policy-map GOLD\n class class-default\n  shape average 5000000\n' | conf bras >/tmp/conf.out
+  sleep 2; speed sub2 p0 down 4000 5200 "a changed policy-map changes its sessions, 5 Mbit/s"
+  # the qos unit leaves the sessions' queues alone
+  printf 'interface lan\n service-policy output GOLD\n' | conf bras >/dev/null; sleep 1
+  printf 'interface lan\n no service-policy output GOLD\n' | conf bras >/dev/null; sleep 2
+  o=$(ip netns exec bras tc qdisc show | grep -c 'qdisc htb 4242:'); [ "$o" = 2 ] && ok "a service-policy elsewhere, and its end, leave the sessions alone" || bad "$o trees" "$(ip netns exec bras tc qdisc show)"
+  hang sub1; hang sub2
+  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq_"
+  xl rita ritas-own-10; wait_for 25 "L2TP: the same user" has c1 "10.9.3.1[0-3]" l2tp0
+  ip netns exec bras nft list tables | grep -q "bgprouter_sq_vt1-" && ip netns exec bras tc qdisc show | grep -q 'htb 4242: dev vt1-' && ok "has her speed there too" || bad "L2TP speed" "$(ip netns exec bras nft list tables; ip netns exec bras tc qdisc show)"
   xstop
 fi
 

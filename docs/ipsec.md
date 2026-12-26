@@ -1037,6 +1037,9 @@ itself. Other vendors are untested.
 
 ## Design
 
+- **Before the peer has authenticated** an IKE SA serves no request but the authentication itself
+  (`serves` in [ike_sa.go](../ike_sa.go)): until then anybody on the way can be its other end. A new
+  exchange is refused there without an entry; `ike_preauth_test.go` tries all of them.
 - **IKE** ([ike_sa.go](../ike_sa.go), [ike_child.go](../ike_child.go)) is an engine that
   knows neither sockets nor clock nor kernel; the tests run two of them over a simulated
   network that loses, repeats and reorders packets. **ESP** is the kernel's (XFRM).
@@ -1092,7 +1095,13 @@ itself. Other vendors are untested.
   The end that answers a rekey goes on sending on the old SA until it has evidence that
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
   once, the lowest nonce decides (RFC 7296 2.8), and a loser whose delete is lost is
-  cleaned up after ten seconds.
+  cleaned up after ten seconds. The end that answers the rekey of an IKE SA keeps the old
+  one until the other end deletes it, or for two minutes: the other repeats a request whose
+  answer got lost for up to 86 seconds, and would lose everything with a deleted SA. Until
+  the other end is known to have the answer, requests on the new SA wait (`unknown`).
+  If both ends asked, and the other end is done and its delete of the old SA got lost, our
+  own request has no answer any more: the SA of the other end's rekey takes over as soon as
+  that end uses it, or when our tries end (`adopt`).
 - **A replaced outbound SA stays for a second.** The kernel sends with the newest SA, but a
   CPU that began to look for one just before the swap still sees only the old one. If that
   is gone by the time it takes it, the packet is dropped (`XfrmOutNoStates`, and the sender
@@ -1116,7 +1125,8 @@ itself. Other vendors are untested.
   GRE over IPv6 as a multipoint tunnel.
 - For crypto maps: IKEv1, an inside in another VRF than the outside, IPv4 traffic over IPv6
   peers and the reverse, port ranges, a host name as the peer, several networks in one SA
-  (`set security-policy limit`, `level per-host`), GDOI.
+  (`set security-policy limit`, `level per-host`). Groups with common keys are in
+  [getvpn.md](getvpn.md), with G-IKEv2 and without GDOI.
 - For remote access: MOBIKE for a client that changes between IPv4 and IPv6 outside
   or comes to another address of the router, the router as a client,
   `route set access-list`. Of a single user's own attributes: networks

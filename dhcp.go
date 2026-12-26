@@ -482,6 +482,9 @@ func normClientID(s string) (string, error) {
 
 // reservation is the address reserved for a client, by identifier or MAC.
 func (p *dhcpPool) reservation(id, mac string) (netip.Addr, bool) {
+	if a, ok := subscriberRT.fixed(p.vrf, p.prefix, mac); ok { // from RADIUS (subscriber.go)
+		return a, true
+	}
 	for _, r := range p.reserved {
 		if r.id != "" && r.id == id {
 			return r.ip, true
@@ -532,7 +535,7 @@ func (p *dhcpPool) inRange(a netip.Addr) bool { return p.dynamic(a) }
 
 // free reports whether a can go to the client: no one else holds or reserves it.
 func (p *dhcpPool) free(a netip.Addr, id, mac string) bool {
-	if a == p.serverIP || !p.prefix.Contains(a) {
+	if a == p.serverIP || !p.prefix.Contains(a) || subscriberRT.taken(p.vrf, a, mac) {
 		return false
 	}
 	if r, ok := p.reservedFor(a); ok {

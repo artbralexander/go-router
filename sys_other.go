@@ -403,6 +403,9 @@ func openSuppBackend() (suppBackend, error)   { return nil, errNotLinux } // dot
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}
 
+func openSubKernel() (subKernel, error) { return nil, errNotLinux } // subscriber_linux.go
+func subCleanupStale()                  {}
+
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }
@@ -410,10 +413,13 @@ func makeSVI(string) (bool, error)      { return false, errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
 
-func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
-func lispCleanupStale()                              {}
-func newLISPOps() lispOps                            { return nil }
-func kernelIfName(int) (string, error)               { return "", errors.ErrUnsupported }
-func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
+func lispKernelAddrs(string) (map[string][]lispIfAddr, bool) { return nil, false } // lisp_linux.go
+func lispCleanupStale()                                      {}
+func newLISPOps() lispOps                                    { return nil }
+func kernelIfName(int) (string, error)                       { return "", errors.ErrUnsupported }
+func kernelIfIndex(string) (int, error)                      { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
+
+func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
+func gkmCleanup(map[string]bool)  {}

@@ -41,6 +41,7 @@ type espSA struct {
 	SelSrc, SelDst netip.Addr // the only addresses that GRE may have inside
 	Port           uint16     // L2TP instead of GRE
 	Box            cmapBox    // of a crypto map: the only traffic inside
+	Group          bool       // of a GETVPN group (gkm_dp.go)
 
 	carry *espCarry // of an SA that takes over from one with other addresses
 }
@@ -390,7 +391,7 @@ func (sa *ikeSA) tickChildren(now time.Time) {
 		sa.tickFlows(now)
 		return
 	}
-	if len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
+	if !sa.conn.conf.GKM.on() && len(sa.children) == 0 && sa.conn.initiates() && now.After(sa.childNext) && !sa.busyWith(taskNewChild, nil) {
 		sa.childNext = now.Add(sa.e.jitter(min(ikeChildRetry<<min(sa.childFails, 5), 5*time.Minute)))
 		sa.childFails++
 		sa.addTask(&ikeTask{kind: taskNewChild})
@@ -486,7 +487,9 @@ const (
 	taskNewChild
 	taskRekeyChild
 	taskDeleteChild
-	taskPath // ike_mobike.go
+	taskGroup      // gkm.go
+	taskLeaveGroup // gkm_gm.go
+	taskPath       // ike_mobike.go
 )
 
 // ikeTask is a request waiting for its turn: only one may be outstanding.
@@ -499,6 +502,7 @@ type ikeTask struct {
 	spiIn  uint32 // taskDeleteChild without child: an SA that was never installed
 	report bool
 	flow   *cmapFlow // taskNewChild of a crypto map
+	gkm    string    // taskGroup, taskLeaveGroup: the group
 }
 
 func (sa *ikeSA) busyWith(kind int, ch *childSA) bool {
@@ -524,8 +528,22 @@ func (sa *ikeSA) later(t *ikeTask) bool {
 	return false
 }
 
+// unknown says that the peer asked for this SA but may not have our answer yet. It repeats
+// its request on the old SA for up to 86 seconds and knows nothing of this one, so requests
+// here wait: unanswered, they would end the SA with all that has moved to it. The peer has
+// the answer when it uses this SA or deletes the old one.
+func (sa *ikeSA) unknown() bool {
+	if old := sa.replaces; old != nil && old.state != saUp && old.state != saReplaced {
+		sa.replaces = nil
+	}
+	return sa.replaces != nil && sa.state == saUp
+}
+
 // pump starts the next request if none is outstanding.
 func (sa *ikeSA) pump(now time.Time) {
+	if sa.unknown() {
+		return
+	}
 	if sa.pending != nil || sa.state != saUp && sa.state != saReplaced && sa.state != saClosing {
 		return
 	}
@@ -584,6 +602,10 @@ func (sa *ikeSA) run(t *ikeTask) {
 		sa.runChild(t, ask)
 	case taskRekeyIKE:
 		sa.runRekey(t, ask)
+	case taskGroup:
+		sa.runGKM(t, ask)
+	case taskLeaveGroup:
+		sa.runLeave(t, ask)
 	case taskPath:
 		sa.runPath(ask)
 	}
@@ -1120,7 +1142,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 func (sa *ikeSA) heir(initiator bool, spiI, spiR ikeSPI, suite ikeSuite, ni, nr, shared []byte) *ikeSA {
 	n := &ikeSA{e: sa.e, conn: sa.conn, initiator: initiator, spiI: spiI, spiR: spiR, suite: suite, ni: ni, nr: nr,
 		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag, mobike: sa.mobike,
-		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt}
+		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt, authed: sa.authed}
 	seed := ikePRF(sa.suite.PRF, sa.keys.D, shared, ni, nr)
 	clear(shared)
 	if !n.derive(seed) {
@@ -1145,10 +1167,11 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 	n.children = append(n.children, sa.children...)
 	n.childNext, n.childFails = sa.childNext, sa.childFails
 	for _, t := range sa.tasks { // work on the children goes along
-		if t.kind == taskDeleteChild || t.kind == taskRekeyChild || t.kind == taskNewChild {
+		if t.kind == taskDeleteChild || t.kind == taskRekeyChild || t.kind == taskNewChild || t.gkm != "" {
 			n.tasks = append(n.tasks, t)
 		}
 	}
+	n.gkm, sa.gkm = sa.gkm, nil
 	if sa.mobike { // it may have moved since n was made
 		n.remote, n.natLocal, n.natRemote, n.moves = sa.remote, sa.natLocal, sa.natRemote, sa.moves
 		if n.trying = sa.trying; n.trying != nil {
@@ -1160,6 +1183,23 @@ func (sa *ikeSA) moveTo(n *ikeSA) {
 	sa.heard = sa.e.env.Now()
 	n.hear(sa.heard)
 	sa.e.log(sa.conn).Info("ike sa rekeyed", "suite", n.suite.String())
+}
+
+// adopt goes on with the SA of the peer's rekey although our own request, made at the same
+// time, has no answer. That one may never come: the peer has deleted the old SA when its
+// own rekey was done, and its delete can get lost.
+func (sa *ikeSA) adopt() {
+	n := sa.successor
+	sa.successor = nil
+	if n.state == saUp {
+		sa.moveTo(n)
+	}
+}
+
+func deletesIKE(ps []ikePayload) bool {
+	return slices.ContainsFunc(ps, func(p ikePayload) bool {
+		return p.Type == ikePDelete && len(p.Body) > 0 && p.Body[0] == ikeProtoIKE
+	})
 }
 
 func (sa *ikeSA) newIKESPI() ikeSPI {
@@ -1318,6 +1358,7 @@ func (sa *ikeSA) rekeyRequest(offer []ikeProposal, ps []ikePayload, reply func([
 		no(ikeNNoProposal, nil)
 		return
 	}
+	n.replaces = sa
 	reply([]ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})}, {Type: ikePNonce, Body: nr},
 		{Type: ikePKE, Body: encodeIKEKE(g, dh.Public)}})
 	if sa.doing != nil && sa.doing.kind == taskRekeyIKE {

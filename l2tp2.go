@@ -84,10 +84,12 @@ type l2tp2TunInfo struct {
 	Path       l2tp2Path
 	ID, PeerID uint16
 	Group      string
+	Gen        uint64 // tells it from another tunnel that had the ID before
 }
 
 type l2tp2SessInfo struct {
 	l2tp2ID
+	Gen                     uint64 // tells it from another session that had the ID before
 	PeerTunnel, PeerSession uint16
 	Path                    l2tp2Path
 	Group                   string
@@ -98,12 +100,15 @@ type l2tp2SessInfo struct {
 }
 
 // l2tp2Env is what the engine acts through. It is called with the engine locked and must
-// not call back; an error of TunnelUp or SessionUp ends the tunnel or the session.
+// not call back, nor wait for anything: all tunnels' acknowledgements and hellos would wait
+// too. So TunnelUp and SessionUp are orders. What became of them is told afterwards, with
+// TunnelFailed, SessionStarted and SessionEnd; the answers may come after the tunnel or the
+// session has gone.
 type l2tp2Env interface {
 	Send(l2tp2Path, []byte)
-	TunnelUp(l2tp2TunInfo) error
+	TunnelUp(l2tp2TunInfo)
 	TunnelDown(id uint16)
-	SessionUp(l2tp2SessInfo) error
+	SessionUp(l2tp2SessInfo)
 	SessionDown(s l2tp2SessInfo, reason string) // also of a session that never came up
 }
 
@@ -113,16 +118,18 @@ const (
 	l2tp2WaitReply l2tp2State = iota // sent SCCRQ or ICRQ
 	l2tp2WaitConn                    // sent SCCRP or ICRP
 	l2tp2WaitTunnel
+	l2tp2Connecting // a session whose SessionUp has no answer yet
 	l2tp2Up
 	l2tp2Closing
 )
 
 func (s l2tp2State) String() string {
-	return [...]string{"wait-reply", "wait-connect", "wait-tunnel", "established", "closing"}[s]
+	return [...]string{"wait-reply", "wait-connect", "wait-tunnel", "connecting", "established", "closing"}[s]
 }
 
 type l2tp2Tun struct {
 	id, peerID uint16
+	gen        uint64
 	path       l2tp2Path
 	group      *l2tp2Group
 	initiator  bool
@@ -156,6 +163,7 @@ type l2tp2Engine struct {
 	now     time.Time
 	next    map[string]int // LAC: which address of "initiate-to" is tried next
 	serial  uint32
+	gen     uint64
 	tokens  float64
 	filled  time.Time
 
@@ -420,7 +428,8 @@ func (e *l2tp2Engine) newTunnel(g *l2tp2Group, path l2tp2Path, initiator bool) *
 	if id == 0 {
 		return nil
 	}
-	t := &l2tp2Tun{id: id, path: path, group: g, initiator: initiator, created: e.now, deadline: e.now.Add(l2tp2Setup), empty: e.now,
+	e.gen++
+	t := &l2tp2Tun{id: id, gen: e.gen, path: path, group: g, initiator: initiator, created: e.now, deadline: e.now.Add(l2tp2Setup), empty: e.now,
 		sess: map[uint16]*l2tp2Sess{}, ch: newL2TPChan(5, time.Second, 8*time.Second, g.Window, e.now)}
 	e.tunnels[id] = t
 	return t
@@ -554,14 +563,21 @@ func (t *l2tp2Tun) name() string {
 }
 
 func (e *l2tp2Engine) established(t *l2tp2Tun) {
-	if err := e.env.TunnelUp(l2tp2TunInfo{Path: t.path, ID: t.id, PeerID: t.peerID, Group: t.group.Name}); err != nil {
-		e.stop(t, 2, 6, err.Error())
-		return
-	}
+	e.env.TunnelUp(l2tp2TunInfo{Path: t.path, ID: t.id, PeerID: t.peerID, Group: t.group.Name, Gen: t.gen})
 	t.kernel, t.state, t.since, t.empty = true, l2tp2Up, e.now, e.now
 	e.log.Info("l2tp: tunnel up", "tunnel", t.id, "peer", t.name(), "group", t.group.Name)
 	for _, s := range t.sess {
 		e.call(t, s)
+	}
+}
+
+// TunnelFailed ends a tunnel that the kernel does not take.
+func (e *l2tp2Engine) TunnelFailed(i l2tp2TunInfo, reason string, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.now = now
+	if t := e.tunnels[i.ID]; t != nil && t.gen == i.Gen {
+		e.stop(t, 2, 6, reason)
 	}
 }
 
@@ -643,7 +659,8 @@ func (e *l2tp2Engine) groupSessions(g *l2tp2Group) (n int) {
 
 func (e *l2tp2Engine) newSession(t *l2tp2Tun) *l2tp2Sess {
 	id := l2tp2FreeID(func(v uint16) bool { return t.sess[v] != nil })
-	s := &l2tp2Sess{created: e.now, info: l2tp2SessInfo{l2tp2ID: l2tp2ID{t.id, id}, Path: t.path, Group: t.group.Name, Accept: t.group.Accept}}
+	e.gen++
+	s := &l2tp2Sess{created: e.now, info: l2tp2SessInfo{l2tp2ID: l2tp2ID{t.id, id}, Gen: e.gen, Path: t.path, Group: t.group.Name, Accept: t.group.Accept}}
 	t.sess[id] = s
 	return s
 }
@@ -702,12 +719,44 @@ func (e *l2tp2Engine) sessionMsg(t *l2tp2Tun, s *l2tp2Sess, m *l2tpMsg) {
 
 func (e *l2tp2Engine) sessionUp(t *l2tp2Tun, s *l2tp2Sess) {
 	s.info.PeerTunnel, s.info.Path = t.peerID, t.path
-	if err := e.env.SessionUp(s.info); err != nil {
-		e.hangUp(t, s, 4, 0, err.Error())
-		return
+	s.state, s.created = l2tp2Connecting, e.now
+	e.env.SessionUp(s.info)
+}
+
+// find returns the session that i was about, unless it has gone.
+func (e *l2tp2Engine) find(i l2tp2SessInfo) (*l2tp2Tun, *l2tp2Sess) {
+	if t := e.tunnels[i.Tunnel]; t != nil {
+		if s := t.sess[i.Session]; s != nil && s.info.Gen == i.Gen {
+			return t, s
+		}
 	}
-	s.state, s.since = l2tp2Up, e.now
-	e.log.Info("l2tp: session up", "tunnel", t.id, "session", s.info.Session, "peer", t.name())
+	return nil, nil
+}
+
+// SessionStarted answers SessionUp: PPP runs, or the bridge stands.
+func (e *l2tp2Engine) SessionStarted(i l2tp2SessInfo, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.now = now
+	if t, s := e.find(i); s != nil && s.state == l2tp2Connecting {
+		s.state, s.since = l2tp2Up, now
+		e.log.Info("l2tp: session up", "tunnel", t.id, "session", s.info.Session, "peer", t.name())
+	}
+}
+
+// SessionEnd ends a session: it could not be started, or its PPP link has ended.
+func (e *l2tp2Engine) SessionEnd(i l2tp2SessInfo, reason string, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.now = now
+	if t, s := e.find(i); s != nil {
+		code := uint16(3) // administrative reasons
+		if s.state == l2tp2Connecting {
+			code = 4 // no facilities, temporarily
+		}
+		e.hangUp(t, s, code, 0, reason)
+		e.flush(t)
+	}
 }
 
 // call sends the ICRQ of a session that waited for its tunnel.

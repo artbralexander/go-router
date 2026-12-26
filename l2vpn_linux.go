@@ -70,6 +70,8 @@ type linuxL2DP struct {
 	tx, rx, xc    int
 	rx2           int      // two labels: EVPN and Ethernet segments
 	ev            *linuxEV // maps and programs of EVPN (evpn_mpls_linux.go)
+	mv            *linuxMV // those of multicast VPNs (mvpn_dp_linux.go)
+	evGate        evGateMaps
 	enc, dec, xcp int
 	dtc           int // the tc decapsulation program
 	decID         uint32
@@ -729,6 +731,7 @@ func (d *linuxL2DP) SetXconnect(ac, pw string) error {
 	if old := d.xcs[ac]; old != nil && (old.ac != acIdx || old.inner != inner) {
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(old.ac)), nil)
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(old.inner)), nil)
+		old.promiscuous = old.promiscuous && old.ac == acIdx // a port made again is not
 	}
 	st := d.xcs[ac]
 	if st == nil {
@@ -894,6 +897,11 @@ func l2fdb(nl *nlSock, br int) ([]l2fdbEntry, error) {
 	return out, nil
 }
 
+func (d *linuxL2DP) ACIndex(ifname string) int {
+	i, _ := ifIndex(ifname)
+	return i
+}
+
 func (d *linuxL2DP) ACUp(ifname string) bool {
 	if isPWEther(ifname) {
 		// its carrier is the pseudowire's: only the administrative state counts
@@ -925,6 +933,7 @@ func (d *linuxL2DP) Close() {
 		_ = d.delXconnect(ac)
 	}
 	d.evClose()
+	d.mvClose()
 	for name, idx := range d.core {
 		d.detachDec(idx)
 		delete(d.core, name)

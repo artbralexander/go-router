@@ -1,0 +1,5 @@
+# The port of a cross-connect was deleted and made again: the pseudowire stayed on the old one.
+cfg: interface Loopback0 / ip address 10.255.0.1 255.255.255.255 / pseudowire-class STATIC / encapsulation l2tpv3 / protocol none / ip local interface Loopback0 / interface lan1 / no ip address / xconnect 192.0.2.9 101 encapsulation l2tpv3 manual pw-class STATIC / l2tp id 101 201
+recreate lan1:
+# The source address goes: the classifier stayed on the pseudowire's outer end.
+cfg: no interface Loopback0

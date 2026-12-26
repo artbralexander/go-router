@@ -380,3 +380,30 @@ func TestFIBMonitorSeesKernelTableThroughWrappers(t *testing.T) {
 		})
 	}
 }
+
+// A VRF that takes over the table of a removed one must not take that one's deletions, which the
+// monitor reads after the change, for a loss of its own routes.
+func TestFIBOwnersForeign(t *testing.T) {
+	var w fibWriters
+	w.opened(1004, 700) // the VRF that goes
+	early := time.Now()
+	time.Sleep(time.Millisecond)
+	w.opened(1004, 800) // the one that takes its table
+	late := time.Now().Add(time.Millisecond)
+	for _, c := range []struct {
+		name string
+		ev   kernelEvent
+		want bool
+	}{
+		{"the old VRF's own deletion", kernelEvent{table: 1004, port: 700, at: late}, false},
+		{"the kernel's, when the old device went", kernelEvent{table: 1004, at: early}, false},
+		{"an operator's, before the change", kernelEvent{table: 1004, port: 999, at: early}, false},
+		{"the kernel's, after the change", kernelEvent{table: 1004, at: late}, true},
+		{"an operator's, after the change", kernelEvent{table: 1004, port: 999, at: late}, true},
+		{"in a table without a writer", kernelEvent{table: 1005, port: 999, at: early}, true},
+	} {
+		if got := w.foreign(c.ev); got != c.want {
+			t.Errorf("%s: foreign = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

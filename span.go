@@ -907,6 +907,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	if len(macsecPorts(c)) == 0 {
 		out = append(out, macsecProgs...)
 	}
+	if len(subPorts(c)) == 0 {
+		out = append(out, subPrograms(0)...)
+	}
 	if !c.L2.hasPrivate() {
 		out = append(out, pvlanProgs...)
 	}

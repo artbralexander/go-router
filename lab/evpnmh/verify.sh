@@ -15,10 +15,11 @@
 # The same again over an IPv6 underlay (sections go6 and frr6; there the FRR routers are a
 # version that has IPv6 VTEPs), and with a single-active segment: then the site is not a bond
 # but a switch without spanning tree with one cable to each VTEP, so that two forwarders at
-# once would be a loop.
+# once would be a loop. The sections crash and crashall kill the forwarder's daemon or make it
+# stand still, and count what is lost and what comes twice meanwhile.
 #
 # Run from the repo root in your private Docker daemon, after the lab image is built:
-#   bash lab/evpnmh/verify.sh [--section go,frr,go6,frr6,single] [--list]
+#   bash lab/evpnmh/verify.sh [--section go,frr,go6,frr6,single,crash,crashall] [--list]
 # KEEP=1 leaves it up; BIN=/path/to/bgprouter runs that static binary instead of the
 # image's.
 export MSYS_NO_PATHCONV=1
@@ -64,6 +65,7 @@ go_() { # NAME LAST-INTERFACE
   docker run -d --name "emh-$1" --hostname "$1" --network none --privileged ${BIN:+-v "$BIN:/usr/local/bin/bgprouter:ro"} \
     -v "$conf/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
     "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
+     for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > \$f; done # see frr-start.sh
      sysctl -qw net.ipv4.fib_multipath_hash_policy=1; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
      trap 'kill -TERM \$p' TERM # docker stop asks the shell, which has to pass it on
      while :; do # a daemon that ends takes the container along, unless the lab has killed it (/hold)
@@ -117,18 +119,21 @@ diag() {
 tmp=$(mktemp -d)
 wire_of() { if [ "$1" = srv ]; then echo s-a,s-b; else echo eth0; fi; }
 # ready FILE...: the counters have started; finish: have them print what they counted
-finish() { local h; sleep 1; for h in srv sa h1 h2; do x $h pkill -TERM -f 'probe.py (count|sink)'; done; wait; }
+finish() { # count|sink PID...
+  local h what=$1; shift; sleep 1
+  for h in srv sa h1 h2; do x $h pkill -TERM -f "probe.py $what"; done; wait "$@"
+}
 ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
 # bum NAME FROM DSTMAC [HOSTS]: 300 flooded frames; every host but the sender gets each
 # one exactly once, the sender none
 bum() {
-  local name=$1 from=$2 dst=$3 h bad= out dev=eth0 c; tag=T$((RANDOM % 1000))
+  local name=$1 from=$2 dst=$3 h bad= out dev=eth0 c counters=(); tag=T$((RANDOM % 1000))
   [ "$from" = srv ] && dev=bond0
   rm -f "$tmp"/*
-  for h in srv sa h1 h2; do : > "$tmp/$h"; x $h python3 /probe.py count "$(wire_of $h)" $tag > "$tmp/$h" 2>&1 & done
+  for h in srv sa h1 h2; do : > "$tmp/$h"; x $h python3 /probe.py count "$(wire_of $h)" $tag > "$tmp/$h" 2>&1 & counters+=($!); done
   ready "$tmp"/*
   x "$from" python3 /probe.py send $dev "$dst" $tag 300 200
-  finish
+  finish count "${counters[@]}"
   out=
   for h in srv sa h1 h2; do
     c=$(grep "^$tag" "$tmp/$h"); out="$out $h: ${c#* };"
@@ -155,16 +160,16 @@ bums() { # LABEL [no unknown unicast]
 pairs="h1:srv:9101 srv:h1:9102 h2:srv:9103 srv:h2:9104 sa:srv:9105 srv:sa:9106"
 addr() { case $1 in srv) echo 192.168.100.10 ;; sa) echo 192.168.100.11 ;; h1) echo 192.168.100.21 ;; h2) echo 192.168.100.22 ;; esac; }
 event() {
-  local name=$1 limit=$2 secs=$3 p a b port bad= r; shift 3
+  local name=$1 limit=$2 secs=$3 p a b port bad= r sinks=(); shift 3
   rm -f "$tmp"/*
-  for p in $pairs; do IFS=: read -r a b port <<<"$p"; : > "$tmp/$port"; x "$b" python3 /probe.py sink "$port" > "$tmp/$port" 2>&1 & done
+  for p in $pairs; do IFS=: read -r a b port <<<"$p"; : > "$tmp/$port"; x "$b" python3 /probe.py sink "$port" > "$tmp/$port" 2>&1 & sinks+=($!); done
   ready "$tmp"/*
   local senders=()
   for p in $pairs; do IFS=: read -r a b port <<<"$p"; x "$a" python3 /probe.py flows "$(addr "$b")" "$port" 16 50 "$secs" & senders+=($!); done
   sleep 3
   "$@"
   wait "${senders[@]}"
-  finish
+  finish sink "${sinks[@]}"
   for p in $pairs; do
     IFS=: read -r a b port <<<"$p"; r=$(grep flows= "$tmp/$port")
     measure "$name, $a to $b" "$(sed -E 's/.*lost=([0-9]+) dup=([0-9]+) .*longest_gap_ms=([0-9]+)/\3 ms, \1 lost, \2 twice/' <<<"$r")" "of $((16 * 50 * secs))"
@@ -174,6 +179,36 @@ event() {
   done
   if [ -z "$bad" ]; then ok "$name: no flow silent for more than $limit ms, no packet twice"
   else echo "$bad" > "$_lab_cap"; _lab_failed "$name: no flow silent for more than $limit ms, no packet twice" 1 0 "" measured "$bad"; fi
+}
+# storm: an event during which h1 and the server also send 200 broadcasts a second each.
+# Every host but the sender gets each at most once, the sender none (one that came back
+# through the site or the tunnels), and no more are lost than belong to LIMIT-MS. Counted on
+# the server's cables, so a loop shows as thousands. TURNS is how often the role changes
+# hands in the test, each time for LIMIT-MS at most
+storm() { # NAME LIMIT-MS SECONDS COMMAND...
+  local name=$1 limit=$2 secs=$3 d h t c r bad= counters=() n; d=$(mktemp -d); n=$((200 * (secs + 5))); local most=$((limit / 5 * ${TURNS:-1}))
+  for h in srv h1 h2; do : > "$d/$h"; x $h python3 /probe.py count "$(wire_of $h)" SA SB > "$d/$h" 2>&1 & counters+=($!); done
+  ready "$d"/*
+  x h1 python3 /probe.py send eth0 $BC SA $n 200 & local s1=$!
+  x srv python3 /probe.py send bond0 $BC SB $n 200 & local s2=$!
+  event "$@"
+  wait $s1 $s2
+  finish count "${counters[@]}"
+  for h in srv h1 h2; do for t in SA SB; do
+    c=$(grep "^$t " "$d/$h"); c=${c:-$t: no answer}
+    case $h$t in
+      srvSB) # see run_crash about ECHO
+        r=$(sed -E 's/.*got=([0-9]+) dup=([0-9]+)/\1 \2/' <<<"$c"); [ "$r" = "0 0" ] || measure "$name, broadcasts from srv that came back to it" "${r% *}, ${r#* } twice" "of $n"
+        [ "${r#* }" = 0 ] && [ "${r% *}" -le "${ECHO:-0}" ] || bad="$bad came back to srv: $c;" ;;
+      h1SA) [ "$c" = "$t got=0 dup=0" ] || bad="$bad came back to $h: $c;" ;;
+      *) measure "$name, broadcasts from $([ $t = SA ] && echo h1 || echo srv) at $h" "$(sed -E 's/.*got=([0-9]+) dup=([0-9]+)/\1 \2/' <<<"$c" | { read -r g u; echo "$((n - g)) lost, $u twice"; })" "of $n"
+        [[ "$c" =~ got=([0-9]+)\ dup=0$ ]] && [ $((n - BASH_REMATCH[1])) -le $most ] || bad="$bad $h: $c;" ;;
+    esac
+  done; done
+  rm -rf "$d"
+  local back="none back"; [ "${ECHO:-0}" = 0 ] || back="at most $ECHO back at srv"
+  if [ -z "$bad" ]; then ok "$name: of $n broadcasts from either side none twice, $back, at most $most lost"
+  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: of $n broadcasts from either side none twice, $back, at most $most lost" 1 0 "" counted "$bad"; echo "        counted:$bad"; fi
 }
 rx() { x srv cat /sys/class/net/s-a/statistics/rx_packets /sys/class/net/s-b/statistics/rx_packets | tr '\n' ' '; }
 balance() { # FROM
@@ -384,11 +419,68 @@ X
   [ -n "$KEEP" ] || down
 }
 
+# ---- the daemon of the forwarder dies or stands still ---------------------------------
+# Its kernel keeps the ports, the tunnels and their entries. The other VTEP hears of a dead
+# daemon at once, and of one that stands still after the hold time (9 s) or by BFD.
+kill_va() { sh_ va 'touch /hold; pkill -KILL -x bgprouter'; }
+free_va() { sh_ va 'rm -f /hold'; }
+kill_for() { kill_va; sleep "$1"; free_va; }
+stop_for() { sh_ va 'pkill -STOP -x bgprouter'; sleep "$1"; sh_ va 'pkill -CONT -x bgprouter'; }
+run_crash() { # LIMIT-MS of a return
+  local back=$1 is_back
+  up
+  wait_for 90 "va is the forwarder" has va "10100 .*yes" "show evpn es-evi"
+  wait_for 60 "traffic between the site and every other host" pings
+  if [ "$SITE" = switch ]; then is_back() { forwards va; }; else is_back() { has va "10100 .*yes" "show evpn es-evi" && bundled 2; }; fi
+  # When the link of an all-active segment comes back, the server uses it as soon as LACP
+  # agrees, and vb hears a moment later that va serves the segment again. Until then it takes
+  # va's copies of the server's broadcasts for those of another host. At most 60, 300 ms, may
+  # come back in a test with a return; a single-active segment allows none.
+  local echoes=0; [ "$SITE" = bond ] && echoes=60
+  # sa hangs on va alone, and is cut off with its daemon
+  pairs="h1:srv:9101 srv:h1:9102 h2:srv:9103 srv:h2:9104"
+  check "va says how long it would forward without its daemon" has va "stop forwarding for the segments in [0-9.]+m?s .BGP hold time" "show evpn es detail"
+  storm "steady" 100 5 true
+  storm "killed, not started again" 1000 10 kill_va
+  check "it is dead" sh -c "! docker exec emh-va pgrep -x bgprouter"
+  [ "$SITE" = switch ] && check "no loop" quiet
+  ECHO=$echoes storm "started again" "$back" 25 free_va
+  wait_for 60 "va is the forwarder again" is_back
+  TURNS=2 ECHO=$echoes storm "killed, started again after 1 s" "$back" 30 kill_for 1
+  wait_for 60 "va is the forwarder again" is_back
+  TURNS=2 ECHO=$echoes storm "killed, started again after 30 s" "$back" 60 kill_for 30
+  wait_for 60 "va is the forwarder again" is_back
+  storm "stands still for 5 s, less than the hold time" 100 10 stop_for 5
+  check "va is still the forwarder" has va "10100 .*yes" "show evpn es-evi"
+  TURNS=2 ECHO=$echoes storm "stands still for 30 s" "$back" 60 stop_for 30
+  check "va noticed" sh -c 'docker logs emh-va 2>&1 | grep "this router stood still"'
+  wait_for 60 "va is the forwarder again" is_back
+  x core vtysh -c 'configure terminal' -c 'router bgp 65100' -c 'neighbor 10.100.1.2 bfd' >/dev/null
+  docker exec -i emh-va bgprouter cli >/dev/null 2>&1 <<X
+configure terminal
+router bgp 65001
+neighbor 10.100.1.1 fall-over bfd
+end
+X
+  wait_for 40 "BFD between va and the core" vty core "Status: up" "show bfd peers"
+  wait_for 60 "va is the forwarder" is_back
+  check "BFD is what counts now" has va "stop forwarding for the segments in [0-9.]+m?s .BFD" "show evpn es detail"
+  TURNS=2 ECHO=$echoes storm "with BFD, stands still for 5 s" "$back" 40 stop_for 5
+  wait_for 60 "va is the forwarder again" is_back
+  [ "$SITE" = switch ] && check "no loop" quiet
+  bums "after all of it"
+  check "the logs: no errors" sh -c '! { docker logs emh-va; docker logs emh-vb; } 2>&1 | grep -E "level=ERROR|panic"'
+  pairs="$pairs sa:srv:9105 srv:sa:9106"
+  [ -n "$KEEP" ] || down
+}
+
 SITE=bond
 section go "two bgprouter VTEPs" && { MIX=go; underlay 4; run_mix; }
 section frr "bgprouter and FRR on one segment" && { MIX=frr; underlay 4; run_mix; }
 section go6 "two bgprouter VTEPs, IPv6 underlay" && { MIX=go; underlay 6; run_mix; }
 section frr6 "bgprouter and FRR on one segment, IPv6 underlay" && { MIX=frr; underlay 6; run_mix; }
 section single "a single-active segment" && { MIX=go; SITE=switch; underlay 4 single; run_single; }
+section crash "single-active, the forwarder's daemon dies or stands still" && { MIX=go; SITE=switch; underlay 4 single; run_crash 1000; }
+section crashall "all-active, the forwarder's daemon dies or stands still" && { MIX=go; SITE=bond; underlay 4; run_crash 1000; }
 rm -rf "$tmp" "$conf"
 lab_end

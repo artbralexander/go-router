@@ -51,8 +51,10 @@ kstate() {
   echo "## addresses"
   $R ip -j addr show | jq -r '.[] | .ifname as $i | .addr_info[] | select(.scope != "link") | "\($i) \(.local)/\(.prefixlen)"' | sort
   echo "## routes"
+  # (an uplink's table, 1000301 to 1000307, has its gateway on-link when it was written before
+  # the interface had its address; it is written again within 30 s)
   { $R ip route show table all; $R ip -6 route show table all; } | grep -vE 'fe80|^multicast|ff00::/8' |
-    sed -E 's/ expires [0-9]+sec//; s/ linkdown//; s/ +$//' | sed -E "${map:-s/x/x/}" | sort
+    sed -E 's/ expires [0-9]+sec//; s/ linkdown//; s/ +$//; / table 100030[1-7] /s/ onlink//' | sed -E "${map:-s/x/x/}" | sort
   echo "## rules"
   # the kernel adds the l3mdev rule with the first VRF device and never removes it
   { $R ip rule; $R ip -6 rule; } | grep -v 'l3mdev-table' | sed -E "${map:-s/x/x/}" | sort

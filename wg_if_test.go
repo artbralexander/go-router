@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A public key that the interface name mapping would rewrite ("/Po3+" looks like a
@@ -202,6 +204,92 @@ func TestWireGuardLifecycle(t *testing.T) {
 	}
 	if err := checkWireGuardKeys(c, &keyStore{dir: t.TempDir()}); err == nil {
 		t.Fatal("missing key accepted")
+	}
+}
+
+// TestWireGuardEndpointRemoved: the kernel keeps an endpoint that the configuration has no
+// more, so a peer that never answered there is made anew; one with a session is left alone.
+func TestWireGuardEndpointRemoved(t *testing.T) {
+	c, err := parseIOS(wgTestConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.WireGuard != nil })].WireGuard
+	ks := wgTestKeys(t)
+	for i := range w.Peers {
+		w.Peers[i].Endpoint = ""
+	}
+	fixed := *w
+	fixed.Peers = slices.Clone(w.Peers)
+	fixed.Peers[0].Endpoint = "192.0.2.9:51820"
+	ep := netip.MustParseAddrPort("192.0.2.9:51820")
+	for _, tc := range []struct {
+		name string
+		conf *WireGuardConfig
+		seen time.Time
+		anew bool
+	}{
+		{"never answered", w, time.Time{}, true},
+		{"has a session", w, time.Unix(1, 0), false},
+		{"still configured", &fixed, time.Time{}, false},
+	} {
+		change, err := tc.conf.deviceChange("wg0", ks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, n := change.Peers[0].PublicKey, len(change.Peers)
+		f := &fakeWG{dev: &wgDeviceState{Peers: []wgPeerState{{PublicKey: key, Endpoint: ep, LastHandshake: tc.seen}}}}
+		if err := tc.conf.apply("wg0", nil, change, f, func(...string) ([]byte, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+		got := f.changes[0].Peers
+		if anew := len(got) == n+1 && got[0].Remove && got[0].PublicKey == key && got[1].PublicKey == key; anew != tc.anew || !anew && len(got) != n {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+	}
+}
+
+// wgPorts is a kernel with several devices that refuses a port in use.
+type wgPorts struct {
+	fakeWG
+	ports map[string]int
+}
+
+func (f *wgPorts) Device(n string) (*wgDeviceState, error) {
+	return &wgDeviceState{Name: n, ListenPort: f.ports[n]}, nil
+}
+
+func (f *wgPorts) Configure(c *wgDeviceChange) error {
+	if c.ListenPort == nil {
+		return nil
+	}
+	for n, p := range f.ports {
+		if p != 0 && p == *c.ListenPort && n != c.Name {
+			return errFakeWG
+		}
+	}
+	f.ports[c.Name] = *c.ListenPort
+	return nil
+}
+
+func TestWireGuardPortsMove(t *testing.T) {
+	ks := wgTestKeys(t)
+	conf := func(a, b int) []InterfaceConf {
+		return []InterfaceConf{
+			{Name: "wg0", WireGuard: &WireGuardConfig{PrivateKey: "HOME", ListenPort: a}},
+			{Name: "wg1", WireGuard: &WireGuardConfig{PrivateKey: "HOME", ListenPort: b}},
+		}
+	}
+	f := &wgPorts{ports: map[string]int{}}
+	for _, p := range [][2]int{{51820, 51821}, {51821, 51820}, {0, 51821}, {51821, 0}} {
+		_, err := startWireGuard(conf(p[0], p[1]), ks, func(...string) ([]byte, error) { return []byte("[]"), nil },
+			func() (wgDataplane, error) { return f, nil }, func() bool { return true }, noWGTable)
+		if err != nil {
+			t.Fatalf("%v: %v", p, err)
+		}
+		if p[0] != 0 && f.ports["wg0"] != p[0] || p[1] != 0 && f.ports["wg1"] != p[1] {
+			t.Fatalf("%v: %v", p, f.ports)
+		}
 	}
 }
 

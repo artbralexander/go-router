@@ -313,7 +313,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -355,7 +355,7 @@ func cliTree() *cliNode {
 				kw("key", "Keys in the key store",
 					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
 					pkiMyPubKeyNode()), // PKI (cli_pki.go)
-				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], cryptoMapShowNode(), // IPsec (cli_ipsec.go, cli_cmap.go)
+				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], cryptoMapShowNode(), gkmShowNode(), // IPsec (cli_ipsec.go, cli_cmap.go)
 				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
@@ -402,7 +402,7 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
-				kw("ospf", "OSPF information", append(ospfShowNodes(), srIGPShowNode("ospf"), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
+				kw("ospf", "OSPF information", append(flexShowNodes("ospf", append(ospfShowNodes(), srIGPShowNode("ospf"))), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
 					return kw("", "", ospfShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
@@ -452,12 +452,12 @@ func cliTree() *cliNode {
 				bgpVPNShow("vpnv4", "ipv4-vpn", neighbors), bgpVPNShow("vpnv6", "ipv6-vpn", neighbors), // cli_mpls.go
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"), bgpLabelsNode("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
-					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-flowspec", "") }), kw("multicast", "Address Family modifier", append(bgpFamily("ipv4-multicast"), neighbors("ipv4-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-multicast", "") }),
+					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-flowspec", "") }), bgpMVPNNode(famMVPN4), kw("multicast", "Address Family modifier", append(bgpFamily("ipv4-multicast"), neighbors("ipv4-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-multicast", "") }),
 					kw("vpn", "VPN Address Family modifier", append(bgpFamily("ipv4-vpn"), neighbors("ipv4-vpn"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-vpn", "") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
 				kw("ipv6", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv6-unicast"), neighbors("ipv6-unicast"), bgpLabelsNode("ipv6-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
-					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv6-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-flowspec", "") }), kw("multicast", "Address Family modifier", append(bgpFamily("ipv6-multicast"), neighbors("ipv6-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-multicast", "") }),
+					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv6-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-flowspec", "") }), bgpMVPNNode(famMVPN6), kw("multicast", "Address Family modifier", append(bgpFamily("ipv6-multicast"), neighbors("ipv6-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-multicast", "") }),
 					kw("vpn", "VPN Address Family modifier", append(bgpFamily("ipv6-vpn"), neighbors("ipv6-vpn"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-vpn", "") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
 				vrfNode(func() *cliNode {
@@ -516,6 +516,7 @@ func cliTree() *cliNode {
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
+			mvpnShowNode(),                     // mvpn_unit.go
 			l2tpShowNode(), xconnectShowNode(), // cli_l2tp.go
 			vpdnShowNode(), // cli_vpdn.go
 			pppShowNode(),  // ppp_aaa_unit.go
@@ -527,7 +528,7 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information", append(isisShowNodes(), srIGPShowNode("isis"), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis"))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
 		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
@@ -557,6 +558,7 @@ func cliTree() *cliNode {
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			mkaClearNode(),        // MACsec (cli_macsec.go)
+			subscriberClearNode(), // subscriber_show.go
 			dot1xClearNode(),      // port access control (cli_dot1x.go)
 			errDisableClearNode(), // errdisable.go
 			cdpClearNode(),        // cdp.go
@@ -1218,6 +1220,9 @@ func (c *cliCtx) showOSPFInterfaces(only string) error {
 	}
 	for _, i := range st.Interfaces {
 		if only != "" && !strings.EqualFold(i.Name, c.nameLine(only)) {
+			continue
+		}
+		if c.ospfDownIface(i, orStr(i.Area, st.Area)) {
 			continue
 		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)

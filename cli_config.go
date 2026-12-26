@@ -245,7 +245,7 @@ func (s *cfgSession) incompleteInterface() bool {
 // isAFMode reports whether a mode is a BGP, OSPFv3 or IS-IS address family, which IOS leaves with
 // exit-address-family as well as exit.
 func isAFMode(m string) bool {
-	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || m == modeISISAF || isSRAFMode(m)
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF || m == modeISISAF || m == modeVRFAF || isSRAFMode(m)
 }
 
 // handle runs one configuration-mode line; done ends the session.
@@ -273,7 +273,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
 	}
-	if isLISPExit(s.mode(), first) { // ios_lisp.go
+	if isLISPExit(s.mode(), first) || isFlexExit(s.mode(), first) { // ios_lisp.go, flexalgo_config.go
 		first = "exit"
 	}
 	word := ""
@@ -849,7 +849,7 @@ func (s *cfgSession) negate(line string) {
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
-		if tokensHavePrefix(l.text, canon) || aclEntryIs(s.mode(), l.text, text) {
+		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name

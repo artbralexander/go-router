@@ -80,6 +80,7 @@ var secretLineRE = []*regexp.Regexp{
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
+	regexp.MustCompile(`^\d+ auth\S* .*?\bpassword (\S+)(?: .*)?$`), // policy-map type control (subscriber_config.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -124,6 +125,7 @@ var secretFields = map[reflect.Type][]string{
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},
+	reflect.TypeOf(ControlAction{}):   {"Password"}, // subscriber_config.go
 	reflect.TypeOf(L2TPClassConfig{}): {"Password"}, // l2tp-class (l2tp_config.go)
 	reflect.TypeOf(L2TPDigest{}):      {"Secret"},
 	reflect.TypeOf(L2TPCookie{}):      {"Value"},

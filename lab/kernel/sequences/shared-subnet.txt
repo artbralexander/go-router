@@ -1,0 +1,7 @@
+# Two interfaces with one subnet: a static route through it left by whichever interface was
+# made last. It leaves by the port, not by the loopback.
+cfg: interface Loopback7 / ip address 10.2.0.1 255.255.255.0
+cfg: ip route 10.77.0.0 255.255.0.0 10.2.0.9
+cfg: no interface Loopback7
+cfg: interface Loopback7 / ip address 10.2.0.1 255.255.255.0
+recreate lan1:

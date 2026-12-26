@@ -1,0 +1,35 @@
+hostname rtr
+vrf def v1
+ rd 65000:1
+ exit
+vrf def red
+ rd 65000:2
+ rt-both 65000:100
+ exit
+int lo1
+ vrf for v1
+ ipv4 addr 10.9.0.12 255.255.255.255
+ exit
+int lo2
+ vrf for red
+ ipv4 addr 192.168.2.1 255.255.255.0
+ exit
+int eth1
+ vrf for v1
+ ipv4 addr 10.9.0.2 255.255.255.0
+ mpls enable
+ no shut
+ exit
+router bgp4 1
+ vrf v1
+ address vpnuni mvpn
+ local-as 65000
+ router-id 10.9.0.2
+ neigh 10.9.0.1 remote-as 65000
+ neigh 10.9.0.1 send-comm both
+ neigh 10.9.0.1 pmsi
+ afi-vrf red enable
+ afi-vrf red redistribute connected
+ afi-vrf red mvpn lo1
+ afi-vrf red adv-sa 232.1.1.7 192.168.2.10
+ exit

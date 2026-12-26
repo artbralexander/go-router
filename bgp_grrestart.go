@@ -316,7 +316,7 @@ func grFwdFamily(f afiSafi) bool {
 // services and VPLS pseudowires are removed at every stop. The IP prefixes of a VRF
 // (type 5) go on: its table and the devices of its L3VNI stay.
 func grDies(n nlri) bool {
-	return n.Fam == famVPLS || n.Fam == famEVPN && len(n.EVPN) > 0 && n.EVPN[0] != evpnIPPrefix
+	return n.Fam == famVPLS || isMVPN(n.Fam) || n.Fam == famEVPN && len(n.EVPN) > 0 && n.EVPN[0] != evpnIPPrefix
 }
 
 // grFlushMax bounds the wait for the last UPDATEs of a graceful stop.
@@ -563,6 +563,9 @@ func (b *BGP) grEOR(s *session, f afiSafi) {
 		s.eorIn = map[afiSafi]bool{}
 	}
 	s.eorIn[f] = true
+	if f == famEVPN {
+		s.heard.eor.Store(true)
+	}
 	b.grCheckLocked()
 }
 

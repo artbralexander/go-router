@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -33,6 +34,12 @@ func pimDiamond(t *testing.T, rp string) (l *pimLab, r [5]*pimLabRouter, h3, h4 
 // oneCopy checks that a segment carries each packet of the source LAN once.
 func (l *pimLab) oneCopy(seg, from, s, g string, h *pimHost) {
 	l.t.Helper()
+	if err := l.copiedOnce(seg, from, s, g, h); err != nil {
+		l.t.Error(err)
+	}
+}
+
+func (l *pimLab) copiedOnce(seg, from, s, g string, h *pimHost) error {
 	ratio := func() (sent, copies, got int) {
 		a, b, c := l.wire(from, s, g), l.wire(seg, s, g), h.got(s, g)
 		time.Sleep(time.Second)
@@ -41,10 +48,10 @@ func (l *pimLab) oneCopy(seg, from, s, g string, h *pimHost) {
 	var sent, copies, got int
 	for n := 0; n < 15; n++ {
 		if sent, copies, got = ratio(); sent >= 5 && abs(copies-sent) <= 1 && abs(got-sent) <= 1 {
-			return
+			return nil
 		}
 	}
-	l.t.Errorf("%s carries %d copies of %d packets, the receiver got %d", seg, copies, sent, got)
+	return fmt.Errorf("%s carries %d copies of %d packets, the receiver got %d", seg, copies, sent, got)
 }
 
 func abs(a int) int { return max(a, -a) }
@@ -114,26 +121,37 @@ func TestPIMAssertMetricOrder(t *testing.T) {
 // TestPIMPruneOnLeave: with long holdtimes the tree must go by Prune messages.
 func TestPIMPruneOnLeave(t *testing.T) {
 	t.Parallel()
-	l, r, h3, h4 := pimDiamond(t, "")
-	h3.join("232.6.6.6", true, "10.1.0.100")
-	h4.join("232.6.6.6", true, "10.1.0.100")
-	l.stream("src", "10.1.0.100", "232.6.6.6")
-	waitFor(t, 15*time.Second, "data at both receivers", func() bool {
-		return h3.got("10.1.0.100", "232.6.6.6") > 3 && h4.got("10.1.0.100", "232.6.6.6") > 3
+	steady(t, time.Second, 200*time.Millisecond, func() error {
+		l, r, h3, h4 := pimDiamond(t, "")
+		h3.join("232.6.6.6", true, "10.1.0.100")
+		h4.join("232.6.6.6", true, "10.1.0.100")
+		l.stream("src", "10.1.0.100", "232.6.6.6")
+		if err := within(15*time.Second, "data at both receivers", func() bool {
+			return h3.got("10.1.0.100", "232.6.6.6") > 3 && h4.got("10.1.0.100", "232.6.6.6") > 3
+		}); err != nil {
+			return err
+		}
+		if err := l.copiedOnce("mid", "src", "10.1.0.100", "232.6.6.6", h4); err != nil {
+			return err
+		}
+		// one receiver leaves: its Prune is overridden and the other sees no gap
+		h3.leave("232.6.6.6")
+		for n := 0; n < 4; n++ {
+			if err := l.copiedOnce("mid", "src", "10.1.0.100", "232.6.6.6", h4); err != nil {
+				return err
+			}
+		}
+		h4.leave("232.6.6.6")
+		if err := within(5*time.Second, "nothing on the link", func() bool {
+			a := l.wire("mid", "10.1.0.100", "232.6.6.6")
+			time.Sleep(500 * time.Millisecond)
+			return l.wire("mid", "10.1.0.100", "232.6.6.6") == a
+		}); err != nil {
+			return err
+		}
+		_ = r
+		return nil
 	})
-	l.oneCopy("mid", "src", "10.1.0.100", "232.6.6.6", h4)
-	// one receiver leaves: its Prune is overridden and the other sees no gap
-	h3.leave("232.6.6.6")
-	for n := 0; n < 4; n++ {
-		l.oneCopy("mid", "src", "10.1.0.100", "232.6.6.6", h4)
-	}
-	h4.leave("232.6.6.6")
-	waitFor(t, 5*time.Second, "nothing on the link", func() bool {
-		a := l.wire("mid", "10.1.0.100", "232.6.6.6")
-		time.Sleep(500 * time.Millisecond)
-		return l.wire("mid", "10.1.0.100", "232.6.6.6") == a
-	})
-	_ = r
 }
 
 // TestPIMWakesForEveryDeadline: a deadline set while an earlier one is pending is not left

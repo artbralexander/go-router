@@ -116,6 +116,8 @@ can hold that slot at a time. The server installs the route through the PPP
 device before confirming the lease. It removes the route on release, expiry
 or disconnect. Leases have a 30-minute preferred lifetime and one-hour valid
 lifetime. Renewal starts after 15 minutes and rebinding after 24 minutes.
+A client that asks for a single address (IA_NA, IA_TA) beside the prefix is told that there is
+none; its address comes from the router advertisement.
 
 The single WAN client waits for IPv6CP, uses the underlying Ethernet MAC
 for its DHCPv6 identity and requests the prefix on the dial device. On
@@ -422,6 +424,8 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
 | `tftp-server` | UDP 69 from any interface except the WAN |
 | `ip sla responder` | UDP 1167 and the ports of its `udp-echo` and `tcp-connect` lines, from any interface except the WAN |
+| `ip sla server twamp` with `ip sla responder twamp` | its TCP port (862) and UDP 862, from any interface except the WAN |
+| `ip sla responder twamp-light` | the session's UDP port, from its `remote-ip` (and `remote-port`) to its `local-ip`, on every interface |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 

@@ -108,6 +108,8 @@ type linkOps interface {
 	moveLinkLocal(name, from, to string) error
 	// followMAC does that where the device has the first of the two
 	followMAC(name, from, to string) error
+	// subs lists the subinterfaces of a port
+	subs(port string) []string
 }
 
 type savedMAC struct {
@@ -218,6 +220,7 @@ func (k *linkKeeper) apply() {
 				_ = k.ops.moveLinkLocal(name, cur.mac, old.mac)
 			} else {
 				k.followMAC(name, cur, old.mac)
+				k.subsFollowMAC(name, cur.mac, old.mac)
 			}
 		}
 	}
@@ -252,6 +255,7 @@ func (k *linkKeeper) apply() {
 				slog.Info("interface MAC address set", "interface", name, "mac", w.MAC)
 				if !w.Gateway {
 					k.followMAC(name, cur, w.MAC)
+					k.subsFollowMAC(name, cur.mac, w.MAC)
 				}
 			}
 		}
@@ -304,6 +308,23 @@ func (k *linkKeeper) apply() {
 // followMAC gives a device the link-local address of its new MAC address in place of the
 // old one's. The kernel does it only when the link goes down and up, so the address would
 // depend on what happened to the interface: a change of VRF, for one, left it with both.
+// subsFollowMAC gives the subinterfaces that had their port's address the new one, as they
+// have it when they are made after it. Linux leaves the old one on them.
+func (k *linkKeeper) subsFollowMAC(port, from, to string) {
+	for _, sub := range k.ops.subs(port) {
+		cur, ok := k.ops.get(sub)
+		if !ok || k.want[sub].MAC != "" || !strings.EqualFold(cur.mac, from) {
+			continue
+		}
+		if err := k.ops.setMAC(sub, to); err != nil {
+			k.fail(sub, "mac-address", err)
+			continue
+		}
+		k.ok(sub, "mac-address")
+		k.followMAC(sub, cur, to)
+	}
+}
+
 func (k *linkKeeper) followMAC(name string, was linkInfo, mac string) {
 	if !was.up {
 		return // the kernel makes the new one when it comes up
@@ -387,6 +408,16 @@ func (kernelLinkOps) setUp(name string, up bool) error {
 
 func (kernelLinkOps) setMAC(name, mac string) error {
 	return ipCmd("link", "set", "dev", name, "address", mac)
+}
+
+func (kernelLinkOps) subs(port string) (out []string) {
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if p, _, ok := subInterface(i.Name); ok && p == port {
+			out = append(out, i.Name)
+		}
+	}
+	return out
 }
 
 func (kernelLinkOps) getEth(name string) (ethSettings, error) { return ethtoolGet(name) }
