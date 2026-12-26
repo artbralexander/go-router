@@ -702,7 +702,7 @@ func TestViewFromAAA(t *testing.T) {
 	// the CLI session of an SSH user
 	var uid, pid atomic.Int64
 	uid.Store(1000)
-	pid.Store(4242)
+	pid.Store(aaaTestProcess(t))
 	srv := aaaSocketRig(t, c, &uid, &pid)
 	code, body := aaaDo(t, srv, "POST", "/api/aaa/session", "", 0, `{"remote":"192.0.2.9"}`)
 	var s AAASessionInfo
