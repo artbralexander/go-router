@@ -53,7 +53,7 @@ func TestNBARKernel(t *testing.T) {
 	tb := newNBARTable(c.NBAR)
 	netflix, unknown := tb.ids["netflix"], nbarUnknown
 	rules := "table inet t {\n"
-	for _, n := range []string{"netflix", "unknown", "notunknown", "expected", "log", nbarCounter("m", 0, netflix), nbarCounter("m", 0, unknown)} {
+	for _, n := range []string{"netflix", "unknown", "notunknown", "expected", "logged", nbarCounter("m", 0, netflix), nbarCounter("m", 0, unknown)} {
 		rules += "counter " + n + " { }\n"
 	}
 	rules += "chain o {\n type filter hook output priority 0\n oifname != \"lo\" return\n ct direction reply return\n meta l4proto != udp return\n" +
@@ -62,7 +62,7 @@ func TestNBARKernel(t *testing.T) {
 		nbarExpr([]int{unknown}, true, false) + " counter name notunknown\n" +
 		nbarExpr([]int{netflix}, false, true) + " counter name expected\n" +
 		"counter name ct label & (" + nbarNft(255, 0) + ") map { " + nbarNft(netflix, 0) + " : \"" + nbarCounter("m", 0, netflix) + "\", " + nbarNone + " : \"" + nbarCounter("m", 0, unknown) + "\" }\n" +
-		"log group 187 snaplen 4096 queue-threshold 1 counter name log\n}\n}\n"
+		"log group 187 snaplen 4096 queue-threshold 1 counter name logged\n}\n}\n"
 	if err := nft(rules); err != nil {
 		t.Fatal("matches are refused")
 	}
