@@ -158,6 +158,8 @@ type Config struct {
 	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// application recognition, "ip nbar" (nbar_config.go)
+	NBAR *NBARConfig `json:"nbar,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
 	AddressLists []AddressList `json:"address_lists,omitempty"`
 	// monitoring: alerts by webhook and e-mail (callhome.go)
@@ -1074,6 +1076,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := validateNBAR(c); err != nil { // application recognition (nbar_config.go)
 		return err
 	}
 	if err := c.History.validate(); err != nil { // monitoring: history graphs (history.go)

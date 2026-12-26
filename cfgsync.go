@@ -120,7 +120,7 @@ var csRules = map[string]string{
 	"object-group": "object-groups", "address-list": "object-groups",
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "policy-map type control": "aaa", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
-	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
+	"ip nat": "nat", "ip nbar": "qos", "nat": "nat", "nat64": "nat", "nat66": "nat",
 	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
