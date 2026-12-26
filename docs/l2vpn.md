@@ -402,7 +402,8 @@ l2vpn xdp-mode auto|native|generic        ! default auto
 - **Changing the hook can take the link down for a moment**: many drivers set up their queues
   again when a program is attached to them or removed. With `auto` this happens when the
   first pseudowire or EVPN instance starts and when the last one goes.
-- While a driver decapsulates, the inner ends of the pseudowires' veth pairs have GRO on and a
+- While a driver decapsulates, the inner ends of the veth pairs (of pseudowires, EVPN over
+  MPLS and [multicast VPNs](mvpn.md)) have GRO on and a
   receive queue per CPU: without GRO they take no frames from a driver. If a pair cannot do
   it, all interfaces go to the generic hook and the log says
   `l2vpn: decapsulation moves to the generic hook`.
