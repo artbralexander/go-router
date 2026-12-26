@@ -329,7 +329,7 @@ PF="sync interval -3|announce interval -1|delay-req interval -3"
 IFS='|' read -ra PF <<<"$PF"
 for t in ipv4 ipv6 ethernet; do
   out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface eth0" "${PF[@]}")
-  out=$(cfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface vpp4" "${PF[@]}")
+  out=$(cfg "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface vpp4" "${PF[@]}")
   check "$t: accepted" applied "$out"
   if [ $t = ethernet ]; then wait_for 10 "$t: the port is the kernel's" bash -c 'mode vpp4 | grep -q "PTP over Ethernet"'
   else check "$t: vpp4 is forwarded by VPP" vppmode vpp4; fi
@@ -337,9 +337,9 @@ for t in ipv4 ipv6 ethernet; do
   out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface eth0" "${PF[@]}")
   out=$(cfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface vpp4" "${PF[@]}")
   wait_for 30 "$t: the router follows srv" ptpat ""
+  out=$(cfg "no ptp clock")
 done
 kill $ptpid; wait $ptpid 2>/dev/null
-out=$(cfg "no ptp clock")
 check "removed" applied "$out"
 wait_for 10 "vpp4 is forwarded by VPP again" vppmode vpp4
 check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(319|320) "'
