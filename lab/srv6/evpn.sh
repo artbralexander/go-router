@@ -58,6 +58,7 @@ core() { # IF NET N
   cat <<X
 interface $1
  mtu 1600
+ ip address 10.9.$2.$3 255.255.255.0
  ipv6 address 2001:db8:$2::$3/64
  ip router isis
  isis network point-to-point
@@ -180,10 +181,10 @@ cap() { local n=$1 i=$2 f=$3; shift 3; N $n timeout 4 tcpdump -lnevi $i "$f" > /
 
 section "control plane"
 for r in p r1 r2 r3; do start_go $r; done
-for r in r1 r2 r3; do wait_for 90 "$r: instance 10 is up, with two other PEs" sh -c "ip netns exec $r true; $(declare -f G); [ \$(G $r 'show l2vpn evpn evi 10 detail' | grep -c 'PE 2001.*via') = 2 ]"; done
+for r in r1 r2 r3; do wait_for 90 "$r: instance 10 is up, with two other PEs" bash -c "$(declare -f G); [ \$(G $r 'show l2vpn evpn evi 10 detail' | grep -c 'PE 2001.*via') = 2 ]"; done
 wait_for 60 "the bond has one partner on both links" sh -c "[ \$(ip netns exec srv cat /sys/class/net/s-a/bonding_slave/ad_partner_oper_port_state /sys/class/net/s-b/bonding_slave/ad_partner_oper_port_state | awk 'int(\$1/16)%4==3' | wc -l) = 2 ]"
 G r3 "show l2vpn evpn summary" "show l2vpn evpn evi 10 detail" "show segment-routing srv6 sid"
-check "SIDs of the instance: End.DT2U and End.DT2M" sh -c "$(declare -f G); G r1 'show segment-routing srv6 sid' | grep -q 'End.DT2U' && G r1 'show segment-routing srv6 sid' | grep -q 'End.DT2M'"
+check "SIDs of the instance: End.DT2U and End.DT2M" bash -c "$(declare -f G); G r1 'show segment-routing srv6 sid' | grep -q 'End.DT2U' && G r1 'show segment-routing srv6 sid' | grep -q 'End.DT2M'"
 check "and micro-SIDs at r2" has r2 "show segment-routing srv6 sid" "uDT2M"
 
 section "layer 2"
@@ -212,7 +213,7 @@ section "point-to-point service"
 wait_for 60 "w1 to w2" png w1 192.168.40.2
 check "frames of 1500 bytes" png w1 192.168.40.2 "-M do -s 1472"
 G r3 "show l2vpn evpn vc" "show l2vpn evpn evi 30 detail"
-check "r3 shows the SID, End.DX2 at r1" sh -c "$(declare -f G); s=\$(G r1 'show segment-routing srv6 sid' | awk '/End.DX2/ {print \$1; exit}'); [ -n \"\$s\" ] && G r3 'show l2vpn evpn evi 30 detail' | grep -q \"SID \$s\""
+check "r3 shows the SID, End.DX2 at r1" bash -c "$(declare -f G); s=\$(G r1 'show segment-routing srv6 sid' | awk '/End.DX2/ {print \$1; exit}'); [ -n \"\$s\" ] && G r3 'show l2vpn evpn evi 30 detail' | grep -q \"SID \$s\""
 ip -n w1 link set e0 down
 wait_for 20 "w1's link is down: r3 hears of it" has r3 "show l2vpn evpn vc" "SOLO .* down "
 ip -n w1 link set e0 up
@@ -239,18 +240,18 @@ refute "the service's" inject $SW out 2001:db8:29::1 w1
 
 section "changes and failures"
 N srv ip link set s-b down
-wait_for 30 "the link to r2 fails: r3 sends to r1 alone" sh -c "$(declare -f G); G r3 'show l2vpn evpn mac' | grep $srvmac | grep -v ffff::2 | grep -q ffff::1"
+wait_for 30 "the link to r2 fails: r3 sends to r1 alone" bash -c "$(declare -f G); G r3 'show l2vpn evpn mac' | grep $srvmac | grep -v ffff::2 | grep -q ffff::1"
 check "h1 to srv" png h1 192.168.10.10
 bums "one link"
 N srv ip link set s-b up
 wait_for 60 "the link is back: both" both
 conf r1 "segment-routing srv6" "locators" "locator MAIN" "no prefix fc00:0:1::/48 block-len 32 node-len 16" "prefix fc00:0:11::/48 block-len 32 node-len 16" >/tmp/c 2>&1; cat /tmp/c
-wait_for 60 "r1's locator changes: r3 sends to the new SIDs" sh -c "$(declare -f G); G r3 'show l2vpn evpn evi 10 detail' | grep -q 'flood SID fc00:0:11:'"
+wait_for 60 "r1's locator changes: r3 sends to the new SIDs" bash -c "$(declare -f G); G r3 'show l2vpn evpn evi 10 detail' | grep -q 'flood SID fc00:0:11:'"
 wait_for 60 "h1 to sa" png h1 192.168.10.11
 wait_for 60 "w1 to w2" png w1 192.168.40.2
 wait_for 60 "sa to h3" png sa 192.168.30.23
 conf r3 "router bgp 65000" "address-family l2vpn evpn" "no neighbor 2001:db8:ffff::1 encapsulation-type srv6" >/dev/null
-wait_for 60 "r3 takes no SIDs from r1 any more" sh -c "$(declare -f G); ! G r3 'show l2vpn evpn evi 10 detail' | grep -q 'PE 2001:db8:ffff::1'"
+wait_for 60 "r3 takes no SIDs from r1 any more" bash -c "$(declare -f G); ! G r3 'show l2vpn evpn evi 10 detail' | grep -q 'PE 2001:db8:ffff::1'"
 refute "h1 to sa" png h1 192.168.10.11
 conf r3 "router bgp 65000" "address-family l2vpn evpn" "neighbor 2001:db8:ffff::1 encapsulation-type srv6" >/dev/null
 wait_for 60 "and again: h1 to sa" png h1 192.168.10.11
