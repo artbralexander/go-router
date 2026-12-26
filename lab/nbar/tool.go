@@ -78,7 +78,8 @@ func serve() {
 			}
 		}()
 	}
-	for _, p := range []string{":443", ":4000", ":9102"} {
+	// not the wildcard address: the answers must come from the address that was asked
+	for _, p := range []string{"203.0.113.80:443", "203.0.113.80:4000", "203.0.113.80:9102"} {
 		c := must(net.ListenPacket("udp", p))
 		go func() {
 			b := make([]byte, 2048)

@@ -137,8 +137,14 @@ b=$(tx backup); get $(to a.backup.example.com 80) https://a.backup.example.com:8
 more "an application of the operator's own, by server name on another port" 95000 "$b" "$(tx backup)"
 b=$(tx netflix); ip netns exec h1 tool split 10.1.0.10 203.0.113.80:443 www.netflix.com 100000 >/tmp/split.out
 more "a ClientHello in three segments" 95000 "$b" "$(tx netflix)"
-b=$(rx netflix); ip netns exec h1 tool ech 10.1.0.10 203.0.113.80:443 www.netflix.com hidden.example.org >/tmp/ech.out 2>&1
-more "with Encrypted Client Hello the outer name counts" 300 "$b" "$(rx netflix)"
+# the server refuses this handshake, so there is next to no traffic to count: ask what was read
+bgprouter cli -c "monitor ip nbar seconds 4" >/tmp/ech.txt 2>&1 &
+mon=$!
+sleep 1
+ip netns exec h1 tool ech 10.1.0.10 203.0.113.80:443 www.netflix.com hidden.example.org >/tmp/ech.out 2>&1
+wait $mon
+check "with Encrypted Client Hello the outer name counts" grep -q "10.1.0.10 > 203.0.113.80:443 tcp netflix www.netflix.com" /tmp/ech.txt
+check "and the inner one is not seen" sh -c 'grep -q netflix /tmp/ech.txt && ! grep -q hidden /tmp/ech.txt'
 b=$(tx netflix); get --connect-to 'www.netflix.com::[2001:db8:80::80]:' https://www.netflix.com/100000
 more "IPv6" 95000 "$b" "$(tx netflix)"
 b=$(rx netflix)
@@ -204,6 +210,7 @@ sleep 1
 way "after its DNS answer the first connection already takes it" eth3 get $(to api.netflix.com 81) https://api.netflix.com/100000
 x=$(cat /sys/class/net/eth3/statistics/tx_packets)
 echo hello | ip netns exec h1 timeout 1 nc -u 203.0.113.80 9102 >/tmp/udp.out 2>&1
+echo "     $(cat /tmp/udp.out | head -c 100), $(($(cat /sys/class/net/eth3/statistics/tx_packets) - x)) packets over eth3"
 check "an application by port, from the first packet" sh -c "[ \$(cat /sys/class/net/eth3/statistics/tx_packets) -gt $x ] && grep -q hello /tmp/udp.out"
 
 echo "== flowtable =="
@@ -212,7 +219,9 @@ if nft list flowtables 2>/dev/null | grep -q eth1; then
 	ip netns exec h1 curl -sk -m 20 --limit-rate 100k -o /tmp/slow --connect-to api.netflix.com::203.0.113.81: https://api.netflix.com/600000 &
 	slow=$!
 	wait_for 5 "a recognised connection is offloaded" sh -c 'conntrack -L 2>/dev/null | grep 203.0.113.81 | grep -q OFFLOAD'
-	check "with its application on it" sh -c 'conntrack -L -o labels 2>/dev/null | grep 203.0.113.81 | grep OFFLOAD | grep -q labels'
+	# conntrack prints only labels that have a name: bits 120-127 are the application
+	mkdir -p /etc/xtables; for i in 0 1 2 3 4 5 6 7; do echo "$((120 + i)) app$i"; done >/etc/xtables/connlabel.conf
+	check "with its application on it" sh -c 'conntrack -L -o labels >/tmp/labels.txt 2>&1; cat /tmp/labels.txt; grep 203.0.113.81 /tmp/labels.txt | grep OFFLOAD | grep -q "labels=.*app"'
 	wait $slow
 	check "and arrives complete" [ "$(stat -c %s /tmp/slow)" = 600000 ]
 	conf "interface eth1" "ip nbar protocol-discovery"
