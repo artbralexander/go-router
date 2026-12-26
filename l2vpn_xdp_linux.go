@@ -119,9 +119,21 @@ func (d *linuxL2DP) native() bool {
 // inner end polls (GRO on), and on as many queues as CPUs send: with one queue all of them
 // would meet on one CPU. The generic hook needs none of it, and is slower with it.
 
+// pairs are the devices the decapsulation hands frames to: those of pseudowires and EVPN, and
+// those of VRFs with multicast over MPLS (mvpn_dp_linux.go).
+func (d *linuxL2DP) pairs() []*l2pwState {
+	out := slices.Collect(maps.Values(d.pws))
+	if d.mv != nil {
+		for _, dev := range d.mv.devs {
+			out = append(out, &l2pwState{outer: dev.outer, inner: dev.inner})
+		}
+	}
+	return out
+}
+
 // nativeEnds prepares every pair.
 func (d *linuxL2DP) nativeEnds() error {
-	for _, st := range d.pws {
+	for _, st := range d.pairs() {
 		if err := d.nativeEnd(st); err != nil {
 			return err
 		}
@@ -176,7 +188,7 @@ func (d *linuxL2DP) afterPW(st *l2pwState) error {
 
 // collect turns GRO of all inner ends on or off.
 func (d *linuxL2DP) collect(on bool) {
-	for _, st := range d.pws {
+	for _, st := range d.pairs() {
 		if n := ifnameOf(st.inner); n != "" && st.l2tp == nil {
 			_, _ = l2EthtoolCall(n, l2EthtoolSGRO, uint32(b2i(on)))
 		}

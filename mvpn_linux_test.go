@@ -198,8 +198,25 @@ func TestMVPNKernel(t *testing.T) {
 	try("the label is gone", flows[0], false)
 	must(dp.SetLabel(label, tables[1], sender))
 	try("back", flows[0], true)
+	// taken off the wire in the driver: the pair must take the redirected packets
+	for _, mode := range []string{"native", "generic", "native"} {
+		must(dp.SetXDPMode(mode))
+		if h := dp.CoreHooks(); len(h) != 2 || h[1].Hook != "xdp-"+mode {
+			t.Errorf("%s: %+v", mode, h)
+		}
+		time.Sleep(150 * time.Millisecond) // the carrier
+		for _, f := range flows {
+			try(mode, f, true)
+		}
+	}
 	must(dp.SetSend(tables[0], flows[1], nil))
 	try("no copies", flows[1], false)
+	must(dp.DelVRF(tables[1]))
+	_, err = dp.SetVRF(mvDevPlan{Table: tables[1], VRF: "mvb", MTU: 1500})
+	must(err)
+	if gro, _ := l2EthtoolCall(mvInnerName(tables[1]), 0x2b, 0); gro == 0 {
+		t.Error("a pair that is made while the driver decapsulates cannot take its packets")
+	}
 	must(dp.DelVRF(tables[1]))
 	dp.CloseMVPN()
 	for _, n := range []string{mvInnerName(9701), mvOuterName(9701), mvInnerName(9702)} {

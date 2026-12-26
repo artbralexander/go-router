@@ -154,7 +154,13 @@ func (d *linuxL2DP) SetVRF(p mvDevPlan) (inner int, err error) {
 			return 0, fmt.Errorf("mvpn: %s up: %w", in, err)
 		}
 	}
+	made := x.devs[p.Table] != dev
 	x.devs[p.Table] = dev
+	if made { // a driver may be decapsulating
+		if err := d.afterPW(&l2pwState{outer: dev.outer, inner: dev.inner}); err != nil {
+			return 0, fmt.Errorf("mvpn: %s: %w", in, err)
+		}
+	}
 	return dev.inner, nil
 }
 
