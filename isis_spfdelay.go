@@ -148,12 +148,13 @@ func (s *ISIS) runSPFs(now time.Time) {
 			}
 		})
 	})
-	if d := s.cfg.FastReroute.hold(); ran && (d > 0 || len(s.hold.left) > 0) {
-		s.hold.farEnd(d, s.mrib, s.farEnds()) // igp_microloop.go
+	if d := s.cfg.FastReroute.hold(); ran && (d > 0 || len(s.hold.left)+len(s.hold.ended) > 0) {
+		s.hold.farEnd(d, s.mrib, s.farEnds(), now) // igp_microloop.go
 	}
 	if ran || s.hold.due(now) {
 		s.installRoutes()
 	}
+	s.hold.release(s.mrib, now)
 }
 
 func (s *ISIS) stopSPFTimers() {

@@ -751,6 +751,7 @@ func TestMicroloopFarEnd(t *testing.T) {
 	k, other := PathKey{ip("10.0.1.2"), 1}, PathKey{ip("10.0.2.2"), 2}
 	m := newMainRIB(nil)
 	var h frrHold
+	at := time.Unix(1000, 0)
 	for _, x := range []struct {
 		what  string
 		delay time.Duration
@@ -771,11 +772,109 @@ func TestMicroloopFarEnd(t *testing.T) {
 		{"the adjacency ends: it says when the neighbor is back", time.Second, map[PathKey]bool{other: true}, true},
 		{"up again, not listed yet", time.Second, map[PathKey]bool{k: false, other: true}, true},
 	} {
-		h.farEnd(x.delay, m, x.now)
+		h.farEnd(x.delay, m, x.now, at)
 		f := m.failures()
-		if got := f != nil && f.has(k.Addr, k.Ifindex); got != x.dead || f != nil && f.has(other.Addr, other.Ifindex) {
+		if got := f.has(k.Addr, k.Ifindex); got != x.dead || f.has(other.Addr, other.Ifindex) {
 			t.Errorf("%s: failed %v, want %v", x.what, got, x.dead)
 		}
+	}
+}
+
+// TestMicroloopAdjacencyEnds: an adjacency that ends for a reason that neither BFD nor the
+// link has told is a failure too, but not for ever.
+func TestMicroloopAdjacencyEnds(t *testing.T) {
+	k := PathKey{ip("10.0.1.2"), 1}
+	at := time.Unix(1000, 0)
+	up, gone := map[PathKey]bool{k: true}, map[PathKey]bool{}
+	start := func(delay time.Duration) (*MainRIB, *frrHold) {
+		m, h := newMainRIB(nil), &frrHold{}
+		h.farEnd(delay, m, map[PathKey]bool{k: false}, at)
+		h.farEnd(delay, m, up, at)
+		return m, h
+	}
+	dead := func(m *MainRIB) bool { return m.failures().has(k.Addr, k.Ifindex) }
+
+	m, h := start(time.Second)
+	h.farEnd(time.Second, m, gone, at)
+	if !dead(m) {
+		t.Error("the end of the adjacency is no failure")
+	}
+	h.farEnd(time.Second, m, gone, at.Add(time.Second)) // another SPF run changes nothing
+	h.until = at.Add(3 * time.Second)
+	h.release(m, at.Add(2500*time.Millisecond))
+	if !dead(m) {
+		t.Error("released while routes still wait on their repair paths")
+	}
+	h.until = time.Time{}
+	h.release(m, at.Add(1500*time.Millisecond))
+	if !dead(m) {
+		t.Error("released too early")
+	}
+	h.release(m, at.Add(2*time.Second))
+	if dead(m) || len(h.ended) > 0 {
+		t.Error("never released")
+	}
+
+	// back before that: a failure that BFD reports afterwards is BFD's
+	m, h = start(time.Second)
+	h.farEnd(time.Second, m, gone, at)
+	m.FailNeighbor(k.Ifindex, k.Addr, false) // the adjacency is up
+	h.farEnd(time.Second, m, up, at.Add(time.Second))
+	m.FailNeighbor(k.Ifindex, k.Addr, true)
+	h.farEnd(time.Second, m, gone, at.Add(time.Second))
+	h.release(m, at.Add(time.Minute))
+	if !dead(m) {
+		t.Error("BFD's failure was taken back")
+	}
+
+	m, h = start(0)
+	h.farEnd(0, m, gone, at)
+	if dead(m) {
+		t.Error("a failure without microloop avoidance")
+	}
+}
+
+// TestMicroloopReExchangeOSPF: the databases are exchanged again, and the link is not in the
+// shortest paths meanwhile. The route stays where it is, on its repair path.
+func TestMicroloopReExchangeOSPF(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	c := OSPFConfig{}
+	c.FastReroute = &FRRConfig{Areas: map[string]string{"": "low"}, Microloop: true, MicroloopDelay: 60000}
+	s := l.router("s", "192.0.2.1", c, labIf{seg: "se", addr: "10.0.1.1/24", cost: 10}, labIf{seg: "sb", addr: "10.0.2.1/24", cost: 10})
+	l.router("e", "192.0.2.2", OSPFConfig{}, labIf{seg: "se", addr: "10.0.1.2/24", cost: 10}, labIf{seg: "be", addr: "10.0.3.2/24", cost: 10}, labIf{addr: "192.0.2.2/32", loop: true})
+	l.router("b", "192.0.2.3", OSPFConfig{}, labIf{seg: "sb", addr: "10.0.2.3/24", cost: 10}, labIf{seg: "be", addr: "10.0.3.3/24", cost: 10})
+	p := pfx("192.0.2.2/32")
+	testConnected(s.mrib, "10.0.2.0/24")
+	k := PathKey{ip("10.0.1.2"), 10}
+	eventually(t, 30*time.Second, "a repair path", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r := s.routes[p]
+		return r != nil && r.Ifindex == 10 && r.Backup != nil && s.hold.listed[k]
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.routes[p]
+	for _, i := range s.ifaces {
+		for _, n := range i.nbrs {
+			if n.addr == k.Addr {
+				s.startExStart(n)
+			}
+		}
+	}
+	check := func(when string) {
+		s.spf()
+		if s.routes[p] != was || !s.mrib.BackupActive(p) || s.hold.until.IsZero() || s.hold.ended[k].IsZero() {
+			t.Errorf("%s: the route did not stay on its repair path: %+v", when, s.routes[p])
+		}
+	}
+	check("before our link state is out")
+	time.Sleep(minLSInterval + 50*time.Millisecond)
+	s.originateAll()
+	check("after it")
+	if _, links := decodeRouterLSA(s.findLSA(0, lsaRouter, s.rid).body()); slices.ContainsFunc(links, func(x routerLink) bool { return x.Type == linkP2P && x.ID == addrToU32(ip("192.0.2.2")) }) {
+		t.Error("our link state still has the link")
 	}
 }
 
@@ -785,11 +884,26 @@ func farEndFails(t *testing.T, m *MainRIB, route func() (Route, bool), p netip.P
 	t.Helper()
 	testConnected(m, "10.0.1.0/24")
 	testConnected(m, "10.0.2.0/24")
+	// when the RIB heard of it: a look every 2 ms can miss the wait on a busy machine. An
+	// adjacency that comes up may start again once, and is back a second later.
+	var failed atomic.Int64
+	m.OnFailure(func() {
+		if m.failures() == nil {
+			failed.Store(0)
+		} else {
+			failed.CompareAndSwap(0, time.Now().UnixNano())
+		}
+	})
 	var was Route
-	eventually(t, 20*time.Second, "a repair path", func() bool { r, ok := route(); was = r; return ok && r.Backup != nil })
-	time.Sleep(300 * time.Millisecond) // the last SPF of the start
-	var failed atomic.Int64            // when the RIB heard of it: a look every 2 ms can miss the wait on a busy machine
-	m.OnFailure(func() { failed.CompareAndSwap(0, time.Now().UnixNano()) })
+	var since time.Time
+	eventually(t, 30*time.Second, "a repair path, and rest", func() bool {
+		r, ok := route()
+		if !ok || r.Backup == nil || failed.Load() != 0 || r.Ifindex != was.Ifindex {
+			was, since = r, time.Now()
+			return false
+		}
+		return time.Since(since) > 1500*time.Millisecond
+	})
 	before, _ := route()
 	fail()
 	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {

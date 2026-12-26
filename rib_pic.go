@@ -45,7 +45,7 @@ type failedPaths struct {
 }
 
 func (f *failedPaths) has(a netip.Addr, ifindex int) bool {
-	return f.ifs[ifindex] || f.nbs[PathKey{a, ifindex}]
+	return f != nil && (f.ifs[ifindex] || f.nbs[PathKey{a, ifindex}])
 }
 
 // OnFailure has f called, with the RIB locked, when a link or a neighbor fails or is back:

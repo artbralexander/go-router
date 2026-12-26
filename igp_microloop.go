@@ -15,7 +15,8 @@ package main
 // Often the other end of the link notices first: only its side lost the carrier, or its BFD
 // timer ran out before ours. Its link state then takes the link out of the shortest paths
 // here while nothing on this router has failed yet, and the routes would move to the new
-// next hop without a repair and without the wait. farEnd makes that a failure of the link.
+// next hop without a repair and without the wait. The same happens when an adjacency ends
+// and neither BFD nor the link says why. farEnd makes both a failure of the link.
 
 import (
 	"net/netip"
@@ -41,15 +42,20 @@ type frrHold struct {
 	// next hops of the neighbors that list the link to us in their link state, and of those
 	// that did and stopped while the adjacency still stands (reported to the RIB as failed)
 	listed, left map[PathKey]bool
+	// next hops of the adjacencies that ended, also reported as failed, and until when
+	ended map[PathKey]time.Time
 }
 
 // farEnd compares what the neighbors say with what they said before the last SPF run. now
 // has the next hop of every neighbor with a full adjacency, true if its link state lists
-// the link to us. A neighbor that never did is only starting. When an adjacency ends its
-// next hop is not in now: from then on the RIB hears of it from the adjacency.
-func (h *frrHold) farEnd(delay time.Duration, m *MainRIB, now map[PathKey]bool) {
+// the link to us. A neighbor that never did is only starting. One that did and is not in
+// now has lost its adjacency: BFD or the link may have said so already, but not when the
+// dead timer ran out, the neighbor does not hear us any more or the databases are exchanged
+// again.
+func (h *frrHold) farEnd(delay time.Duration, m *MainRIB, now map[PathKey]bool, at time.Time) {
 	listed, left := map[PathKey]bool{}, map[PathKey]bool{}
 	for k, ok := range now {
+		delete(h.ended, k) // the adjacency has told the RIB that it is back
 		switch {
 		case ok:
 			listed[k] = true
@@ -63,7 +69,36 @@ func (h *frrHold) farEnd(delay time.Duration, m *MainRIB, now map[PathKey]bool) 
 			m.FailNeighbor(k.Ifindex, k.Addr, true)
 		}
 	}
+	end := func(k PathKey) {
+		if h.ended == nil {
+			h.ended = map[PathKey]time.Time{}
+		}
+		h.ended[k] = at.Add(2 * delay)
+	}
+	for k := range h.left {
+		if _, ok := now[k]; !ok {
+			end(k)
+		}
+	}
+	for k := range h.listed {
+		if _, ok := now[k]; ok || delay <= 0 || m.failures().has(k.Addr, k.Ifindex) {
+			continue
+		}
+		end(k)
+		m.FailNeighbor(k.Ifindex, k.Addr, true)
+	}
 	h.listed, h.left = listed, left
+}
+
+// release takes back what farEnd said of adjacencies that ended, once nothing here goes that
+// way any more: the interface may be another protocol's by now, whose neighbor is well.
+func (h *frrHold) release(m *MainRIB, now time.Time) {
+	for k, t := range h.ended {
+		if h.until.IsZero() && !now.Before(t) {
+			delete(h.ended, k)
+			m.FailNeighbor(k.Ifindex, k.Addr, false)
+		}
+	}
 }
 
 // farEnds is what farEnd needs from OSPFv2. On a network with a designated router the
@@ -78,7 +113,11 @@ func (o *OSPF) farEnds() map[PathKey]bool {
 				continue
 			}
 			for _, n := range i.nbrs {
-				if n.state != nbrFull {
+				if !n.full() {
+					if n.state == nbrTwoWay && !o.shouldAdj(n) {
+						// another router is the designated one now: nothing has failed
+						delete(o.hold.listed, PathKey{n.addr, i.ifc.Index})
+					}
 					continue
 				}
 				ok := false
@@ -117,7 +156,7 @@ func (o *OSPF6) farEnds() map[PathKey]bool {
 				continue
 			}
 			for _, n := range i.nbrs {
-				if n.state != nbrFull {
+				if !n.full() {
 					continue
 				}
 				if rtrs == nil {
@@ -171,19 +210,18 @@ func (h *frrHold) due(now time.Time) bool { return !h.until.IsZero() && !now.Bef
 // and returns how many. cost is that of the path of a route in next.
 func (h *frrHold) keep(delay time.Duration, dead *failedPaths, installed, next map[netip.Prefix]*Route, cost func(p netip.Prefix, r *Route) uint32, now time.Time) int {
 	n := 0
+	failed := func(r *Route) bool {
+		return !slices.ContainsFunc(r.paths(), func(x PathNH) bool { return !dead.has(x.Addr, x.Ifindex) })
+	}
 	if delay > 0 && dead != nil && !h.due(now) {
-	routes:
 		for p, r := range next {
 			o := installed[p]
 			if o == nil || o == r && h.until.IsZero() || !o.repair || o.Backup == nil || dead.has(o.Backup.NextHop, o.Backup.Ifindex) {
 				continue
 			}
-			for _, x := range o.paths() {
-				if !dead.has(x.Addr, x.Ifindex) {
-					continue routes
-				}
-			}
-			if cost(p, r) != o.Backup.Metric {
+			// our own link state may not be out yet (MinLSInterval): then the new path is still
+			// the failed one, and nothing repairs it any more
+			if !failed(o) || cost(p, r) != o.Backup.Metric && !failed(r) {
 				continue
 			}
 			next[p] = o

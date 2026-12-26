@@ -1061,6 +1061,9 @@ route is used.
   still stands here, that counts as a failure of the link: the routes go to their repair path and
   wait. OSPFv2 does so on every kind of link, OSPFv3 and IS-IS on point-to-point links; on their
   broadcast networks such a failure changes routes at once.
+- An adjacency that ends for another reason counts too, on every kind of link: its dead or hold
+  timer ran out, the neighbor does not hear this router any more, or the databases are exchanged
+  again. When the adjacency is back before the delay is over, the routes never left the link.
 - A route waits only while the new path costs what the repair path costs. If anything else has
   changed since, the new route is used at once. With TI-LFA the two are the same path, so
   they agree; a plain alternate often costs more, and then nothing is delayed.
@@ -1077,7 +1080,9 @@ no new SPF. For labelled packets `srCompute` keeps a repaired entry beside each 
 (`srResult.guard`), and the RIB's `OnFailure` makes `SR.Run` use them. `TestTILFAProperties`
 follows every repair through random networks in which the others have not noticed the failure.
 [igp_microloop.go](../igp_microloop.go) is the delay (`keep`) and compares what the neighbors
-list from one SPF run to the next (`farEnd`). Lab: `bash lab/tilfa/run.sh`
+list from one SPF run to the next (`farEnd`), which also reports adjacencies that ended without
+BFD or the link saying so; `release` takes such a report back when no route here needs it any
+more, because another protocol may use the same next hop. Lab: `bash lab/tilfa/run.sh`
 ([operations.md](operations.md#ti-lfa-lab)).
 
 ### IGP graceful restart

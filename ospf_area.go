@@ -587,8 +587,8 @@ func (c *areaRoute) better(cur *areaRoute) int {
 
 // spf recomputes the whole routing table (RFC 2328 section 16).
 func (o *OSPF) spf() {
-	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left) > 0 {
-		o.hold.farEnd(d, o.mrib, o.farEnds()) // igp_microloop.go
+	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left)+len(o.hold.ended) > 0 {
+		o.hold.farEnd(d, o.mrib, o.farEnds(), time.Now()) // igp_microloop.go
 	}
 	tbl := map[netip.Prefix]*areaRoute{}
 	asbrs := map[uint32]*areaRoute{}
