@@ -250,6 +250,8 @@ func pwTestVethPairMTU(t *testing.T, nl *nlSock, a, b string, mtu int) [2]int {
 		if err := l2nlNoIPv6(nl, x); err != nil {
 			t.Fatal(err)
 		}
+		// Without an address too, the kernel sends multicast listener reports, which the tests count.
+		_ = os.WriteFile("/proc/sys/net/ipv6/conf/"+n+"/disable_ipv6", []byte("1"), 0o644)
 		if err := l2nlSetUp(nl, x, true); err != nil {
 			t.Fatal(err)
 		}
