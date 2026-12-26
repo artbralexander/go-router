@@ -105,6 +105,8 @@ func (s *ISIS) grBegin() {
 // grHold is the hold time to announce instead of h.
 func (s *ISIS) grHold(h uint16) uint16 {
 	switch {
+	case s.leaving:
+		return goodbyeHoldTime
 	case s.gr.stopping:
 		return uint16(s.cfg.GR.period() / time.Second)
 	case s.gr.restarting:

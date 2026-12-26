@@ -121,7 +121,7 @@ func (m *MainRIB) ResyncMPLS() {
 		if f, ok := m.fib.(interface{ Refresh(*Route) error }); ok && e.inst != nil {
 			program = f.Refresh
 		}
-		err := program(act)
+		err := m.program(e, act, program)
 		m.fibAnswer(p, errors.Is(err, errFIBPending)) // bgp_fibpending.go
 		m.noteFIB(p)
 		if err != nil {

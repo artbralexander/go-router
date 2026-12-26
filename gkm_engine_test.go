@@ -23,6 +23,8 @@ type gkmSim struct {
 	nodes []*gkmNode
 	queue []gkmFlight
 	loss  float64
+	spare int // after a loss between two routers, this many packets between them pass
+	pass  map[[2]netip.Addr]int
 	dup   float64
 	delay time.Duration
 	seen  func(from, to *gkmNode, p ikePacket)
@@ -125,13 +127,33 @@ func (n *gkmSim) send(from *gkmNode, p ikePacket) {
 	}
 	q := ikePacket{Local: p.Remote, Remote: p.Local, Data: bytes.Clone(p.Data)}
 	for {
-		if n.rnd.Float64() >= n.loss {
+		if !n.loses(from.addr, p.Remote.Addr()) {
 			n.queue = append(n.queue, gkmFlight{n.now.Add(time.Duration(n.rnd.Int63n(int64(n.delay) + 1))), n.nodes[i], q})
 		}
 		if n.rnd.Float64() >= n.dup {
 			return
 		}
 	}
+}
+
+// loses tells whether the next packet between two routers is lost.
+func (n *gkmSim) loses(a, b netip.Addr) bool {
+	lost := n.rnd.Float64() < n.loss
+	if b.Less(a) {
+		a, b = b, a
+	}
+	pair := [2]netip.Addr{a, b}
+	if n.pass[pair] > 0 {
+		n.pass[pair]--
+		return false
+	}
+	if lost && n.spare > 0 {
+		if n.pass == nil {
+			n.pass = map[[2]netip.Addr]int{}
+		}
+		n.pass[pair] = n.spare
+	}
+	return lost
 }
 
 const gkmTestStep = 100 * time.Millisecond
@@ -568,7 +590,10 @@ func TestGKMIKERekey(t *testing.T) {
 	m2.join(ks)
 	ms := []*gkmNode{m1, m2}
 	n.until(time.Minute, "keys", func() bool { return allHaveKeys(ms) })
-	n.loss = 0.1
+	// With independent losses, one of the thousand liveness checks of six hours loses all its
+	// five tries now and then, and the member registers again, as it should. Here every
+	// message can be lost, but not a whole exchange: what ends a membership is a mistake.
+	n.loss, n.spare = 0.1, 2
 	n.run(6*time.Hour, n.agree(ms, 0))
 	if r := m1.mem().stats.registrations; r != 1 {
 		t.Errorf("%d registrations: the membership was lost with an IKE SA\n%s", r, m1.log)

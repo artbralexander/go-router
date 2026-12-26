@@ -30,5 +30,5 @@ func (k *suppKernel) Listen(port string, fn func(dst, src [6]byte, pdu []byte)) 
 }
 
 func (k *suppKernel) Send(port string, pdu []byte) error {
-	return eapolSend(k.out, port, k.Link(port).MAC, paeGroup, pdu)
+	return eapolSend(k.out, port, sysfsMAC(port), paeGroup, pdu)
 }

@@ -192,7 +192,7 @@ func TestAAAWebLogin(t *testing.T) {
 	f.mu.Lock()
 	f.silent = true
 	f.mu.Unlock()
-	aaaSecond.Store(int64(100 * time.Millisecond))
+	aaaSecond.Store(int64(100 * time.Millisecond / aaaTestWait))
 	defer aaaSecond.Store(int64(time.Second))
 	if code, who := get("admin", "localpw"); code != 200 || who.level != 15 {
 		t.Fatalf("fallback to local: %d %+v", code, who)

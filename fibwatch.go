@@ -130,7 +130,7 @@ func (m *MainRIB) kernelTable() (table, port uint32, ok bool) {
 // reprogram writes the installed route of e again. If the kernel refuses it, nothing
 // is left there and the prefix is retried later. Caller holds mu.
 func (m *MainRIB) reprogram(p netip.Prefix, e *ribEntry) bool {
-	err := m.fib.Replace(e.inst)
+	err := m.program(e, e.inst, m.fib.Replace)
 	if err == nil || errors.Is(err, errFIBSkipped) {
 		return true
 	}

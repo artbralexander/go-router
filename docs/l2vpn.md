@@ -148,6 +148,10 @@ When the interface is in a VRF, the pseudowire runs in that VRF.
 
 ### Signalled sessions
 
+A router that stops closes its control connections (StopCCN) and waits up to 2.5 s for the
+peers to confirm it, long enough to send a lost message again; a peer that does not get it
+notices with its keepalive.
+
 Between two addresses there is one control connection, which carries one session per
 pseudowire. Either side opens it; when both do at once, the tie breakers decide. The two
 ends must agree on:

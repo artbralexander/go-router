@@ -205,10 +205,17 @@ func (k *dot1xKernel) Link(port string) (l dot1xLink) {
 	}
 	l.Up = read("carrier") == "1"
 	_, _ = fmt.Sscan(read("carrier_changes"), &l.Changes)
-	if hw, err := net.ParseMAC(read("address")); err == nil && len(hw) == 6 {
-		l.MAC = [6]byte(hw)
-	}
+	l.MAC = sysfsMAC(port)
 	return l
+}
+
+// sysfsMAC is a port's address. Unlike the carrier it is read without the kernel's lock.
+func sysfsMAC(port string) (mac [6]byte) {
+	b, _ := os.ReadFile("/sys/class/net/" + port + "/address")
+	if hw, err := net.ParseMAC(strings.TrimSpace(string(b))); err == nil && len(hw) == 6 {
+		mac = [6]byte(hw)
+	}
+	return mac
 }
 
 // SetVLAN changes the untagged VLAN of a port of the switch and forgets the addresses

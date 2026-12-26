@@ -388,6 +388,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			o.mu.Lock()
+			o.goodbyeAll() // igp_goodbye.go
 			for _, i := range o.ifaces {
 				if i.conn != nil {
 					i.conn.Close()
