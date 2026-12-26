@@ -369,7 +369,8 @@ func TestOSPF6ExtendedOnlyLive(t *testing.T) {
 	}
 }
 
-const srOSPF6Text = `segment-routing mpls
+const srOSPF6Text = `router-id 192.0.2.1
+segment-routing mpls
  connected-prefix-sid-map
   address-family ipv6
    2001:db8::1/128 index 1 range 1
