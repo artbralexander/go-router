@@ -43,6 +43,11 @@ func (c *cliCtx) showEVPNMcast(vni uint32, detail bool) error {
 		}
 		return err
 	}
+	c.printEVPNMcast(st, vni, detail)
+	return nil
+}
+
+func (c *cliCtx) printEVPNMcast(st EVPNMcastStatus, vni uint32, detail bool) {
 	found := false
 	yes := map[bool]string{true: "yes", false: "no"}
 	for _, v := range st.VNIs {
@@ -116,5 +121,4 @@ func (c *cliCtx) showEVPNMcast(vni uint32, detail bool) error {
 	if !found {
 		fmt.Fprintln(c.out, "% No VNI has \"multicast advertise enable\"")
 	}
-	return nil
 }

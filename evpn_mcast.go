@@ -238,7 +238,8 @@ type mcPort struct {
 	leaves map[mcKey]mcLeave
 	linger map[mcKey]mcLinger7
 	asks   []mcAsk
-	over   bool // more groups than the limit
+	over   bool      // more groups than the limit
+	probe  time.Time // over, but fewer now: the hosts were asked again, this is when they have answered
 }
 
 type mcLinger7 struct {
@@ -630,6 +631,7 @@ func (x *evpnMcast) group(v *mcVNI, p *mcPort, a netip.Addr) *mcGroup {
 	g := p.groups[a]
 	if g == nil {
 		if len(p.groups) >= v.plan.Limit {
+			p.probe = time.Time{}
 			if !p.over {
 				p.over = true
 				x.log.Warn("more multicast groups than the limit on a port: it gets every group, and this vtep asks the others for everything",
@@ -989,7 +991,15 @@ func (x *evpnMcast) portTimers(v *mcVNI, p *mcPort, now time.Time) (changed bool
 		}
 	}
 	if p.over && len(p.groups) < v.plan.Limit*9/10 {
-		p.over, changed = false, true
+		// what was refused is not known: every group until the hosts have said it again
+		if p.probe.IsZero() {
+			p.probe = now.Add(mcLinger)
+			for fam := range 2 {
+				p.asks = append(p.asks, mcAsk{mcKey{Src: mcAnyOf(fam)}, mcLastCount, now})
+			}
+		} else if !now.Before(p.probe) {
+			p.over, p.probe, changed = false, time.Time{}, true
+		}
 	}
 	for fam, t := range p.router {
 		if !t.IsZero() && !now.Before(t) {

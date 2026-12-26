@@ -81,10 +81,13 @@ func TestEVPNMcastFlags(t *testing.T) {
 			t.Errorf("flags %x of (%v,%v): %v", c.f, c.src, c.grp, got)
 		}
 	}
-	for _, s := range []string{"65000:100", "192.0.2.1:7", "4200000001:9"} {
-		rt, err := parseRouteTarget(s)
-		if err != nil {
-			t.Fatal(err)
+	for _, s := range []string{"65000:100", "4200000001:9", ""} {
+		rt := uint64(0x0102_c0000201_0007) // 192.0.2.1:7, from another implementation
+		if s != "" {
+			var err error
+			if rt, err = parseRouteTarget(s); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if got, ok := eviRTFrom([]uint64{encapVXLAN(), eviRT(rt)}); !ok || got != rt || isRouteTarget(eviRT(rt)) {
 			t.Errorf("evi-rt of %s: %x %v", s, got, ok)
@@ -259,5 +262,27 @@ func TestMcProgram(t *testing.T) {
 		check("not selective", w.off)
 		delete(ports.hash, string(nlU32(dev)))
 		check("other device", pass)
+	}
+}
+
+func mcRouteSeeds() (out [][]byte) {
+	for _, r := range []evpnRoute{
+		{Type: evpnSMET, IP: ip("192.0.2.1"), Tail: []byte{mcV2 | mcV3 | mcExclude}},
+		{Type: evpnSMET, IP: ip("2001:db8::1"), Src: ip("2001:db8::5"), Grp: ip("ff3e::1"), Tail: []byte{mcV2}},
+		{Type: evpnJoinSync, IP: ip("192.0.2.1"), Src: ip("198.51.100.5"), Grp: ip("232.1.1.1"), Tail: []byte{mcV3}},
+		{Type: evpnLeaveSync, IP: ip("192.0.2.1"), Grp: ip("239.1.1.1"), Tail: []byte{1, 2, 3, 4, 40, mcV2}},
+	} {
+		n, extra := r.nlri()
+		out = append(out, appendEVPNNLRI(nil, n, extra))
+	}
+	return out
+}
+
+func mcFrameSeeds() [][]byte {
+	mac := hwaddr("02:00:00:00:00:01")
+	return [][]byte{
+		mcFrame(mac, igmpV3ReportDest, encodeIGMPReportV3([]igmpRecord{{Type: igmpToInclude, Group: ip("232.1.1.1"), Sources: []netip.Addr{ip("198.51.100.5")}}})),
+		mcFrame(mac, mldV2ReportDest, encodeMLDReportV2([]igmpRecord{{Type: igmpIsExclude, Group: ip("ff0e::1")}})),
+		mcFrame(mac, allRoutersGroup, encodeIGMPLeave(ip("239.1.1.1"))),
 	}
 }

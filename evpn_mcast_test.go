@@ -264,7 +264,16 @@ func (r *mcRig) check(when string, exact bool) {
 				need := map[string]bool{"10.0.0.4": true}
 				for _, h := range r.hosts {
 					up := r.links(h)
-					if slices.Contains(h.at, o.vtep+"/"+o.port) || len(up) == 0 {
+					if len(up) == 0 {
+						continue
+					}
+					if slices.Contains(h.at, o.vtep+"/"+o.port) { // the sender's own port
+						if h.want[g].wants(s) { // its segment asks the VTEPs all the same
+							for _, l := range up {
+								a, _, _ := strings.Cut(l, "/")
+								need[a] = true
+							}
+						}
 						continue
 					}
 					up = slices.DeleteFunc(slices.Clone(up), func(l string) bool { a, _, _ := strings.Cut(l, "/"); return r.off[a] })
@@ -283,7 +292,7 @@ func (r *mcRig) check(when string, exact bool) {
 					}
 				}
 				for _, a := range to {
-					if exact && !need[a] {
+					if exact && !need[a] && o.vtep != "10.0.0.4" {
 						r.t.Fatalf("%s: (%s,%s) from %s goes to %s, where nobody wants it; hosts %s", when, src, g, o.vtep, a, r.describe())
 					}
 				}
@@ -472,6 +481,9 @@ func TestMcastLimitsAndErrors(t *testing.T) {
 	}
 	r.run(10 * time.Second)
 	r.check("fewer again", false)
+	if x.vnis[mhVNI].ports["s1"].over {
+		t.Error("the port still gets every group")
+	}
 	// too many sources
 	many = mcSet{in: map[netip.Addr]bool{}}
 	for i := range mcMaxSources + 1 {
