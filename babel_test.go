@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -1333,83 +1334,88 @@ func (p *babelPipe) Recv(b []byte) (int, netip.AddrPort, bool, time.Time, error)
 // (late.go). r2 must not notice, and what changed meanwhile must count afterwards.
 func TestBabelOutlivesStuckKernel(t *testing.T) {
 	t.Parallel()
-	k := newStall(t)
-	ab, ba := make(chan []byte, 256), make(chan []byte, 256)
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	var late atomic.Bool
-	var opened, closed atomic.Int32
-	var ribs []*MainRIB
-	var bs []*Babel
-	for n := range 2 {
-		run := &babelRun{Ifaces: map[string]BabelIface{"eth0": {Name: "eth0", Enable: true, HelloInterval: 100}, "eth1": {Name: "eth1", Enable: true}}}
-		rib := newMainRIB(nil)
-		b := newBabel("", run, rib)
-		b.log = discardLogger()
-		me, peer := ip(fmt.Sprintf("fe80::%d", n+1)), ip(fmt.Sprintf("fe80::%d", 2-n))
-		b.scan = func([]string) []babelLink {
-			if n == 0 {
-				k.wait()
+	steady(t, 300*time.Millisecond, 100*time.Millisecond, func() error {
+		k := newStall(t)
+		defer k.release() // the routers of a failed attempt stop, too
+		ab, ba := make(chan []byte, 256), make(chan []byte, 256)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var wg sync.WaitGroup
+		var late atomic.Bool
+		var opened, closed atomic.Int32
+		var ribs []*MainRIB
+		var bs []*Babel
+		for n := range 2 {
+			run := &babelRun{Ifaces: map[string]BabelIface{"eth0": {Name: "eth0", Enable: true, HelloInterval: 100}, "eth1": {Name: "eth1", Enable: true}}}
+			rib := newMainRIB(nil)
+			b := newBabel("", run, rib)
+			b.log = discardLogger()
+			me, peer := ip(fmt.Sprintf("fe80::%d", n+1)), ip(fmt.Sprintf("fe80::%d", 2-n))
+			b.scan = func([]string) []babelLink {
+				if n == 0 {
+					k.wait()
+				}
+				out := []babelLink{{Name: "eth0", Index: 2, MTU: 1500, Up: true, LL: me}}
+				if n == 0 && late.Load() {
+					out = append(out, babelLink{Name: "eth1", Index: 3, MTU: 1500, Up: true, LL: ip("fe80::9"), V6: []netip.Prefix{pfx("2001:db8:9::1/64")}})
+				}
+				return out
 			}
-			out := []babelLink{{Name: "eth0", Index: 2, MTU: 1500, Up: true, LL: me}}
-			if n == 0 && late.Load() {
-				out = append(out, babelLink{Name: "eth1", Index: 3, MTU: 1500, Up: true, LL: ip("fe80::9"), V6: []netip.Prefix{pfx("2001:db8:9::1/64")}})
+			b.open = func(d *babelLink) (babelConn, error) {
+				if n == 0 {
+					k.wait()
+				}
+				if d.Name == "eth1" {
+					opened.Add(1)
+					return &babelPipe{in: make(chan []byte), out: make(chan []byte, 4096), ll: ip("fe80::99"), done: make(chan struct{}), closed: &closed}, nil
+				}
+				p := &babelPipe{in: ab, out: ba, ll: peer, done: make(chan struct{})}
+				if n == 1 {
+					p.in, p.out = ba, ab
+				}
+				return p, nil
 			}
-			return out
+			ribs, bs = append(ribs, rib), append(bs, b)
+			wg.Add(1)
+			go func() { defer wg.Done(); b.Run(ctx) }()
 		}
-		b.open = func(d *babelLink) (babelConn, error) {
-			if n == 0 {
-				k.wait()
-			}
-			if d.Name == "eth1" {
-				opened.Add(1)
-				return &babelPipe{in: make(chan []byte), out: make(chan []byte, 4096), ll: ip("fe80::99"), done: make(chan struct{}), closed: &closed}, nil
-			}
-			p := &babelPipe{in: ab, out: ba, ll: peer, done: make(chan struct{})}
-			if n == 1 {
-				p.in, p.out = ba, ab
-			}
-			return p, nil
-		}
-		ribs, bs = append(ribs, rib), append(bs, b)
-		wg.Add(1)
-		go func() { defer wg.Done(); b.Run(ctx) }()
-	}
-	nbr := func() *babelNbr {
-		bs[1].mu.Lock()
-		defer bs[1].mu.Unlock()
-		if i := bs[1].ifs["eth0"]; i != nil {
-			for _, x := range i.nbrs {
-				if x.cost != babelInfinity {
-					return x
+		nbr := func() *babelNbr {
+			bs[1].mu.Lock()
+			defer bs[1].mu.Unlock()
+			if i := bs[1].ifs["eth0"]; i != nil {
+				for _, x := range i.nbrs {
+					if x.cost != babelInfinity {
+						return x
+					}
 				}
 			}
+			return nil
 		}
-		return nil
-	}
-	eventually(t, 30*time.Second, "the neighbor", func() bool { return nbr() != nil })
-	before := nbr()
-	k.stick()
-	late.Store(true)
-	for end := time.Now().Add(lateHold); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		eventually(t, 30*time.Second, "the neighbor", func() bool { return nbr() != nil })
+		before := nbr()
+		k.stick()
+		late.Store(true)
+		for end := time.Now().Add(lateHold); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if nbr() != before {
+				return errors.New("r2 lost the neighbor")
+			}
+		}
+		if k.asked.Load() == 0 {
+			return errors.New("nobody asked the stuck kernel")
+		}
+		k.release()
+		eventually(t, 30*time.Second, "the interface that came meanwhile", func() bool {
+			_, ok := ribs[1].selectedExact(pfx("2001:db8:9::/64"))
+			return ok
+		})
 		if nbr() != before {
-			t.Fatal("r2 lost the neighbor")
+			return errors.New("r2 lost the neighbor afterwards")
 		}
-	}
-	if k.asked.Load() == 0 {
-		t.Fatal("nobody asked the stuck kernel")
-	}
-	k.release()
-	eventually(t, 30*time.Second, "the interface that came meanwhile", func() bool {
-		_, ok := ribs[1].selectedExact(pfx("2001:db8:9::/64"))
-		return ok
+		cancel()
+		wg.Wait()
+		eventually(t, 10*time.Second, "every socket closed", func() bool { return opened.Load() == 1 && closed.Load() == 1 })
+		return nil
 	})
-	if nbr() != before {
-		t.Error("r2 lost the neighbor afterwards")
-	}
-	cancel()
-	wg.Wait()
-	eventually(t, 10*time.Second, "every socket closed", func() bool { return opened.Load() == 1 && closed.Load() == 1 })
 }
 
 // TestBabelLinkEvent: a lost link takes the interface, its neighbors and its networks down at

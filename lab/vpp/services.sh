@@ -17,7 +17,7 @@
 # L2TPv3 pseudowires from vpp6 run over vpp4 (forwarded by VPP) and vpp1 (kernel).
 # After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
-check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=$((failed+1)); sed 's/^/    /' /tmp/check.err | head -5; fi; }
+check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=$((failed+1)); sed 's/^/    /' /tmp/check.err | head -30; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
