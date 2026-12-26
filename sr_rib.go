@@ -72,7 +72,7 @@ func (m *MainRIB) Repaired() map[netip.Prefix]*Route {
 		return nil
 	}
 	var out map[netip.Prefix]*Route
-	for _, proto := range []string{"ospf", "isis"} {
+	for _, proto := range []string{"ospf", "ospf6", "isis"} {
 		for p, r := range m.selSet[proto] {
 			if e := m.table[p]; r.guarded() && e.act != nil && e.act != r {
 				if out == nil {

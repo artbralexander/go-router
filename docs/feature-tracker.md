@@ -72,7 +72,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS and OSPFv2; OSPFv3 and BGP prefix SIDs are being built on branch `sr-more` |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
 | Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
 | SR policies | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
