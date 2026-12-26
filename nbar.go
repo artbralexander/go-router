@@ -95,7 +95,7 @@ type nbarKernel interface {
 	learn(flush bool, del []nbarLearnKey, add map[nbarLearnKey]int) error
 }
 
-type nbarRetry struct {
+type nbarRetry struct { // a label to write
 	c    nbarConn
 	app  int
 	left int
@@ -448,13 +448,18 @@ func (g *nbarEngine) flush() {
 }
 
 // answered takes an answer of the router's DNS server: what the client connects to next.
-func (g *nbarEngine) answered(client netip.Addr, name string, addrs []netip.Addr, ttl time.Duration, now time.Time) {
+func (g *nbarEngine) answered(client netip.Addr, names []string, addrs []netip.Addr, ttl time.Duration, now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.learns) == 0 {
 		return
 	}
-	app := g.table.server(name)
+	app := 0
+	for _, n := range names { // the name that was asked says more than where it is hosted
+		if app = g.table.server(n); app != 0 {
+			break
+		}
+	}
 	if !g.learns[app] {
 		return
 	}
@@ -572,6 +577,12 @@ type nbarStat struct {
 }
 
 const nbarRateEvery = 30 * time.Second
+
+func (s *nbarStats) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ifs, s.name, s.last, s.sum, s.read = nil, nil, nil, nil, time.Time{}
+}
 
 // loaded says that the kernel has a new table for these interfaces.
 func (s *nbarStats) loaded(c *Config) {

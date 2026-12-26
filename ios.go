@@ -2446,7 +2446,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
 	renderNBAR(w, sep, c) // application recognition (nbar_config.go)
-	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
+	renderCallHome(w, c)  // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)

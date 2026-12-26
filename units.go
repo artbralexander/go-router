@@ -1016,6 +1016,7 @@ func firewallSpec(c *Config) any {
 		Script string
 		Err    string
 		NAT    any
+		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
 	}{On: c.Firewall != nil}
 	if c.Firewall != nil {
 		var err error
@@ -1023,6 +1024,9 @@ func firewallSpec(c *Config) any {
 			s.Err = err.Error()
 		}
 		s.NAT = c.Firewall
+		if nbarActive(c) {
+			s.NBAR = nbarNoOffload(c)
+		}
 	}
 	return s
 }
@@ -1462,6 +1466,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.supplicantUnit()) // the router logs in at its switch (dot1x_supp.go)
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
+	add(r.nbarUnit())     // monitoring: application recognition (nbar_unit.go)
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)

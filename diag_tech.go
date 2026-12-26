@@ -65,6 +65,9 @@ func runTechCmd(ctx context.Context, argv []string) string {
 	if err != nil {
 		return string(out) + "\n% " + err.Error() + "\n"
 	}
+	if argv[0] == "nft" {
+		return nbarScrub(string(out))
+	}
 	return string(out)
 }
 

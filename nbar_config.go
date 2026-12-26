@@ -51,7 +51,8 @@ type NBARCustomPort struct {
 const (
 	nbarTableName   = "bgprouter_nbar"
 	nbarMaxCustom   = 64
-	nbarMaxPatterns = 64  // server names of one application
+	nbarMaxPatterns = 64 // server names of one application
+	nbarMaxRange    = 1024
 	nbarMaxPorts    = 16  // port lines of one application
 	nbarLogGroup    = 187 // nfnetlink_log group of the copied packets
 	// nbarLook is how many packets of a connection are looked at, both directions
@@ -264,6 +265,9 @@ func validateNBAR(c *Config) error {
 				if p.Proto != "tcp" && p.Proto != "udp" || p.First < 1 || p.First > 65535 || p.Last != 0 && (p.Last <= p.First || p.Last > 65535) {
 					return fmt.Errorf("ip nbar custom %s: tcp or udp and ports 1-65535, a range from low to high", a.Name)
 				}
+				if p.Last-p.First >= nbarMaxRange {
+					return fmt.Errorf("ip nbar custom %s: a range has at most %d ports", a.Name, nbarMaxRange)
+				}
 			}
 		}
 		for _, i := range n.Discovery {
@@ -336,6 +340,8 @@ func nbarScript(c *Config) string {
 	}
 	nbarCountChains(w, t, c.NBAR.discovery())
 	mask := nbarHex(255, 0)
+	// never used: the kernel gives connections room for labels only while a rule sets some
+	w("  chain labels {\n    ct label set %s\n  }", nbarHex(255, 255))
 	w("  chain copy {")
 	for _, f := range [][2]string{{"4", "ip"}, {"6", "ip6"}} {
 		w("    add @hosts%s { ct original %s saddr limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
