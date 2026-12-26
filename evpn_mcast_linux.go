@@ -59,7 +59,9 @@ type mcSock struct {
 var errNoVXLANMDB = errors.New("the kernel has no multicast entries for VXLAN devices (Linux 6.4 has them): every group is flooded")
 
 func (d *linuxEVPNDataplane) mcast() *linuxMcast {
-	d.mcOnce.Do(func() { d.mc = &linuxMcast{vnis: map[uint32]*linuxMcVNI{}, segs: map[string]bool{}, socks: map[string]*mcSock{}} })
+	d.mcOnce.Do(func() {
+		d.mc = &linuxMcast{vnis: map[uint32]*linuxMcVNI{}, segs: map[string]bool{}, socks: map[string]*mcSock{}}
+	})
 	return d.mc
 }
 
