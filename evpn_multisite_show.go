@@ -199,7 +199,7 @@ func (c *cliCtx) showMultisite(macs bool) error {
 			state = "waiting for BGP"
 		}
 		fmt.Fprintf(c.out, "Site: %d, segment %s, %s\nOther gateways: %s\n", st.Site, st.ESI, state, orStr(strings.Join(st.Gateways, ", "), "none"))
-	if st.Lease > 0 {
+		if st.Lease > 0 {
 			fmt.Fprintf(c.out, "If this daemon stood still, this router would stop joining the sides in %.1fs (%s)\n", float64(st.Lease)/1000, st.LeaseWhy)
 		}
 	}
