@@ -70,6 +70,7 @@ wait_for 20 "origin valid with the big table" origin 10.86.120.0/24 valid
 docker restart -t 1 srtr-v1 >/dev/null
 sleep 5
 wait_for 60 "the cache restarts with a new session ID: everything is there again" has "show ip bgp rpki servers" "synchronized" "RTR version 1" "VRPs in use: 600003"
+check "the old records were in use until then" sh -c '! docker logs srtr-go 2>&1 | grep -F "caches=[]"'
 json v1.json 0 $roas
 wait_for 120 "and it shrinks again" has "show ip bgp rpki servers" "RTR version 1" "VRPs in use: 3"
 
