@@ -401,12 +401,12 @@ func ptpHWInfo(iface string) (dev string, why string) {
 	b := make([]byte, 44)
 	binary.NativeEndian.PutUint32(b, 0x41) // ETHTOOL_GET_TS_INFO
 	if err := ethtoolIoctl(iface, b); err != nil {
-		return "", "no hardware time stamps"
+		return "", "the card has none"
 	}
 	caps, phc := binary.NativeEndian.Uint32(b[4:]), int32(binary.NativeEndian.Uint32(b[8:]))
 	const need = tsTXHardware | tsRXHardware | tsRawHW
 	if caps&need != need || phc < 0 {
-		return "", "no hardware time stamps"
+		return "", "the card has none that PTP can use"
 	}
 	return fmt.Sprintf("ptp%d", phc), ""
 }
