@@ -273,16 +273,19 @@ X
   then
     docker rm -f emc-cap >/dev/null 2>&1
     docker run -d --name emc-cap --network container:emc-rr --cap-add NET_ADMIN --cap-add NET_RAW bgprouter-tshark tshark -l -i eth3 -Y bgp.type==2 -V >/dev/null
-    sleep 5; recv hc hc 239.1.8.1 5001; recv srv srv 239.1.8.2 5001; sleep 4; fin srv; sleep 4; fin hc
+    wait_for 60 "tshark captures" sh -c "docker logs emc-cap 2>&1 | grep 'Capturing on'"
+    recv hc hc 239.1.8.1 5001; recv srv srv 239.1.8.2 5001; sleep 4; fin srv; sleep 4; fin hc
+    seen() { wait_for 20 "$1" sh -c "docker logs emc-cap 2>&1 | grep -iE 'EVPN NLRI: .*($2)' || { docker logs emc-cap 2>&1 | grep -E 'NLRI:|Capturing|rror' | tail -20; false; }"; }
+    seen "type 6" 'Selective Multicast'
+    seen "type 7" '(Multicast Membership Report|IGMP Join) Synch'
+    seen "type 8" '(Multicast|IGMP) Leave Synch'
     docker logs emc-cap > "$tmp/cap" 2>&1; docker rm -f emc-cap >/dev/null
-    check "type 6" grep -qiE 'Selective Multicast' "$tmp/cap"
-    check "type 7" grep -qiE '(Multicast Membership Report|IGMP Join) Synch' "$tmp/cap"
-    check "type 8" grep -qiE '(Multicast|IGMP) Leave Synch' "$tmp/cap"
     # its reader of type 8 knows the older layout, without the reserved octets and the response time
     check "types 6 and 7 are well formed" python3 -c '
 import re, sys
-bad = [b for b in re.split(r"(?=EVPN NLRI: )", open(sys.argv[1]).read()) if re.match("EVPN NLRI: (Selective|IGMP Join|Multicast Membership)", b) and "alformed" in b]
-print(bad[:1]); sys.exit(bool(bad))' "$tmp/cap"
+all = [b for b in re.split(r"(?=EVPN NLRI: )", open(sys.argv[1]).read()) if re.match("EVPN NLRI: (Selective|IGMP Join|Multicast Membership)", b)]
+bad = [b for b in all if "alformed" in b]
+print(len(all), "routes", bad[:1]); sys.exit(not all or bool(bad))' "$tmp/cap"
   else skip "Wireshark" "the image cannot be built"; fi
 }
 

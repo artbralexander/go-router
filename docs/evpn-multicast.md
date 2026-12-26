@@ -153,12 +153,12 @@ In the lab, with 200 packets a second (VM, no other load on the links):
 
 | Event | Longest gap at a receiver |
 |---|---|
-| Feature turned off or on at the sender's or the receiver's VTEP | 20 to 45 ms |
+| Feature turned off or on at the sender's or the receiver's VTEP | 10 to 160 ms |
 | Link of the designated forwarder down | 0.2 s |
-| Designated forwarder killed | 0.4 s |
+| Designated forwarder killed | 0.2 to 0.4 s, twice 2 to 3 s |
 | Sender's VTEP killed and started | 0.1 s |
-| Receiver joins while the sender's VTEP stands still | 9.5 s (the 10 seconds above) |
-| VTEP restarted in order | 0.7 s at the receiver's VTEP, 2.9 s at the sender's: EVPN sets up its devices again, with or without this feature |
+| Receiver joins while the sender's VTEP stands still | 8 to 10 s (the 10 seconds above) |
+| VTEP restarted in order | 0.6 to 1 s at the receiver's VTEP, 0.8 to 3.7 s at the sender's: EVPN sets up its devices again, with or without this feature |
 
 ## Lab
 
