@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """PTP between two virtual machines (started by lab/ptp/vm.sh).
 
-    a (eth0 192.0.2.1, eth1 198.51.100.1) === b (eth0 192.0.2.2, eth1 198.51.100.2)
+    a (HW 192.0.2.1, SW 198.51.100.1) === b (HW 192.0.2.2, SW 198.51.100.2)
 
-eth0 is QEMU's igb, with a clock of its own; eth1 is virtio, with software time stamps only.
+HW is QEMU's igb, with a clock of its own; SW is virtio, with software time stamps only.
 a has the right time. b starts an hour off. The judge is ptp4l in domain 99 over Ethernet on
-eth1, which only measures: PTP itself runs in domain 0. Software stamps of two machines on one
+SW, which only measures: PTP itself runs in domain 0. Software stamps of two machines on one
 host are good to some ten microseconds; every limit here leaves room for a busy host."""
 import os
 import re
@@ -108,29 +108,32 @@ b = VM("b", 2, "connect")
 for vm in (a, b):
     vm.login()
     vm.sh("mkdir -p /mnt && mount /dev/vda /mnt && for d in proc sys dev; do mount --rbind /$d /mnt/$d; done; mount -t tmpfs t /mnt/tmp; mount -t tmpfs t /mnt/run")
+names = a.sh("for i in /sys/class/net/eth*; do echo CARD=${i##*/}=$(cat $i/address)=; done")
+HW = re.search(r"CARD=(eth\d)=52:54:00:00:00:", names).group(1)
+SW = re.search(r"CARD=(eth\d)=52:54:00:00:01:", names).group(1)
 print("== the machines ==\n" + a.sh("uname -r; ls /dev/ptp*; for i in eth0 eth1; do chroot /mnt ethtool -T $i | head -20; done"), flush=True)
 b.sh("date -s @$(($(date +%s) - 3600))")
 for vm, n in ((a, 1), (b, 2)):
-    out = vm.conf("interface eth0", "no ip address", "ip address 192.0.2.%d 255.255.255.0" % n, "no shutdown", "exit",
-                  "interface eth1", "ip address 198.51.100.%d 255.255.255.0" % n, "no shutdown", "exit")
+    out = vm.conf("interface " + HW, "no ip address", "ip address 192.0.2.%d 255.255.255.0" % n, "no shutdown", "exit",
+                  "interface " + SW, "ip address 198.51.100.%d 255.255.255.0" % n, "no shutdown", "exit")
     print(out, flush=True)
 for vm, n in ((a, 1), (b, 2)):  # sessions that a step of the clock must not touch
-    vm.conf("router ospf 1", "exit", "interface eth0", "ip ospf 1 area 0", "ip ospf bfd", "exit", "router bgp %d" % (65000 + n),
+    vm.conf("router ospf 1", "exit", "interface " + HW, "ip ospf 1 area 0", "ip ospf bfd", "exit", "router bgp %d" % (65000 + n),
             "neighbor 192.0.2.%d remote-as %d" % (3 - n, 65003 - n), "neighbor 192.0.2.%d timers 1 3" % (3 - n), "neighbor 192.0.2.%d fall-over bfd" % (3 - n), "exit")
 judge = "[global]\ndomainNumber 99\nnetwork_transport L2\nlogSyncInterval -2\nlogMinDelayReqInterval -2\nlogAnnounceInterval -1\nsummary_interval -4\n"
 for vm, extra in ((a, "serverOnly 1"), (b, "clientOnly 1")):
     vm.sh("printf '%s' > /mnt/tmp/judge.cfg" % (judge + extra).replace("\n", "\\n"))
-    vm.sh("chroot /mnt ptp4l -S -m -q -i eth1 -f /tmp/judge.cfg --free_running 1 </dev/null >/mnt/tmp/judge.log 2>&1 &")
+    vm.sh("{ chroot /mnt ptp4l -S -m -q -i %s -f /tmp/judge.cfg --free_running 1 </dev/null >/mnt/tmp/judge.log 2>&1 & }" % SW)
 
 print("== software time stamps ==", flush=True)
-wait("a BGP session with BFD", 90, shows(b, "show bfd neighbors", r"192\.0\.2\.1 .*Up"))
+wait("a BGP session with BFD", 90, shows(b, "show bfd peers brief", r"192\.0\.2\.1 .*[Uu]p"))
 wait("... is up", 90, lambda: (lambda o: ("Established" in o, o))(b.cli("show ip bgp neighbors")))
 wait("an OSPF neighbor", 90, shows(b, "show ip ospf neighbor", "FULL"))
 down = "grep -acE 'session down|adjacency lost|neighbor down|bfd.*down' /var/log/bgprouter* /var/log/messages 2>/dev/null; bgprouter cli -c 'show logging' | grep -aiE 'session down|neighbor.*down|bfd.*down'"
 before = b.sh(down)
 FAST = ["sync interval -3", "announce interval -1", "delay-req interval -3"]
-a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface eth1", *FAST)
-b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ipv4 multicast interface eth1", *FAST)
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface " + SW, *FAST)
+b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ipv4 multicast interface " + SW, *FAST)
 wait("the judge measures the hour", 60, lambda: ((apart() or 0) < -3590e9, str(apart()) + b.sh("tail -20 /mnt/tmp/judge.log")))
 wait("b measures it too", 60, shows(b, "show ptp clock running", r"Offset from master: -\d+h?.*"))
 check("and does not set the clock", (apart() or 0) < -3590e9, str(apart()))
@@ -163,11 +166,11 @@ v = apart()
 check("one minute on its own", v is not None and abs(v) < 1_000_000, "%s ns" % v)
 
 print("== NTP and PTP ==", flush=True)
-a.conf("ntp master 5", "interface eth1", "exit")
+a.conf("ntp master 5", "interface " + SW, "exit")
 b.conf("ntp server 198.51.100.1")
 wait("NTP takes over", 180, shows(b, "show ntp status", r"Clock is synchronized, .*198\.51\.100\.1"))
 wait("the clocks agree", 60, near(5_000_000))
-a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface eth1", *FAST)
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface " + SW, *FAST)
 wait("PTP takes the clock back", 120, shows(b, "show ptp clock running", "System clock: set by PTP"))
 wait("the clocks agree", 60, near(200_000))
 check("NTP says so", re.search("PTP", b.cli("show ntp status")) is not None, b.cli("show ntp status"))
@@ -177,15 +180,15 @@ a.conf("no ptp clock", "no ntp master")
 b.conf("no ptp clock", "no ntp server 198.51.100.1")
 hw = re.search("/dev/ptp0", a.sh("ls /dev/ptp0")) is not None
 check("the machines have one", hw, a.sh("ls -l /dev/ptp*; dmesg | grep -i igb"))
-a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ethernet multicast interface eth0", *FAST)
-b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ethernet multicast interface eth0", *FAST)
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ethernet multicast interface " + HW, *FAST)
+b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ethernet multicast interface " + HW, *FAST)
 wait("time stamps of the card", 60, shows(b, "show ptp clock running", r"hardware \(ptp0\)"))
 wait("b's card follows", 120, shows(b, "show ptp clock running", r"^ptp0 \* +PHASE_ALIGNED"))
 wait("b's system clock follows its card", 120, shows(b, "show ptp clock running", r"^system +PHASE_ALIGNED"))
 wait("the clocks agree", 90, near(200_000))
 print(b.cli("show ptp clock running"), flush=True)
 b.conf("no ptp clock")
-wait("the card's time stamps are off again", 20, lambda: (lambda o: ("tx_type 0" in o or "TX_OFF" in o or "off" in o.lower() or "rx_filter 0" in o, o))(b.sh("chroot /mnt hwstamp_ctl -i eth0 2>&1")))
+wait("the card's time stamps are off again", 20, lambda: (lambda o: ("tx_type 0" in o or "TX_OFF" in o or "off" in o.lower() or "rx_filter 0" in o, o))(b.sh("chroot /mnt hwstamp_ctl -i %s 2>&1" % HW)))
 for vm in (a, b):
     out = vm.sh("grep -aE 'panic|level=ERROR' /var/log/bgprouter* /var/log/messages | tail -20")
     check("%s: no errors in the log" % vm.name, not re.search("panic|level=ERROR", out), out)
