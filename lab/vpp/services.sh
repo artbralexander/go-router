@@ -313,6 +313,35 @@ out=$(cfg "no ip sla 90" "no ip sla responder twamp-light test-session 1" "no ip
 check "removed" applied "$out"
 check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(862|5000) "'
 
+echo "== PTP through a VPP port (live) =="
+# both read the machine's clock, and neither sets it: only the messages are checked
+ptpat() { bgprouter cli $1 -c "show ptp clock dataset parent" -c "show ptp clock dataset current" -c "show ptp port counters" 2>&1 | tee /tmp/ptp.out >&2
+  grep -q "Parent Port Identity" /tmp/ptp.out && awk '/Offset From Master/ { o = $4 < 0 ? -$4 : $4 } /Mean Path Delay/ { d = $4 } END { exit !(o > 0 && o < 5000000 && d > 0) }' /tmp/ptp.out; }
+export -f ptpat
+printf 'hostname srv\nrouter-id 192.168.20.5\napi socket /run/srv.sock\n' >/tmp/ptp.cfg
+ip netns exec srv sh -c 'mkdir -p /var/lib/bgprouter /run/bgprouter
+  mount -t tmpfs tmpfs /var/lib/bgprouter && mount -t tmpfs tmpfs /run/bgprouter &&
+  exec bgprouter -config /tmp/ptp.cfg' >/tmp/ptp.log 2>&1 &
+ptpid=$!
+wait_for 30 "srv is up" bgprouter cli -a /run/srv.sock -c "show version"
+srvcfg() { { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | bgprouter cli -a /run/srv.sock 2>&1; }
+PF="sync interval -3|announce interval -1|delay-req interval -3"
+IFS='|' read -ra PF <<<"$PF"
+for t in ipv4 ipv6 ethernet; do
+  out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface eth0" "${PF[@]}")
+  out=$(cfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface vpp4" "${PF[@]}")
+  check "$t: accepted" applied "$out"
+  wait_for 30 "$t: srv follows the router" ptpat "-a /run/srv.sock"
+  out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface eth0" "${PF[@]}")
+  out=$(cfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface vpp4" "${PF[@]}")
+  wait_for 30 "$t: the router follows srv" ptpat ""
+done
+check "vpp4 is still forwarded by VPP" vppmode vpp4
+kill $ptpid; wait $ptpid 2>/dev/null
+out=$(cfg "no ptp clock")
+check "removed" applied "$out"
+check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(319|320) "'
+
 echo "== VRF isolation in VPP =="
 check "host6 reaches its gateway in VRF red" nsx host6 ping -c 2 -W 2 192.168.60.1
 check "host6 (red) cannot reach srv (default VRF)" no nsx host6 ping -c 2 -W 1 192.168.20.5

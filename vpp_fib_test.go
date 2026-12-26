@@ -927,9 +927,9 @@ func TestVPPFIBInterfaces(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295",
-		"1001 224.0.0.0/24 local 4294967295", "1001 ff02::/16 local 4294967295",
-		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295",
+		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 224.0.1.129/32 accept 1", "0 224.0.1.129/32 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295", "0 ff0e::181/128 accept 1", "0 ff0e::181/128 local 4294967295",
+		"1001 224.0.0.0/24 local 4294967295", "1001 224.0.1.129/32 local 4294967295", "1001 ff02::/16 local 4294967295", "1001 ff0e::181/128 local 4294967295",
+		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 224.0.1.129/32 accept 2", "1002 224.0.1.129/32 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295", "1002 ff0e::181/128 accept 2", "1002 ff0e::181/128 local 4294967295",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("mfib %q", got)
@@ -1065,7 +1065,7 @@ func TestVPPFIBKernelMode(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "ethertype 0x88f7", "osi 0x83"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}
