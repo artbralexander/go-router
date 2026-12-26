@@ -56,9 +56,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng ([rip.md](rip.md)); not RFC 2091 demand circuits | `router rip`, `ipv6 router rip` | testing |
+| RIPv2 and RIPng ([rip.md](rip.md)); open: triggered RIP (RFC 2091), `metric transparent`, SHA authentication (RFC 4822), several RIPng processes per table | `router rip`, `ipv6 router rip` | testing |
 | Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | merging |
-| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); not nonstop forwarding, leak maps, several processes per table | `router eigrp` | testing |
+| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); open: nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads | `router eigrp` | testing |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |

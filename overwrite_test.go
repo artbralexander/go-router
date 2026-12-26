@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"maps"
-	"math/rand"
 	"os"
 	"regexp"
 	"slices"
@@ -192,6 +194,19 @@ func TestNoOverwriteBetweenContexts(t *testing.T) {
 	}
 }
 
+// overwritePairs is how many of a million pairs of commands are taken, of an interface and of
+// the other blocks: with 877 commands on an interface about 1150 and 600. A new command adds pairs and leaves the others as they are.
+const (
+	overwritePairsIf    = 1500
+	overwritePairsOther = 1500
+)
+
+// pairHash decides about a pair of commands by their text alone.
+func pairHash(seed int, mode, a, b string) uint64 {
+	h := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s\x00%s\x00%s", seed, mode, a, b))
+	return binary.BigEndian.Uint64(h[:])
+}
+
 // TestNoOverwriteInTheBlock types random pairs of different commands into one block.
 // LAB_SEED picks the pairs, LAB_SWEEP=all takes twenty times as many.
 func TestNoOverwriteInTheBlock(t *testing.T) {
@@ -209,29 +224,38 @@ func TestNoOverwriteInTheBlock(t *testing.T) {
 	// addresses are what a pair most needs to hit, and the grammar names them once
 	byMode[modeIf] = append(byMode[modeIf], "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.8.3 255.255.255.0 secondary",
 		"ip address 10.9.6.1 255.255.255.0", "ip address 10.9.8.2 255.255.255.0")
-	n := 1500
+	times := uint64(1)
 	if os.Getenv("LAB_SWEEP") == "all" {
-		n *= 20
+		times = 20
 	}
-	seed := int64(envInt("LAB_SEED", 1))
-	rnd := rand.New(rand.NewSource(seed))
-	modes := slices.Sorted(maps.Keys(byMode))
-	type pair struct{ mode, a, b string }
+	seed := envInt("LAB_SEED", 1)
+	type pair struct {
+		mode, a, b string
+		v6         bool // on the interface with IPv6
+	}
 	pairs := []pair{ // the pairs of bugs that reached a release
-		{modeIf, "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.6.1 255.255.255.0"},
+		{modeIf, "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.6.1 255.255.255.0", false},
 	}
-	for i := 0; i < n; i++ {
-		m := modes[rnd.Intn(len(modes))]
-		if rnd.Intn(2) == 0 {
-			m = modeIf
+	for _, m := range slices.Sorted(maps.Keys(byMode)) {
+		rate := uint64(overwritePairsOther)
+		if m == modeIf {
+			rate = overwritePairsIf
 		}
-		l := byMode[m]
-		pairs = append(pairs, pair{m, l[rnd.Intn(len(l))], l[rnd.Intn(len(l))]})
+		slices.Sort(byMode[m]) // the order of the grammar decides nothing
+		l := slices.Compact(byMode[m])
+		for _, a := range l {
+			for _, b := range l {
+				if h := pairHash(seed, m, a, b); h/2%1_000_000 < rate*times {
+					pairs = append(pairs, pair{m, a, b, h%2 == 1})
+				}
+			}
+		}
+		t.Logf("%s: %d commands", m, len(l))
 	}
 	ran := 0
 	seen := map[string]bool{}
-	for i, p := range pairs {
-		blocks[modeIf] = []string{[]string{"interface eth2", "interface eth1"}[i%2]} // without IPv6, and with it
+	for _, p := range pairs {
+		blocks[modeIf] = []string{map[bool]string{false: "interface eth2", true: "interface eth1"}[p.v6]}
 		if sameSubject(p.a, p.b) {
 			continue
 		}

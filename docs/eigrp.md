@@ -110,10 +110,14 @@ The topology table shows wide metrics, the routing table their value divided by 
 ## Redistribution
 
 As on IOS, only `connected`, `static` and EIGRP's own routes come with a metric of their own:
-that of the interface they leave through. Every other protocol needs `metric` or
-`default-metric`; without one the routes are not advertised, a warning is logged and
+that of the interface they leave through. Every other protocol needs `metric`,
+`default-metric` or `set metric` in the route-map; without one the routes are not advertised, a warning is logged and
 `show ip protocols` lists the protocol under `Not advertised, no metric is set`. A route's tag
 is carried along.
+
+In a route-map, `set metric BANDWIDTH DELAY RELIABILITY LOAD MTU` gives the routes of that entry
+their metric; it wins over the `redistribute` line, which wins over `default-metric`. `set metric N`
+with one value is for the other protocols and changes nothing here.
 
 ## How routes are computed
 
@@ -162,7 +166,9 @@ unless a `network` statement covers their address or `ipv6 eigrp` is on them.
 | `show ip protocols` | Settings and neighbors |
 | `clear ip eigrp [vrf NAME] neighbors [ADDRESS\|IF]` | Resets adjacencies |
 
-`ipv6` in place of `ip` shows the IPv6 process. `debug ip eigrp` and `debug ipv6 eigrp` log
+`ipv6` in place of `ip` shows the IPv6 process. `show eigrp address-family ipv4|ipv6 [vrf NAME]
+[AS] neighbors|topology|interfaces|traffic` is the same, as IOS spells it for named mode; another
+AS than the one that runs is an error. `debug ip eigrp` and `debug ipv6 eigrp` log
 packets that are ignored and changes of neighbors.
 
 ## Troubleshooting
@@ -179,10 +185,9 @@ packets that are ignored and changes of neighbors.
 ## Not implemented
 
 `ip bandwidth-percent eigrp`, distances per source, `autonomous-system N` as a separate line
-in a VRF's address family (give it on the `address-family` line), `show eigrp
-address-family` (use `show ip eigrp`), leak maps of summaries and stubs, `traffic-share`,
-nonstop forwarding, several EIGRP processes in one table, and metrics set by a route-map: a
-route-map given to `redistribute` filters and sets tags, the metric comes from the line.
+in a VRF's address family (give it on the `address-family` line), leak maps of summaries and stubs, `traffic-share`,
+nonstop forwarding, several EIGRP processes in one table, `distribute-list
+gateway` and encrypted passwords (type 7), which no other part of the router reads either.
 
 ## Interoperability
 

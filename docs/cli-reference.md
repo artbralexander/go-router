@@ -269,7 +269,7 @@ from the `linux` shell:
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
-| `show ip route A.B.C.D` | Network in the routing table (longest match) |
+| `show ip route A.B.C.D` | Network in the routing table (longest match), with every next hop of a multipath route |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
 | `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
@@ -723,6 +723,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip eigrp topology all-links`, `show ip eigrp topology active` | Also the paths that are not feasible; only the routes that are being computed, with the neighbors they wait for |
 | `show ip eigrp topology A.B.C.D`, `show ip eigrp topology A.B.C.D/M` | Every path of one destination with its metric components and external data |
 | `show ip eigrp interfaces`, `show ip eigrp interfaces detail`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show eigrp address-family ipv4 neighbors`, `show eigrp address-family ipv6 vrf NAME 100 topology` | The commands `neighbors`, `topology`, `interfaces` and `traffic` in the spelling of named mode, with an optional VRF and AS |
 | `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
 | `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
 | `show ipv6 eigrp neighbors detail`, `show ipv6 eigrp interfaces detail`, `show ipv6 eigrp topology all-links`, `show ipv6 eigrp topology active`, `show ipv6 eigrp topology X:X::X`, `show ipv6 eigrp topology X:X::X/M` | The detailed forms, as for IPv4 |

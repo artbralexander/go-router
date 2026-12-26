@@ -70,6 +70,7 @@ type cliCtx struct {
 	cisco    bool                                // "interface-naming cisco": show and accept IOS interface names
 	priv     int                                 // session privilege from /api/system/session (0: not asked, full)
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
+	eigrpAS  int                                 // AS named in "show eigrp address-family" (0: any)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
@@ -546,6 +547,7 @@ func cliTree() *cliNode {
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
 			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis"))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			eigrpFamilyShowNode(), // eigrp_status.go
 			kw("babel", "Babel information", append(babelShowNodes(), vrfNode(func() *cliNode { // babel_status.go
 				return kw("", "", babelShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showBabel() })
 			}))...).do(func(c *cliCtx, _ []string) error { return c.showBabel() }),

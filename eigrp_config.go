@@ -302,6 +302,9 @@ func (a *EIGRPAF) validate(p *EIGRPProcess, c *Config) error {
 		return fmt.Errorf("distance eigrp needs two values of 1-255")
 	}
 	for _, l := range a.DistributeLists {
+		if l.Gateway != "" {
+			return fmt.Errorf("distribute-list gateway is supported for RIP only")
+		}
 		if (l.List == "") == (l.Prefix == "") || a.V6 && l.List != "" {
 			return fmt.Errorf("distribute-list needs an access list (IPv4) or a prefix list")
 		}

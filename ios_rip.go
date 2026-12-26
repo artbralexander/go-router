@@ -149,35 +149,47 @@ func dvPassiveNode(dflt func(b *iosB) *bool, lists func(b *iosB) (passive, activ
 }
 
 // distributeListNode is "distribute-list ACL|prefix NAME in|out [IF]"; prefix is the word
-// before a prefix list's name.
-func distributeListNode(acl bool, prefix string, conf func(b *iosB) *[]DistributeList) *cliNode {
-	dirs := func(at int, isPrefix bool) []*cliNode {
-		f := func(b *iosB, t []string) error {
-			l := DistributeList{Out: t[at] == "out"}
-			if isPrefix {
-				l.Prefix = t[at-1]
-			} else {
-				l.List = t[at-1]
+// before a prefix list's name. RIP has "[prefix NAME] gateway NAME in [IF]" too.
+func distributeListNode(acl, gateway bool, prefix string, conf func(b *iosB) *[]DistributeList) *cliNode {
+	f := func(b *iosB, t []string) error {
+		var l DistributeList
+		for t = t[1:]; t[0] != "in" && t[0] != "out"; {
+			switch {
+			case t[0] == prefix && len(t) > 2: // more follows than a direction: the keyword
+				l.Prefix, t = t[1], t[2:]
+			case gateway && t[0] == "gateway" && len(t) > 2:
+				l.Gateway, t = t[1], t[2:]
+			default:
+				l.List, t = t[0], t[1:]
 			}
-			if len(t) > at+1 {
-				l.Interface = t[at+1]
-			}
-			if at := conf(b); !slices.Contains(*at, l) {
-				*at = append(*at, l)
-			}
-			return nil
 		}
-		var out []*cliNode
-		for _, d := range []string{"in", "out"} {
-			out = append(out, kw(d, "Filter "+map[string]string{"in": "incoming", "out": "outgoing"}[d]+" routing updates",
-				interfaceParam("Interface name").set(f).many()).set(f).many())
+		l.Out = t[0] == "out"
+		if len(t) > 1 {
+			l.Interface = t[1]
 		}
-		return out
+		if at := conf(b); !slices.Contains(*at, l) {
+			*at = append(*at, l)
+		}
+		return nil
 	}
-	n := kw("distribute-list", "Filter networks in routing updates",
-		kw(prefix, "Filter by a prefix list", param("WORD", "Name of a prefix list", dirs(3, true)...)))
+	dir := func(d, help string) *cliNode {
+		return kw(d, help, interfaceParam("Interface name").set(f).many()).set(f).many()
+	}
+	dirs := func() []*cliNode {
+		return []*cliNode{dir("in", "Filter incoming routing updates"), dir("out", "Filter outgoing routing updates")}
+	}
+	gw := func() *cliNode {
+		return kw("gateway", "Filter incoming updates by the neighbor that sends them", param("WORD", "Name of a prefix list for the neighbor's address",
+			dir("in", "Filter incoming routing updates")))
+	}
+	pl := param("WORD", "Name of a prefix list", dirs()...)
+	n := kw("distribute-list", "Filter networks in routing updates", kw(prefix, "Filter by a prefix list", pl))
+	if gateway {
+		pl.with(gw())
+		n.with(gw())
+	}
 	if acl {
-		n.with(param("WORD", "Standard access list number or name", dirs(2, false)...))
+		n.with(param("WORD", "Standard access list number or name", dirs()...))
 	}
 	return n
 }
@@ -293,7 +305,7 @@ func addRIPGrammar(g map[string]*cliNode) {
 					param("A.B.C.D", "IP source address",
 						param("A.B.C.D", "Wildcard bits",
 							param("WORD", "Standard access list number or name").set(dist).many()).set(dist).many())).set(dist)),
-			distributeListNode(true, "prefix", func(b *iosB) *[]DistributeList { return &b.rip().DistributeLists }),
+			distributeListNode(true, true, "prefix", func(b *iosB) *[]DistributeList { return &b.rip().DistributeLists }),
 			kw("offset-list", "Add or subtract offset from RIP metrics",
 				param("WORD", "Standard access list number or name; 0 is every network",
 					offDir("in", "Offset incoming updates"), offDir("out", "Offset outgoing updates"))),
@@ -331,7 +343,7 @@ func addRIPGrammar(g map[string]*cliNode) {
 	g[modeRIPng] = kw("", "", append(common(conf, "ripng"),
 		kw("distance", "Administrative distance",
 			param("<1-255>", "Administrative distance").set(func(b *iosB, t []string) error { b.ripng().Distance = atoi(t[1]); return nil })),
-		distributeListNode(false, "prefix-list", func(b *iosB) *[]DistributeList { return &b.ripng().DistributeLists }),
+		distributeListNode(false, false, "prefix-list", func(b *iosB) *[]DistributeList { return &b.ripng().DistributeLists }),
 		kw("default-metric", "Set metric of redistributed routes",
 			param("<1-16>", "Default metric").set(func(b *iosB, t []string) error { b.ripng().DefaultMetric = atoi(t[1]); return nil })),
 		kw("poison-reverse", "Poison reverse updates").set(flag(func(r *RIPConfig) *bool { return &r.PoisonReverse }, true)),
@@ -460,6 +472,9 @@ func distributeListLines(l []DistributeList, prefix string) []string {
 		what := d.List
 		if d.Prefix != "" {
 			what = prefix + " " + d.Prefix
+		}
+		if d.Gateway != "" {
+			what = strings.TrimSpace(what + " gateway " + d.Gateway)
 		}
 		out = append(out, "distribute-list "+what+" "+dirWord(d.Out)+optWord(d.Interface))
 	}

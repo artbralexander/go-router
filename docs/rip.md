@@ -55,6 +55,7 @@ nothing over from the default one.
 | `default-information originate [route-map NAME]` | off | Advertises a default route, whether this router has one or not |
 | `distance N [SOURCE WILDCARD [ACL]]` | 120 | Administrative distance, of everything or of what some neighbors advertise. The first matching line with a source decides; 255 does not use the routes at all |
 | `distribute-list ACL\|prefix NAME in\|out [IF]` | none | Filters routes with a standard access list (matched against the network address) or a prefix list. All lists that apply must permit the route |
+| `distribute-list [prefix NAME] gateway NAME in [IF]` | none | Takes updates only from neighbors whose address the gateway prefix list permits, and of those, with `prefix`, only the routes it permits. A list that is not defined filters nothing. RIP for IPv4 only |
 | `offset-list ACL\|0 in\|out N [IF]` | none | Adds to the metric of matching routes. A list for the interface goes before a general one |
 | `timers basic UPDATE INVALID HOLDDOWN FLUSH` | 30 180 180 240 | See [Timers](#timers) |
 | `maximum-paths N` | 4 | Equal-cost paths, 1-32; the routing table uses at most 8 |
@@ -153,7 +154,7 @@ where the protocol runs; on an interface of `firewall wan`, RIP for IPv4 only wh
 ## Not there
 
 RFC 2091 triggered extensions for demand circuits (`ip rip triggered`), HMAC-SHA
-authentication (RFC 4822), `distribute-list gateway`, several RIPng processes in a table,
+authentication (RFC 4822), several RIPng processes in a table,
 and `metric transparent`.
 
 ## Tests
