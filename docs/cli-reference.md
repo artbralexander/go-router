@@ -993,6 +993,11 @@ See [lisp.md](lisp.md).
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `show ppp all` | [PPP users that method lists admit](aaa.md#ppp-users), of the PPPoE server and of L2TP: each server with its lists (or why nobody is admitted), sessions, the latest refused logins with the reason |
 | `show ppp interface WORD`, `show ppp username WORD` | Sessions in detail: line, MAC address or L2TP peer, who admitted the user, addresses, prefixes, routes, DNS, MTU, [speed](aaa.md#speed) and why it is not in force, time left, counters, accounting, ignored attributes |
+| `show subscriber session` | [Subscriber sessions](subscribers.md) (`ip subscriber`) and PPP users in one list: interface, host, user, address, time; hosts refused lately with the reason |
+| `show subscriber session detail` | Every session: addresses, routes, who admitted it, speed and access list, limits, counters, accounting, ignored attributes, notes |
+| `show subscriber session identifier mac-address H.H.H`, `show subscriber session identifier source-ip-address ADDRESS`, `show subscriber session identifier authenticated-username WORD` | The same of one host or user |
+| `show subscriber interface` | Interfaces with `ip subscriber`: closed, kept down or idle, what is missing, what of the configuration does nothing |
+| `clear subscriber session all`, `clear subscriber session interface WORD`, `clear subscriber session identifier mac-address H.H.H`, `clear subscriber session identifier source-ip-address ADDRESS`, `clear subscriber session identifier authenticated-username WORD`, `clear subscriber session identifier session-id WORD` | Ends sessions; refused hosts may try again at once |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
 | `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
@@ -1419,6 +1424,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, and `speed_problem` when the kernel did not take it |
+| `/api/subscribers` | [Subscriber sessions](subscribers.md): `interfaces` (`state` is `closed`, `down`, `absent` or `idle`, with `problem` and `notes`), `sessions`, `failures` (refused hosts, 32 at most), `logins_waiting`, `refused_hosts`, `session_limit`, `accounting` |
+| `/api/subscribers/clear` | `POST`, local socket only, with any of `?interface=IF`, `?host=MAC or address`, `?id=ID`, `?user=NAME`: ends the sessions that fit all, answers `{"cleared": N}` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
 | `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |

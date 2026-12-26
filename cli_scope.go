@@ -23,7 +23,7 @@ var (
 	pppoeWords  = []string{"source", "ppp", "peer"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
-		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd", "fabric", "crypto", "ipv6 crypto"})
+		"ip nat", "nat66", "nat64", "ip igmp", "ip subscriber", "service-policy type", "ipv6 dhcp", "ipv6 nd", "fabric", "crypto", "ipv6 crypto"})
 	notInterface = map[string][]string{
 		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "evpn ethernet-segment", "fabric"}),
 		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp", "cdp", "udld", "authentication", "dot1x", "mab", "macsec", "mka", "fabric"}),
@@ -31,13 +31,13 @@ var (
 			func(w string) bool { return w == "bridge-group" }),
 		"vlan":      slices.Concat(routedOnly, []string{"encapsulation", "xconnect", "fabric"}),
 		"bridge":    slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
-		"tunnel":    slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric"}),
-		"WireGuard": slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric"}),
+		"tunnel":    slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect", "fabric", "ip subscriber", "service-policy type"}),
+		"WireGuard": slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect", "fabric", "ip subscriber", "service-policy type"}),
 		"PPPoE": slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect", "fabric", "peer",
-			"ppp authentication", "ppp authorization", "ppp accounting", "ppp timeout", "ppp ipcp"}),
+			"ppp authentication", "ppp authorization", "ppp accounting", "ppp timeout", "ppp ipcp", "ip subscriber", "service-policy type"}),
 		"virtual": slices.Concat(routedOnly, []string{"encapsulation"}),
 		"PPP template": slices.Concat(l2Words, []string{"source", "ppp chap", "ppp ipv6", "ppp default-route", "ppp reject-dns", "wireguard", "encapsulation",
-			"xconnect", "fabric", "mpls", "mdns"}),
+			"xconnect", "fabric", "mpls", "mdns", "ip subscriber", "service-policy type"}),
 		"loopback":        notLoopback,
 		"system loopback": slices.Concat(notLoopback, []string{"vrf"}),
 	}

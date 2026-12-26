@@ -114,6 +114,7 @@ type iosB struct {
 	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	subst    iosSub       // subscribers: current control policy and class (subscriber_config.go)
 	supp     iosSupp      // 802.1X supplicant: current credentials and EAP profile (dot1x_supp_config.go)
 	ms       iosMS        // MACsec: current policy, key chain and key (macsec_config.go)
 	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
@@ -1965,6 +1966,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addDot1xGrammar(g)       // layer 2: port access control (ios_dot1x.go)
+	addSubscriberGrammar(g)  // ip subscriber, policy-map type control (subscriber_config.go)
 	addSupplicantGrammar(g)  // the router logs in itself (dot1x_supp_config.go)
 	addMACsecGrammar(g)      // MACsec, after the key chains (macsec_config.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
@@ -2821,6 +2823,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	portSecInterfaceLines(c, add)     // layer 2: port security (ios_portsec.go)
 	dot1xInterfaceLines(c.Dot1x, add) // layer 2: port access control (ios_dot1x.go)
 	supplicantInterfaceLines(c.Supplicant, add)
+	subscriberInterfaceLines(c.Subscribers, add) // subscriber_config.go
 	macsecInterfaceLines(c.MACsec, add)
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
@@ -2831,6 +2834,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderDot1x(w, sep, c.Dot1x)
+	renderControlPolicies(w, sep, c.Subscribers)
 	renderSupplicant(c.Supplicant, w, sep)
 	guardInterfaceLines(c.LANGuard, add)
 	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go

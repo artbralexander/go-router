@@ -1117,6 +1117,18 @@ authorized host may be lost, no stranger may get in, and a port whose router sta
 closes after two minutes. `bash lab/dot1x/vm.sh` (`lab/test.sh vmkernel:dot1x`) runs it in
 the VM image, with port security on top.
 
+### Subscriber sessions lab
+
+`bash lab/subscriber/verify.sh` (or `bash lab/test.sh management:subscriber`) runs the router with
+FreeRADIUS, DHCP clients, hosts with fixed addresses and hosts behind a router in one container. It
+checks that a refused host hears nothing, that the first ARP or neighbor solicitation gets a host in
+without waiting for its next one, addresses from the server, a second host that uses an address of the first, speed by TCP transfers, access
+lists, CoA and Disconnect, the accounting records and their causes, time limits, a flood of invented
+hosts beside real logins, a server that is away, and that a crash, a restart and two minutes without
+the program do what [subscribers.md](subscribers.md#when-the-router-stops-or-restarts) says.
+`bash lab/subscriber/verify.sh scale` measures 5000 sessions (`COUNT` in `inside.sh`): how
+long the logins take, memory, processor time and packets per second.
+
 ### MACsec lab
 
 `bash lab/macsec/verify.sh` (or `bash lab/test.sh containers:macsec`) runs two routers and
@@ -2184,6 +2196,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `macsec: ports that must be secure are kept closed` (ERROR) | The kernel refused, mostly because it has no MACsec (`CONFIG_MACSEC`); `show macsec` has the reason. The ports are closed on purpose and are tried again every second |
 | MACsec is secured, small packets pass and large ones do not | The link does not carry frames that are 32 octets larger: see [MTU](macsec.md#mtu) |
 | `show macsec` counts many `replayed or late` frames | Something between the ends reorders frames (a provider's network, several queues): raise `macsec replay-protection window-size` |
+| No host gets through on an interface, not even to the router (SSH, ping) | It has [`ip subscriber`](subscribers.md): `show subscriber interface` says what is missing. From the console, `no ip subscriber l2-connected` opens it |
+| `subscribers: host refused reason=...` (WARN), `show subscriber session` lists it | `refused by the RADIUS server`: its user name is the MAC address as `0200.0000.0011`, its password the one of the `authorize` line, or `cisco`. `no server answers`: `show aaa servers`. Anything else is something the server granted that does not exist here. After the correction `clear subscriber session identifier mac-address` lets the host try at once; otherwise it is left alone for a minute |
+| `subscribers: address refused` (WARN) | The host uses an address that another session has, that is not of the interface's network, or that is not the one the server gave it |
+| `subscribers: speed problem="policy-map ... is more than one rate"` (WARN) | A session has [one rate per direction](subscribers.md#speed): it got the policy's total |
+| `subscribers: too many hosts wait for an answer` in the log or in `show subscriber session` | A [flood](subscribers.md#floods-and-forged-addresses), or servers that answer slowly. Real hosts get in at a later try |
+| `subscribers: no queues; what goes to the hosts is policed` (WARN) | tc refused the classes; the text says why. It is tried again |
+| `subscribers: the interface cannot be controlled and is kept down` (ERROR) | The kernel refused the programs. The interface is down on purpose: it would be open to everybody |
+| `subscribers: an accounting server was not told that the router has booted` (WARN) | It did not answer for a minute. It may show sessions of before the boot as open |
 | `dot1x: host authorized` / `dot1x: host no longer authorized cause=N` (INFO) | A session of [port access control](dot1x.md) began or ended. The cause is the RADIUS Acct-Terminate-Cause: 1 logoff, 2 link lost, 4 no traffic, 5 session time over, 6 cleared or ended by the server, 20 login failed, 21 settings changed or the host moved, 22 port disabled |
 | `dot1x: authentication failed why="rejected by the server"` (INFO), `show authentication sessions` says `Unauth` | The server's log has the reason. For MAB the user name and the password are the MAC address in lower case without separators |
 | `dot1x: authorization failed why=...` (WARN) | The server accepted the host but named something that this router cannot give it: a VLAN or access list that does not exist here, bad entries. The host stays out. Create it, or correct the server |
