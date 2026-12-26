@@ -288,7 +288,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/restconf":              {Sum: "Whether RESTCONF answers", Out: RESTCONFStatus{}},
 	"GET /api/nbar":                  {Sum: "Application recognition: traffic by application, state and counters", Out: NBARStatus{}},
 	"GET /api/nbar/applications":     {Sum: "Applications that can be recognised", Out: []NBARApplication{}},
-	"POST /api/nbar/clear":           {Sum: "Start the traffic statistics by application again", Query: "interface"},
+	"POST /api/nbar/clear":           {Sum: "Start the traffic statistics by application again", Query: "interface", Out: apiCleared{}},
 	"POST /api/nbar/names":           {Sum: "Server names as connections are recognised (a stream; local socket only)", Body: "json", In: nbarNamesReq{}, Out: apiLines{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},

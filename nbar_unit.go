@@ -511,8 +511,7 @@ func registerNBARAPI(mux *apiMux, cfg func() *Config) {
 		if nbar.on {
 			nbar.count()
 		}
-		nbar.stats.clear(req.URL.Query().Get("interface"))
-		w.WriteHeader(http.StatusNoContent)
+		js(w, map[string]int{"cleared": nbar.stats.clear(req.URL.Query().Get("interface"))})
 	})
 	mux.Handle("POST /api/nbar/names", unlockedAPI{localOnly(nbar.names)})
 }

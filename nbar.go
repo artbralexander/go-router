@@ -646,14 +646,17 @@ func (s *nbarStats) take(cs map[string][2]uint64, now time.Time) {
 	}
 }
 
-func (s *nbarStats) clear(iface string) {
+// clear starts the counts of an interface ("" all) again, and returns how many there were.
+func (s *nbarStats) clear(iface string) (n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k := range s.sum {
 		if iface == "" || k.iface == iface {
 			delete(s.sum, k)
+			n++
 		}
 	}
+	return n
 }
 
 // NBARInterface is one interface in "show ip nbar protocol-discovery".
