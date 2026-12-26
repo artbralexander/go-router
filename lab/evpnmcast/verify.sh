@@ -223,17 +223,17 @@ section change "Turned off and on, and restarted, with receivers" && {
   quiet_wait 90 all_selective
   recv hc hc $G 5001; recv srv srv $G 5001; sleep 3
   for v in va vc; do
-    for how in disable enable restart; do
+    for how in disable restart-off enable restart; do
       recv a hc $G 5002; recv b srv $G 5002
       send sa $G 5002 200 18 & p=$!; sleep 2
       case $how in
-        restart) sh_ $v 'touch /hold; pkill -TERM bgprouter; while pgrep bgprouter >/dev/null; do sleep 0.1; done; rm /hold' ;;
+        restart*) sh_ $v 'touch /hold; pkill -TERM bgprouter; while pgrep bgprouter >/dev/null; do sleep 0.1; done; rm /hold' ;;
         *) conft $v "l2vpn evpn" "vni 10100" "multicast advertise $how" >/dev/null ;;
       esac
       wait $p; fin a b
       measure "$v, $how: longest gap at hc and at srv" "$(val a gap)/$(val b gap)" ms
       # a restart takes the VTEP's own links down on purpose
-      [ $how = restart ] || { check "$v, $how: no gap" short 500 a b; }
+      [[ $how = restart* ]] || { check "$v, $how: no gap" short 500 a b; }
       same "$v, $how: nothing twice" "0 0" "$(val a dup) $(val b dup)"
       [ $how = disable ] && { check "$v, off: nothing is left" sh -c "! docker exec emc-$v tc filter show dev vxlan10100 egress | grep bgpr_ev_mcast"
         check "$v, off: no routes are left" hasnt $v "\[6\].*10\.0\.0\.$([ $v = va ] && echo 1 || echo 3)[^0-9]" show bgp l2vpn evpn; }
