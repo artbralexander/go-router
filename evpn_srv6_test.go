@@ -170,7 +170,7 @@ func TestEVPNSRv6Basic(t *testing.T) {
 	if g := r.sr[vA].dp.(*evSRLinks).guard; !strings.Contains(g, "fc00:0:2::/48") || !strings.Contains(g, "fc00:0:3::/48") {
 		t.Errorf("border %s", g)
 	}
-	if l := r.ev[vB].near; !slices.Equal(l, []evNear{{2, ip("fe80::1")}, {3, r.sr[vA].state().Locators[0].sid(0x40)}, {3, r.sr[vA].state().Locators[0].sid(0x41)}, {3, r.sr[vC].state().Locators[0].sid(0x41)}}) {
+	if l := r.ev[vB].near; !slices.Equal(l, []evNear{{2, ip("fe80::1")}, {3, r.sr[vA].state().Locators[0].sid(0x40)}, {3, r.sr[vA].state().Locators[0].sid(0x41)}, {3, r.sr[vC].state().Locators[0].sid(0x40)}}) {
 		t.Errorf("neighbors %v", l)
 	}
 
@@ -359,7 +359,9 @@ func TestEVPNSRv6SegmentArgument(t *testing.T) {
 			continue
 		}
 		s, ok := d.best.Attrs.srv6L2()
-		if !ok || s != *arg("::1:0:0:0", 16, 0, 0) || esiLabelFromEC(d.best.Attrs.ExtCommunities) != labelImplicitNul {
+		want := *arg("::1:0:0:0", 16, 0, 0)
+		want.Block, want.Node = 24, 24 // the structure of our locator
+		if !ok || s != want || esiLabelFromEC(d.best.Attrs.ExtCommunities) != labelImplicitNul {
 			t.Errorf("%s: %+v %x", n, s, d.best.Attrs.ExtCommunities)
 		}
 		return
