@@ -3373,6 +3373,13 @@ interface eth3
  isis prefix-suppression
 ```
 
+Hellos are padded to the interface's MTU (to 1497 bytes at most), so that an adjacency shows
+that long packets pass in both directions. A new MTU is used within about two seconds,
+whether it was set with `mtu` or outside of bgprouter. Change it at both ends within the hold
+time and the adjacency stays. While the ends differ, the one with the smaller MTU may not
+receive the other's hellos, and the adjacency ends until they agree. `isis hello-padding
+disable` leaves the padding out.
+
 `redistribute PROTO metric N` sets the IS-IS metric of the redistributed prefixes
 (default 10; narrow metrics are capped at 63). `route-map NAME` denies routes or changes
 the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
