@@ -248,6 +248,9 @@ func (e *EVPN) enqueue(n nlri, best *bgpPath) {
 
 func (e *EVPN) Run(ctx context.Context) error {
 	e.mu.Lock()
+	// A server's links stay down for the start-up delay. That comes before anything else:
+	// the kernel may have bridged for it all along, and the filters are made anew.
+	e.mh.links()
 	var rib <-chan struct{}
 	if e.mpls != nil {
 		for _, v := range e.sortedVNIs() {
@@ -269,12 +272,17 @@ func (e *EVPN) Run(ctx context.Context) error {
 			return fmt.Errorf("evpn vni %d: %w", v.vni, err)
 		}
 		e.log.Info("vni up", "vni", v.vni, "rd", v.rd, "bridge", v.bridge, "vxlan", v.vxlan, "ports", v.ports)
-		e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
 	}
 	e.mh.start()
+	if e.mpls == nil { // the others flood to this router from now on: the filters are there
+		for _, v := range e.sortedVNIs() {
+			e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
+		}
+	}
 	e.irb.start()
 	e.mu.Unlock()
 	defer watchLinks(e.mh.linkEvent)()
+	go e.mh.lease(ctx.Done())
 	keep, _ := e.dp.(evpnPortKeeper)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()

@@ -263,11 +263,13 @@ locators of the topologies it takes part in; those of others close its border al
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
 structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). The
 topology itself is in the `srView` of [segment routing with MPLS](segment-routing.md#internals).
-SR policies, TI-LFA and Flex-Algo can build on them.
+SR policies, TI-LFA and locators per algorithm can build on them.
 
 **Beside segment routing with MPLS.** Both can run at once. IS-IS then announces both in the
 same TLVs: one Router Capability TLV, and the End.X SID beside the adjacency SID of a
 neighbor. Neither needs the other: VPN routes with a SID use SRv6, all others use labels.
+[Flexible algorithms](segment-routing.md#flexible-algorithms) steer labels only: a locator is
+always announced for algorithm 0, and SRv6 packets follow the ordinary shortest path.
 
 ## What is missing
 
@@ -279,7 +281,8 @@ neighbor. Neither needs the other: VPN routes with a SID use SRv6, all others us
 | Flavors PSP, USP, USD | not announced, received ones are fine |
 | The DSCP and hop limit of the packet in the outer header | the outer DSCP is 0, the hop limit 64 |
 | Many SIDs of one router in a row in one packet | the Linux kernel handles them recursively and drops the packet at its limit (7 End SIDs before the last one pass on Linux 6.12); segments over several routers are not affected |
-| SR policies, TI-LFA, Flex-Algo (locators with an algorithm are shown, not routed to) | separate features |
+| SR policies, TI-LFA | separate features |
+| Locators of a flexible algorithm | flexible algorithms are for labels so far; received locators with an algorithm are shown, not routed to |
 | Leaking locator TLVs between IS-IS levels | the prefix is leaked, so VPNs work; the End SIDs are seen in their own level only |
 | IS-IS in a VRF | locators are announced by the default instance |
 | IS-IS on links without IPv4 | IS-IS needs an IPv4 address on its interfaces here |

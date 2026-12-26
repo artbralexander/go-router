@@ -473,6 +473,8 @@ func TestSRv6ISISBesideMPLS(t *testing.T) {
 	for i := range rs {
 		cfg := isisCfg([]string{"r1", "r2"}[i], []string{"0001", "0002"}[i], "", loopIf("lo"), fastIf("eth0"))
 		cfg.SRv6Locators = []string{"A"}
+		cfg.FlexAlgos = []FlexAlgoConfig{{Algorithm: 128, Advertise: i == 1}} // flexalgo_isis.go
+		cfg.Interfaces[1].TEMetric = 7
 		addr := []string{"10.0.12.1/24", "10.0.12.2/24"}[i]
 		rs[i] = n.router(cfg, isisIf{"lo", "", loops[i]}, isisIf{"eth0", "l12", addr})
 		net = append(net, n.srOn(rs[i], srLoopMap(map[string]uint32{loops[i]: uint32(i + 1)}), loops[i], addr))
@@ -503,7 +505,9 @@ func TestSRv6ISISBesideMPLS(t *testing.T) {
 		s := rs[1].s
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		caps, algos, nbr := 0, 0, false
+		caps, nbr := 0, false
+		var algos [][]byte
+		seen := map[byte]int{}
 		fixed, items := s.ownTLVs(s.lv[2])
 		for _, b := range append(fixed, items...) {
 			for _, t := range parseTLVs(b) {
@@ -511,22 +515,24 @@ func TestSRv6ISISBesideMPLS(t *testing.T) {
 				case tlvRouterCap:
 					caps++
 					for _, x := range parseTLVs(t.v[5:]) {
+						seen[x.t]++
 						if x.t == isisSubSRAlgo {
-							algos++
+							algos = append(algos, x.v)
 						}
 					}
 				case tlvExtISReach:
-					adj, endX := false, false
+					adj, endX, attrs := false, false, false
 					for _, x := range parseTLVs(t.v[11 : 11+int(t.v[10])]) {
 						adj = adj || x.t == isisSubAdjSID
 						endX = endX || x.t == nbrSubEndX
+						attrs = attrs || x.t == isisSubASLA
 					}
-					nbr = nbr || adj && endX
+					nbr = nbr || adj && endX && attrs
 				}
 			}
 		}
-		last = fmt.Sprintf("%d capability TLVs, %d algorithm sub-TLVs, both SIDs in one entry: %v", caps, algos, nbr)
-		return caps == 1 && algos == 1 && nbr
+		last = fmt.Sprintf("%d capability TLVs with %v, algorithms %v, both SIDs and the link attributes in one entry: %v", caps, seen, algos, nbr)
+		return caps == 1 && len(algos) == 1 && slices.Equal(algos[0], []byte{0, 128}) && seen[capSubSRv6] == 1 && seen[isisSubSRCap] == 1 && seen[isisSubFAD] == 1 && nbr
 	})
 	nodes[1].configure(srv6Want{})
 	eventually(t, 20*time.Second, "r2's locator to go at r1", func() bool {

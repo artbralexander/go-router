@@ -31,10 +31,12 @@ type lfibEntry struct {
 	Proto  string `json:"owner,omitempty"`
 	RD     string `json:"rd,omitempty"`
 	Reason string `json:"not_installed,omitempty"`
+	// Algo is the flexible algorithm of a prefix SID, 0 for the ordinary one.
+	Algo uint8 `json:"algorithm,omitempty"`
 }
 
 func (e lfibEntry) equal(o lfibEntry) bool {
-	return e.Label == o.Label && e.FEC == o.FEC && slices.EqualFunc(e.Paths, o.Paths, func(a, b lfibPath) bool {
+	return e.Label == o.Label && e.FEC == o.FEC && e.Algo == o.Algo && slices.EqualFunc(e.Paths, o.Paths, func(a, b lfibPath) bool {
 		return a.NextHop == b.NextHop && a.Ifindex == b.Ifindex && slices.Equal(a.Out, b.Out) && a.Untagged == b.Untagged
 	})
 }

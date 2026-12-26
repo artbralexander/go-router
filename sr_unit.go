@@ -21,6 +21,9 @@ type srSpec struct {
 	Wanted         bool
 	Global, Local  []string // configured labels in the way
 	ExplicitNullLo bool     // the kernel must pop explicit null anyway (LDP)
+	Delay          *PerfMeasureConfig
+	SRLG           []LinkSRLG
+	Unmapped       []string // affinities without a bit, to report
 }
 
 func (r *Router) srSpec(c *Config) any {
@@ -33,7 +36,7 @@ func (r *Router) srSpec(c *Config) any {
 		vrfs[c.VRFs[i].Name] = c.VRFs[i].labelID()
 	}
 	return srSpec{C: m, Wanted: c.srWanted(), Global: c.srLabelConflicts(m.global(), vrfs), Local: c.srLabelConflicts(m.local(), vrfs),
-		ExplicitNullLo: c.MPLS != nil && c.MPLS.ExplicitNull}
+		ExplicitNullLo: c.MPLS != nil && c.MPLS.ExplicitNull, Delay: c.PerfMeasure, SRLG: c.SRLG, Unmapped: c.flexUnmapped()}
 }
 
 // srUnit runs segment routing. Everything about it changes in place: the IGPs send new
@@ -51,7 +54,9 @@ func (r *Router) srUnit() *unit {
 			}
 		}
 		r.sr.noPush.Store(!r.mplsOn.Load())
-		r.sr.configure(compileSR(s.C), s.Global, s.Local)
+		p := compileSR(s.C)
+		c.flexParams(p) // flexalgo_config.go
+		r.sr.configure(p, s.Global, s.Local)
 	}
 	return &unit{name: "segment-routing", class: classUpdate, deps: []string{"mpls-kernel"}, spec: r.srSpec,
 		start: func(c *Config) error {
@@ -152,13 +157,14 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 
 // SRIGPStatus is one IGP's part of segment routing.
 type SRIGPStatus struct {
-	Proto   string       `json:"protocol"`
-	Self    string       `json:"node,omitempty"`
-	Ready   bool         `json:"ready"` // it has computed its topology
-	Problem string       `json:"problem,omitempty"`
-	Nodes   []srNode     `json:"nodes,omitempty"`
-	Adjs    []srOwnAdj   `json:"adjacency_sids,omitempty"`
-	Mapping []SRMapEntry `json:"mapping_server_entries,omitempty"` // received and our own
+	Proto   string           `json:"protocol"`
+	Self    string           `json:"node,omitempty"`
+	Ready   bool             `json:"ready"` // it has computed its topology
+	Problem string           `json:"problem,omitempty"`
+	Nodes   []srNode         `json:"nodes,omitempty"`
+	Adjs    []srOwnAdj       `json:"adjacency_sids,omitempty"`
+	Mapping []SRMapEntry     `json:"mapping_server_entries,omitempty"` // received and our own
+	Flex    []FlexAlgoStatus `json:"flex_algo,omitempty"`
 }
 
 // SRMapEntry is a configured or received prefix-to-SID mapping.
@@ -168,6 +174,12 @@ type SRMapEntry struct {
 	Range      uint32       `json:"range"`
 	Preference uint8        `json:"preference,omitempty"`
 	Node       string       `json:"node,omitempty"`
+}
+
+// SRFlexSIDs are the configured SIDs of one algorithm and address family.
+type SRFlexSIDs struct {
+	Algorithm uint8        `json:"algorithm"`
+	Connected []SRMapEntry `json:"connected_prefix_sid_map"`
 }
 
 // SRStatus is /api/segment-routing.
@@ -182,6 +194,7 @@ type SRStatus struct {
 	ExplicitNul []string      `json:"explicit_null,omitempty"`
 	Connected   []SRMapEntry  `json:"connected_prefix_sid_map,omitempty"`
 	Mapping     []SRMapEntry  `json:"mapping_server,omitempty"`
+	Flex        []SRFlexSIDs  `json:"flex_algo_connected,omitempty"` // the same per flexible algorithm
 	SIDs        []srSIDStatus `json:"prefix_sids,omitempty"`
 	IGPs        []SRIGPStatus `json:"igps,omitempty"`
 	Failed      []string      `json:"not_installed,omitempty"` // labels the kernel refused
@@ -233,6 +246,7 @@ func (s *SR) Status() SRStatus {
 		}
 	}
 	st.Connected, st.Mapping = srMapEntries(c.Connected), srMapEntries(c.Mapping)
+	st.Flex = c.flexStatus() // flexalgo_config.go
 	for _, e := range res.sids {
 		e.Paths = slices.Clone(e.Paths)
 		st.SIDs = append(st.SIDs, e)
@@ -248,6 +262,7 @@ func (s *SR) Status() SRStatus {
 		g := SRIGPStatus{Proto: n}
 		if v := s.views[n]; v != nil {
 			g.Ready, g.Self, g.Problem, g.Adjs, g.Mapping = true, v.Self, v.Problem, v.Adjs, srMapEntries(v.Mapping)
+			g.Flex = v.FlexAlgos
 			for _, id := range slices.Sorted(maps.Keys(v.Nodes)) {
 				g.Nodes = append(g.Nodes, *v.Nodes[id])
 			}
@@ -289,6 +304,7 @@ func (r *Router) registerSRAPI(mux *apiMux) {
 				p.Iface = names[p.Ifindex]
 			}
 		}
+		flexIfNames(&st, names) // flexalgo.go
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(st)
 	})

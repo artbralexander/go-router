@@ -413,11 +413,11 @@ func establishedTCP() []coppTCP { return nil } // copp_linux.go
 func openSRv6Dataplane() (srv6Dataplane, error) { return nil, errNotLinux } // srv6_linux.go
 func srv6CleanupStale(*Config)                  {}
 
-func lispKernelAddrs(string) map[string][]lispIfAddr { return nil } // lisp_linux.go
-func lispCleanupStale()                              {}
-func newLISPOps() lispOps                            { return nil }
-func kernelIfName(int) (string, error)               { return "", errors.ErrUnsupported }
-func kernelIfIndex(string) (int, error)              { return 0, errors.ErrUnsupported }
+func lispKernelAddrs(string) (map[string][]lispIfAddr, bool) { return nil, false } // lisp_linux.go
+func lispCleanupStale()                                      {}
+func newLISPOps() lispOps                                    { return nil }
+func kernelIfName(int) (string, error)                       { return "", errors.ErrUnsupported }
+func kernelIfIndex(string) (int, error)                      { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
 

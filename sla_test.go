@@ -498,6 +498,25 @@ func TestSLALossPerDirection(t *testing.T) {
 	}
 }
 
+// The responder gives another port than asked for, and the socket for it cannot be opened.
+func TestSLAOtherPortFails(t *testing.T) {
+	n := newSLATestNet(t, "127.0.0.1")
+	old, asked := slaDialUDP, false
+	defer func() { slaDialUDP = old }()
+	slaDialUDP = func(ctx context.Context, c IPSLAConfig, sport uint16, dst netip.AddrPort) (net.Conn, error) {
+		if dst.Port() != 0 && dst.Port() != slaControlPort {
+			asked = true
+			return nil, syscall.EADDRINUSE
+		}
+		return old(ctx, c, sport, dst)
+	}
+	c := n.op("udp-jitter")
+	c.Port = 0 // the responder chooses
+	if res := slaRun(t, c); !asked || res.code != slaError || !strings.Contains(res.err, "in use") {
+		t.Errorf("asked %v: %+v", asked, res)
+	}
+}
+
 func TestSLAProbeFailures(t *testing.T) {
 	n := newSLATestNet(t, "127.0.0.1", func(r *slaResponder) { // a changed answer
 		r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {

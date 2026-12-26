@@ -68,6 +68,7 @@ type resolved struct {
 	ok      bool
 	direct  bool     // on a connected network: hops is empty
 	ifindex int      // direct: the interface
+	shared  bool     // direct: the kernel, asked for the network, might take another interface
 	hops    []resHop // the gateways otherwise
 	metric  uint32   // IGP cost to the next hop
 	deep    bool     // not ok because the chain is too long
@@ -219,7 +220,7 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 	for _, r := range cover {
 		key := ribKey{x.m.name, r.Prefix}
 		if r.Proto == "connected" {
-			return resolved{ok: true, direct: true, ifindex: r.Ifindex, used: []ribKey{key}}
+			return resolved{ok: true, direct: true, ifindex: r.Ifindex, shared: r.shared, used: []ribKey{key}}
 		}
 		if r.Type != "" || r.Encap != "" && !(x.overlay && r.Encap == "vxlan") {
 			return resolved{}
@@ -358,6 +359,9 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 			if p.Addr().Is6() && h.Addr.Is4() {
 				h.Ifindex = rs.ifindex
 				direct, onlink = false, true
+			} else if rs.shared && h.Ifindex == 0 {
+				h.Ifindex = rs.ifindex // else the kernel takes the interface that was there first
+				direct = false
 			}
 			if !first && vni != 0 {
 				continue

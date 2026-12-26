@@ -147,6 +147,9 @@ func validateRouting(c *Config) error {
 	if err := validateSLA(c); err != nil {
 		return err
 	}
+	if err := c.validateTWAMP(); err != nil { // twamp_config.go
+		return err
+	}
 	if err := validateStatic(c); err != nil {
 		return err
 	}
