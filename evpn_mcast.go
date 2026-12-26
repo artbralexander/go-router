@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -223,10 +222,9 @@ type mcLeave struct {
 	until time.Time
 	resp  int  // tenths of a second, as announced
 	mine  bool // this VTEP has heard it and asks the hosts
-	num   uint32
-	// the last one of another VTEP
-	from netip.Addr
-	fnum uint32
+	// the last one of another VTEP; its response time tells one from the next, as in ask
+	from  netip.Addr
+	fresp int
 }
 
 type mcAsk struct {
@@ -316,7 +314,6 @@ type evpnMcast struct {
 	out    []mcOut // to send when the lock is free
 	lease  time.Time
 	learn  time.Duration
-	num    uint32    // counts the leaves announced
 	still  time.Time // the daemon stood still: no selective sending before
 
 	// toRouter gives a report to the multicast routing of this router
@@ -437,7 +434,7 @@ func (x *evpnMcast) route(n nlri, best *bgpPath, uses []evpnProg) {
 			}
 		case evpnLeaveSync:
 			if got != nil {
-				x.leaveSync(v, got, r.mcRespTime(), r.mcLeaveNum())
+				x.leaveSync(v, got, r.mcRespTime())
 			}
 		}
 	}
@@ -539,17 +536,17 @@ func mcFam(a netip.Addr) int {
 }
 
 // leaveSync: another VTEP of a segment has heard a leave, and asks.
-func (x *evpnMcast) leaveSync(v *mcVNI, r *mcRoute, resp int, num uint32) {
+func (x *evpnMcast) leaveSync(v *mcVNI, r *mcRoute, resp int) {
 	p := v.segPort(r.esi)
 	now := x.e.now()
 	if p == nil {
 		return
 	}
 	l, ok := p.leaves[r.key]
-	if ok && l.from == r.orig && l.fnum == num {
+	if ok && l.from == r.orig && l.fresp == resp {
 		return // the same again
 	}
-	l.from, l.fnum = r.orig, num
+	l.from, l.fresp = r.orig, resp
 	until := now.Add(time.Duration(resp) * 100 * time.Millisecond)
 	if until.After(l.until) {
 		l.until = until
@@ -821,11 +818,14 @@ func (x *evpnMcast) ask(v *mcVNI, p *mcPort, g *mcGroup, grp netip.Addr, srcs []
 	for _, s := range srcs {
 		k := mcKey{grp, s}
 		if onSeg {
-			// also while one is under way: a host may have reported since it began
+			// Also while one is under way: a host may have reported since it began. The route
+			// has no number, so another response time, by tenths of a second, makes it a new one.
 			l := p.leaves[k]
-			l.until, l.resp, l.mine = now.Add(wait), int(wait/(100*time.Millisecond)), true
-			x.num++
-			l.num = x.num
+			resp := int(wait / (100 * time.Millisecond))
+			if l.resp >= resp && l.resp < resp+3 {
+				resp = l.resp + 1
+			}
+			l.until, l.resp, l.mine = now.Add(wait), resp, true
 			x.leaving(p, k, l)
 		} else if s.IsValid() {
 			if t := g.src[s]; !t.IsZero() && t.After(now.Add(wait)) {
@@ -1168,7 +1168,7 @@ func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 						if !k.Src.IsValid() {
 							f |= mcExclude
 						}
-						r.Tail = append(binary.BigEndian.AppendUint32(nil, l.num), byte(min(l.resp, 255)), f)
+						r.Tail = []byte{0, 0, 0, 0, byte(min(l.resp, 255)), f}
 						want[mcKeyOf(r)] = mcAdvert{r, v.syncECs(seg.ESI)}
 					}
 				}

@@ -28,16 +28,16 @@ x() { local n=$1; shift; docker exec "emc-$n" "$@"; }
 sh_() { local n=$1; shift; docker exec "emc-$n" sh -c "$*"; }
 cli() { local n=$1; shift; docker exec "emc-$n" bgprouter cli -c "$*"; }
 has() { local n=$1 re=$2; shift 2; cli "$n" "$*" | tee /dev/stderr | grep -qE -- "$re"; }
-hasnt() { local out; out=$(cli "$1" "$3") || return 1; echo "$out"; ! grep -qE -- "$2" <<<"$out"; }
+hasnt() { local n=$1 re=$2 out; shift 2; out=$(cli "$n" "$*") || return 1; echo "$out"; ! grep -qE -- "$re" <<<"$out"; }
 conft() { local n=$1 a=(-c "configure terminal"); shift; for l; do a+=(-c "$l"); done; docker exec "emc-$n" bgprouter cli "${a[@]}" -c end; }
 pid() { docker inspect -f '{{.State.Pid}}' "emc-$1"; }
 wire() { # NODE IF NODE IF: a cable
   docker exec emc-wire sh -c "ip link add mcw0 netns $(pid "$1") mtu 1600 type veth peer name mcw1 netns $(pid "$3") mtu 1600 &&
     nsenter -t $(pid "$1") -n ip link set mcw0 name $2 && nsenter -t $(pid "$3") -n ip link set mcw1 name $4" || echo "wire $* failed"
 }
-go_() { # NAME LAST-INTERFACE
+go_() { # NAME LAST-INTERFACE ROUTED-INTERFACES
   docker run -d --name "emc-$1" --hostname "$1" --network none --privileged -v "$here/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
-    "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
+    "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; for i in $3; do ip link set \$i up; done
      mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
      trap 'kill -TERM \$p' TERM
      while :; do
@@ -52,7 +52,7 @@ down() { local n; for n in $nodes; do docker rm -f -v "emc-$n" >/dev/null 2>&1; 
 up() {
   down
   docker run -d --name emc-wire --privileged --pid host --network host --entrypoint sleep bgplab-gorouter infinity >/dev/null
-  go_ rr eth4; go_ va eth3; go_ vb eth2; go_ vc eth1
+  go_ rr eth4 "eth1 eth2 eth3 eth4"; go_ va eth3 "eth0 eth3"; go_ vb eth2 eth0; go_ vc eth1 eth0
   docker run -d --name emc-vd --hostname vd --network none --privileged -v "$here/vd.frr:/lab/frr.conf:ro" -v "$here/frr-start.sh:/lab/start.sh:ro" --entrypoint sh $FRR /lab/start.sh >/dev/null
   local h; for h in srv sa sb hc hd hr; do host_ $h; done
   sh_ srv 'ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer2'
@@ -93,6 +93,7 @@ fin() { # NAME...: end them, their results are in the files
   for n; do IFS='|' read -r h what p <<<"${job[$n]}"; x "$h" pkill -TERM -f "mc.py $what"; wait "$p" 2>/dev/null; unset "job[$n]"; done
 }
 val() { sed -n "s/.*\b$2=\([-0-9]*\).*/\1/p" "$tmp/$1"; }
+short() { local n m=$1; shift; for n; do [ "$(val "$n" gap)" -gt 0 ] && [ "$(val "$n" gap)" -lt "$m" ] || return 1; done; } # MS NAME...: the longest gap, of those that got something
 send() { x "$1" python3 /mc.py send "$(dev "$1")" "$2" "$3" "$4" "$5"; } # HOST GROUP PORT PPS SECONDS
 wires() { # start counting toward every VTEP; wires_end prints "va vb vc vd" of a GROUP
   local i; wp=()
@@ -111,7 +112,8 @@ all_selective() { selective va && selective vb && selective vc; }
 base() { all_selective && has rr '\[3\].*10\.0\.0\.4' show bgp l2vpn evpn && x vd bridge fdb show dev vxlan10100 | grep -q 'dst 10.0.0.3' &&
   x vc bridge fdb show dev vxlan10100 | grep -q 'dst 10.0.0.4'; }
 
-[ -n "$_lab_list" ] || { up; trap '[ "${KEEP:-0}" = 1 ] || down; rm -rf "$tmp" "$_lab_cap"; stall_stop' EXIT; quiet_wait 120 base; }
+[ -n "$_lab_list" ] || { up; trap '[ "${KEEP:-0}" = 1 ] || down; rm -rf "$tmp" "$_lab_cap"; stall_stop' EXIT
+  wait_for 150 "the lab is up: sessions, flood lists, every VTEP selective" base || { lab_end; exit 1; }; }
 
 section start "Start: learning, then selective" && {
   wait_for 90 "every VTEP is selective" all_selective
@@ -178,7 +180,7 @@ section fail "The link and the VTEP that heard the report fail" && {
   send hc $G 5001 200 20 & p=$!; sleep 2
   sh_ srv 'ip link set s-a down'; sleep 7; sh_ srv 'ip link set s-a up'; wait $p; fin srv
   measure "longest gap, link of the designated forwarder down and up" "$(val srv gap)" ms
-  check "never longer than the change of the forwarder" test "$(val srv gap)" -lt 3000
+  check "never longer than the change of the forwarder" short 3000 srv
   same "nothing twice" 0 "$(val srv dup)"
   wait_for 60 "the segment is whole again" has va 'po1 .*yes' show l2vpn evpn multicast detail
   recv srv srv $G 5001; sleep 3
@@ -186,7 +188,7 @@ section fail "The link and the VTEP that heard the report fail" && {
   sh_ va 'touch /hold; pkill -9 bgprouter'; sh_ srv 'ip link set s-a down'; sleep 10
   sh_ va 'rm /hold'; sh_ srv 'ip link set s-a up'; wait $p; fin srv
   measure "longest gap, designated forwarder dead" "$(val srv gap)" ms
-  check "the other VTEP takes over" test "$(val srv gap)" -lt 4000
+  check "the other VTEP takes over" short 4000 srv
   same "nothing twice" 0 "$(val srv dup)"
   wait_for 90 "selective again" all_selective
 }
@@ -201,7 +203,7 @@ section dead "A daemon that is killed, and one that stands still" && {
   all new 600 # who joins while it is dead
   sh_ va 'rm /hold'; wait $p; fin old srv
   measure "longest gap at a receiver, sender's VTEP killed and started" "$(val old gap)" ms
-  check "it loses nothing to speak of" test "$(val old gap)" -lt 1000
+  check "it loses nothing to speak of" short 1000 old
   same "the multihomed host gets nothing twice" 0 "$(val srv dup)"
   wait_for 90 "selective again" all_selective
 
@@ -231,7 +233,7 @@ section change "Turned off and on, and restarted, with receivers" && {
       wait $p; fin a b
       measure "$v, $how: longest gap at hc and at srv" "$(val a gap)/$(val b gap)" ms
       # a restart takes the VTEP's own links down on purpose
-      [ $how = restart ] || { check "$v, $how: no gap" test "$(val a gap)" -lt 500 -a "$(val b gap)" -lt 500; }
+      [ $how = restart ] || { check "$v, $how: no gap" short 500 a b; }
       same "$v, $how: nothing twice" "0 0" "$(val a dup) $(val b dup)"
       [ $how = disable ] && { check "$v, off: nothing is left" sh -c "! docker exec emc-$v tc filter show dev vxlan10100 egress | grep bgpr_ev_mcast"
         check "$v, off: no routes are left" hasnt $v "\[6\].*10\.0\.0\.$([ $v = va ] && echo 1 || echo 3)[^0-9]" show bgp l2vpn evpn; }
@@ -270,7 +272,11 @@ X
     check "type 6" grep -qiE 'Selective Multicast' "$tmp/cap"
     check "type 7" grep -qiE '(Multicast Membership Report|IGMP Join) Synch' "$tmp/cap"
     check "type 8" grep -qiE '(Multicast|IGMP) Leave Synch' "$tmp/cap"
-    check "nothing malformed" sh -c "! grep -i malformed '$tmp/cap'"
+    # its reader of type 8 knows the older layout, without the reserved octets and the response time
+    check "types 6 and 7 are well formed" python3 -c '
+import re, sys
+bad = [b for b in re.split(r"(?=EVPN NLRI: )", open(sys.argv[1]).read()) if re.match("EVPN NLRI: (Selective|IGMP Join|Multicast Membership)", b) and "alformed" in b]
+print(bad[:1]); sys.exit(bool(bad))' "$tmp/cap"
   else skip "Wireshark" "the image cannot be built"; fi
 }
 
