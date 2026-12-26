@@ -194,16 +194,21 @@ controlplane() {
   check "the tunnel is recorded" "gcli pe1 'show mpls traffic-eng tunnels Tunnel1' | grep 'Record   Route: 10.80'"
 
   gconf pe1 "ip explicit-path name south" "next-address 10.80.2.3" "next-address 10.80.4.4" >/dev/null
-  { tunnel 2 4 "explicit name south" "bandwidth 60000"; tunnel 3 4 dynamic "bandwidth 60000"; tunnel 4 4 dynamic "bandwidth 100" "affinity 0x2 mask 0x2"; } > /tmp/lines
+  # Tunnel2 first: two that ask for the last bandwidth at the same time get it in any order
+  tunnel 2 4 "explicit name south" "bandwidth 60000" > /tmp/lines
   (IFS='
 '; gconf pe1 $(cat /tmp/lines) >/dev/null)
   wait_for 20 "an explicit path" "tun pe1 2 | grep '^up 10.80.2.3 10.80.4.4'"
-  check "a tunnel that finds no bandwidth says so" "gcli pe1 'show mpls traffic-eng tunnels Tunnel3' | grep -i 'bandwidth'  && [ \"\$(tun pe1 3)\" = down ]"
+  { tunnel 3 4 dynamic "bandwidth 60000"; tunnel 4 4 dynamic "bandwidth 100" "affinity 0x2 mask 0x2"; } > /tmp/lines
+  (IFS='
+'; gconf pe1 $(cat /tmp/lines) >/dev/null)
+  wait_for 20 "a tunnel that finds no bandwidth says so" "gcli pe1 'show mpls traffic-eng tunnels Tunnel3' | grep -i 'bandwidth'  && [ \"\$(tun pe1 3)\" = down ]"
   wait_for 20 "affinity: only links of colour 2" "tun pe1 4 | grep '^up 10.80.2.3 10.80.4.4'"
   gconf pe1 "interface Tunnel3" "tunnel mpls traffic-eng priority 3 3" >/dev/null
   wait_for 40 "priority 3 takes the bandwidth of a tunnel of priority 7" "tun pe1 3 | grep '^up'"
   gconf pe1 "no interface Tunnel3" "no interface Tunnel4" >/dev/null
-  wait_for 60 "without it the others are back" "tun pe1 1 | grep '^up' && tun pe1 2 | grep '^up'"
+  # Tunnel1 may have taken Tunnel2's links before p1 told that its own are free again
+  wait_for 60 "without it the others are back" "{ gcli pe1 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; tun pe1 1 | grep '^up' && tun pe1 2 | grep '^up'"
   wait_for 20 "and its state is gone" "! gcli p1 'show mpls traffic-eng tunnels brief' | grep Tunnel3 && ! gcli p2 'show mpls traffic-eng tunnels brief' | grep -E 'Tunnel[34]'"
   gcli pe1 "mpls traffic-eng reoptimize" >/dev/null
   wait_for 30 "Tunnel1 is on its best path" "tun pe1 1 | grep '^up 10.80.1.2'"
