@@ -19,7 +19,7 @@ func rotationRig(t *testing.T) (*wgWorker, string, time.Time, [32]byte, [32]byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := testCert("10.255.0.2", pub2, sign, certRoleSpoke, "203873:100", "203873:999", "203873:200")
+	cert := testCert("10.255.0.2", pub2, sign, certRoleSpoke, "65550:100", "65550:999", "65550:200")
 	cert.ASN, cert.Serial = 4200000002, 43
 	cert.NotBefore, cert.NotAfter = now.Add(-time.Hour), now.Add(2*time.Hour)
 	if err := keys.write("MESH-B2", keyKindWireGuard, secret[:]); err != nil {

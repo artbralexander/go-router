@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 // "purge-originator" (RFC 6232, FRR's syntax; IOS has none): a purge, an LSP with no lifetime
 // left, says who sent it. Without it a router whose LSPs keep vanishing cannot tell which
 // other one removes them. Off by default: older routers may drop purges with a body when
@@ -60,5 +62,13 @@ func (s *ISIS) purgeText(ids []sysID) string {
 }
 
 func (s *ISIS) logPurge(l *isisLSP) {
+	if time.Since(s.started) < purgeEcho && len(purgeSource(l)) == 0 {
+		s.log.Info("an LSP was purged before this router started", "lsp", l.id)
+		return
+	}
 	s.log.Warn("another router purged this router's LSP", "lsp", l.id, "originator", s.purgeText(purgeSource(l)))
 }
+
+// purgeEcho is how long after the start a purge can be the one this router sent when it
+// stopped (igp_goodbye.go): its neighbors keep it for 60 s (ISO 10589 ZeroAgeLifetime).
+const purgeEcho = 90 * time.Second

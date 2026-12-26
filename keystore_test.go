@@ -109,7 +109,7 @@ func TestKeyStoreImport(t *testing.T) {
 	if err != nil || k.PublicKey != base64.StdEncoding.EncodeToString(mustHex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")) {
 		t.Fatalf("%+v %v", k, err)
 	}
-	cert := issueCert(testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "203873:100"), testKey(10))
+	cert := issueCert(testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "65550:100"), testKey(10))
 	ci, err := s.importKey("CERT-B", keyKindCert, base64.StdEncoding.EncodeToString(cert))
 	if err != nil || ci.Kind != keyKindCert {
 		t.Fatalf("cert import: %+v %v", ci, err)

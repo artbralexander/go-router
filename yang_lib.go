@@ -79,7 +79,7 @@ func yRevision() string {
 var yStateEndpoints = []string{
 	"system", "processes", "system/resources", "system/clock", "ntp", "logging", "aaa/sessions", "keychains", "crypto/ipsec",
 	"interfaces", "neighbors", "l2", "lldp", "cdp", "udld", "port-security", "storm-control", "errdisable", "monitor",
-	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis",
+	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "ip-sla/twamp", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis",
 	"bfd", "pim", "evpn/es", "l2vpn", "mpls", "segment-routing", "dhcp/leases", "dhcp/pools", "dhcp/stats", "dhcp6/leases", "wan", "wan/uplinks", "multi-wan",
 	"ra", "pppoe", "pppoe/sessions", "ppp/sessions", "subscribers", "dns", "ddns", "dns/blocklists", "hsrp", "vrrp", "redundancy", "firewall/zones", "nat/statistics",
 	"conntrack/statistics", "conntrack/sync", "address-lists", "lan-guard", "call-home", "qos", "sflow", "flow", "snmp", "telemetry", "pki/trustpoints",

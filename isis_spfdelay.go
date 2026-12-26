@@ -103,10 +103,13 @@ type isisSPFSched struct {
 // scheduleSPF follows every received PDU: with delays configured a change has its run
 // scheduled, or done, at once instead of at the next tick.
 func (s *ISIS) scheduleSPF(now time.Time) {
-	if s.cfg.SPFDelay != nil || s.cfg.backoffTimers() != nil {
+	if s.delaysSPF() {
 		s.runSPFs(now)
 	}
 }
+
+// delaysSPF reports whether the configuration spaces the SPF runs with a back-off.
+func (s *ISIS) delaysSPF() bool { return s.cfg.SPFDelay != nil || s.cfg.backoffTimers() != nil }
 
 // runSPFs runs the SPFs that are due and installs the routes. Caller holds s.mu.
 func (s *ISIS) runSPFs(now time.Time) {

@@ -16,9 +16,10 @@ const (
 	modeSLAICMPJ  = "config-ip-sla-icmpjitter"
 	modeSLAPath   = "config-ip-sla-pathEcho"
 	modeSLADNS    = "config-ip-sla-dns"
+	modeSLATWAMP  = "config-ip-sla-twamp"
 )
 
-var slaMoreModes = []string{modeSLAUDP, modeSLAJitter, modeSLAICMPJ, modeSLAPath, modeSLADNS}
+var slaMoreModes = []string{modeSLAUDP, modeSLAJitter, modeSLAICMPJ, modeSLAPath, modeSLADNS, modeSLATWAMP}
 
 func init() {
 	for _, m := range slaMoreModes {
@@ -54,7 +55,7 @@ func slaMoreOperations() []*cliNode {
 				}
 			}
 			s.Type, s.Target = typ, t[1]
-			if s.isUDP() {
+			if s.isUDP() || typ == "twamp-light" {
 				s.Port = atoi(t[2])
 			}
 			for i := args; i+1 < len(t); i += 2 {
@@ -64,6 +65,10 @@ func slaMoreOperations() []*cliNode {
 					s.SourceIP = v
 				case "source-port":
 					s.SourcePort = atoi(v)
+				case "control-port":
+					s.Port = atoi(v)
+				case "reflector-mode":
+					s.Stateless = v == "stateless"
 				case "name-server":
 					s.NameServer = v
 				case "control":
@@ -127,6 +132,14 @@ func slaMoreOperations() []*cliNode {
 			dst("icmp-jitter", 2, modeSLAICMPJ, append([]*cliNode{src()}, packets()...)...)...),
 		kw("path-echo", "Path discovered ICMP echo operation: round trip time of every router on the way",
 			dst("path-echo", 2, modeSLAPath, src())...),
+		kw("twamp", "TWAMP operation: loss, delay variation and one-way delay, set up with a TWAMP server",
+			dst("twamp", 2, modeSLATWAMP, append([]*cliNode{kw("control-port", "TCP port of the server", param("<1-65535>", "Port (default 862)")),
+				src(), sport()}, packets()...)...)...),
+		kw("twamp-light", "TWAMP Light and STAMP operation: the same toward a reflector that needs no set-up",
+			dst("twamp-light", 3, modeSLATWAMP, append([]*cliNode{src(), sport(),
+				kw("reflector-mode", "Whether the reflector counts the packets it gets",
+					kw("stateful", "It does: loss is told apart by direction (the default)"),
+					kw("stateless", "It returns the sender's numbers: the direction of loss is unknown"))}, packets()...)...)...),
 		kw("dns", "DNS query operation",
 			param("WORD", "Name to look up, or an address whose name is wanted",
 				kw("name-server", "The server to ask",
@@ -152,6 +165,14 @@ func (s IPSLAConfig) iosLine(src string) string {
 		if s.Codec != "" {
 			return l + " codec " + s.Codec + opt("codec-numpackets", s.NumPackets) + opt("codec-size", s.RequestSize) +
 				opt("codec-interval", s.Interval) + opt("advantage-factor", s.AdvantageFactor)
+		}
+		return l + opt("num-packets", s.NumPackets) + opt("interval", s.Interval)
+	case "twamp":
+		return "twamp " + s.Target + opt("control-port", s.Port) + src + opt("num-packets", s.NumPackets) + opt("interval", s.Interval)
+	case "twamp-light":
+		l := fmt.Sprintf("twamp-light %s %d%s", s.Target, s.Port, src)
+		if s.Stateless {
+			l += " reflector-mode stateless"
 		}
 		return l + opt("num-packets", s.NumPackets) + opt("interval", s.Interval)
 	case "icmp-jitter":
@@ -187,7 +208,7 @@ func slaOptionNodes(mode string, set func(f func(s *IPSLAConfig, v string)) func
 		out = append(out, kw("tos", "Type of service of the packets", param("<0-255>", "TOS byte").set(n)),
 			kw("traffic-class", "IPv6 traffic class of the packets", param("<0-255>", "Traffic class byte").set(n)))
 	}
-	if in(modeSLAEcho, modeSLAUDP, modeSLAJitter, modeSLAPath) {
+	if in(modeSLAEcho, modeSLAUDP, modeSLAJitter, modeSLAPath, modeSLATWAMP) {
 		out = append(out, kw("request-data-size", "Bytes of data in a packet",
 			param("<1-16384>", "Bytes").set(set(func(s *IPSLAConfig, v string) { s.RequestSize = atoi(v) }))))
 	}
@@ -325,6 +346,7 @@ func slaMoreGrammar() []*cliNode {
 			kw("ipaddress", "Address to answer on (default: every one)", param("A.B.C.D", "IPv4 address", num()), param("X:X::X", "IPv6 address", num())))
 	}
 	return []*cliNode{
+		twampServerNode(), // ios_twamp.go
 		kw("reaction-configuration", "What follows from the results of an operation",
 			param("<1-2147483647>", "Operation number", elements)),
 		kw("reaction-trigger", "Start a pending operation when a reaction of another occurs",
@@ -345,7 +367,7 @@ func slaMoreGrammar() []*cliNode {
 				r := resp(b)
 				r.VRFs = appendUnique(svcVRFsOf(r.VRF, r.VRFs), vrf)
 				r.VRF = ""
-			})).set(func(b *iosB, _ []string) error { resp(b).Enabled = true; return nil }).key(3),
+			})).with(twampResponderNodes()...).set(func(b *iosB, _ []string) error { resp(b).Enabled = true; return nil }).key(3),
 	}
 }
 
@@ -380,6 +402,7 @@ func renderSLAReactions(c *Config, w func(depth int, f string, a ...any)) {
 			w(0, "%s", l)
 		}
 	}
+	renderTWAMP(c, w)
 }
 
 func (r SLAReaction) line() string {

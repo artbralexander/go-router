@@ -37,7 +37,7 @@ func (e slaElement) fits(op *IPSLAConfig) bool {
 func slaMS(us int64) int { return int((us + 500) / 1000) }
 
 var slaElements = func() map[string]slaElement {
-	udp, both := []string{"udp-jitter"}, []string{"udp-jitter", "icmp-jitter"}
+	udp, both := []string{"udp-jitter", "twamp", "twamp-light"}, []string{"udp-jitter", "icmp-jitter", "twamp", "twamp-light"}
 	is := func(code string) func(*slaResult) (int, bool) {
 		return func(r *slaResult) (int, bool) {
 			if r.code == code {

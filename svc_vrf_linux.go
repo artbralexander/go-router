@@ -79,9 +79,14 @@ func (c *svcConn) ReadFrom(buf []byte) (int, net.Addr, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	msgs, _ := syscall.ParseSocketControlMessage(oob[:oobn])
+	return n, c.source(src, msgs), nil
+}
+
+// source is a datagram's sender with the address and VRF it asked, from its control messages.
+func (c *svcConn) source(src *net.UDPAddr, msgs []syscall.SocketControlMessage) *svcAddr {
 	a := &svcAddr{UDPAddr: src, vrf: c.dev}
 	in := 0
-	msgs, _ := syscall.ParseSocketControlMessage(oob[:oobn])
 	for _, m := range msgs {
 		switch {
 		case !c.v6 && m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= syscall.SizeofInet4Pktinfo:
@@ -97,13 +102,13 @@ func (c *svcConn) ReadFrom(buf []byte) (int, net.Addr, error) {
 		a.local = netip.Addr{}
 	}
 	if src.IP.IsLinkLocalUnicast() && c.v6 {
-		return n, a, nil // the zone of the client's address names the link
+		return a // the zone of the client's address names the link
 	}
 	if c.dev == "" && in != 0 {
 		// bound to no device: the answer is routed in the VRF the question came from
 		a.ifindex, a.vrf = svcMasters.vrfOf(in)
 	}
-	return n, a, nil
+	return a
 }
 
 func (c *svcConn) WriteTo(b []byte, to net.Addr) (int, error) {
@@ -111,6 +116,12 @@ func (c *svcConn) WriteTo(b []byte, to net.Addr) (int, error) {
 	if !ok {
 		return c.UDPConn.WriteTo(b, to)
 	}
+	n, _, err := c.UDPConn.WriteMsgUDP(b, c.replyInfo(a), a.UDPAddr)
+	return n, err
+}
+
+// replyInfo is the control message that sends an answer from the address asked, in its VRF.
+func (c *svcConn) replyInfo(a *svcAddr) []byte {
 	var cm []byte
 	if a.local.IsValid() || a.ifindex != 0 {
 		size, level, typ := syscall.SizeofInet4Pktinfo, syscall.IPPROTO_IP, syscall.IP_PKTINFO
@@ -135,8 +146,7 @@ func (c *svcConn) WriteTo(b []byte, to net.Addr) (int, error) {
 			}
 		}
 	}
-	n, _, err := c.UDPConn.WriteMsgUDP(b, cm, a.UDPAddr)
-	return n, err
+	return cm
 }
 
 // vrfMasterCache maps an interface to the VRF it is in. Datagrams on unbound sockets

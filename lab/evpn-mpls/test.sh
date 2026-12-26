@@ -1,6 +1,9 @@
 #!/bin/sh
 # Runs inside the VM: EVPN over MPLS between three PEs. See setup.sh for the topology.
-# Prints PASS/FAIL lines and "EVPN MPLS VM TEST DONE".
+# Prints PASS/FAIL lines and "EVPN MPLS VM TEST DONE". With the argument "crash" only the
+# section where the forwarder's daemon dies, and the PEs hear of each other through the route
+# reflector alone.
+only=$1
 here=$(dirname "$0")
 export PATH=/mnt:$PATH # the bgprouter under test
 exec 2>&1
@@ -63,6 +66,45 @@ flows() {
   else bad "$1: no flow silent for more than $2 ms, none twice"; fi
 }
 
+# storm NAME LIMIT-MS SECONDS FAR SITE SITE-IP COMMAND: flows from FAR to SITE as above, and
+# 200 broadcasts a second from both: none twice, none back, no more lost than in LIMIT-MS
+storm() {
+  t0=$(date -u +%Y-%m-%dT%H:%M:%S) f0=$(wc -l </tmp/fails)
+  sif=s-a,s-b sdev=bond0; [ $5 = site ] && sif=e-a,e-b sdev=br0
+  num=$((200 * ($3 + 4))) sbad=
+  ns $5 python3 $here/probe.py count $sif SA SB >/tmp/st-site 2>&1 & c1=$!
+  ns $4 python3 $here/probe.py count eth0 SA SB >/tmp/st-far 2>&1 & c2=$!
+  for f in site far; do for i in $(seq 50); do grep -q ready /tmp/st-$f && break; sleep 0.2; done; done
+  ns $4 python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SA $num 200 & b1=$!
+  ns $5 python3 $here/probe.py send $sdev ff:ff:ff:ff:ff:ff SB $num 200 & b2=$!
+  sname=$1 smost=$((${BCAST:-$2} / 5 * ${TURNS:-1}))
+  flows "$1" $2 $3 $4 $5 $6 "$7"
+  wait $b1 $b2; sleep 1; pkill -TERM -f "probe.py count .* SA SB"; wait $c1 $c2
+  for x in "site SB" "far SA"; do
+    grep -q "^${x#* } got=0 dup=0" /tmp/st-${x% *} || sbad="$sbad came back to ${x% *}: $(grep "^${x#* } " /tmp/st-${x% *});"
+  done
+  for x in "site SA" "far SB"; do
+    r=$(grep "^${x#* } " /tmp/st-${x% *}); g=$(echo "$r" | sed -n 's/.*got=\([0-9]*\) .*/\1/p')
+    echo "    $sname: broadcasts to the ${x% *}: $((num - ${g:-0})) of $num lost,${r##*dup=} twice"
+    { echo "$r" | grep -q 'dup=0$' && [ $((num - ${g:-0})) -le $smost ]; } || sbad="$sbad ${x% *}: $r;"
+  done
+  if [ -z "$sbad" ]; then ok "$sname: broadcasts: none twice, none back, at most $smost lost"
+  else bad "$sname: broadcasts: none twice, none back, at most $smost lost"; echo "    $sbad"; fi
+  [ $(wc -l </tmp/fails) = $f0 ] || timeline $t0
+}
+# timeline SINCE: what the PEs and the route reflector said meanwhile, in order
+timeline() {
+  for n in pe1 pe2 pe3; do
+    grep -E 'designated forwarder|ethernet segment|session |adjacen|neighbor|proto=ldp|remote pe|path to pe|label|stood|duplicate|level=(WARN|ERROR)' /var/log/$n.log | sed "s/^time=//; s/^/$n /"
+  done | awk -v t="$1" '$2 >= t' | sort -k2 | cut -c1-260 | head -150 | sed 's/^/      /'
+  tail -30 /var/log/frr-p-bgpd.log /var/log/frr-p-ldpd.log 2>/dev/null | cut -c1-200 | sed 's/^/      /'
+}
+pe1_kill() { pkill -KILL -f 'bgprouter -config /etc/pe1/'; }
+pe1_stop() { pkill -STOP -f 'bgprouter -config /etc/pe1/'; }
+pe1_cont() { pkill -CONT -f 'bgprouter -config /etc/pe1/'; }
+# forwarder PE INSTANCE
+forwarder() { cli $1 show evpn es-evi | grep -qE "^$2 .*yes"; }
+
 echo "=== EVPN MPLS VM TEST START $(uname -r)"
 sh $here/setup.sh
 
@@ -72,6 +114,11 @@ for pe in 1 2 3; do # not n: the helpers set it
   wait_for 90 "pe$pe: BGP session with the route reflector" "cli pe$pe show bgp summary | grep -E '^10.255.0.10 ' | grep -qvE 'Idle|Active|Connect|Open'"
   wait_for 60 "pe$pe: EVPN instance up" "has pe$pe '^10 .*up' 'show l2vpn evpn evi'"
 done
+if [ -s /tmp/fails ]; then # nothing below can work, and it would take an hour to find out
+  for n in pe1 pe2 pe3; do echo "---- $n"; grep -vE 'proto=(ospf|ldp)' /var/log/$n.log | cut -c1-600 | head -30; done
+  echo "EVPN MPLS VM TEST DONE passed=$(wc -l </tmp/passes) failed=$(wc -l </tmp/fails)"; exit
+fi
+if [ "$only" != crash ]; then
 wait_for 60 "the bond has one LACP partner on both links" "[ \$(ns srv sh -c 'cat /sys/class/net/s-[ab]/bonding_slave/ad_partner_oper_port_state' | awk 'int(\$1/16)%4==3' | wc -l) = 2 ]"
 wait_for 60 "p (FRR) reflects the multicast routes of the three PEs" "[ \$(v show bgp l2vpn evpn route type multicast | grep -oE '\[3\]:\[0\]:\[32\]:\[10.255.0.[123]\]' | sort -u | wc -l) = 3 ]"
 wait_for 60 "p (FRR) has Ethernet segment and A-D routes" "v show bgp l2vpn evpn route type es | grep -q '\[4\]' && v show bgp l2vpn evpn route type ead | grep -q '\[1\]'"
@@ -120,6 +167,7 @@ for pe in 1 2 3; do for o in 1 2 3; do
   [ $pe = $o ] || configure pe$pe "router bgp 65000" "neighbor 10.255.0.$o remote-as 65000" "neighbor 10.255.0.$o update-source Loopback0" \
     "address-family l2vpn evpn" "neighbor 10.255.0.$o activate" >/dev/null
 done; done
+for pe in 1 2 3; do cli pe$pe "write memory" >/dev/null; done # pe1 is started again below
 for pe in 1 2 3; do
   wait_for 60 "pe$pe: sessions with the other PEs" "[ \$(cli pe$pe show bgp summary | grep -E '^10.255.0.[123] ' | grep -vE 'Idle|Active|Connect|Open' | cut -d' ' -f1 | sort -u | wc -l) = 2 ]"
 done
@@ -174,7 +222,47 @@ start pe1
 wait_for 120 "pe1 is back: sa -> h1" "ns sa ping -c2 -W1 192.168.10.21"
 wait_for 60 "pe1 is the forwarder again" "cli pe1 show evpn es-evi | grep -qE '10 .*yes'"
 bums "after the restart"
+fi
 
+echo "== the daemon of the forwarder dies or stands still"
+# BGP finds out after 9 s, so that this is the time that counts
+for o in 1 2 3; do for q in 10 1 2 3; do
+  [ $q = $o ] || { [ "$only" = crash ] && [ $q != 10 ]; } || configure pe$o "router bgp 65000" "neighbor 10.255.0.$q timers 3 9" >/dev/null
+done; done
+# saved, so that a new daemon has them too
+for o in 1 2 3; do cli pe$o "write memory" >/dev/null; cli pe$o "clear ip bgp *" >/dev/null; done
+sleep 5
+back() { # INSTANCE
+  wait_for 90 "pe1 is the forwarder of instance $1" "forwarder pe1 $1"
+  if [ $1 = 40 ]; then wait_for 60 "h4 -> the site" "ns h4 ping -c2 -W1 192.168.70.1"
+  else wait_for 60 "h1 -> srv" "ns h1 ping -c2 -W1 192.168.10.10"
+    wait_for 60 "pe3: both PEs" "cli pe3 show l2vpn evpn mac | grep -E \$(ns srv cat /sys/class/net/bond0/address) | grep '10.255.0.1' | grep -q '10.255.0.2'"; fi
+}
+for kind in "single-active|h4 site 192.168.70.1|40" "all-active|h1 srv 192.168.10.10|10"; do
+  k=${kind%%|*} inst=${kind##*|} w=${kind#*|}; w=${w%|*}
+  back $inst
+  storm "$k, steady" 200 5 $w true
+  cli pe1 show evpn es detail | grep "stood still"
+  storm "$k, pe1 killed, not started again" 1500 10 $w pe1_kill
+  wait_for 1 "pe1 is dead" "! pgrep -f 'bgprouter -config /etc/pe1/'"
+  storm "$k, pe1 started again" 1500 45 $w "start pe1"
+  back $inst
+  TURNS=2; storm "$k, pe1 killed, started again after 1 s" 1500 50 $w "pe1_kill; sleep 1; start pe1"; TURNS=1
+  back $inst
+  TURNS=2; storm "$k, pe1 killed, started again after 30 s" 1500 80 $w "pe1_kill; sleep 30; start pe1"; TURNS=1
+  back $inst
+  storm "$k, pe1 stands still for 5 s" 200 10 $w "pe1_stop; sleep 5; pe1_cont"
+  wait_for 1 "pe1 is still the forwarder" "forwarder pe1 $inst"
+  # pe1 stops before the first of its sessions can run out, and pe2 takes over after the last
+  # one has: with sessions to p, pe2 and pe3 a keepalive interval (3 s) may lie between them
+  still=1500; [ "$only" = crash ] || still=4500
+  BCAST=1500; TURNS=2; storm "$k, pe1 stands still for 30 s" $still 80 $w "pe1_stop; sleep 30; pe1_cont"; TURNS=1; BCAST=
+  wait_for 1 "pe1 noticed" "grep -q 'this router stood still' /var/log/pe1.log"
+  back $inst
+done
+bums "after all of it"
+
+if [ "$only" != crash ]; then
 echo "== changes while it runs"
 flows "control-word on, sa to h1" 6000 12 sa h1 192.168.10.21 "configure pe1 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe2 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null; configure pe3 'l2vpn evpn instance 10 vlan-based' control-word >/dev/null"
 wait_for 30 "h1 -> srv with the control word" "ns h1 ping -c2 -W1 192.168.10.10"
@@ -184,6 +272,7 @@ configure pe3 "router bgp 65000" "address-family ipv4 vrf red" "advertise l2vpn 
 wait_for 30 "and again: sa -> h3" "ns sa ping -c2 -W1 192.168.30.23"
 configure pe3 "no l2vpn evpn instance 20" >/dev/null
 wait_for 30 "removing instance 20: its devices go, instance 10 stays" "! ns pe3 ip -o link | grep -q l2ev20 && ns h1 ping -c2 -W1 192.168.10.11"
+fi
 wait_for 1 "no errors in the PEs' logs" "! grep -hE 'level=ERROR|ERROR|panic' /var/log/pe?.log"
 
 if [ -s /tmp/fails ]; then

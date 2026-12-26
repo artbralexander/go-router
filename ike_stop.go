@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"slices"
 	"time"
 )
@@ -41,6 +42,12 @@ func (e *ikeEngine) Left() bool {
 func (e *ikeEngine) allSAs() (out []*ikeSA) {
 	for _, c := range e.conns {
 		out = append(out, c.sas...)
+	}
+	if e.env.Ordered {
+		slices.SortFunc(out, func(a, b *ikeSA) int {
+			x, y := a.ourSPI(), b.ourSPI()
+			return bytes.Compare(x[:], y[:])
+		})
 	}
 	return out
 }

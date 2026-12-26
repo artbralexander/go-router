@@ -230,7 +230,8 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		l.prep(o)
 	}
 	l.wg.Add(1)
-	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()
+	ctx := l.ctx // a test may give each router its own
+	go func() { defer l.wg.Done(); _ = o.Run(ctx) }()
 	return o
 }
 

@@ -350,6 +350,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"ip sla control":       func(b []byte) { parseSLAControl(b) },
 		"ip sla responder":     slaRespParse,
+		"twamp":                twampFuzz,
 		"ip sla measurement":   func(b []byte) { parseSLAMeasure(b) },
 		"icmp timestamp reply": func(b []byte) { parseICMPTimestamp(b) },
 		"upgrade key":          func(b []byte) { _, _ = parseUpgradeKey(string(b)) },

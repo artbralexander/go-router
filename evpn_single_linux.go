@@ -30,6 +30,13 @@ type saPort struct {
 	by   *linuxEVPNDataplane
 	idx  int
 	pass []uint16
+	open bool
+}
+
+// saOwn: a port this engine looks after, or one before it of the same encapsulation, which
+// stopped without giving the port up.
+func (d *linuxEVPNDataplane) saOwn(p saPort) bool {
+	return p.by == d || p.by.saStopped && p.by.saMPLS == d.saMPLS
 }
 
 func (d *linuxEVPNDataplane) SetBlocked(want []mhBlock) error {
@@ -43,22 +50,25 @@ func (d *linuxEVPNDataplane) SetBlocked(want []mhBlock) error {
 		if err != nil {
 			continue // it comes later, with a link event
 		}
-		if have, ok := saBlocked.on[b.Port]; ok && have.by == d && have.idx == idx && slices.Equal(have.pass, b.Pass) {
+		if have, ok := saBlocked.on[b.Port]; ok && have.by == d && have.idx == idx && slices.Equal(have.pass, b.Pass) && have.open == b.Open {
 			continue
 		}
-		if err := d.block(idx, b.Pass); err != nil {
+		if err := d.block(idx, b); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", b.Port, err))
 			delete(saBlocked.on, b.Port)
 			continue
 		}
-		saBlocked.on[b.Port] = saPort{d, idx, slices.Clone(b.Pass)}
+		saBlocked.on[b.Port] = saPort{d, idx, slices.Clone(b.Pass), b.Open}
+		if b.Open {
+			continue
+		}
 		// what the port has learned leads nowhere now
 		if out, err := exec.Command("ip", "link", "set", "dev", b.Port, "type", "bridge_slave", "fdb_flush").CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("flush %s: %w: %s", b.Port, err, strings.TrimSpace(string(out))))
 		}
 	}
 	for name, p := range saBlocked.on {
-		if p.by == d && !keep[name] {
+		if d.saOwn(p) && !keep[name] {
 			d.unblock(p.idx)
 			delete(saBlocked.on, name)
 		}
@@ -71,7 +81,7 @@ func (d *linuxEVPNDataplane) SetBlocked(want []mhBlock) error {
 			if !sub {
 				parent = i.Name
 			}
-			if _, ours := saBlocked.on[i.Name]; !ours && poIfRE.MatchString(parent) && l2tcHasAt(d.nl, i.Index, tcIngressParent, saProgName) {
+			if _, ours := saBlocked.on[i.Name]; !ours && poIfRE.MatchString(parent) && (l2tcHasAt(d.nl, i.Index, tcIngressParent, saProgName) || l2tcHasAt(d.nl, i.Index, tcIngressParent, saOpenName)) {
 				d.unblock(i.Index)
 			}
 		}
@@ -79,18 +89,26 @@ func (d *linuxEVPNDataplane) SetBlocked(want []mhBlock) error {
 	return errors.Join(errs...)
 }
 
-func (d *linuxEVPNDataplane) block(idx int, pass []uint16) error {
-	code, err := saProgram(pass).assemble()
+func (d *linuxEVPNDataplane) block(idx int, b mhBlock) error {
+	p, name := saProgram(b.Pass), saProgName
+	if b.Open {
+		name = saOpenName
+		if err := d.gate.open(); err != nil {
+			return err
+		}
+		p = saOpenProgram(b.Pass, d.gate.lease, d.gate.progs)
+	}
+	code, err := p.assemble()
 	if err != nil {
 		return err
 	}
-	prog, err := bpfProgNew(bpfProgSchedCl, code, saProgName)
+	prog, err := bpfProgNew(bpfProgSchedCl, code, name)
 	if err != nil {
 		return err
 	}
 	defer syscall.Close(prog) // the classifier holds it
 	for _, parent := range []uint32{tcIngressParent, tcEgressParent} {
-		if err := l2tcAttachAt(d.nl, idx, parent, prog, saProgName, saTCPrio, saTCProto); err != nil {
+		if err := l2tcAttachAt(d.nl, idx, parent, prog, name, saTCPrio, saTCProto); err != nil {
 			return err
 		}
 	}

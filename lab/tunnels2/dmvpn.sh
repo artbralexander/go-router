@@ -169,7 +169,12 @@ echo "== live change and cleanup"
 cli s2 -c "configure terminal" -c "interface Tunnel0" -c "no ip nhrp shortcut" -c "end" >/dev/null
 wait_for 20 "s2 registers again after its tunnel is rebuilt" sh -c "cli s2 -c 'show dmvpn' | grep -Eq '192.0.2.1 +10.255.0.1 +UP'"
 check "s1's shortcut is untouched" sh -c "$S1 ip route show 10.2.0.0/24 | grep -q 'via 10.255.0.3'"
-for ns in hub s1 s2 rogue; do
+cli s1 -c "clear ip nhrp" >/dev/null # s2 has forgotten s1 with its old tunnel: resolve again
+wait_for 30 "s1 has the shortcut again, and s2 knows s1" sh -c "$S1 ping -c1 -W1 -I 10.1.0.1 10.2.0.1; $S1 ip route show 10.2.0.0/24 | grep -q 'via 10.255.0.3' && $S2 ip neigh show dev Tunnel0 | grep -q '10.255.0.2 lladdr'"
+ip netns exec s2 kill -TERM $(ip netns pids s2) 2>/dev/null
+wait_for 5 "s2 stops: the hub drops its mapping at once" sh -c "! $H ip neigh show dev Tunnel0 | grep -q '10.255.0.3 .*lladdr'"
+wait_for 5 "and s1 its mapping and the shortcut" sh -c "! $S1 ip neigh show dev Tunnel0 | grep -q '10.255.0.3 .*lladdr' && ! $S1 ip route show 10.2.0.0/24 | grep -q 'via 10.255.0.3'"
+for ns in hub s1 rogue; do
 	ip netns exec $ns kill -TERM $(ip netns pids $ns) 2>/dev/null
 done
 sleep 3

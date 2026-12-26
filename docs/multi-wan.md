@@ -127,7 +127,8 @@ object are the hold-down timers, and a track `list` (boolean or threshold) can c
 several probes, for example "down only when two of three targets fail". The uplinks
 follow a track change and a link change at once, and check links and gateways every
 second as well. The kernel drops the routes through a link that goes down; they are
-written again as soon as the link monitor reports the link back, because until then
+written again as soon as the link monitor reports the link back, or that an interface or
+address changed at all (a short flap), because until then
 the uplink's own probe, bound to the link, finds no route in the uplink's table, is
 sent on-link, fails, and would take the uplink down again just after it came back.
 

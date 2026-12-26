@@ -183,11 +183,13 @@ type ISIS struct {
 	pending   []pendingCircuit // interfaces that are missing and retried
 	asking    bool             // the kernel has not answered yet about one of them
 	lastWatch time.Time
+	carrier   igpLinks // igp_linkdown.go
 
-	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
-	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
-	ldps ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
-	gr   igpGR                    // graceful restart (isis_gr.go)
+	sums    [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
+	wake    chan struct{}            // an SPF run is due (isis_spfdelay.go)
+	ldps    ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
+	gr      igpGR                    // graceful restart (isis_gr.go)
+	leaving bool                     // the goodbye is on its way (igp_goodbye.go)
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
@@ -433,6 +435,12 @@ func (s *ISIS) openCircuit(ctx context.Context, ic ISISIfaceConf, id byte) (*isi
 	if err != nil {
 		return nil, err
 	}
+	if s.carrier.fails(info.Index) {
+		if conn != nil {
+			lateClose(conn)
+		}
+		return nil, noLink(info)
+	}
 	c := s.newCircuit(ic, info, id)
 	if c.passive != (conn == nil) { // that changed while the socket was being opened
 		if conn != nil {
@@ -458,7 +466,7 @@ func (s *ISIS) watchIfaces() {
 	}
 	s.lastWatch = time.Now()
 	for _, c := range slices.Clone(s.circuits) {
-		info, err := s.links.look(isisKey(c.cfg), func() (*ifaceInfo, error) { return s.resolve(c.cfg.Name, c.cfg.Address) })
+		info, err := lookAttached(&s.carrier, c.ifc, &s.links, isisKey(c.cfg), func() (*ifaceInfo, error) { return s.resolve(c.cfg.Name, c.cfg.Address) })
 		if err == errNotYet {
 			continue
 		}
@@ -473,7 +481,7 @@ func (s *ISIS) watchIfaces() {
 			}
 			continue
 		}
-		s.log.Warn("interface changed or gone", "if", c.ifc.Name, "err", err)
+		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
 		c.stopped.Store(true)
 		if c.conn != nil {
 			lateClose(c.conn)
@@ -490,8 +498,8 @@ func (s *ISIS) watchIfaces() {
 	s.asking = false
 	for _, p := range s.pending {
 		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
+			s.asking = s.carrier.unanswered(isisKey(p.cfg), err) || s.asking
 			if err == errNotYet {
-				s.asking = true
 				s.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, p)
@@ -512,7 +520,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 	s.pending = nil // a change before this has queued every interface, and they open below
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
-			s.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			s.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
 			s.asking = s.asking || err == errNotYet
 		}
@@ -537,6 +545,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
+			s.goodbyeAll() // igp_goodbye.go
 			for _, c := range s.circuits {
 				if c.conn != nil {
 					c.conn.Close()

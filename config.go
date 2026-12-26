@@ -83,6 +83,7 @@ type Config struct {
 	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
 	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
 	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
+	TWAMP        *TWAMPConfig        `json:"twamp,omitempty"` // twamp_config.go
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 

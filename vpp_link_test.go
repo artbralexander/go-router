@@ -87,6 +87,7 @@ func TestVPPLinkEvents(t *testing.T) {
 	sock := vppEventServer(t, events)
 	l := newVPPLinks()
 	l.index = func(dev string) int { return map[string]int{"vpp1": 11, "vpp2": 12, "veth2": 32}[dev] }
+	l.alive = func(int) bool { return true }
 	l.learn([]VPPPort{{Name: "vpp1", PCI: "0000:00:08.0"}, {Name: "vpp2", AFPacket: "veth2"}})
 	got := make(chan string, 10)
 	l.watch(sock, func(sw uint32) string { return map[uint32]string{1: "vpp1", 2: "vpp2"}[sw] },

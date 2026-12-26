@@ -419,6 +419,18 @@ fails until the line is deleted.
 | `rollback:` | `rollback configuration last 1` |
 | `back N:` | `configure replace` with the configuration of N steps before |
 | `flap IF:` | The link goes down and comes back |
+| `recreate IF:` | The port is deleted and made again |
+| `order:` | The last VRF becomes the first (`configure replace`) |
+
+A random sequence draws from the VRF changes and one more area: `address`, `route`,
+`service`, `protocol`, `vrfsvc` (NAT, policy routing, leaks and typed table numbers of VRFs),
+`tunnel` (GRE and WireGuard, inside and outside in VRFs), `overlay` (LISP, EVPN gateways,
+L2TPv3) or `crypto` (MACsec, crypto maps, IPsec tunnels). `--areas a,b` chooses others. The
+number of a VRF's table depends on what the router went through, so the comparison puts the
+VRF's name in its place: in routes, ip rules, NAT zones, and the marks of NAT and WireGuard.
+A number that does not belong to the VRF stays a difference. The kernel modules `l2tp_eth`,
+`macsec` and `wireguard` must be loaded; without one, the router reports it on both sides of
+the comparison, and nothing of that feature is tested.
 
 ## MTU lab
 
@@ -609,13 +621,13 @@ leaves the lab up.
 
 ## EVPN multihoming lab
 
-`bash lab/evpnmh/verify.sh` (about 35 minutes, in your private Docker daemon after the lab
+`bash lab/evpnmh/verify.sh` (about 50 minutes, in your private Docker daemon after the lab
 image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
 then bgprouter and FRR, with a remote VTEP of each kind; both again over an IPv6 underlay; and
 a switch without spanning tree on a single-active segment, also with the daemon of the blocked VTEP
-killed. It counts every flooded frame at every
+killed, and of the forwarder killed or standing still (all-active too). It counts every flooded frame at every
 host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
-and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the lab up,
+and returns. `--section go,frr,go6,frr6,single,crash,crashall` picks parts, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
@@ -706,6 +718,14 @@ the change over with `transition`, summaries and distance, LDP synchronization, 
 originator, `clear isis`, and a graceful restart with a ping running through the router.
 `HOLD=1` keeps the container.
 
+## IGP goodbye lab
+
+`bash lab/igpgoodbye/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the traffic between
+two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
+broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
+fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+
 ## Sham link lab
 
 `bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -778,6 +798,17 @@ packet of one port in one direction, which must show as loss of that direction; 
 control messages; a responder limited to one VRF; and a reaction with its log line, SNMP
 notification (received by net-snmp), event manager applet and triggered operation. The
 one-way delay is checked only where the kernel says that its clock is synchronised.
+
+## TWAMP lab
+
+`bash lab/twamp/verify.sh`, or `bash lab/test.sh containers:twamp`, runs two bgprouters with a plain
+Linux router between them, on which perfSONAR's `twping` and `twampd` run, built from pinned sources
+([policy-routing.md](policy-routing.md#twamp-and-stamp)). It checks `twamp` and `twamp-light`
+operations over IPv4, IPv6 and in a VRF against a server behind `input-policy drop`; loss that is made
+in one direction and must be shown there; DSCP and TTL of the answers; `twping` against
+bgprouter and the operation against `twampd`; that Wireshark reads the packets and that answers are no
+longer than questions; access list, VRF and port changes on the running router; and that nothing listens
+after removal.
 
 ## Configuration management lab
 
@@ -1374,6 +1405,7 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 | A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
 | `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
 | Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
+| OSPF or IS-IS does not run on an interface, or its network is not advertised | `show ip ospf interface` or `show isis interface` says down; the log has `interface changed or gone` or `interface not ready` with `has no link` | The interface has no carrier or is shut down. A bridge or VLAN interface needs an active port. |
 | Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
 
 ## Fast reroute lab
@@ -1381,23 +1413,33 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 `bash lab/fastreroute/verify.sh` (in the private daemon, after `docker compose build
 gorouter`; also `bash lab/test.sh network:fastreroute`; about 8 minutes) runs OSPFv2 with
 OSPFv3, then IS-IS, against three FRR 10.2.1 routers and pings every 10 ms, IPv4 and IPv6,
-while the link to the next hop fails: once with a loss of carrier, once behind a switch, where only
-BFD notices. It prints the pings lost with and without fast reroute. `bash
+while the link to the next hop fails: with a loss of carrier, and behind a switch, where only
+BFD notices. Without fast reroute it also shuts the interface down and lets the link flap for ten
+seconds, counting the SPF runs. On the kernel an FRR router then takes bgprouter's place. It prints the pings lost with and without fast reroute. `bash
 lab/vpp/verify.sh lfa` does the same with VPP forwarding.
 
-Traffic lost in one run each on the test VM (IPv4 / IPv6, in ms; BFD at its default of 3 x
-300 ms, dead interval and hold time 8 s):
+Traffic lost on the test VM (IPv4 / IPv6, in ms; three runs on the kernel, one on VPP; BFD at
+its default of 3 x 300 ms, dead interval and hold time 8 s). FRR 10.2.1 has bgprouter's place
+in the lab, with its defaults and also without fast reroute:
 
-| Dataplane, protocol | Failure | Without | With fast reroute |
-|---|---|---|---|
-| kernel, OSPFv2 / OSPFv3 | loss of carrier | 5220 / 4610 | 0 / 0 |
-| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 480 / 1110 | 420 / 430 |
-| kernel, IS-IS | loss of carrier | 4340 / 4340 | 10 / 10 |
-| kernel, IS-IS | behind a switch, BFD | 690 / 680 | 430 / 410 |
-| VPP, OSPFv2 / OSPFv3 | loss of carrier | 3880 / 4510 | 10 / 10 |
-| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 540 / 540 | 410 / 480 |
-| VPP, IS-IS | loss of carrier | 4470 / 4450 | 0 / 0 |
-| VPP, IS-IS | behind a switch, BFD | 620 / 610 | 440 / 440 |
+| Dataplane, protocol | Failure | Without fast reroute | With it | FRR |
+|---|---|---|---|---|
+| kernel, OSPFv2 / OSPFv3 | loss of carrier | 0-10 / 10-20 | 0-10 / 0-10 | 0-20 / 10-1540 |
+| kernel, OSPFv2 / OSPFv3 | behind a switch, BFD | 680-850 / 690-840 | 430-550 / 480-540 | |
+| kernel, IS-IS | loss of carrier | 10-20 / 0-30 | 0-10 / 0-10 | 470-520 / 470-530 |
+| kernel, IS-IS | behind a switch, BFD | 420-660 / 420-670 | 400-490 / 400-500 | |
+| VPP, OSPFv2 / OSPFv3 | loss of carrier | 10 / 80 | 0 / 0 | |
+| VPP, OSPFv2 / OSPFv3 | behind a switch, BFD | 830 / 850 | 510 / 520 | |
+| VPP, IS-IS | loss of carrier | 30 / 30 | 10 / 0 | |
+| VPP, IS-IS | behind a switch, BFD | 570 / 520 | 540 / 540 | |
+
+Until the IGPs followed the link ([routing.md](routing.md#a-link-that-goes-down)), a loss of
+carrier cost 3880 to 5220 ms without fast reroute.
+
+The lab lets the failure begin only when the answers already come back through the other
+router. Shortly after a start they may still use the failing link, because FRR waits five
+seconds between two versions of an LSA; three of four runs without that condition lost 1400
+to 1700 ms, although this router had switched within 10 ms.
 
 Behind a switch almost all of the loss is BFD's detection time, which fast reroute cannot
 shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
@@ -1758,6 +1800,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A login is refused although the password is right, and the log names a view | The AAA server sent `cli-view-name` with a view that this router does not have |
 | Nobody can change the router any more | Views and `privilege` lines never apply to root: use the console, or `bgprouter cli` as root |
 | A UDP operation reports `No connection` | The responder did not open the port. `Latest error` names the reason, `show ip sla responder` on the other router counts refusals and authentication failures. See [policy-routing.md](policy-routing.md#troubleshooting). |
+| `show ip sla twamp connection requests` says `Disabled` | `Reason` names what is missing: `ip sla server twamp` and `ip sla responder twamp` are both needed. For refused clients and lost test packets see [policy-routing.md](policy-routing.md#troubleshooting). |
 | `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
@@ -1796,7 +1839,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `route selection does not settle` (ERROR) | The next hops of some routes lie in each other in a chain longer than the router follows (32 routes). It stopped re-selecting the named prefix. Look at its next hop and the routes that cover it (`show ip route A.B.C.D`), and give the next hop a direct route. |
 | A `nexthop-vrf` static route is not in `show ip route vrf NAME` | `show ip static route vrf NAME` gives the reason. `next hop unreachable in vrf default` means the table it names has no usable route to the next hop: check there with `show ip route A.B.C.D`. The route's own VRF is never used for this. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
-| The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
+| The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. (Deletions of a removed VRF whose table number another VRF got are not reported.) The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
 | `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
 | A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
 | A multicast group is not forwarded | From the receiver back: `show ip igmp groups` (the membership; none: the host or a snooping switch), `show ip pim rp-hash GROUP` (an RP; it must be the same on every router), `show ip mroute GROUP`: an incoming interface `Null` means that there is no unicast route to the RP or source, an RPF neighbor `0.0.0.0` on a remote source that the next hop is no PIM neighbor (`show ip pim neighbor`). Flag `P` is normal without receivers. |
@@ -1987,12 +2030,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
-| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`. |
+| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`, or `waiting until BGP with EVPN routes and the IGP have been up for the wait time`: look at `show bgp summary`, `show ip ospf neighbor` or `show isis neighbors`, and over MPLS at `show mpls ldp neighbor`. Without a session the links come up a minute after the delay. |
 | The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
 | Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| Log line `ethernet segments: this router stood still, its ports stopped forwarding for them` | The daemon did not run for longer than a neighbor waits (`expected` names the timer, `late` says by how much): a paused or migrated VM, no CPU, or a deadlock. Another VTEP has taken over meanwhile, and this one joins the election again by itself. If it comes again: look at the host's load, and use a longer BGP hold time or BFD interval ([why](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)). |
+| Log line `ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding` | The kernel refused an eBPF map operation (the error says why). The ports stay shut, and another VTEP should forward: give it the role with a higher `df-election preference`, and restart this daemon. |
 | Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |
 | Log line `routes of a vtep not used: its address is not of this vtep's address family`, or a VTEP is missing in `show evpn vni` | One of the two VTEPs has an IPv4 address and the other an IPv6 one. All VTEPs of a VNI must have the same family ([evpn.md](evpn.md#ipv6-underlay)). |
 | Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |

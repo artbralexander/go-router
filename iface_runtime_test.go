@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -44,6 +45,14 @@ func (f *fakeLinks) setMAC(name, mac string) error {
 	f.log = append(f.log, name+" mac "+mac)
 	f.links[name].mac = mac
 	return nil
+}
+func (f *fakeLinks) subs(port string) (out []string) {
+	for _, n := range slices.Sorted(maps.Keys(f.links)) {
+		if strings.HasPrefix(n, port+".") {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 func (f *fakeLinks) getEth(name string) (ethSettings, error) { return f.eth[name], nil }
 func (f *fakeLinks) setEth(name string, s ethSettings) error {
@@ -365,4 +374,28 @@ func TestVPPPortShutdown(t *testing.T) {
 	if _, err := parseIOS("router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:04.0\n!\ninterface eth1\n mac-address 0200.0000.0001\nend\n"); err == nil || !strings.Contains(err.Error(), "VPP") {
 		t.Errorf("mac-address on a VPP port: %v", err)
 	}
+}
+
+// A subinterface made after "mac-address" has the port's new address; one that was there
+// before must get it too, and lose it with the port.
+func TestSubinterfacesFollowTheMAC(t *testing.T) {
+	const own, typed, other = "52:54:00:00:00:01", "02:00:5e:10:00:01", "02:00:5e:10:00:99"
+	f := newFakeLinks()
+	f.links["eth1.10"] = &linkInfo{index: 10, up: true, mac: own}
+	f.links["eth1.20"] = &linkInfo{index: 11, up: true, mac: "02:00:00:00:00:20"} // set by hand
+	f.links["eth1.30"] = &linkInfo{index: 12, up: true, mac: own}
+	k := newLinkKeeper(f)
+	expect := func(what string, macs ...string) {
+		t.Helper()
+		k.apply()
+		for i, n := range []string{"eth1", "eth1.10", "eth1.20", "eth1.30"} {
+			if got := f.links[n].mac; got != macs[i] {
+				t.Errorf("%s: %s has %s, want %s", what, n, got, macs[i])
+			}
+		}
+	}
+	k.set(map[string]linkWant{"eth1": {MAC: typed}, "eth1.30": {MAC: other}}, nil, nil)
+	expect("mac-address", typed, typed, "02:00:00:00:00:20", other)
+	k.set(map[string]linkWant{}, nil, nil)
+	expect("no mac-address", own, own, "02:00:00:00:00:20", own)
 }

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	mrand "math/rand"
 	"net/netip"
+	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -19,13 +21,78 @@ import (
 type gkmSim struct {
 	t     testing.TB
 	now   time.Time
-	rnd   *mrand.Rand
+	seed  int64
+	rnd   *mrand.Rand // the network's
 	nodes []*gkmNode
 	queue []gkmFlight
 	loss  float64
 	dup   float64
 	delay time.Duration
 	seen  func(from, to *gkmNode, p ikePacket)
+	drop  func(from, to *gkmNode, m gkmHead) bool
+	// fair: the network loses datagrams at random, but never so many of one exchange that
+	// the sender's tries run out. What then ends an IKE SA is not the network.
+	fair map[gkmHead]int
+}
+
+// gkmHead is what a message's header says; as a key it stands for the whole exchange.
+type gkmHead struct {
+	i, r     ikeSPI
+	id       uint32
+	exchange uint8
+	answer   bool
+	byInit   bool // the request came from the initiator of the IKE SA
+}
+
+func gkmHeadOf(p ikePacket) gkmHead {
+	m, err := parseIKE(p.Data)
+	if err != nil {
+		return gkmHead{}
+	}
+	return gkmHead{m.SPIi, m.SPIr, m.ID, m.Exchange, m.response(), (m.Flags&ikeFlagInitiator != 0) != m.response()}
+}
+
+// loses says whether this datagram gets lost. A lost datagram costs its sender one try.
+func (n *gkmSim) loses(m gkmHead) bool {
+	if n.rnd.Float64() >= n.loss {
+		return false
+	}
+	if n.fair == nil {
+		return true
+	}
+	most := ikeTries - 1
+	if m.exchange == ikeInfo {
+		most = ikeDPDTries - 1
+	}
+	m.answer = false
+	if m.exchange == ikeSAInit {
+		m.r = ikeSPI{}
+	}
+	if n.fair[m] >= most {
+		return false
+	}
+	n.fair[m]++
+	return true
+}
+
+// gkmRand gives a node its own random numbers, so that they do not depend on what the
+// network and the others drew. crypto/ecdh reads one octet more or not, by chance, to keep
+// callers from relying on its use of the reader: reading one octet changes nothing here.
+type gkmRand struct {
+	r    *mrand.Rand
+	last byte
+}
+
+func (g *gkmRand) Read(p []byte) (int, error) {
+	if len(p) == 1 {
+		p[0] = g.last
+		return 1, nil
+	}
+	n, err := g.r.Read(p)
+	if n > 0 {
+		g.last = p[n-1]
+	}
+	return n, err
 }
 
 type gkmFlight struct {
@@ -39,6 +106,7 @@ type gkmNode struct {
 	name    string
 	addr    netip.Addr
 	e       *ikeEngine
+	rnd     *gkmRand
 	log     *bytes.Buffer
 	cut     bool
 	back    time.Time // when it could last not be reached
@@ -50,7 +118,7 @@ type gkmNode struct {
 }
 
 func newGKMSim(t testing.TB, seed int64) *gkmSim {
-	return &gkmSim{t: t, now: time.Unix(1800000000, 0), rnd: mrand.New(mrand.NewSource(seed)), delay: 40 * time.Millisecond}
+	return &gkmSim{t: t, seed: seed, now: time.Unix(1800000000, 0), rnd: mrand.New(mrand.NewSource(seed)), delay: 40 * time.Millisecond}
 }
 
 func gkmTestLife() ikeLife {
@@ -58,7 +126,8 @@ func gkmTestLife() ikeLife {
 }
 
 func (n *gkmSim) add(name, addr string) *gkmNode {
-	d := &gkmNode{n: n, name: name, addr: netip.MustParseAddr(addr), log: &bytes.Buffer{}, life: gkmTestLife()}
+	d := &gkmNode{n: n, name: name, addr: netip.MustParseAddr(addr), log: &bytes.Buffer{}, life: gkmTestLife(),
+		rnd: &gkmRand{r: mrand.New(mrand.NewSource(n.seed<<8 + int64(len(n.nodes)) + 1))}}
 	n.nodes = append(n.nodes, d)
 	d.boot()
 	return d
@@ -67,7 +136,7 @@ func (n *gkmSim) add(name, addr string) *gkmNode {
 // boot starts the router's engine with nothing in it.
 func (d *gkmNode) boot() {
 	n := d.n
-	d.e = newIKEEngine(ikeEnv{Now: func() time.Time { return n.now }, Rand: n.rnd,
+	d.e = newIKEEngine(ikeEnv{Now: func() time.Time { return n.now }, Rand: d.rnd, Ordered: true,
 		Kernel:  gkmNoKernel{},
 		Local:   func(*ikeConnConf) (netip.Addr, error) { return d.addr, nil },
 		Send:    func(p ikePacket) { n.send(d, p) },
@@ -123,9 +192,13 @@ func (n *gkmSim) send(from *gkmNode, p ikePacket) {
 	if n.seen != nil {
 		n.seen(from, n.nodes[i], p)
 	}
+	head := gkmHeadOf(p)
+	if n.drop != nil && n.drop(from, n.nodes[i], head) {
+		return
+	}
 	q := ikePacket{Local: p.Remote, Remote: p.Local, Data: bytes.Clone(p.Data)}
 	for {
-		if n.rnd.Float64() >= n.loss {
+		if !n.loses(head) {
 			n.queue = append(n.queue, gkmFlight{n.now.Add(time.Duration(n.rnd.Int63n(int64(n.delay) + 1))), n.nodes[i], q})
 		}
 		if n.rnd.Float64() >= n.dup {
@@ -556,9 +629,9 @@ func TestGKMClear(t *testing.T) {
 	n.run(2*time.Hour, n.agree(ms, 0))
 }
 
-// The IKE SA of a membership is rekeyed, and the membership goes along.
-func TestGKMIKERekey(t *testing.T) {
-	n := newGKMSim(t, 9)
+// gkmIKEGroup is a group whose IKE SAs live ten minutes.
+func gkmIKEGroup(t testing.TB, seed int64) (*gkmSim, *gkmNode, []*gkmNode) {
+	n := newGKMSim(t, seed)
 	ks, m1, m2 := n.add("ks", "192.0.2.100"), n.add("m1", "192.0.2.1"), n.add("m2", "192.0.2.2")
 	for _, d := range n.nodes {
 		d.life.IKE = 10 * time.Minute
@@ -568,10 +641,214 @@ func TestGKMIKERekey(t *testing.T) {
 	m2.join(ks)
 	ms := []*gkmNode{m1, m2}
 	n.until(time.Minute, "keys", func() bool { return allHaveKeys(ms) })
-	n.loss = 0.1
-	n.run(6*time.Hour, n.agree(ms, 0))
-	if r := m1.mem().stats.registrations; r != 1 {
-		t.Errorf("%d registrations: the membership was lost with an IKE SA\n%s", r, m1.log)
+	return n, ks, ms
+}
+
+// The IKE SA of a membership is rekeyed, and the membership goes along: however often a
+// message has to be repeated, as long as one of the tries gets through. (A liveness check
+// whose five tries are all lost does end an SA, which with this much loss happens every few
+// hours: TestGKMMemberLosesIKESA has that.)
+func TestGKMIKERekey(t *testing.T) {
+	seeds := int64(4)
+	if os.Getenv("LAB_FULL") != "" {
+		seeds = 200
+	}
+	for seed := range seeds {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			n, ks, ms := gkmIKEGroup(t, seed)
+			n.loss, n.fair = 0.3, map[gkmHead]int{}
+			n.run(6*time.Hour, n.agree(ms, 0))
+			for _, m := range ms {
+				if r := m.mem().stats.registrations; r != 1 {
+					t.Errorf("%s: %d registrations: the membership was lost with an IKE SA\n%s", m.name, r, n.logs())
+				}
+				if k := strings.Count(m.log.String(), "ike sa rekeyed"); k < 30 {
+					t.Errorf("%s: only %d rekeyings", m.name, k)
+				}
+			}
+			if r := ks.srv().stats.registrations; r != 2 {
+				t.Errorf("key server: %d registrations", r)
+			}
+		})
+	}
+}
+
+// One end has rekeyed the IKE SA, and the one that asked for it hears so only with one of
+// its last tries. Until then it knows only the old SA: that must not be taken away, and
+// nothing may be asked on the new one.
+func TestGKMIKERekeyLateAnswer(t *testing.T) {
+	for _, late := range []time.Duration{8 * time.Second, 20 * time.Second, 35 * time.Second, 50 * time.Second} {
+		for i := range 4 {
+			push, asks := i&1 != 0, i&2 != 0 // new keys meanwhile; the key server asks
+			t.Run(fmt.Sprint(late, " push ", push, " server asks ", asks), func(t *testing.T) {
+				t.Parallel()
+				n, ks, ms := gkmIKEGroup(t, 1)
+				asker, other := ms[0], ks
+				if asks {
+					asker, other = ks, ms[0]
+				}
+				i := slices.IndexFunc(asker.e.allSAs(), func(sa *ikeSA) bool { return sa.remote.Addr() == other.addr })
+				sa := asker.e.allSAs()[i]
+				var first time.Time
+				n.drop = func(from, to *gkmNode, m gkmHead) bool {
+					if from != other || to != asker || m.i != sa.spiI || m.exchange != ikeCreateChild || !m.answer {
+						return false
+					}
+					if first.IsZero() {
+						first = n.now
+					}
+					return n.now.Sub(first) < late
+				}
+				sa.addTask(&ikeTask{kind: taskRekeyIKE})
+				n.until(10*time.Second, "the request", func() bool { return !first.IsZero() })
+				if push {
+					// as at the end of a key: a rekey after "clear" takes the old keys away within
+					// 40 seconds, whether everybody can be told or not
+					ks.e.mu.Lock()
+					ks.srv().rekey(n.now, false)
+					ks.e.mu.Unlock()
+				}
+				n.run(6*time.Minute, n.agree(ms, 0))
+				if g := ks.srv().newest(); ms[0].sends() != g.keys[0].SPI || ms[1].sends() != g.keys[0].SPI {
+					t.Error("the members do not use the newest key")
+				}
+				if a, b := ms[0].mem().stats.registrations, ks.srv().stats.registrations; a != 1 || b != 2 {
+					t.Errorf("registered %d times, the key server counts %d\n%s", a, b, n.logs())
+				}
+				if !strings.Contains(ms[0].log.String(), "ike sa rekeyed") {
+					t.Error("not rekeyed")
+				}
+				if l := len(ks.e.allSAs()); l != 2 {
+					t.Errorf("%d IKE SAs left on the key server", l)
+				}
+			})
+		}
+	}
+}
+
+// The key server and a member rekey their IKE SA at once. One is done and deletes the old
+// SA, and the other hears of neither: the membership goes on with the SA of the first.
+func TestGKMSimultaneousIKERekey(t *testing.T) {
+	for i := range 8 {
+		server, late, seed := i&1 != 0, i&2 != 0, int64(i/4)
+		t.Run(fmt.Sprint("server unanswered ", server, " late ", late, " seed ", seed), func(t *testing.T) {
+			t.Parallel()
+			n, ks, ms := gkmIKEGroup(t, seed)
+			x, y := ms[0], ks // x has no answer
+			if server {
+				x, y = ks, ms[0]
+			}
+			find := func(d, peer *gkmNode) *ikeSA {
+				l := d.e.allSAs()
+				return l[slices.IndexFunc(l, func(sa *ikeSA) bool { return sa.remote.Addr() == peer.addr })]
+			}
+			a, b, start := find(x, y), find(y, x), n.now
+			n.drop = func(from, to *gkmNode, m gkmHead) bool {
+				if m.i != a.spiI {
+					return false
+				}
+				if late { // y has the request, but its answer and its delete do not get through for a while
+					return from == y && n.now.Sub(start) < 40*time.Second && (m.exchange == ikeInfo || m.answer)
+				}
+				return from == x && m.exchange == ikeCreateChild && !m.answer || from == y && m.exchange == ikeInfo
+			}
+			a.addTask(&ikeTask{kind: taskRekeyIKE})
+			b.addTask(&ikeTask{kind: taskRekeyIKE})
+			n.run(5*time.Minute, n.agree(ms, 0))
+			if r, all := ms[0].mem().stats.registrations, ks.srv().stats.registrations; r != 1 || all != 2 {
+				t.Errorf("registered %d times, the key server counts %d\n%s", r, all, n.logs())
+			}
+			if c := find(x, y); c.spiI == a.spiI || len(x.e.allSAs()) != 3-len(y.e.allSAs()) {
+				t.Errorf("not rekeyed, or SAs left: %d and %d", len(x.e.allSAs()), len(y.e.allSAs()))
+			}
+		})
+	}
+}
+
+// A member whose IKE SA does end, because one side gets no answer to its liveness check,
+// registers again. All the while it has the policy and working keys: nothing leaves in
+// clear and nothing stops.
+func TestGKMMemberLosesIKESA(t *testing.T) {
+	for _, who := range []string{"m1", "ks", "both"} {
+		for seed := range int64(3) {
+			t.Run(fmt.Sprint(who, seed), func(t *testing.T) {
+				t.Parallel()
+				n, ks, ms := gkmIKEGroup(t, seed)
+				m := ms[0]
+				lost := func() bool {
+					return who == "ks" && strings.Contains(ks.log.String(), "does not answer") ||
+						who != "ks" && strings.Contains(m.log.String(), "does not answer")
+				}
+				n.drop = func(from, to *gkmNode, h gkmHead) bool {
+					if from != m && to != m || h.exchange != ikeInfo || lost() {
+						return false
+					}
+					asker := from
+					if h.answer {
+						asker = to
+					}
+					return who == "both" || asker.name == who
+				}
+				want := m.e.GKMPort("G")
+				check := func() {
+					p := m.e.GKMPort("G")
+					if !p.Known || len(p.Keys) == 0 || !reflect.DeepEqual(p.Items, want.Items) || len(p.Flows) == 0 || p.Flows[0].Box != want.Flows[0].Box {
+						t.Fatalf("%v: the member's policy is %+v\n%s", n.now.Sub(time.Unix(1800000000, 0)), p, n.logs())
+					}
+				}
+				for end := n.now.Add(5 * time.Minute); n.now.Before(end) && !lost(); {
+					n.run(gkmTestStep, n.agree(ms, 0), check)
+				}
+				if !lost() {
+					t.Fatal("nobody gave up")
+				}
+				at := n.now
+				for m.mem().stats.registrations < 2 {
+					n.run(gkmTestStep, n.agree(ms, 0), check)
+					if n.now.Sub(at) > 2*time.Minute {
+						t.Fatalf("not registered again after 2 minutes\n%s", n.logs())
+					}
+				}
+				t.Logf("registered again after %v", n.now.Sub(at))
+				n.run(3*time.Hour, n.agree(ms, 0), check) // and gets the next keys
+				if r := m.mem().stats.registrations; r != 2 || ms[1].mem().stats.registrations != 1 {
+					t.Errorf("%d registrations, %d of the other", r, ms[1].mem().stats.registrations)
+				}
+				if st := ks.srv().status(n.now); len(st.Members) != 2 {
+					t.Errorf("members %+v", st.Members)
+				}
+			})
+		}
+	}
+}
+
+// A failure can be looked at again: the same seed gives the same run.
+func TestGKMSimRepeats(t *testing.T) {
+	run := func(seed int64) string {
+		n, ks, ms := gkmIKEGroup(t, seed)
+		n.loss, n.dup, n.delay = 0.3, 0.1, 900*time.Millisecond
+		n.run(time.Hour)
+		if err := ks.e.ClearGKMServer("", false); err != nil {
+			t.Fatal(err)
+		}
+		n.run(time.Hour)
+		return fmt.Sprint(n.logs(), ms[0].sends(), ms[1].sends())
+	}
+	first := run(1)
+	for range 4 {
+		if again := run(1); again != first {
+			a, b := strings.Split(first, "\n"), strings.Split(again, "\n")
+			for i := range min(len(a), len(b)) {
+				if a[i] != b[i] {
+					t.Fatalf("line %d differs:\n%s\n%s", i+1, a[i], b[i])
+				}
+			}
+			t.Fatal("the runs differ")
+		}
+	}
+	if run(2) == first {
+		t.Error("another seed gives the same run")
 	}
 }
 
