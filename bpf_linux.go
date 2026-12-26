@@ -279,7 +279,7 @@ func (b *bpfNAT64) unbind(v6, v4 netip.Addr) {
 	_ = bpfMapOp(bpfMapDelete, b.map4, k4[:], nil)
 }
 
-// used is when the fast path last translated a packet from or to the host.
+// used is when the fast path last translated a packet from or to the host (sinceStart).
 func (b *bpfNAT64) used(v6, v4 netip.Addr) int64 {
 	var last uint64
 	k6, k4 := v6.As16(), v4.As4()
@@ -293,7 +293,7 @@ func (b *bpfNAT64) used(v6, v4 netip.Addr) int64 {
 	if last == 0 {
 		return 0
 	}
-	return time.Now().UnixNano() - (monotonicNS() - int64(last))
+	return sinceStart(time.Now()) - (monotonicNS() - int64(last))
 }
 
 func (b *bpfNAT64) counters() (out4, out6 uint64) {

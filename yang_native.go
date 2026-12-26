@@ -52,6 +52,7 @@ var yKeys = map[string][]string{
 	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"}, "SupplicantPort": {"interface"},
 	"OSPFShamConf": {"source", "destination"}, "TEHop": {"index"}, "TEPathOption": {"preference"}, "PVLANSVI": {"interface"},
 	"SubscriberIface": {"interface"}, "ControlClass": {"match", "event"}, "ControlAction": {"seq"},
+	"PTPPort": {"name"}, "PTPSource": {"address"},
 }
 
 // yIndexed have a field "name" that does not tell the entries apart.

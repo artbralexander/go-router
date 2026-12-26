@@ -227,6 +227,8 @@ func (c *cliCtx) showClock(detail bool) error {
 		switch st.Source {
 		case "ntp":
 			fmt.Fprintln(c.out, "Time source is NTP")
+		case "ptp":
+			fmt.Fprintln(c.out, "Time source is PTP")
 		case "kernel":
 			fmt.Fprintln(c.out, "Time source is an NTP client outside the router (kernel clock synchronised)")
 		default:
@@ -302,6 +304,12 @@ func (c *cliCtx) showNTPStatus() error {
 	fmt.Fprintf(c.out, "clock offset is %.4f msec, root delay is %.2f msec, root dispersion is %.2f msec\n", st.OffsetMS, st.RootDelayMS, st.RootDispMS)
 	if st.LastUpdate != "" {
 		fmt.Fprintf(c.out, "last update %s\n", st.LastUpdate)
+	}
+	if st.ClockOwner == "ptp" {
+		fmt.Fprintln(c.out, "PTP sets the system clock (show ptp clock running): NTP only measures")
+		if st.Disagrees {
+			fmt.Fprintln(c.out, "the time of the NTP servers is not that of PTP")
+		}
 	}
 	if !st.ClockUpdate {
 		fmt.Fprintln(c.out, "ntp update-clock is off: the system clock is not changed")
@@ -625,7 +633,7 @@ type activityReader struct {
 func (a activityReader) Read(p []byte) (int, error) {
 	n, err := a.r.Read(p)
 	if n > 0 {
-		a.last.Store(time.Now().UnixNano())
+		a.last.Store(sinceStart(time.Now()))
 	}
 	return n, err
 }
@@ -638,7 +646,7 @@ func idleWatch(last *atomic.Int64, timeout time.Duration, out io.Writer, restore
 	}
 	go func() {
 		for {
-			idle := time.Since(time.Unix(0, last.Load()))
+			idle := time.Duration(sinceStart(time.Now()) - last.Load())
 			if idle >= timeout {
 				if restore != nil {
 					restore()

@@ -280,17 +280,20 @@ func openCapSource(string, int) (capSource, error) { return nil, errNotLinux }
 
 // system area (system_linux.go): host name and clock need Linux
 func setKernelHostname(string) error                { return errNotLinux }
-func newKernelClock() clockControl                  { return noClock{} }
+func newKernelClock() steerableClock                { return noClock{} }
 func kernelClockState() (bool, time.Duration, bool) { return false, 0, false }
 func setSystemClock(time.Time) error                { return errNotLinux }
 
 type noClock struct{}
 
-func (noClock) Step(time.Duration) error                  { return errNotLinux }
-func (noClock) Slew(time.Duration) error                  { return errNotLinux }
-func (noClock) Synced(time.Duration, time.Duration) error { return errNotLinux }
-func diskUsage(string) (uint64, uint64, uint64, bool)     { return 0, 0, 0, false }
-func peerUID(net.Conn) int                                { return -1 }
+func (noClock) Freq(float64) error                             { return errNotLinux }
+func (noClock) Rate() float64                                  { return 0 }
+func (noClock) Status(int, time.Duration, time.Duration) error { return errNotLinux }
+func (noClock) Step(time.Duration) error                       { return errNotLinux }
+func (noClock) Slew(time.Duration) error                       { return errNotLinux }
+func (noClock) Synced(time.Duration, time.Duration) error      { return errNotLinux }
+func diskUsage(string) (uint64, uint64, uint64, bool)          { return 0, 0, 0, false }
+func peerUID(net.Conn) int                                     { return -1 }
 
 // AAA area (aaa_linux.go)
 func peerPID(net.Conn) int  { return -1 }
@@ -442,3 +445,9 @@ func setTunnelCarrier(map[string]bool)             {}
 
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}
+
+// PTP (ptp_linux.go)
+func openPTPSocks(ptpPortPlan, bool, bool) (ptpConn, error) { return nil, errNotLinux }
+func ptpHWInfo(string) (string, string)                     { return "", errNotLinux.Error() }
+func ptpHWOn(string, bool) (func(), error)                  { return nil, errNotLinux }
+func openPHC(string) (ptpPHC, error)                        { return nil, errNotLinux }

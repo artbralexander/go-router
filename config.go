@@ -92,6 +92,7 @@ type Config struct {
 	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
 	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
 	TWAMP        *TWAMPConfig        `json:"twamp,omitempty"` // twamp_config.go
+	PTP          *PTPConfig          `json:"ptp,omitempty"`   // ptp_config.go
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -902,6 +903,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := validateMacros(&c); err != nil { // climacro.go
+		return nil, err
+	}
+	if err := c.validatePTP(); err != nil { // ptp_config.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)

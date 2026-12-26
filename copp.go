@@ -143,6 +143,7 @@ type coppPeer struct {
 // coppPeerSources lists the neighbors of each protocol. A new protocol over IP or UDP
 // adds itself here. They run with the router's state locked for reading.
 var coppPeerSources = []func(r *Router) []coppPeer{
+	func(r *Router) []coppPeer { return r.ptp.Load().coppPeers() }, // ptp_unit.go
 	func(r *Router) (out []coppPeer) {
 		add := func(o *OSPF) {
 			if o == nil {

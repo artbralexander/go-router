@@ -200,6 +200,10 @@ func paramValid(word, tok string) bool {
 		return err == nil
 	}
 	if strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">") {
+		if lo, hi, ok := signedRange(word); ok {
+			v, err := strconv.ParseInt(tok, 10, 64)
+			return err == nil && v >= lo && v <= hi
+		}
 		lo, hi, ok := strings.Cut(word[1:len(word)-1], "-")
 		if !ok {
 			return true
@@ -210,6 +214,18 @@ func paramValid(word, tok string) bool {
 		return err == nil && v >= l && v <= h
 	}
 	return true
+}
+
+// signedRange reads "<-7-1>", a range that starts below zero.
+func signedRange(word string) (lo, hi int64, ok bool) {
+	rest, neg := strings.CutPrefix(word, "<-")
+	if !neg {
+		return 0, 0, false
+	}
+	l, h, _ := strings.Cut(strings.TrimSuffix(rest, ">"), "-")
+	lo, err1 := strconv.ParseInt("-"+l, 10, 64)
+	hi, err2 := strconv.ParseInt(h, 10, 64)
+	return lo, hi, err1 == nil && err2 == nil
 }
 
 func kw(word, help string, children ...*cliNode) *cliNode {
@@ -313,7 +329,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(ptpShowNode()).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -598,6 +614,7 @@ func cliTree() *cliNode {
 			historyClearNode(),
 		),
 		clockExecNode(),
+		ptpExecNode(), // cli_ptp.go
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		ligNode(), // cli_lisp.go
@@ -867,7 +884,7 @@ func (c *cliCtx) script(root *cliNode) int {
 // interactive runs the CLI on a terminal with full line editing.
 func (c *cliCtx) interactive(root *cliNode, fd int) int {
 	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	last.Store(sinceStart(time.Now()))
 	idleWatch(&last, c.idle, c.out, c.restore)
 	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }

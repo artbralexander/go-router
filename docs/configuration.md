@@ -171,6 +171,7 @@ ntp access-group serve-only 10         ! serve time to the clients ACL 10 permit
 ntp vrf mgmt                           ! ... only in this VRF; repeatable, "default" is the global table
 ntp master 8                           ! serve time even when not synchronised
 no ntp update-clock                    ! measure only, never change the clock
+clock protocol ptp                     ! PTP sets the system clock (below); clock protocol ntp is the default
 logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
 logging buffered 65536 informational
 logging trap notifications
@@ -229,6 +230,49 @@ a `no` form and does nothing until configured.
 
 Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
 `reload cancel`, `show reload`, `clear logging`.
+
+### PTP
+
+[ptp.md](ptp.md) explains the commands, their defaults and the election.
+
+```
+clock protocol ptp                               ! PTP sets the system clock; without it PTP only measures
+ptp clock boundary domain 0                      ! or: ptp clock ordinary domain 0
+ priority1 100
+ priority2 128
+ utc-offset 37                                   ! TAI - UTC while no master tells it
+ time-properties persist 300                     ! seconds
+ clock-port UP slave                             ! or master; neither: the election decides
+  transport ipv4 unicast interface Loopback0     ! ipv4 | ipv6 | ethernet, unicast | multicast
+  clock source 192.0.2.10 1                      ! a master, priority 0-2
+  clock destination 192.0.2.20                   ! a slave (on a port that may be a master)
+  delay-asymmetry 250                            ! ns
+  sync interval -3                               ! powers of two of a second
+  announce interval 1
+  announce timeout 3
+  delay-req interval -3
+  time-stamping software                         ! not the network card's
+ clock-port DOWN master
+  transport ipv6 multicast interface eth2
+  delay-mechanism p2p                            ! or e2e
+```
+
+With the telecom profile G.8275.1, which all ports of a clock have or none has:
+
+```
+ptp clock boundary domain 24                     ! 24-43
+ local-priority 128
+ clock-port CORE profile g8275.1 local-priority 10
+  transport ethernet multicast interface eth3
+ clock-port EDGE master profile g8275.1
+  transport ethernet multicast interface eth4
+```
+
+JSON: `system.clock_protocol`, and `ptp` with `boundary`, `domain`, `priority1`, `priority2`,
+`local_priority`, `utc_offset`, `time_properties_persist_seconds` and `ports` (`name`, `role`, `profile`,
+`local_priority`, `transport`, `unicast`, `interface`, `sources` with `address` and `priority`,
+`destinations`, `peer_delay`, `sync_interval`, `announce_interval`, `delay_req_interval`,
+`announce_timeout`, `delay_asymmetry_ns`, `software_timestamps`).
 
 ## Monitoring: SNMP, flow export, metrics
 
