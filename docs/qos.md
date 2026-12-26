@@ -230,6 +230,8 @@ eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -
   gives the reason. A port with [port access control](dot1x.md) or
   [subscriber sessions](subscribers.md) gets no queues there: its packets would pass by the
   access lists of its hosts.
+- What was in these queues does not meet the classes, `police` and `set` of the policy that a
+  [PPP user](aaa.md#speed) has for what he gets; his rate holds. `show ppp interface` says so.
 - In `show policy-map interface` and `tc` the classes have the handle `4246:` (output: `4242:`).
 - Shaping what has already crossed the line works because senders slow down: set the
   rate a little below the line's, so that the queue builds here and not at the provider. It does
