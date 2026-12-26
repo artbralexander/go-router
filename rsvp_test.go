@@ -699,6 +699,12 @@ func TestRSVPExplicitAndTransitErrors(t *testing.T) {
 // TestRSVPRandomNetworks: whatever fails and comes back, tunnels that are up deliver, no
 // link is overbooked, and at the end nothing is left over.
 func TestRSVPRandomNetworks(t *testing.T) {
+	total := 0
+	defer func() {
+		if total < 12 {
+			t.Errorf("only %d tunnels were up in all networks", total)
+		}
+	}()
 	for seed := range uint64(12) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			n := newTENet(t, 100+seed)
@@ -757,7 +763,11 @@ func TestRSVPRandomNetworks(t *testing.T) {
 			up := 0
 			for _, x := range n.sorted() {
 				for _, c := range x.conf.Tunnels {
-					if x.te.tunnels[c.Name].cur == nil {
+					tun := x.te.tunnels[c.Name]
+					if tun.cur == nil {
+						if p, err := x.te.find(tun); err == nil && !n.broken(p.steps) {
+							t.Errorf("%s of %s is down (%s) although it has a path; history %v", c.Name, x.name, tun.reason, tun.hist)
+						}
 						continue
 					}
 					up++
@@ -768,9 +778,7 @@ func TestRSVPRandomNetworks(t *testing.T) {
 				x.conf.Tunnels = nil
 				x.apply()
 			}
-			if up == 0 {
-				t.Error("no tunnel is up")
-			}
+			total += up // none in a network that the failures took apart
 			n.run(5 * time.Minute)
 			for _, x := range n.sorted() {
 				if err := x.clean(); err != nil {
@@ -779,6 +787,16 @@ func TestRSVPRandomNetworks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// broken says whether a path has a link that carries nothing: the IGP of these networks
+// does not tell of a link that is cut.
+func (n *teNet) broken(steps []teStep) bool {
+	return slices.ContainsFunc(steps, func(s teStep) bool {
+		return slices.ContainsFunc(n.links, func(l *teTestLink) bool {
+			return (l.cut || l.down) && (l.addr[0] == s.Out || l.addr[1] == s.Out)
+		})
+	})
 }
 
 // rsvpExamples are messages of every kind.

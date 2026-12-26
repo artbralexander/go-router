@@ -185,8 +185,9 @@ controlplane() {
     wait_for 20 "FRR reads our links" "vty f 'show ip ospf database opaque-area adv-router 192.0.2.1' > /tmp/d && grep 'Router-Address: 192.0.2.1' /tmp/d && grep -iE 'class/color: 0x2' /tmp/d && grep -iE 'Reservable Bandwidth: 1.25e\\+07' /tmp/d"
     wait_for 20 "and builds its TE database of them" "vty f 'show ip ospf mpls-te database vertex' | grep -c '192.0.2' | grep -E '^ *[5-9]'"
   fi
-  wait_for 30 "Tunnel1 is up over p1" "[ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4 192.0.2.4' ] || [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4' ]"
-  wait_for 30 "and the one back" "tun pe2 1 | grep '^up 10.80.3.2'"
+  # a tunnel that came up over p2 before p1's adjacencies were there stays until it is asked to look again
+  wait_for 30 "Tunnel1 is up over p1" "{ gcli pe1 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4 192.0.2.4' ] || [ \"\$(tun pe1 1)\" = 'up 10.80.1.2 10.80.3.4' ]"
+  wait_for 30 "and the one back" "{ gcli pe2 'mpls traffic-eng reoptimize'; sleep 2; } >/dev/null; tun pe2 1 | grep '^up 10.80.3.2'"
   check "p1 has reserved its bandwidth" "[ \$(free p1 eth2) = 40000 ]"
   wait_for 20 "and the database says so everywhere" "gcli pe2 'show mpls traffic-eng topology' | grep -A4 'Intf Address:10.80.3.2' | grep 'bw\\[7\\] 40000'"
   check "show ip rsvp: hellos and refresh reduction with p1" "gcli pe1 'show ip rsvp neighbor' | grep -E '^10.80.1.2 .* yes +up'"
