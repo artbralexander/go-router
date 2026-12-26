@@ -21,7 +21,7 @@ int lo0
  exit
 int eth1
  vrf for v1
- ipv6 addr 2001:db8:81::2 ffff:ffff:ffff:ffff::
+ ipv6 addr fe80::2:1 ffff:ffff:ffff:ffff::
  mpls enable
  router ospf6 1 enable
  router ospf6 1 area 0
@@ -33,7 +33,7 @@ int eth1
  exit
 int eth2
  vrf for v1
- ipv6 addr 2001:db8:82::2 ffff:ffff:ffff:ffff::
+ ipv6 addr fe80::2:2 ffff:ffff:ffff:ffff::
  mpls enable
  router ospf6 1 enable
  router ospf6 1 area 0

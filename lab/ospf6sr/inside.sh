@@ -86,7 +86,8 @@ freertr)
   ns peer python3 /lab/udpif.py eth1 22001 21001 eth2 22002 21002 >/tmp/udpif.log 2>&1 &
   mkfifo /tmp/console; : >/tmp/rtr.out
   ns peer java -Xmx512m -jar /rtr.jar routersc /lab/rtr-hw.txt /lab/rtr-sw.txt </tmp/console >>/tmp/rtr.out 2>&1 &
-  exec 3>/tmp/console ;;
+  exec 3>/tmp/console
+  echo "terminal length 0" >&3 ;;
 holo)
   ns peer sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
   ns peer sh -c 'echo 100000 >/proc/sys/net/mpls/platform_labels; for i in lo eth1 eth2; do echo 1 >/proc/sys/net/mpls/conf/$i/input; done' 2>/dev/null
@@ -111,7 +112,7 @@ for f in $FAMS; do
   [ $big ] && wait_for 30 "$f: the SID of an external prefix" "is \"\$(sid pe1 ${a}9/$m)\" '9 192.0.2.5 17009@eth1'"
   wait_for 30 "$f: its adjacency SIDs" "node pe1 $pr 192.0.2.2 '[.links[] | select(.adjacency_sids) | .to] | sort == [\"192.0.2.1\",\"192.0.2.4\"]'"
   if [ $PEER = freertr ]; then
-    wait_for 30 "$f: it has labels for our SIDs" "rtr 'show mpls forwarding' > /tmp/t; grep -E '^ *17001 ' /tmp/t && grep -E '^ *17004 ' /tmp/t && grep -E '^ *17005 ' /tmp/t"
+    wait_for 30 "$f: it has labels for our SIDs" "rtr 'show mpls forwarding' > /tmp/t; grep -E '^17001 .*ethernet1 .* 3 ' /tmp/t && grep -E '^17004 .*ethernet2 .* 3 ' /tmp/t && grep -E '^17005 .*ethernet2 .* 16005 ' /tmp/t"
   elif [ -d /proc/sys/net/mpls ]; then
     wait_for 30 "$f: it has labels for our SIDs" "ns peer ip -f mpls route > /tmp/t; grep '^$((17001 + o)) ' /tmp/t && grep '^$((17004 + o)) ' /tmp/t && grep '^$((17005 + o)) as to $((16005 + o)) ' /tmp/t"
   fi
@@ -129,7 +130,6 @@ if [ -d /proc/sys/net/mpls ]; then
     seen pe2 eth1 "ns pe1 ping -c3 -W1 -I ${a}1 ${a}5"
     wait_for 0 "$f: swapped to ours" "grep 'label $((16005 + o)),.*${a}1 > ${a}5' /tmp/cap"
     wait_for 0 "$f: and back, with its label for pe1" "grep 'label $((17001 + o)),.*${a}5 > ${a}1' /tmp/cap"
-    [ $f = ipv6 ] && wait_for 5 "$f: the external prefix" "ns pe1 ping -c3 -W1 -I ${a}1 ${a}9"
     if [ $PEER = freertr ]; then
       seen pe2 eth1 "rtr 'ping 2001:db8::5 vrf v1 source lo0 repeat 5'; sleep 6; cp /tmp/rtr.out /tmp/p"
       wait_for 0 "$f: from freeRtr itself" "tr -d '\r' </tmp/p | grep -E 'recv/sent/lost[^=]*=[3-5]/5'"
@@ -144,13 +144,16 @@ ns pe1 ip link set eth1 down
 for f in $FAMS; do
   [ $f = ipv6 ] && { o=0; a=2001:db8::; m=128; } || { o=100; a=192.0.2.; m=32; }
   wait_for 20 "$f: the link to it fails: over p2, with p2's label" "is \"\$(sid pe1 ${a}5/$m)\" '$((o + 5)) 192.0.2.5 $((16005 + o))@eth2'"
-  [ -d /proc/sys/net/mpls ] && wait_for 10 "$f: with traffic" "ns pe1 ping -c3 -W1 -I ${a}1 ${a}5"
+  [ -d /proc/sys/net/mpls ] || continue
+  wait_for 10 "$f: with traffic" "ns pe1 ping -c3 -W1 -I ${a}1 ${a}5"
+  # not through the peers: neither uses the SIDs of external prefixes (RFC 8666 section 6)
+  [ $f = ipv6 ] && wait_for 5 "$f: the external prefix by its SID" "ns pe1 ping -c3 -W1 -I ${a}1 ${a}9"
 done
 ns pe1 ip link set eth1 up
 wait_for 60 "and back" "is \"\$(sid pe1 2001:db8::5/128)\" '5 192.0.2.5 17005@eth1'"
 configure pe2 "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv6" "no 2001:db8::4/128 index 4 range 1" "2001:db8::4/128 index 44 range 1" >/dev/null
 wait_for 20 "a new index" "is \"\$(sid pe1 2001:db8::4/128)\" '44 192.0.2.4 17044@eth1'"
-[ $PEER = freertr ] && wait_for 20 "which it follows" "rtr 'show mpls forwarding' | grep -E '^ *17044 '"
+[ $PEER = freertr ] && wait_for 20 "which it follows" "rtr 'show mpls forwarding' | grep -E '^17044 .*ethernet2 .* 3 '"
 configure x "router ospfv3 1" "no segment-routing mpls" >/dev/null
 wait_for 20 "x stops segment routing: no SID, the route stays" "is \"\$(sid pe1 2001:db8::5/128)\" '' && cli pe1 'show ipv6 route 2001:db8::5' | grep eth1"
 wait_for 0 "no adjacency was reset by it" "! grep -h 'from=FULL\|from=Full' /tmp/x.log"
@@ -159,7 +162,7 @@ wait_for 0 "no errors in the logs" "! grep -hE 'level=ERROR|panic' /tmp/pe1.log 
 if [ $failed ]; then
   for r in pe1 pe2; do grep -E 'WARN|ERROR|panic' /tmp/$r.log | cut -c1-250 | head -8; cli $r "show ospfv3 neighbor"; cli $r "show ospfv3 segment-routing"; cli $r "show mpls forwarding-table"; done
   cli pe1 "show ospfv3 database detail" | head -150
-  if [ $PEER = freertr ]; then rtr "show ipv6 ospf 1 neighbor" "show ipv6 ospf 1 database 0" "show mpls forwarding" "show logging last 30" | tail -110; head -5 /tmp/udpif.log
-  else ns peer ip -f mpls route; ns peer ip -6 route | head -20; tail -20 /tmp/holod.log; tail -20 /var/log/holo/* 2>/dev/null; fi
+  if [ $PEER = freertr ]; then rtr "show ipv6 ospf 1 nei" "show ipv6 ospf 1 database 0" "show mpls forwarding" "show logging last 30" | grep -v 'unlabelled  *0$' | tail -110; head -5 /tmp/udpif.log
+  else ns peer ip -f mpls route; ns peer ip -6 route | head -20; tail -20 /var/log/holod.log; fi
 fi
 echo "DONE $PEER"
