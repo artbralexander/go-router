@@ -295,15 +295,25 @@ router bgp 65000 vrf red
  exit-address-family
 exit
 X
-	vtysh -N d -f /tmp/bgpd.conf >/tmp/vtysh-d-bgp.log 2>&1 || { echo "vtysh d (bgp) failed"; tail -n 5 /tmp/vtysh-d-bgp.log; }
+	local own=
+	vtysh -N d -f /tmp/bgpd.conf >/tmp/vtysh-d-bgp.log 2>&1 || {
+		if grep -q "Unknown command.*set extcommunity color" /tmp/vtysh-d-bgp.log; then
+			own=1; echo "  (this FRR sets no colours: s does, with a route-map for what it receives)"
+		else
+			echo "vtysh d (bgp) failed"; tail -n 5 /tmp/vtysh-d-bgp.log
+		fi
+	}
 	cfg "vrf definition red" "rd 65000:1" "route-target both 65000:1" "interface Loopback5" "vrf forwarding red" "ip address 10.50.1.1 255.255.255.255" \
 		"router bgp 65000" "no bgp default ipv4-unicast" "timers bgp 3 9" "neighbor 203.0.113.4 remote-as 65000" "neighbor 203.0.113.4 update-source Loopback0" \
 		"address-family ipv4 unicast" "neighbor 203.0.113.4 activate" "exit-address-family" \
 		"address-family vpnv4 unicast" "neighbor 203.0.113.4 activate" "exit-address-family" \
 		"address-family ipv4 vrf red" "redistribute connected" "exit-address-family" >/dev/null
+	[ -z "$own" ] || cfg "ip prefix-list COLOURED seq 5 permit 198.18.1.0/24" "route-map COLOUR permit 10" "match ip address prefix-list COLOURED" "set extcommunity color 10" \
+		"route-map COLOUR permit 20" "router bgp 65000" "address-family ipv4 unicast" "neighbor 203.0.113.4 route-map COLOUR in" >/dev/null
 }
 bgp_d_off() {
 	cfg "no segment-routing traffic-eng" "no router bgp 65000" "no interface Loopback5" "no vrf definition red" >/dev/null
+	cfg "no route-map COLOUR" "no ip prefix-list COLOURED" >/dev/null 2>&1
 	kill $(cat /var/run/frr/d/bgpd.pid) 2>/dev/null; rm -f /var/run/frr/d/bgpd.pid
 	nsx d ip link del red0; nsx d ip link del red; nsx d ip link del net0
 }
@@ -311,7 +321,7 @@ policies() {
 	local f0=$fail bsid n
 	section "$IGP, $B: segment routing policies"
 	bgp_d
-	wait_for 60 "BGP: d's routes, two of them with FRR's colour" sh -c 'bgprouter cli -c "show ip bgp 198.18.1.0/24" | grep -q "Color:10" && ping_ok() { ip netns exec h1 ping -c1 -W1 -I 198.51.100.10 $1; }; ping_ok 198.18.1.1 && ping_ok 198.18.2.1'
+	wait_for 60 "BGP: d's routes, two of them with a colour" sh -c 'bgprouter cli -c "show ip bgp 198.18.1.0/24" | grep -q "Color:10" && ping_ok() { ip netns exec h1 ping -c1 -W1 -I 198.51.100.10 $1; }; ping_ok 198.18.1.1 && ping_ok 198.18.2.1'
 	seen e eth0 p4 10 198.18.1.1
 	check "without a policy a colour changes nothing: d's label, through e" has "MPLS \(label 16004.*198.51.100.10 > 198.18.1.1: ICMP echo request"
 	srte "segment-list name VIA-A" "index 10 mpls label 16003" "index 20 mpls label 16004" \
