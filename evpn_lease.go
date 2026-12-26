@@ -309,6 +309,7 @@ func (m *evpnMH) lease(done <-chan struct{}) {
 func (m *evpnMH) renew(now time.Time) time.Duration {
 	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() && !m.e.ms.leased.Load() {
 		m.leaseEnd.Store(nil)
+		m.e.ms.beat.Store(nil)
 		return time.Second
 	}
 	// What was sent is read before the look at the clock: a daemon that stops in between has
@@ -323,6 +324,14 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 		m.lapsed(now, old)
 		m.run()
 		m.e.mu.Unlock()
+	}
+	if s := m.e.ms; s.leased.Load() {
+		if b := s.beat.Load(); b != nil && now.Sub(*b) >= gwStill {
+			m.e.mu.Lock()
+			s.stood(now)
+			m.e.mu.Unlock()
+		}
+		s.beat.Store(&now)
 	}
 	m.leaseEnd.Store(&end)
 	if err := m.dp.SetLease(end.t); err != nil {

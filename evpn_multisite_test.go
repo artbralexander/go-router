@@ -1091,6 +1091,31 @@ func TestMultisiteDaemonGone(t *testing.T) {
 	}
 }
 
+// A gateway that stands still while it listens has not listened: when it goes on, the other
+// one may have the role, and the message that says so is still to be read.
+func TestMultisitePauseWhileStarting(t *testing.T) {
+	w := newMSNet(t, 4, msModes("mpls"))
+	defer w.close()
+	w.place()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	for _, a := range []string{gA, gB} {
+		w.nodes[a].alive, w.nodes[a].kern = false, false
+		w.connect(a, false)
+	}
+	w.boot(gA)
+	w.boot(gB)
+	w.deliverAll()
+	w.freeze(gA)
+	w.freeze(gB)
+	w.clock = w.clock.Add(5 * time.Second)
+	w.thaw(gB)
+	w.thaw(gA)
+	w.announce()
+	w.pass(20 * time.Second)
+	w.wantOpen("both went on", gA)
+}
+
 // A gateway that starts does not ask the VTEPs to flood to it before it has the role.
 func TestMultisiteStartSaysNothing(t *testing.T) {
 	w := newMSNet(t, 1, msModes("mpls"))

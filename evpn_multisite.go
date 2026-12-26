@@ -55,6 +55,7 @@ const (
 	gwProbeHold  = time.Second
 	gwLostAfter  = 3 * time.Second // a side without VTEPs or PEs counts as lost
 	gwBackAfter  = 10 * time.Second
+	gwStill      = time.Second // without a beat, which comes four times a second: the daemon stood still
 	gwBlockMin   = 10 * time.Second
 	gwBlockMax   = 300 * time.Second
 
@@ -174,6 +175,7 @@ type evpnMS struct {
 	quit     func()
 	doubt    mhDoubt     // after a start, and after the daemon stood still
 	leased   atomic.Bool // there are gateways that others can replace
+	beat     atomic.Pointer[time.Time]
 
 	hmu   sync.Mutex
 	queue []gwFrame
@@ -529,6 +531,20 @@ func (s *evpnMS) lapse(now time.Time, old *leaseEnd, warn bool) {
 	}
 }
 
+// stood looks for a pause that was too short to lose the role. The time a gateway listens
+// before it takes a role has not passed in it: what the others said meanwhile is still unread.
+func (s *evpnMS) stood(now time.Time) {
+	if b := s.beat.Load(); b == nil || now.Sub(*b) < gwStill {
+		return
+	}
+	s.beat.Store(&now)
+	for _, g := range s.e.gateways() {
+		if !g.open {
+			g.born = now
+		}
+	}
+}
+
 func (s *evpnMS) listen() {
 	if s.quit == nil && s.dp != nil {
 		s.quit = s.dp.ListenProbes(s.hear)
@@ -641,6 +657,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	}
 	s.listen()
 	now := s.e.now()
+	s.stood(now)
 	soon := func(t time.Time) bool {
 		d := t.Sub(now)
 		if d > 0 && (next == 0 || d < next) {
