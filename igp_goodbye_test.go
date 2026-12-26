@@ -12,8 +12,8 @@ import (
 // 2 s with the hold time of a goodbye).
 const goodbyeWithin = 1500 * time.Millisecond
 
-// within fails when f is not true soon enough; it reports how long it took.
-func within(t *testing.T, d time.Duration, what string, f func() bool) {
+// goodbyeSoon fails when f is not true soon enough; it reports how long it took.
+func goodbyeSoon(t *testing.T, d time.Duration, what string, f func() bool) {
 	t.Helper()
 	start := time.Now()
 	for !f() {
@@ -43,7 +43,7 @@ func TestOSPFGoodbye(t *testing.T) {
 			l.ctx = all
 			ospfWantRoute(t, r1, "2.2.2.2/32", 0)
 			stop()
-			within(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2.2.2.2/32"); return !ok })
+			goodbyeSoon(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2.2.2.2/32"); return !ok })
 		})
 	}
 }
@@ -70,7 +70,7 @@ func TestOSPF6Goodbye(t *testing.T) {
 			l.ctx = all
 			ospf6WantRoute(t, r1, "2001:db8::2/128", 0)
 			stop()
-			within(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2001:db8::2/128"); return !ok })
+			goodbyeSoon(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2001:db8::2/128"); return !ok })
 		})
 	}
 }
@@ -93,8 +93,8 @@ func TestISISGoodbye(t *testing.T) {
 			go r2.s.Run(ctx)
 			wantRoute(t, r1, "2.2.2.2/32", "10.0.12.2")
 			stop()
-			within(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2.2.2.2/32"); return !ok })
-			within(t, 4*time.Second, "the adjacency is gone", func() bool { return len(r1.s.Status().Adjacency) == 0 })
+			goodbyeSoon(t, goodbyeWithin, "the route is gone", func() bool { _, ok := r1.route("2.2.2.2/32"); return !ok })
+			goodbyeSoon(t, 4*time.Second, "the adjacency is gone", func() bool { return len(r1.s.Status().Adjacency) == 0 })
 			r1.s.mu.Lock()
 			r1.s.eachLevel(func(lv *isisLevel) {
 				for id, l := range lv.lsdb {
