@@ -31,7 +31,6 @@ vlan 10
 vlan 20
 port-channel 1 lacp rate fast
 spanning-tree mode rstp
-spanning-tree hello-time 1
 spanning-tree forward-time 4
 spanning-tree max-age 6
 interface po1

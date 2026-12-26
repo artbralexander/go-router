@@ -121,6 +121,9 @@ With `spanning-tree mode rstp`, `rapid-pvst` or `mst` on both routers:
   its half of a vPC, decides, and tells the secondary the state of each vPC in each tree. A port that must
   block does so on both routers before the primary counts on it. All other ports are each router's own.
 - When the roles change, the new primary goes on with the states the vPCs have. No port blocks for it.
+- While a daemon is dead, the other router repeats the BPDUs on the vPCs. On a cable to a switch that is **no vPC** nobody can:
+  after three hello times (6 s) the switch takes the router for gone and may open a port that it blocked, which is a loop, because the
+  router's kernel goes on forwarding. That is so on any router with a user-space spanning tree; the daemon is back sooner, unless `hello-time` is 1.
 - When the peer link is lost, the trees change only after the secondary has closed its vPCs.
 
 A device behind a vPC sees one bridge: the primary. If the primary fails, the secondary sends BPDUs with its own bridge ID

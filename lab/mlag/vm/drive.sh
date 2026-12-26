@@ -36,7 +36,7 @@ for mode in $MODES; do
     want 15 "$mode: without $r's leg every broadcast arrives once" "pings && floods"
     cable up leg-$r
     want 40 "$mode: with it again" tidy
-    A=$(lost a 10); B=$(lost b 10); echo "lost, of 0.1 s: $A to a, $B to b; twice: $(dup a 10) $(dup b 10)"
+    A=$(lost a 10); B=$(lost b 10); dups a 10; dups b 10; echo "lost, of 0.1 s: $A to a, $B to b; twice: $(dup a 10) $(dup b 10)"
     chk "$mode: not more than 4 s lost, nothing twice" "[ $A -lt 40 ] && [ $B -lt 40 ] && [ $(dup a 10) = 0 ] && [ $(dup b 10) = 0 ]"
   done
 
@@ -46,7 +46,7 @@ for mode in $MODES; do
   chk "$mode: every broadcast arrives once" floods
   cable up peer
   want 60 "$mode: the peer link is back" tidy
-  echo "lost, of 0.1 s: $(lost a 10) to a, $(lost b 10) to b; twice: $(dup a 10) $(dup b 10)"
+  echo "lost, of 0.1 s: $(lost a 10) to a, $(lost b 10) to b; twice: $(dup a 10) $(dup b 10)"; dups a 10; dups b 10
   chk "$mode: nothing arrived twice" "[ $(dup a 10) = 0 ] && [ $(dup b 10) = 0 ]"
 
   echo "--- $mode: a daemon"
@@ -54,7 +54,7 @@ for mode in $MODES; do
     watch $r 10; watch d 10; sleep 1; on $r "pkill -9 bgprouter"; sleep 1
     on $r "sh /tmp/run"
     want 60 "$mode: $r's daemon was killed and is back" tidy
-    echo "lost, of 0.1 s: $(lost $r 10) to $r; twice $(dup $r 10)"
+    echo "lost, of 0.1 s: $(lost $r 10) to $r; twice $(dup $r 10)"; dups $r 10
     chk "$mode: nothing arrived twice" "[ $(dup $r 10) = 0 ]"
   done
 

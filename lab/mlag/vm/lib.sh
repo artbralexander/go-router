@@ -38,7 +38,7 @@ pings() { ping_ a 10 && ping_ b 10 && ping_ a 20 && ping_ b 20 && on a "ip netns
 flood() {
   local s=$(ip_of $1) v=$2 r c
   for r in a b d; do
-    c="timeout 5 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s' 2>/dev/null | wc -l"
+    c="timeout 5 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s' 2>/dev/null | grep -c 'echo request'"
     if [ $r = d ]; then eval "$c" > /tmp/n.$r & else on $r "$c" > /tmp/n.$r & fi
   done
   sleep 2
@@ -56,12 +56,14 @@ dstate() {
   if [ "$mode" = rstp ]; then case $(cat /sys/class/net/$1/brport/state) in 3) echo forwarding ;; 4) echo blocking ;; *) echo other ;; esac; return; fi
   bridge -d vlan show dev $1 | awk -v v=$2 '/state/ && r {print $0; exit} {for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+(-[0-9]+)?$/) {split($i, a, "-"); hi = a[2] ? a[2] : a[1]; r = (v >= a[1] && v <= hi)}} /state/ && r {print $0; exit}' | sed -n 's/.*state \([a-z]*\).*/\1/p'
 }
-watch() { ip netns exec h$2 ping -i 0.1 -W1 10.10.$2.$(ip_of $1) > /tmp/ping$1$2 2>&1 & echo $! > /tmp/pid$1$2; }
+watch() { ip netns exec h$2 ping -D -i 0.1 -W1 10.10.$2.$(ip_of $1) > /tmp/ping$1$2 2>&1 & echo $! > /tmp/pid$1$2; }
 lost() {
   kill -INT $(cat /tmp/pid$1$2); sleep 0.3
   awk '/seq=/ {sub(/.*seq=/, ""); got[$0+0]=1} /transmitted/ {first=(0 in got)?0:1; for (k=first; k<first+$1-1; k++) if (!(k in got)) n++; print n+0}' /tmp/ping$1$2
 }
 dup() { grep -c DUP /tmp/ping$1$2; }
+# when it happened, beside what the routers did
+dups() { grep DUP /tmp/ping$1$2 && { date +%s; echo "--- d"; tail -n 40 /tmp/r.log; for r in a b; do echo "--- $r"; on $r 'date +%s; tail -n 40 /tmp/r.log'; done; } | cut -c1-200; true; }
 # a socket cable of QEMU has a carrier always: both ends go down
 cable() { # up|down CABLE
   case $2 in
