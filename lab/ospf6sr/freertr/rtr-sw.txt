@@ -1,0 +1,45 @@
+hostname rtr
+vrf def v1
+ rd 65000:1
+ exit
+router ospf6 1
+ vrf v1
+ router 192.0.2.2
+ segrout 100 base 17000
+ area 0 enable
+ area 0 segrout
+ exit
+int lo0
+ vrf for v1
+ ipv6 addr 2001:db8::2 ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+ router ospf6 1 enable
+ router ospf6 1 area 0
+ router ospf6 1 passive
+ router ospf6 1 segrout index 2
+ router ospf6 1 segrout node
+ router ospf6 1 segrout pop
+ exit
+int eth1
+ vrf for v1
+ ipv6 addr 2001:db8:81::2 ffff:ffff:ffff:ffff::
+ mpls enable
+ router ospf6 1 enable
+ router ospf6 1 area 0
+ router ospf6 1 network point2point
+ router ospf6 1 cost 10
+ router ospf6 1 hello-time 2000
+ router ospf6 1 dead-time 8000
+ no shut
+ exit
+int eth2
+ vrf for v1
+ ipv6 addr 2001:db8:82::2 ffff:ffff:ffff:ffff::
+ mpls enable
+ router ospf6 1 enable
+ router ospf6 1 area 0
+ router ospf6 1 network point2point
+ router ospf6 1 cost 10
+ router ospf6 1 hello-time 2000
+ router ospf6 1 dead-time 8000
+ no shut
+ exit

@@ -750,6 +750,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ipv6 ospf border-routers`, `show ospfv3 border-routers` | Border routers (ABR) and ASBRs with area, cost and next hops |
 | `show ipv6 ospf fast-reroute`, `show ipv6 ospf fast-reroute PREFIX`, `show ipv6 ospf fast-reroute prefix-summary`, `show ospfv3 fast-reroute`, `show ospfv3 fast-reroute PREFIX`, `show ospfv3 fast-reroute prefix-summary` | Repair paths of OSPFv3, as for `show ip ospf fast-reroute` |
 | `show ipv6 ospf summary-prefix`, `show ospfv3 summary-prefix` | Each `summary-prefix` and `nssa range`, how many routes it covers, metric and tag |
+| `show ipv6 ospf segment-routing`, `show ospfv3 segment-routing` | [Segment routing in OSPFv3](segment-routing.md#ospfv3): nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `show ipv6 ospf virtual-links`, `show ospfv3 virtual-links` | Each virtual link: transit area, address and interface toward the far end, cost, neighbor state, timers, and why it is down |
 | `show ipv6 ospf database detail`, `show ipv6 ospf database detail adv-router A.B.C.D`, `show ipv6 ospf database detail self-originate` | The contents of the LSAs, of all or one router |
 | `show ospfv3 database detail`, `show ospfv3 database detail adv-router A.B.C.D`, `show ospfv3 database detail self-originate` | The same per address family |

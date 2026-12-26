@@ -6,7 +6,7 @@ it with the prefix, and every router can work out the label its neighbor expects
 no label protocol to run next to the IGP and none to keep in step with it.
 
 bgprouter runs segment routing with the MPLS data plane (RFC 8402, RFC 8660) in IS-IS
-(RFC 8667) and OSPFv2 (RFC 8665). It is off by default. It needs `mpls` forwarding in the
+(RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666). It is off by default. It needs `mpls` forwarding in the
 kernel, like [LDP](mpls.md) and [MPLS with BGP labels](mpls-bgp.md).
 
 Use it instead of LDP in a new network, or next to LDP while you migrate. The VPN services
@@ -18,6 +18,7 @@ labels to reach the other PE without further configuration.
 - [Labels and blocks](#labels-and-blocks)
 - [SR, LDP and BGP labels for one prefix](#sr-ldp-and-bgp-labels-for-one-prefix)
 - [How SIDs are advertised and used](#how-sids-are-advertised-and-used)
+- [OSPFv3](#ospfv3)
 - [Flexible algorithms](#flexible-algorithms)
 - [Conflicts](#conflicts)
 - [Forwarding backends](#forwarding-backends)
@@ -47,7 +48,8 @@ router isis
  segment-routing mpls
 ```
 
-With OSPF it is `segment-routing mpls` under `router ospf 1`. Then:
+With OSPF it is `segment-routing mpls` under `router ospf 1`, `ipv6 router ospf 1` or
+`router ospfv3 1`. Then:
 
 ```
 router# show isis segment-routing
@@ -69,20 +71,20 @@ plus the index).
 | ` set-attributes` / `address-family ipv4\|ipv6` / `sr-label-preferred` | LDP first | Use the SR label where LDP has one too |
 | ` ... explicit-null` | off | Neighbors send packets for this router's SIDs with an explicit null label instead of none, so that the traffic class survives the last hop |
 | ` mapping-server` / `prefix-sid-map` / `address-family ipv4\|ipv6` / `P/L index N [range N]` | none | SIDs for prefixes of routers without segment routing (RFC 8661) |
-| `segment-routing mpls` in `router isis` or `router ospf N` | off | The IGP advertises SIDs and uses the others' |
+| `segment-routing mpls` in `router isis`, `router ospf N`, `ipv6 router ospf N`, `router ospfv3 N` or an address family of it | off | The IGP advertises SIDs and uses the others' |
 | `segment-routing prefix-sid-map advertise-local` (same place) | off | Advertise this router's mapping server entries |
 | `segment-routing prefix-sid-map receive disable` (same place) | received | Ignore the entries of other mapping servers |
 | `isis prefix-attributes n-flag-clear`, `ip ospf prefix-attributes n-flag-clear` (interface) | N flag set for a /32 or /128 | The address does not name this router: use it for an **anycast** address |
 
 A connected-prefix-sid-map line has an effect when the prefix is on an interface the IGP
 runs on (a passive one too), or is a connected route the IGP redistributes. IS-IS carries
-IPv4 and IPv6 SIDs; OSPFv2 carries IPv4.
+IPv4 and IPv6 SIDs, OSPFv2 IPv4, OSPFv3 those of its address family ([below](#ospfv3)).
 
 IS-IS needs wide metrics (`metric-style wide`, the default, or `transition`): the narrow
 ones have no room for SIDs, and `show isis segment-routing` says so.
 
-JSON: `segment_routing.mpls`, `isis.segment_routing`, `ospf.segment_routing` and
-`n_flag_clear` on the interfaces.
+JSON: `segment_routing.mpls`, `isis.segment_routing`, `ospf.segment_routing`,
+`ospf6.segment_routing` (and in `ospfv3` processes) and `n_flag_clear` on the interfaces.
 
 **An anycast SID.** Give the same address and index to two routers, with
 `prefix-attributes n-flag-clear` on both. Packets go to the nearer one, and to the other
@@ -176,6 +178,46 @@ other with segment routing.
   a SID for it. Among servers the one with the highest preference wins (this router
   announces 128), then the one with the lowest ID. OSPF floods them in every area this
   router is in; border routers do not pass on entries of others, so put a server in each area.
+
+## OSPFv3
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv6
+   2001:db8::1/128 index 1 range 1
+  exit-address-family
+!
+ipv6 router ospf 1
+ segment-routing mpls
+```
+
+For [address families](configuration.md#ospfv3-address-families) it is `segment-routing mpls`
+under `router ospfv3 1`, for both, or in one `address-family`. Each family is an instance of
+its own: it has its own nodes and adjacency SIDs, and takes the SIDs of its family from the
+common map. `show ipv6 ospf segment-routing` and `show ospfv3 [N] [ipv4|ipv6] segment-routing`
+show them.
+
+The LSAs of RFC 5340 have no room for SIDs, so they travel in **extended LSAs** (RFC 8362).
+There are two ways, and all routers of the network must use the same one:
+
+| | What is sent | Use it when |
+|---|---|---|
+| Default (sparse) | The LSAs of RFC 5340 as always, and beside them extended ones for what has a SID. Paths are computed from the first alone | Some routers do not know extended LSAs: they pass them on and work as before |
+| `extended-lsa only` | Extended LSAs instead of the others, also without segment routing | The other routers do so, such as Holo with `extended-lsa-support` |
+
+A router with `extended-lsa only` and one without do not find each other's networks: the
+adjacency comes up and there are no routes. The command applies to the whole instance, in
+every area, and changing it announces everything again, without resetting an adjacency.
+
+The rest is as in OSPFv2, with these differences:
+
+- `ipv6 ospf prefix-attributes n-flag-clear` or `ospfv3 [N [ipv4|ipv6]] prefix-attributes
+  n-flag-clear` marks an anycast address.
+- The mapping server's entries are sent as Extended Prefix Range TLVs, those of the instance's
+  family.
+- No flexible algorithms, and [BGP link state](routing.md#bgp-link-state) does not carry
+  OSPFv3's SIDs.
 
 ## Flexible algorithms
 
@@ -326,7 +368,7 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show segment-routing mpls gb`, `lb` | The global and the local block |
 | `show segment-routing mpls connected-prefix-sid-map ipv4\|ipv6` | The configured SIDs, and all SIDs in use with their label and outgoing labels |
 | `show segment-routing mpls mapping-server ipv4\|ipv6` | Mapping server entries, configured and received |
-| `show isis segment-routing`, `show ip ospf segment-routing` | Nodes with their blocks, adjacency SIDs, prefix SIDs |
+| `show isis segment-routing`, `show ip ospf segment-routing`, `show ipv6 ospf segment-routing`, `show ospfv3 segment-routing` | Nodes with their blocks, adjacency SIDs, prefix SIDs |
 | `show isis flex-algo [N]`, `show ip ospf flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
 | `show isis topology flex-algo N`, `show ip ospf topology flex-algo N` | Paths to the routers that take part |
 | `show isis rib flex-algo N`, `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs with metric and paths |
@@ -340,10 +382,12 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 
 ## Limits
 
-- OSPFv3 (RFC 8666) and BGP prefix SIDs (RFC 8669) are not implemented yet. OSPFv3 routes
-  and IPv6 in OSPF networks have no SIDs.
+- BGP prefix SIDs (RFC 8669) are not implemented yet.
+- OSPFv3: extended LSAs are used either beside the others or instead of them in the whole
+  instance, not per area (AreaExtendedLSASupport of RFC 8362); not in flexible algorithms.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
-  configuration with it is refused.
+  configuration with it is refused. A VRF's address family of `router ospfv3` ignores the
+  command of its process.
 - No SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
   absolute label are read and not used.
 - Flexible algorithms: no fast reroute in an algorithm (it converges with SPF); no mapping
@@ -361,6 +405,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [sr_block.go](../sr_block.go) | Blocks in the shared label space |
 | [sr_msg.go](../sr_msg.go) | Codecs of both IGPs |
 | [sr_isis.go](../sr_isis.go), [sr_ospf.go](../sr_ospf.go) | What an IGP originates and reads; it publishes an `srView` |
+| [sr_ospf6.go](../sr_ospf6.go), [ospf6_ext.go](../ospf6_ext.go) | The same for OSPFv3; extended LSAs: `extendLSA6` and its inverse `contractLSA6`. The rest of OSPFv3 reads the database through `view()`, where every LSA has the form of RFC 5340, and originates that form |
 | [sr_compute.go](../sr_compute.go) | `srCompute`: views and configuration to label table and labels to push. Pure |
 | [sr.go](../sr.go), [sr_unit.go](../sr_unit.go) | The manager (`SR`), its reconciler unit, the LDP hand-over, status |
 | [sr_rib.go](../sr_rib.go) | How the RIB combines LDP's labels and segment routing's |
@@ -400,7 +445,8 @@ the IGPs send the same bytes as before.
 kernel with MPLS, once with IS-IS and once with OSPF: SIDs in both directions, ping through
 SID labels, a VPN over them, explicit null, a changed block, a link failure, LDP next to
 segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs no MPLS in the
-kernel. `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
+kernel. `bash lab/ospf6sr/verify.sh` is OSPFv3 with freeRtr (sparse) and Holo (extended LSAs
+only, IPv6 and IPv4). `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
 through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
 link failure costs with fast reroute. See [operations.md](operations.md#segment-routing-lab).
 
