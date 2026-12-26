@@ -224,11 +224,14 @@ func TestFQDNRecheckDuringLookup(t *testing.T) {
 			f := &fqdnResolver{wake: make(chan struct{}, 1)}
 			asked := 0 // by the resolver's goroutine only
 			f.exchange = func(_ context.Context, q []byte) ([]byte, error) {
-				if asked++; asked > 1 {
+				// a lookup is two queries, A and AAAA: both of the first are from before
+				if asked++; asked > 2 {
 					return answer(q, 3), nil
 				}
-				b, err := before(q) // the result is certain, but not noted yet
-				fqdnRecheck()
+				b, err := before(q)
+				if asked == 2 { // the result is certain, but not noted yet
+					fqdnRecheck()
+				}
 				return b, err
 			}
 			f.configure(c)
