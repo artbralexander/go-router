@@ -658,7 +658,7 @@ neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 ## OSPFv3 address family lab
 
 `bash lab/ospf6af/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
-image is built; suite `interop:ospf6af`) runs go-router between routers with BIRD 2 and
+image is built; suite `interop:ospf6af`) runs go-router between routers with BIRD 3 and
 FRR from Alpine's packages, all in one container: a LAN with BIRD (both families) and FRR
 (IPv6 only), an authenticated point-to-point link with BIRD in another area, and BIRD in
 a VRF. It checks both families' adjacencies with go-router as DR and not, inter-area and
@@ -671,7 +671,7 @@ routes left when the IPv4 family is removed from the configuration during a grac
 ## OSPFv3 options lab
 
 `bash lab/ospf6parity/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
-image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 2 in namespaces of one container. It
+image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 3 in namespaces of one container. It
 checks in their databases and routing tables, and with traffic: summaries, NSSA options and
 ranges, filter lists, distribute lists, prefix suppression, point-to-multipoint with FRR and
 BIRD, NBMA with BIRD, a virtual link to BIRD through an FRR transit router, key chains, clearing

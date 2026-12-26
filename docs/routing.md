@@ -1291,12 +1291,13 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
   for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
 - **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
   IPv4 address of its interface. It need not be in one of our subnets: the route is then
-  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
-  this only when its own address on the link is a /32: with different subnets on the two
-  ends it has no routes through us.
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD 3
+  does the same; BIRD 2 only when its own address on the link is a /32: with different
+  subnets on the two ends it has no routes through us.
 - **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
   link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
-  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  Linux and VPP forward. BIRD 3 announces another address of its own instead, if it has
+  one, and we use that. RFC 5838 leaves this case open, and others may not do it: BIRD 2
   drops the routes through a router without IPv4 on the link. Give both ends an address,
   or borrow a loopback's with `ip unnumbered`.
 - **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
@@ -1317,7 +1318,7 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
 - **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
   IPv6 MTU TLV.
 
-Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+Tested against BIRD 2 and 3, which implement RFC 5838 (FRR does not), as DR and not, on a LAN
 and a point-to-point link, with areas and externals in both directions:
 `bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 
