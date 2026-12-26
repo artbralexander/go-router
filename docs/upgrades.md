@@ -805,6 +805,23 @@ router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It
 adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
 disable` under `router isis` turns that off.
 
+### Configuration mode: refusals and lines typed again
+
+Saved configurations load as before. What is different at the keyboard:
+
+- Every refusal starts with `% `. Those about a value (`bad list "x"`, a bad route target) did
+  not, so a script that looks for `%` took them for accepted.
+- `macsec`, `ipv6 pim` and `ip multicast-routing` no longer remove the lines beside them that
+  begin with the same words, such as `macsec access-control should-secure`. `no ip
+  multicast-routing` and `no ipv6 multicast-routing` leave the VRFs' lines alone.
+- `no route-target both X` in an EVPN instance over MPLS and `no errdisable recovery cause all`
+  remove all the lines that the word stands for.
+- `l2vpn evpn` is not shown when there are only EVPN instances and Ethernet segments, which
+  have blocks of their own. An empty `l2vpn evpn` block no longer stays when the last one is
+  removed.
+- `no vrf forwarding` removes the interface's `ip pim` and `ip igmp` lines when multicast routing
+  runs in that VRF and not in the default table. They used to turn it on in the default table.
+
 ### Tables of VRFs without `table N`
 
 **Changed after 0.3.0.** Nothing is translated. VRFs are numbered as before at boot: 1001, 1002, ... in the

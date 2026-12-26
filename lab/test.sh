@@ -31,6 +31,7 @@ unit|2|go|900|the whole Go suite (go test -count=1 .); unit:REGEX runs a subset
 race|2|lab|1800|the Go suite under the race detector on Linux with Go 1.24
 cli|2|go|600|CLI: transcripts, completion, help, commit mode, show output
 config|2|go|600|configuration: differential, lifecycle, round trip, validation, reconciler
+sweep|3|go|1800|every configuration command typed, saved, loaded and removed, and every pair of lines that could replace each other; reports only what no rule explains (LAB_SWEEP_JOBS processes)
 stateful|2|go|900|randomised configuration sequences with invariants (--seed, LAB_ITER)
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
 kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
@@ -261,8 +262,9 @@ s_quick() {
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
 s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
-# every configuration command swept (LAB_SWEEP=all), and every configuration compared (LAB_FULL), not a share of them as in the unit suite
-s_config() { LAB_SWEEP=all LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+# every configuration compared (LAB_FULL), not a share of them as in the unit suite; every command: the sweep suite
+s_config() { LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+s_sweep() { LAB_SWEEP=all gotest "$1" -count=1 -timeout 28m -run "${2:-^Test(Sweep|CLITypedLine|NoOverwrite)}"; }
 s_stateful() {
   local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
   echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."

@@ -81,7 +81,7 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "subinterface"
 	case poIfRE.MatchString(name):
 		return "port-channel"
-	case bgIfRE.MatchString(name):
+	case bgIfRE.MatchString(name) || isL2VPNDevice(name): // a bridge group, or the interface of a bridge domain
 		return "bridge"
 	case dialDevice || pppNameRE.MatchString(name) || !isVTemplate(name) && has("source interface ", "ppp "):
 		return "PPPoE"

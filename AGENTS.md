@@ -277,7 +277,7 @@ feature although its name says nothing of it.
 | `TestDiff...` ([cfgdiff_test.go](cfgdiff_test.go)) | Typing a configuration line by line, in any order, removing each line and typing it again, saving and loading: always the router that a fresh start gives. `LAB_FULL=1` takes every configuration |
 | `TestCLITypedLineKeepsTheOthers` ([clikeep_test.go](clikeep_test.go)) | A typed line removes no other line, except where a rule says that it replaces it |
 | `TestNoOverwrite...` ([overwrite_test.go](overwrite_test.go)) | A setting of one address family, VRF or neighbor survives the same setting of another |
-| `TestSweepGrammar` ([cfgsweep_test.go](cfgsweep_test.go)) | Every configuration command is accepted, saved, loaded and removed. `LAB_SWEEP=all` |
+| `TestSweepGrammar` ([cfgsweep_test.go](cfgsweep_test.go)) | Every configuration command is accepted, saved, loaded and removed. All of them (`LAB_SWEEP=all`, 5 minutes): `bash lab/test.sh sweep`, after every change to the grammar |
 | `TestStatefulConfig` ([cfgstateful_test.go](cfgstateful_test.go)) | The same after random sequences of operations; a failure is reduced |
 | `TestAPIStalledClientBlocksNobody` ([api_block_test.go](api_block_test.go)) | No endpoint keeps the state lock while it waits for its client |
 | `TestParsersReject...`, `FuzzWire` ([wire_fuzz_test.go](wire_fuzz_test.go)) | No message makes a parser panic. Add a new parser to `wireParsers` and a valid message to `wireSeeds` |

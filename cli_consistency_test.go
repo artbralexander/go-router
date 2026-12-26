@@ -111,6 +111,9 @@ func TestEveryConfigLineHasNoForm(t *testing.T) {
 				}
 				s.negate(l.text)
 				checked++
+				if strings.Contains(out.String(), "% Multicast routing stays on while") {
+					continue // "ip pim" turns it on by itself: refused until those lines are gone
+				}
 				if msg := out.String(); strings.Contains(msg, "%") && !strings.Contains(msg, "due to disabling VRF") {
 					t.Errorf("%s: no %s (in %q): %s", name, l.text, path, out.String())
 					continue

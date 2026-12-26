@@ -127,6 +127,23 @@ func (s *cfgSession) negateCascade(canon []string) {
 	}
 }
 
+// negateBundle removes the lines that the router shows for one typed line which stands for
+// several: "no route-target both X" takes the import and the export away.
+func (s *cfgSession) negateBundle(canon []string, list *[]*cfgLine) int {
+	var lines []string
+	switch text := strings.Join(canon, " "); {
+	case s.mode() == modeEVI && len(canon) == 3 && strings.HasPrefix(text, "route-target both "):
+		lines = []string{"route-target import " + canon[2], "route-target export " + canon[2]}
+	case s.mode() == modeGlobal && text == "errdisable recovery cause all":
+		for _, c := range errDisCauses {
+			lines = append(lines, "errdisable recovery cause "+c.name)
+		}
+	}
+	before := len(*list)
+	*list = slices.DeleteFunc(*list, func(l *cfgLine) bool { return slices.Contains(lines, l.text) })
+	return before - len(*list)
+}
+
 // negatePeerGroup completes "no neighbor NAME peer-group": any other line of the group, and
 // any line that uses it, would define the group again.
 func (s *cfgSession) negatePeerGroup(canon []string) {
