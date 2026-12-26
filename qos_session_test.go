@@ -236,10 +236,10 @@ func (k *sessKernel) install(t *testing.T) {
 	}
 }
 
-func (k *sessKernel) has(dev, rate string, table bool) bool {
+func (k *sessKernel) has(dev, rate string, rules bool) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return (rate == "" && k.roots[dev] == "" || rate != "" && strings.Contains(k.roots[dev], "ceil "+rate+"bit")) && k.tables[dev] == table
+	return (rate == "" && k.roots[dev] == "" || rate != "" && strings.Contains(k.roots[dev], "ceil "+rate+"bit")) && (k.tables[dev] || k.elems[dev]) == rules
 }
 
 func TestSessQoSKernel(t *testing.T) {
