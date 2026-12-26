@@ -533,6 +533,9 @@ configuration changes.
   only, so the other one, perhaps the designated forwarder, kept the groups from the segment. Ports
   of segments now get every group, unless the VNI has the new
   [selective multicast](evpn-multicast.md).
+- When the port-channel of a segment returns, the broadcasts and multicasts of this VTEP's own hosts
+  reach the segment through the other VTEPs until 250 ms after the announcement. The server got them
+  twice in that time.
 
 ### OSPF, OSPFv3 and IS-IS details
 
