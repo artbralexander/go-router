@@ -788,23 +788,28 @@ func farEndFails(t *testing.T, m *MainRIB, route func() (Route, bool), p netip.P
 	var was Route
 	eventually(t, 20*time.Second, "a repair path", func() bool { r, ok := route(); was = r; return ok && r.Backup != nil })
 	time.Sleep(300 * time.Millisecond) // the last SPF of the start
+	var failed atomic.Int64            // when the RIB heard of it: a look every 2 ms can miss the wait on a busy machine
+	m.OnFailure(func() { failed.CompareAndSwap(0, time.Now().UnixNano()) })
+	before, _ := route()
 	fail()
-	var held time.Time
 	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
 		r, ok := route()
 		switch {
 		case !ok:
 			t.Fatal("the route is gone")
 		case r.Ifindex != was.Ifindex:
-			if held.IsZero() {
-				t.Fatal("the route went to the new path without its repair path and the wait")
+			if failed.Load() == 0 {
+				t.Fatalf("the route went to the new path without its repair path and the wait: was %+v, backup %+v, now %+v", before, before.Backup, r)
 			}
-			if d := time.Since(held); d < 700*time.Millisecond {
-				t.Fatalf("the wait was %v, want 1 s", d)
+			if d := time.Since(time.Unix(0, failed.Load())); d < 700*time.Millisecond {
+				t.Fatalf("the wait was %v, want 1 s: was %+v, backup %+v, now %+v", d, before, before.Backup, r)
 			}
 			return
-		case held.IsZero() && m.BackupActive(p):
-			held = time.Now()
+		case failed.Load() != 0 && !m.BackupActive(p):
+			// the wait may have ended between the two looks
+			if r, _ := route(); r.Ifindex == was.Ifindex && !m.BackupActive(p) {
+				t.Fatal("the failed route is not on its repair path")
+			}
 		}
 	}
 	t.Fatal("the route never went to the new path")

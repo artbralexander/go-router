@@ -204,19 +204,39 @@ measure() {
   ip netns exec h1 ping -n -q -i 0.01 -c $COUNT -W 1 10.82.2.10 >/dev/null 2>&1 & p1=$!
   ip netns exec s ping -n -q -i 0.01 -c $COUNT -W 1 -I 192.0.2.2 192.0.2.4 >/dev/null 2>&1 & p2=$!
   [ $IGP = isis ] && { ip netns exec s ping -n -q -i 0.01 -c $COUNT -W 1 -I 2001:db8::2 2001:db8::4 >/dev/null 2>&1 & p3=$!; }
+  watch_on
   sleep 2
   case $2 in silent) silent on ;; far) ip link set br1-e down ;; *) ip link set br1-s down ;; esac
   _t0=$(date +%s.%N); sample & sampler=$!
   sleep 1.4; gcli s "show ip route 192.0.2.4" > /tmp/during; ns s ip -f mpls route show 16004 > /tmp/during.mpls
-  wait $p1 $p2 $p3; kill $sampler; wait $sampler 2>/dev/null; sleep 1; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
+  wait $p1 $p2 $p3; kill $sampler; wait $sampler 2>/dev/null; sleep 1; watch_off; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
   set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
   [ $IGP = isis ] || l6=$l4
   echo "    $1: ms lost: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
   [ $IGP = isis ] || set -- "$1" $2 $3 $4 $5 $6 $7 0 0 0
   for _h in "$3 $4" "$6 $7" "$9 ${10}"; do # 2 s after the start of the flows something fails, not before
-    [ ${_h% *} -eq 0 ] || [ ${_h% *} -lt 100 ] || [ ${_h#* } -ge 1500 ] || { bad "$1: the traffic flows before the failure"; { cat /tmp/samples; ns s ip neigh; ns s ip route; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; break; }
+    [ ${_h% *} -eq 0 ] || [ ${_h% *} -lt 100 ] || [ ${_h#* } -ge 1500 ] || { bad "$1: the traffic flows before the failure"; { evidence; cat /tmp/samples; ns s ip neigh; ns s ip route; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; break; }
   done
   alive > /tmp/alive || { bad "FRR's daemons are all alive"; sed 's/^/    | /' /tmp/alive | cut -c1-240; }
+}
+# what the kernels of the routers changed, as they say it themselves, and whether this machine
+# stood still: a loop that only sleeps and reads the clock
+watch_on() {
+  watchers=
+  for _r in s b c d; do for _f in inet mpls; do
+    ip netns exec $_r ip -ts -f $_f monitor route > /tmp/mon.$_r.$_f 2>&1 & watchers="$watchers $!"
+  done; done
+  { while :; do
+      read -r _u _x < /proc/uptime; awk -v t=$(date +%s.%N) -v u=$_u 'NR == 1 {print t, u, $9}' /proc/stat; sleep 0.1
+    done; } > /tmp/beat & watchers="$watchers $!"
+}
+watch_off() { kill $watchers 2>/dev/null; wait $watchers 2>/dev/null; }
+evidence() { # after a check that failed; times are seconds after the failure
+  awk -v t=$_t0 'NR > 1 && $1 - p > 0.5 {printf "stood still for %.1f s until %+.1f s (stolen %d ticks)\n", $1 - p, $1 - t, $3 - s} {p=$1; s=$3} END {print NR, "beats"}' /tmp/beat
+  for _r in s b c d; do for _f in inet mpls; do
+    awk -v r=$_r '/^\[/ {split($0, a, /[]T:.]/); at=a[2] ":" a[3] ":" a[4] "." substr(a[5], 1, 3); sub(/^\[[^]]*\] */, "")} /192.0.2.[34] |^(Deleted )?(16003|16004|50[0-9][0-9]) / {print at, r ": " $0}' /tmp/mon.$_r.$_f
+  done; done | sort | head -60
+  echo "failure at $(date -u -d @${_t0%.*} +%H:%M:%S).$(echo ${_t0#*.} | cut -c1-3)"
 }
 sample() { # how the routers forward, whenever that changes
   : > /tmp/samples; rm -f /tmp/was
@@ -239,7 +259,7 @@ ready() { ns s ip route show 192.0.2.4 | grep 'dev eth2' && ns s ip -f mpls rout
 heal() { ip link set br1-s up; ip link set br1-e up; silent off; wait_for 90 "$1: the link is used again" ready; sleep 6; }
 FRR() { gcli s "show $SHOW fast-reroute 192.0.2.4" | tr -s '\n ' '  '; }
 
-lost() { check "$1" "less $2" || { cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; }
+lost() { check "$1" "less $2" || { evidence; cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; }
 avoid() { # the failures, with microloop avoidance
   measure "carrier lost, TI-LFA and microloop avoidance" carrier
   lost "at most 0.2 s of traffic lost" 200
