@@ -475,16 +475,22 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
-	s.tePublish()             // te_isis.go
-	s.srPublish(merged)       // before the RIB asks for labels (sr_isis.go)
-	s.summaryDiscards(merged) // isis_summary.go
-	for n := 1; n <= 2; n++ { // the same routes through tunnels (te_auto.go)
+	locators := s.flexLocRoutes(merged) // srv6_flex.go
+	s.tePublish()                       // te_isis.go
+	s.srPublish(merged)                 // before the RIB asks for labels (sr_isis.go)
+	s.summaryDiscards(merged)           // isis_summary.go
+	for n := 1; n <= 2; n++ {           // the same routes through tunnels (te_auto.go)
 		if lv := s.lv[n]; lv != nil {
 			for p, r := range lv.auto {
 				if merged[p] == lv.routes[p] && merged[p] != nil {
 					merged[p] = r
 				}
 			}
+		}
+	}
+	for p, r := range locators { // last: they are no ordinary prefixes to the others above
+		if merged[p] == nil {
+			merged[p] = r
 		}
 	}
 	s.mrib.Replace("isis", merged)

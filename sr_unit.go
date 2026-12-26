@@ -302,6 +302,9 @@ func srFailures(failed map[uint32]string) []string {
 func (r *Router) registerSRAPI(mux *apiMux) {
 	mux.HandleFunc("/api/segment-routing", func(w http.ResponseWriter, _ *http.Request) {
 		st := r.sr.Status()
+		if r.isis != nil {
+			st.addSRv6Flex(r.isis.FlexStatus()) // srv6_flex.go
+		}
 		names := map[int]string{}
 		for i := range st.SIDs {
 			for j := range st.SIDs[i].Paths {
