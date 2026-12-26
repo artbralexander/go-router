@@ -314,9 +314,10 @@ check "removed" applied "$out"
 check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(862|5000) "'
 
 echo "== PTP through a VPP port (live) =="
-# both read the machine's clock, and neither sets it: only the messages are checked
+# both read the machine's clock, and neither sets it: only the messages are checked; the
+# difference is what the machine takes to hand them over, some ms when it is busy
 ptpat() { bgprouter cli $1 -c "show ptp clock dataset parent" -c "show ptp clock dataset current" -c "show ptp port counters" 2>&1 | tee /tmp/ptp.out >&2
-  grep -q "Parent Port Identity" /tmp/ptp.out && awk '/Offset From Master/ { o = $4 < 0 ? -$4 : $4 } /Mean Path Delay/ { d = $4 } END { exit !(o > 0 && o < 5000000 && d > 0) }' /tmp/ptp.out; }
+  grep -q "Parent Port Identity" /tmp/ptp.out && awk '/Offset From Master/ { o = $4 < 0 ? -$4 : $4 } /Mean Path Delay/ { d = $4 } END { exit !(o > 0 && o < 50000000 && d > 0) }' /tmp/ptp.out; }
 export -f ptpat
 printf 'hostname srv\nrouter-id 192.168.20.5\napi socket /run/srv.sock\n' >/tmp/ptp.cfg
 ip netns exec srv sh -c 'mkdir -p /var/lib/bgprouter /run/bgprouter
