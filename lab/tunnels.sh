@@ -151,7 +151,8 @@ wait_for 20 "ipv6: IPv4 inside" ping -c1 -W1 10.0.5.2
 wait_for 20 "ipv6: IPv6 inside" ping -6 -c1 -W1 2001:db8:5::2
 wait_for 20 "ipip over the transit VRF" ping -c1 -W1 10.0.6.2
 check "gre ipv6 frames carry DSCP 46 (tclass 0xb8)" sh -c '
-	timeout 5 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6" >/tmp/tc.out 2>&1 & sleep 1
+	timeout 20 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6" >/tmp/tc.out 2>&1 &
+	for i in $(seq 50); do grep -q "listening on" /tmp/tc.out && break; sleep .2; done
 	ping -c2 -W1 10.0.2.2; wait; grep -q "class 0xb8" /tmp/tc.out'
 
 echo "== tcp adjust-mss"
