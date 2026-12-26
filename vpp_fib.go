@@ -855,7 +855,7 @@ var vppPuntUDP = []uint16{3784, 3785, 4784}
 
 // globalOps hands VPP's host-bound traffic to Linux as the kernel dataplane
 // would see it: UDP (BFD, DNS, DHCP, WireGuard, VXLAN, LDP hellos), IPv4 ICMP
-// (Linux answers pings, under the input firewall), LLDP, LACP and PTP frames. VPP
+// (Linux answers pings, under the input firewall), LLDP and LACP frames. VPP
 // keeps ARP, ND and IPv6 echo, which it needs or answers itself. Caller holds mu.
 func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) func(error)) ([]vppOp, []func(error)) {
 	add := func(desc, msg, reply string, b func(id uint16, c, ctx uint32) []byte) {
@@ -875,7 +875,7 @@ func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) fu
 	if d.osi {
 		add("punt osi is-is", vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply, func(id uint16, c, ctx uint32) []byte { return vppOSIProtoMsg(id, c, ctx, 0x83) })
 	}
-	for _, et := range []uint16{0x88cc, 0x8809, 0x88f7} {
+	for _, et := range []uint16{0x88cc, 0x8809} {
 		add(fmt.Sprintf("punt ethertype %#04x", et), vppMsgLCPEthertype, vppMsgLCPEthertypeReply, func(id uint16, c, ctx uint32) []byte { return vppEthertypeMsg(id, c, ctx, et) })
 	}
 	d.global = true

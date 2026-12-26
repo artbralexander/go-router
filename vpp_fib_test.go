@@ -1065,7 +1065,7 @@ func TestVPPFIBKernelMode(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "ethertype 0x88f7", "osi 0x83"} {
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}

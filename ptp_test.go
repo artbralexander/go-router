@@ -120,6 +120,31 @@ func TestPTPConfigIdle(t *testing.T) {
 	}
 }
 
+func TestPTPOnVPP(t *testing.T) {
+	c, err := parseIOS(`hostname r
+router-id 1.1.1.1
+dataplane vpp
+ port eth1 af-packet
+ port eth2 af-packet
+ port eth3 af-packet
+interface eth3.7
+ encapsulation dot1Q 7
+ptp clock boundary domain 0
+ clock-port a
+  transport ethernet multicast interface eth1
+ clock-port b
+  transport ipv4 multicast interface eth2
+ clock-port c
+  transport ethernet multicast interface eth3.7
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := vppPortModes(c); m["eth1"] != "PTP over Ethernet" || m["eth2"] != "" || m["eth3"] != "PTP over Ethernet" {
+		t.Errorf("%v", m)
+	}
+}
+
 func TestPTPFirewall(t *testing.T) {
 	c, err := parseIOS(ptpTestText)
 	if err != nil {

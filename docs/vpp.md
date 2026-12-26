@@ -274,6 +274,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `dot1x pae supplicant` | that port (reason `802.1X supplicant`) | the login uses packet sockets on the kernel's port ([dot1x.md](dot1x.md#the-router-logs-in-itself)) |
 | `authentication port-control auto` or `force-unauthorized` | that port, routed ones too (reason `port access control (802.1X, MAB)`) | the programs that open the port per MAC address are tc classifiers of the kernel, and the port must stay closed when the router is not running ([dot1x.md](dot1x.md)). With `auto` but neither `dot1x system-auth-control` nor `mab` nothing is closed, and VPP forwards |
 | `ip subscriber` | that port, or the parent port of a subinterface (reason `subscriber sessions (ip subscriber)`) | the programs that let single hosts in are tc classifiers of the kernel, and so are the queues per session ([subscribers.md](subscribers.md)) |
+| PTP with `transport ethernet` | that port, or the parent port of a subinterface (reason `PTP over Ethernet`) | VPP does not know EtherType 0x88F7 and refuses to hand it to Linux ([ptp.md](ptp.md#firewall-vrfs-and-vpp)) |
 | `macsec` | that port, routed ones too (reason `MACsec`) | VPP has no MACsec plugin; the kernel encrypts, and `tc` classifiers lead the traffic through it ([macsec.md](macsec.md)) |
 | Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
@@ -304,9 +305,9 @@ port: VPP owns the NIC through DPDK, and the kernel's ethtool settings would not
 QinQ subinterfaces (`second-dot1q`, `dot1ad`) put their parent port in kernel mode like
 any `PORT.N`.
 
-[PTP](ptp.md#firewall-vrfs-and-vpp) needs no kernel-mode port: VPP hands its multicast groups (224.0.1.129,
-ff0e::181) and Ethernet frames (0x88F7) to Linux. They are stamped after they passed VPP, so the
-time is less exact than on a port of the kernel.
+[PTP](ptp.md#firewall-vrfs-and-vpp) over UDP needs no kernel-mode port: VPP hands its multicast groups (224.0.1.129,
+ff0e::181) to Linux. The messages are stamped after they passed VPP, so the time is less exact than on a port of
+the kernel.
 
 The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
 router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach

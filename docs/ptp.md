@@ -234,10 +234,11 @@ of the device. In holdover it announces class 165.
   UDP 319 and 320 on the interfaces of multicast ports, and from the configured addresses for
   unicast. Ethernet frames do not pass the firewall.
 - A port is in the VRF of its interface. There is one clock for all of them.
-- With `dataplane vpp`, PTP runs over the kernel's copy of the port: VPP hands over the
-  messages of all transports. They are stamped in software after they passed VPP, so the time is
-  worse than the table above says, and depends on the load. Exact time needs a port that the
-  kernel has.
+- With `dataplane vpp`, PTP over UDP runs over the kernel's copy of the port, to which VPP
+  hands the messages. They are stamped in software after they passed VPP, so the time is worse
+  than the table above says, and depends on the load. A port with `transport ethernet` is
+  forwarded by the kernel (`PTP over Ethernet` in `show dataplane`), because VPP does not hand over
+  these frames; there the time stamps are the kernel's.
 - One interface can be used by one clock port. A bridge has no hardware time stamps: its frames
   are stamped in software.
 

@@ -354,3 +354,21 @@ func (a *allowList) ptp() {
 		}
 	}
 }
+
+// ptpVPPModes keeps ports with PTP over Ethernet in the kernel: VPP does not know EtherType
+// 0x88F7, so it refuses to hand its frames to Linux. PTP over UDP works through the mirror.
+func ptpVPPModes(c *Config, set func(name, why string)) {
+	if c.PTP == nil {
+		return
+	}
+	for _, p := range c.PTP.Ports {
+		if p.Transport != "ethernet" || p.Interface == "" {
+			continue
+		}
+		name := p.Interface
+		if m := subIfaceRE.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		}
+		set(name, "PTP over Ethernet")
+	}
+}
