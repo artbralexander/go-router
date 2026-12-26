@@ -754,27 +754,32 @@ func TestBFDEchoNeedsPeerSupport(t *testing.T) {
 
 func TestBFDDemandMode(t *testing.T) {
 	t.Parallel()
-	w := newBFDWire()
-	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", true)) // a demands
-	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
-	bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
-	bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
-	eventually(t, 5*time.Second, "b sees the demand", func() bool { return bfdPeer(b, "10.0.0.1").PeerDemand })
-	// b sends no periodic control packets now (only answers to polls)
-	time.Sleep(200 * time.Millisecond)
-	before := bfdPeer(b, "10.0.0.1").TxPackets
-	time.Sleep(1500 * time.Millisecond)
-	if n := bfdPeer(b, "10.0.0.1").TxPackets - before; n > 4 {
-		t.Errorf("demanded side still sent %d control packets in 1.5 s", n)
-	}
-	// and the silence does not take either session down
-	if bfdState(a, "10.0.0.2") != "Up" || bfdState(b, "10.0.0.1") != "Up" {
-		t.Fatalf("sessions fell over: %s %s", bfdState(a, "10.0.0.2"), bfdState(b, "10.0.0.1"))
-	}
-	// a's echo path breaks: a goes Down, and tells b
-	cutA.Store(true)
-	bfdWaitState(t, a, "10.0.0.2", "Down", 3*time.Second)
-	bfdWaitState(t, b, "10.0.0.1", "Down", 5*time.Second)
+	steady(t, 300*time.Millisecond, 60*time.Millisecond, func() error {
+		w := newBFDWire()
+		a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", true)) // a demands
+		b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
+		bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
+		bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
+		if err := within(5*time.Second, "b sees the demand", func() bool { return bfdPeer(b, "10.0.0.1").PeerDemand }); err != nil {
+			return err
+		}
+		// b sends no periodic control packets now (only answers to polls)
+		time.Sleep(200 * time.Millisecond)
+		before := bfdPeer(b, "10.0.0.1").TxPackets
+		time.Sleep(1500 * time.Millisecond)
+		if n := bfdPeer(b, "10.0.0.1").TxPackets - before; n > 4 {
+			return fmt.Errorf("demanded side still sent %d control packets in 1.5 s", n)
+		}
+		// and the silence does not take either session down
+		if bfdState(a, "10.0.0.2") != "Up" || bfdState(b, "10.0.0.1") != "Up" {
+			return fmt.Errorf("sessions fell over: %s %s", bfdState(a, "10.0.0.2"), bfdState(b, "10.0.0.1"))
+		}
+		// a's echo path breaks: a goes Down, and tells b
+		cutA.Store(true)
+		bfdWaitState(t, a, "10.0.0.2", "Down", 3*time.Second)
+		bfdWaitState(t, b, "10.0.0.1", "Down", 5*time.Second)
+		return nil
+	})
 }
 
 func TestBFDDemandNeedsEchoAndConfig(t *testing.T) {
