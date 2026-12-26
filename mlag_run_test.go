@@ -469,3 +469,23 @@ func (k *vpcShutLog) Shut(name string, down bool) error {
 	}
 	return nil
 }
+
+// The address a router is known by does not change when it starts again: the LACP port
+// numbers follow from it.
+func TestVPCOwnMAC(t *testing.T) {
+	p, _ := planVPC(mustIOS(t, vpcTestConfig))
+	if !slices.Equal(p.LinkPorts, []string{"eth1"}) {
+		t.Fatal(p.LinkPorts)
+	}
+	files := map[string]string{"eth1 address": "02:00:00:00:00:11", "po10 address": "5a:11:22:33:44:55"}
+	read := func(dev, file string) string { return files[dev+" "+file] }
+	first := vpcOwnMAC(p, read)
+	// the link joins, and has the port-channel's address from then on
+	files["eth1 bonding_slave/perm_hwaddr"], files["eth1 address"] = "02:00:00:00:00:11", "5a:11:22:33:44:55"
+	if got := vpcOwnMAC(p, read); got != first || got != [6]byte{2, 0, 0, 0, 0, 0x11} {
+		t.Errorf("%x, then %x", first, got)
+	}
+	if got := vpcOwnMAC(p, func(string, string) string { return "" }); got != [6]byte{} {
+		t.Errorf("no device: %x", got)
+	}
+}

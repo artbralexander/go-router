@@ -195,6 +195,7 @@ type vpcLeg struct {
 type vpcPlan struct {
 	Domain    int
 	PeerLink  string
+	LinkPorts []string // ... and its member links, if it is a port-channel
 	VLAN      int
 	Down      []string   // interfaces the configuration shuts down: never brought up by vPC
 	Src, Dst  netip.Addr // keepalive path
@@ -258,6 +259,12 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 	if !d.NoAutoRecovery {
 		p.Recover, p.Reload = 2*p.Timeout, time.Duration(orInt(d.ReloadDelay, vpcDefReload))*time.Second
 	}
+	for _, m := range c.L2.Ports {
+		if m.ChannelGroup != 0 && channelDev(m.ChannelGroup) == link.Name {
+			p.LinkPorts = append(p.LinkPorts, m.Name)
+		}
+	}
+	slices.Sort(p.LinkPorts)
 	p.PeerLink, p.Aging = link.Name, time.Duration(orInt(c.L2.MACAging, 300))*time.Second
 	carried, _ := desiredVLANs(link)
 	for _, ic := range c.Interfaces {

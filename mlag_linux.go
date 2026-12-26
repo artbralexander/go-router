@@ -42,13 +42,7 @@ type vpcAt struct {
 }
 
 func openVPCKernel(p vpcPlan) (vpcKernel, [6]byte, error) {
-	var mac [6]byte
-	for _, dev := range []string{p.PeerLink, switchBridge} {
-		if hw, err := net.ParseMAC(readTrim("/sys/class/net/" + dev + "/address")); err == nil && len(hw) == 6 {
-			mac = [6]byte(hw)
-			break
-		}
-	}
+	mac := vpcOwnMAC(p, netFile)
 	if mac == [6]byte{} {
 		return nil, mac, fmt.Errorf("the peer link %s does not exist", p.PeerLink)
 	}
