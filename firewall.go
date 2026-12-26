@@ -86,6 +86,9 @@ type FirewallConfig struct {
 	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
 	// (nat_routemap.go), bound by bindObjectGroups
 	natRouteMaps map[string][]RouteMapEntry
+	// qosIfs are the interfaces a service policy keeps out of the flowtable, and why, set
+	// by bindObjectGroups (qos_offload.go)
+	qosIfs map[string]string
 	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
 	cryptoMapIfs []string
 	// subIfs are the interfaces with subscribers whose traffic no flowtable may take, subAll
@@ -118,6 +121,7 @@ func bindObjectGroups(c *Config) error {
 	if f := c.Firewall; f != nil {
 		f.groups = s
 		f.natRouteMaps = natRouteMapsOf(c)
+		f.qosIfs = qosNoOffload(c)
 		f.cryptoMapIfs, f.getvpn = nil, c.IPsec.gkmActive()
 		if c.IPsec != nil {
 			for _, b := range c.IPsec.MapBindings {

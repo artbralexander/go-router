@@ -118,6 +118,9 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
 				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
 			}
+			if why == "" {
+				why = f.qosIfs[ai.Name] // qos_offload.go
+			}
 			if why == "" && slices.Contains(f.subIfs, ai.Name) {
 				why = "ip subscriber: offloaded packets would pass by the programs of a VLAN's interface" // subscriber_config.go
 			}

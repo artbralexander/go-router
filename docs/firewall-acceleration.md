@@ -156,6 +156,7 @@ An interface is excluded from the flowtable, with the reason, when:
 | It has an outbound access list (`ip access-group ... out`, `ipv6 traffic-filter ... out`) | Outbound lists run in `postrouting`, after source NAT and after the forward hook where connections are offloaded. After a change flushes the flowtable, the next packet of a connection would be offloaded first and denied by the new list only afterwards, and its later packets would skip the list. Use inbound lists on members. |
 | One of its access lists has a `log` entry | Offloaded packets would not be logged. |
 | One of its access lists has an `established` entry | Offloaded packets would not have their TCP flags checked. |
+| It has a `service-policy` that classifies, polices or marks | The rules of a service policy run in `prerouting` and `postrouting`, which offloaded packets skip: they would be forwarded without the class's queue, `police` or `set`. A policy that needs none of this does not exclude the interface: see [Next to a flowtable](qos.md#next-to-a-flowtable). |
 | It has `ip nbar protocol-discovery`, or a service-policy with `match protocol APPLICATION` | Offloaded packets would not be counted or classified ([nbar.md](nbar.md)). Policy routing by application does not exclude an interface: a connection is then offloaded once its application is known. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
 
@@ -456,6 +457,7 @@ in use.
 | `TestXDPKernel*` | `docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 go test -run XDPKernel .` | the generated program in the kernel verifier and `BPF_PROG_TEST_RUN`: verdicts, deferrals, 10 to 16382 entries |
 | `bash lab/fwaccel/verify.sh` | Docker, in the private daemon | the full scenario on real veths with all three backends; no flowtable (WSL2 kernel) |
 | `bash lab/fwaccel/vm.sh` | QEMU, the VM image | the same scenario on the VM image's kernel, with the flowtable |
+| `bash lab/fwaccel/vm.sh --hooks`, `bash lab/fwaccel/verify.sh --hooks` | QEMU, or Docker on a kernel with `nf_flow_table` | [lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): each feature that works on packets one by one, measured under plain nftables and with the flowtable; the numbers must be the same |
 | `bash lab/fwaccel/vm.sh --bench`, `lab/fwaccel/bench.sh` | QEMU or Docker | the benchmarks below |
 
 The scenario in [lab/fwaccel/accel.sh](../lab/fwaccel/accel.sh) runs the same probes under

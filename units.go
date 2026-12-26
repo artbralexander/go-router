@@ -1017,6 +1017,7 @@ func firewallSpec(c *Config) any {
 		On     bool
 		Script string
 		Err    string
+		QoS    any // what service policies keep from the flowtable (qos_offload.go)
 		NAT    any
 		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
 	}{On: c.Firewall != nil}
@@ -1026,6 +1027,9 @@ func firewallSpec(c *Config) any {
 			s.Err = err.Error()
 		}
 		s.NAT = c.Firewall
+		if a := c.Firewall.Acceleration; a != nil && a.Flowtable {
+			s.QoS = qosNoOffload(c)
+		}
 		if nbarActive(c) {
 			s.NBAR = nbarNoOffload(c)
 		}

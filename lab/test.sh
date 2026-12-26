@@ -37,7 +37,7 @@ kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts a
 routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION runs a section or group
 reconfig|3|lab|3000|live configuration changes on the converged lab (lab/reconfig.sh)
 scenarios|3|lab|4800|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
-firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
+firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP), features next to the flowtable (firewall:hooks runs that one)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
@@ -386,7 +386,11 @@ one_container() { # script: runs it in a disposable privileged router container
   docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 \
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
-s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
+s_firewall() {
+  ensure_image "$1" || return 2
+  case ${2:-} in hooks) run_each "bash lab/fwaccel/verify.sh --hooks"; return ;; esac
+  run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh" "bash lab/fwaccel/verify.sh --hooks"}
+}
 s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
 s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }

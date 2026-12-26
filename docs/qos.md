@@ -228,7 +228,28 @@ eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as us
   `/etc/modprobe.d`.
 - Every packet the port receives goes through, also tagged frames and frames for a
   bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
-  acceleration) does not, and the flowtable is bypassed for that port.
+  acceleration) does not. The [flowtable](#next-to-a-flowtable) never takes them.
+
+## Next to a flowtable
+
+Connections in a [flowtable](firewall-acceleration.md) skip the rules that classify, police
+and mark. So an interface with a service policy stays out of the flowtable, and
+`show firewall acceleration` gives the reason (`service-policy output NAME: offloaded packets
+would not be classified, policed or marked`). Its connections take the normal path and cost
+more CPU time. Interfaces without a policy keep the flowtable between each other.
+
+Two kinds of policy need none of these rules, and their interface stays a member:
+
+- **Output, one queue for everything:** only `class class-default` with `shape`, with or
+  without `fair-queue`, as in the [home-router case](#the-home-router-case-a-wan-shaper-with-flow-queuing).
+  Offloaded packets pass the queue like all others. They are missing in the packet counter of
+  the class in `show policy-map interface`; the counters of the queue have them.
+- **Input, queues only** (`shape`, `bandwidth`, `priority`): the received packets come back
+  from the `ifb` device behind the point where the flowtable takes packets. The port's own
+  received traffic is therefore never offloaded.
+
+A policy that is attached, changed or removed loads the flowtable again, so it applies to
+connections that are already running.
 
 ## Speed of single users
 
