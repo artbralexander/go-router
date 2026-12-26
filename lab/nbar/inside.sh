@@ -28,14 +28,14 @@ sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 leg() { # leg NS PORT DEV ADDR...
 	local ns=$1 port=$2 dev=$3 a; shift 3
 	ip link add "$port" type veth peer name "$dev" netns "$ns"
-	ip link set "$port" up
-	ip -n "$ns" link set "$dev" up
+	ip link set dev "$port" up
+	ip -n "$ns" link set dev "$dev" up
 	for a in "$@"; do case $a in *:*) ip -n "$ns" addr add "$a" dev "$dev" nodad ;; *) ip -n "$ns" addr add "$a" dev "$dev" ;; esac; done
 }
 for n in h1 srv h2 srv2; do ip netns add $n; ip -n $n link set lo up; ip netns exec $n sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
 leg h1 eth1 eth0 10.1.0.10/24 10.1.0.11/24 2001:db8:1::10/64
-leg srv eth2 a 10.2.0.2/24 2001:db8:2::2/64
-leg srv eth3 b 10.3.0.2/24 2001:db8:3::2/64
+leg srv eth2 wan1 10.2.0.2/24 2001:db8:2::2/64
+leg srv eth3 wan2 10.3.0.2/24 2001:db8:3::2/64
 leg h2 eth4 eth0 10.4.0.10/24
 leg srv2 eth5 eth0 10.5.0.2/24
 ip -n h1 route add default via 10.1.0.1
@@ -108,7 +108,7 @@ start
 wait_for 20 "recognition is active" sh -c 'bgprouter cli -c "show ip nbar statistics" | grep -q "recognition: active"'
 
 # rx APP [IFACE]: bytes that came in from an application; tx the other way
-count() { bgprouter api get /api/nbar | tr -d ' \n' | sed 's/{"interface":/\n&/g' | grep "^{\"interface\":\"$2\"" | sed 's/{"application":/\n&/g' | grep "^{\"application\":\"$1\"" | sed "s/.*\"$3\":\([0-9]*\).*/\1/" | grep . || echo 0; }
+count() { bgprouter api /api/nbar | tr -d ' \n' | sed 's/{"interface":/\n&/g' | grep "^{\"interface\":\"$2\"" | sed 's/{"application":/\n&/g' | grep "^{\"application\":\"$1\"" | sed "s/.*\"$3\":\([0-9]*\).*/\1/" | grep . || echo 0; }
 rx() { count "$1" "${2:-eth1}" in_bytes; }
 tx() { count "$1" "${2:-eth1}" out_bytes; }
 more() { # more NAME BYTES BEFORE AFTER
@@ -117,6 +117,8 @@ more() { # more NAME BYTES BEFORE AFTER
 get() { ip netns exec h1 curl -sk -m 10 -o /dev/null "$@"; }
 to() { echo "--connect-to $1::203.0.113.$2:"; }
 
+check "the servers answer (precondition)" ip netns exec h1 curl -sk -m 10 --retry 5 --retry-all-errors -o /dev/null http://203.0.113.80/1
+check "the servers answer over IPv6 (precondition)" ip netns exec h1 curl -sk -m 10 --retry 5 --retry-all-errors -o /dev/null 'http://[2001:db8:80::80]/1'
 echo "== recognition on eth1 =="
 b=$(tx netflix); get $(to api.netflix.com 80) https://api.netflix.com/200000
 more "TLS: 200 kB from *.netflix.com are netflix" 190000 "$b" "$(tx netflix)"
@@ -144,14 +146,14 @@ more "in a VRF, with the same addresses" 95000 "$b" "$(tx ssl eth4)"
 check "show ip nbar protocol-discovery lists them" sh -c 'bgprouter cli -c "show ip nbar protocol-discovery interface eth1 top-n 3" | grep -E "^ (netflix|ssl|backup) +[0-9]"'
 
 echo "== QoS =="
-ip netns exec srv timeout 6 tcpdump -nv -i a 'ip and tcp and src host 10.2.0.1' >/tmp/dscp.txt 2>/dev/null &
+ip netns exec srv timeout 6 tcpdump -nv -i wan1 'ip and tcp and src host 10.2.0.1' >/tmp/dscp.txt 2>/dev/null &
 sleep 1
 get $(to www.netflix.com 80) https://www.netflix.com/300000
 wait $!
 # the ClientHello itself goes out before its application is known
 check "packets of netflix leave with DSCP af41 (tos 0x88)" sh -c '[ "$(grep -c "tos 0x88" /tmp/dscp.txt)" -ge 3 ]'
 check "the first ones, not yet recognised, are in the class of unknown (0x40)" grep -q "tos 0x40" /tmp/dscp.txt
-check "show policy-map counts the class" sh -c 'bgprouter cli -c "show policy-map interface eth2" | grep -A3 "streaming" | grep -qE "[1-9][0-9]* packets"'
+check "show policy-map counts the class" sh -c 'bgprouter cli -c "show policy-map interface eth2" | grep -A1 "Class-map: streaming" | grep -qE "[1-9][0-9]* packets"'
 
 echo "== names stay private =="
 bgprouter cli -c "monitor ip nbar seconds 4" >/tmp/names.txt 2>&1 &
@@ -162,17 +164,17 @@ wait $mon
 check "monitor ip nbar shows the server's name" grep -q "10.1.0.10 > 203.0.113.80:443 tcp ssl very-private.example.org" /tmp/names.txt
 bgprouter cli -c "show tech-support archive /tmp/tech.tar.gz" >/tmp/tech.out 2>&1
 check "the support archive exists" sh -c 'mkdir -p /tmp/tech && tar xzf /tmp/tech.tar.gz -C /tmp/tech'
-check "no name in the archive, the log and the status" sh -c '! grep -rqs very-private /tmp/tech /tmp/router.log && ! bgprouter api get /api/nbar | grep -q very-private'
+check "no name in the archive, the log and the status" sh -c 'bgprouter api /api/nbar >/tmp/status.json && [ -s /tmp/status.json ] && [ -s /tmp/router.log ] && ! grep -rqs very-private /tmp/tech /tmp/router.log /tmp/status.json'
 
 echo "== limits =="
-b=$(bgprouter api get /api/nbar | tr -d ' \n' | sed 's/.*"packets":\([0-9]*\),"unreadable.*/\1/')
+b=$(bgprouter api /api/nbar | tr -d ' \n' | sed 's/.*"packets":\([0-9]*\),"unreadable.*/\1/')
 ip netns exec h1 tool flood 10.1.0.10 203.0.113.80:4000 5 >/tmp/flood.out &
 sleep 1
 n=$(tx netflix); get --interface 10.1.0.11 $(to www.netflix.com 80) https://www.netflix.com/100000
 wait $!
-a=$(bgprouter api get /api/nbar | tr -d ' \n' | sed 's/.*"packets":\([0-9]*\),"unreadable.*/\1/')
+a=$(bgprouter api /api/nbar | tr -d ' \n' | sed 's/.*"packets":\([0-9]*\),"unreadable.*/\1/')
 echo "     $(cat /tmp/flood.out) connections in 5 s, $((a - b)) packets looked at"
-check "a flood from one host is looked at 200 times a second, no more" [ $((a - b)) -le 1500 ]
+check "a flood from one host is looked at, but 200 times a second, no more" [ $((a - b)) -ge 200 -a $((a - b)) -le 1500 ]
 check "the rest is counted" sh -c 'bgprouter cli -c "show ip nbar statistics" | grep -qE "[1-9][0-9]* over the limit of a host"'
 more "meanwhile another host's connections are recognised" 95000 "$n" "$(tx netflix)"
 conntrack -F >/dev/null 2>&1
