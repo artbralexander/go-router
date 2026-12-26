@@ -640,6 +640,13 @@ the configuration does not define the VRF `NAME`, because something else on the 
 it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
 is not defined`). Without an interface the VRF must still be defined.
 
+### One subnet on two interfaces
+
+With the same subnet on two interfaces of a table, its hosts and the next hops in it were
+reached through the interface that got its address first, and after a reboot perhaps through the
+other. Now the names decide ([routing.md](routing.md#one-subnet-on-two-interfaces)). If that is
+the wrong one, name the interface in the static route.
+
 ### PPPoE default route
 
 **Changed after 0.3.0.** The default routes of `ppp default-route` are now candidates in the
