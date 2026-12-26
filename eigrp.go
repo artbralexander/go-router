@@ -90,6 +90,7 @@ type EIGRP struct {
 
 	// replaced by the tests
 	kernel dvKernel[eigrpConn]
+	speeds late[string, int]
 	sync   bool // no receive goroutines
 	now    func() time.Time
 	rng    func(int64) int64
@@ -102,11 +103,7 @@ func newEIGRP(vrf string, cfg *eigrpRun, mrib *MainRIB) *EIGRP {
 	r := &EIGRP{cfg: cfg, vrf: vrf, v6: cfg.AF.V6, mrib: mrib, m: cfg.metric(),
 		log: slog.With("proto", cfg.AF.proto(), "as", cfg.AF.AS),
 		rx:  make(chan eRx, 4096), kick: make(chan struct{}, 1),
-		now: time.Now, rng: rand.Int63n, scan: func() []dvIface { return dvScan(vrf) }, open: openEIGRPSocket,
-		speed: func(ifname string) int {
-			mbps, _ := lateSpeeds.ask(ifname, func() int { return linkSpeedMbps(ifname) })
-			return mbps
-		}}
+		now: time.Now, rng: rand.Int63n, scan: func() []dvIface { return dvScan(vrf) }, open: openEIGRPSocket, speed: linkSpeedMbps}
 	if vrf != "" {
 		r.log = r.log.With("vrf", vrf)
 	}
@@ -231,7 +228,12 @@ func (r *EIGRP) watchIfaces() {
 		return
 	}
 	for _, d := range l {
-		link := r.linkOf(&d)
+		speed, known := r.speedOf(d.Name)
+		if !known { // no answer yet is not an answer: neighbors would be told a wrong metric
+			r.lastScan = time.Time{}
+			continue
+		}
+		link := r.linkOf(&d, speed)
 		links[d.Index] = link
 		conf, passive, ok := r.cfg.iface(&d)
 		if !ok || !d.Up {
@@ -310,6 +312,15 @@ func (r *EIGRP) interfaces() ([]dvIface, bool) {
 	return r.kernel.list(r.scan)
 }
 
+// speedOf is the speed of a link in Mbit/s (0: it has none); known is false until the kernel
+// has told one, which it can only be for an interface that is new.
+func (r *EIGRP) speedOf(ifname string) (mbps int, known bool) {
+	if r.sync {
+		return r.speed(ifname), true
+	}
+	return r.speeds.ask(ifname, func() int { return r.speed(ifname) })
+}
+
 func (r *EIGRP) connect(d dvIface) (eigrpConn, error) {
 	if r.sync {
 		return r.open(&d, r.v6)
@@ -358,8 +369,8 @@ func (r *EIGRP) source(d *dvIface) netip.Addr {
 
 // linkOf is the metric of an interface: "bandwidth" and "delay", or what follows from its
 // speed. Without one it counts as gigabit Ethernet, a tunnel as IOS counts it.
-func (r *EIGRP) linkOf(d *dvIface) eVec {
-	kbps, delay := uint64(r.speed(d.Name))*1000, uint64(0)
+func (r *EIGRP) linkOf(d *dvIface, mbps int) eVec {
+	kbps, delay := uint64(max(mbps, 0))*1000, uint64(0)
 	if kbps == 0 {
 		kbps = 1_000_000
 		n := strings.ToLower(d.Name)

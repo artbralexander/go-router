@@ -102,12 +102,23 @@ func TestEIGRPAdjacencyOutlivesStuckKernel(t *testing.T) {
 	s1, s2 := dvStuckPair(k)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	slow := newStall(t) // the speed of eth9 is what nobody tells, from the start
+	slow.stick()
 	var rs []*EIGRP
 	for n, s := range []*dvStuck{s1, s2} {
 		run := classicRun()
 		run.RID, run.Default = netip.AddrFrom4([4]byte{1, 1, 1, byte(n + 1)}), EIGRPIface{Hello: 1, Hold: 4}
 		r := newEIGRP("", run, newMainRIB(nil))
-		r.scan, r.speed = s.scan, func(string) int { return 0 }
+		r.scan, r.speed = s.scan, func(name string) int {
+			if name == "eth9" {
+				slow.wait()
+				return 10
+			}
+			if s.k != nil {
+				s.k.wait()
+			}
+			return 1000
+		}
 		r.open = func(d *dvIface, _ bool) (eigrpConn, error) { return eigrpPipe{s.open(d)}, nil }
 		rs = append(rs, r)
 		go func() { _ = r.Run(ctx) }()
@@ -125,7 +136,17 @@ func TestEIGRPAdjacencyOutlivesStuckKernel(t *testing.T) {
 		_, ok := r2.mrib.Lookup(ip("10.0.99.5"))
 		return ok
 	}
-	eventually(t, 20*time.Second, "the adjacency and the route", func() bool { return nbr() != nil && has() })
+	eventually(t, 20*time.Second, "the adjacency", func() bool { return nbr() != nil })
+	time.Sleep(2 * time.Second)
+	if has() {
+		t.Error("eth9 is advertised with a guessed speed")
+	}
+	slow.release()
+	eventually(t, 20*time.Second, "the route", has)
+	rt, _ := r2.mrib.Lookup(ip("10.0.99.5"))
+	if want := uint32(256 * (10_000_000/10_000 + 100 + 1)); rt.Metric != want { // 10 Mbit/s, delays of eth9 and eth0
+		t.Errorf("metric %d, want %d", rt.Metric, want)
+	}
 	before := nbr()
 	k.stick()
 	time.Sleep(lateHold)
@@ -150,7 +171,7 @@ func TestRIPRoutesOutliveStuckKernel(t *testing.T) {
 	defer cancel()
 	var rs []*RIP
 	for _, s := range []*dvStuck{s1, s2} {
-		r := newRIP("", &ripRun{Conf: RIPConfig{Version: 2, Networks: []string{"10.0.0.0"}, Timers: &RIPTimers{Update: 1, Invalid: 4, Holddown: 4, Flush: 5}}, Ifaces: map[string]ripIfRun{}}, newMainRIB(nil))
+		r := newRIP("", &ripRun{Conf: RIPConfig{Version: 2, Networks: []string{"10.0.0.0/8"}, Timers: &RIPTimers{Update: 1, Invalid: 4, Holddown: 4, Flush: 5}}, Ifaces: map[string]ripIfRun{}}, newMainRIB(nil))
 		r.scan = s.scan
 		r.open = func(d *dvIface, _ bool) (ripConn, error) { return ripPipe{s.open(d)}, nil }
 		rs = append(rs, r)

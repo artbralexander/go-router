@@ -203,6 +203,11 @@ them before the next hop, although RFC 7868 has them after it and freeRtr itself
 there, so they arrive as other numbers. It also announces its link-local prefix, which
 bgprouter ignores and logs once as `malformed route`.
 
+A freeRtr that lost its neighbors without being stopped (it was frozen, or the link was silent
+for longer than the hold time) can leave the thread of an old neighbor running. It repeats the
+same INIT every 15 seconds for ever, and each one resets the adjacency: the log says
+`neighbor down ... reason="peer restarted"` at that interval. Restart freeRtr.
+
 Three faults of FRR 10.2.1, seen on the wire in the lab, matter where its eigrpd runs next to
 bgprouter:
 

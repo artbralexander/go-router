@@ -63,7 +63,10 @@ func dvScan(vrf string) []dvIface {
 		d := dvIface{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU,
 			Loop: ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name),
 			Up:   ifc.Flags&net.FlagUp != 0 && (ifc.Flags&net.FlagRunning != 0 || isLoopback(ifc.Name))}
-		addrs, _ := ifc.Addrs()
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			return nil
+		}
 		for _, a := range addrs {
 			p, err := netip.ParsePrefix(a.String())
 			if err != nil || p.Addr().IsLoopback() {

@@ -77,8 +77,10 @@ echo "== restart =="
 docker pause eigrpfree-rtr >/dev/null
 wait_for 25 "freeRtr frozen: its routes go with the hold time (IPv4)" hasnt via k4 go 10.88.9.9
 wait_for 25 "freeRtr frozen (IPv6)" hasnt via k6 go 2001:db8:889::9
-docker unpause eigrpfree-rtr >/dev/null
-wait_for 40 "and back (IPv4)" has via k4 go 10.88.0.3
+# Started anew, not only thawed: a freeRtr that lost its neighbors in a freeze may leave the thread
+# of one behind, which repeats its INIT every 15 s for ever and resets the adjacency (docs/eigrp.md).
+docker unpause eigrpfree-rtr >/dev/null; docker restart -t 0 eigrpfree-rtr >/dev/null
+wait_for 60 "and back (IPv4)" has via k4 go 10.88.0.3
 wait_for 40 "and back (IPv6)" has via k6 go 2001:db8:88::3
 conf go "no router eigrp 100" "no ipv6 router eigrp 100"
 wait_for 20 "no router eigrp at go: peer loses its routes" sh -c '! docker exec eigrpfree-peer ip route show 10.88.0.2 | grep -q via && ! docker exec eigrpfree-peer ip -6 route show 2001:db8:88::2 | grep -q via'
