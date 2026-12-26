@@ -20,6 +20,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
+| [docs/subscribers.md](docs/subscribers.md) | Subscriber sessions on Ethernet (IPoE): RADIUS decides who gets in, with which address, speed, access list and limits, with accounting |
 | [docs/dot1x.md](docs/dot1x.md) | Port access control: 802.1X and MAC authentication with RADIUS, host modes, VLAN and access list from the server, CoA |
 | [docs/macsec.md](docs/macsec.md) | MACsec: encrypted Ethernet links with MACsec Key Agreement, with pre-shared keys and their rollover or keys from 802.1X logins |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |

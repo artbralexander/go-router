@@ -262,6 +262,16 @@ func (r *dhcpRelay) fromClient4(ifname string, p dhcpPkt) {
 		r.fromServer4(p) // a server on the client side
 		return
 	}
+	// a host without a session gets no answer; it is served when it has one (subscriber.go)
+	if !subscriberRT.gate(ifname, req, func() { r.fromClient4(ifname, p) }) {
+		return
+	}
+	switch req.msgType() {
+	case dhcpRelease:
+		defer subscriberRT.released(ifname, req.CHAddr, req.CIAddr)
+	case dhcpDecline:
+		defer subscriberRT.released(ifname, req.CHAddr, req.optAddr(optRequested))
+	}
 	out, err := r.forward4(ifname, req)
 	if err != nil {
 		r.log.Debug("not relayed", "if", ifname, "mac", req.CHAddr.String(), "err", err)
@@ -325,6 +335,9 @@ func (r *dhcpRelay) fromServer4(p dhcpPkt) {
 	if err != nil {
 		r.log.Debug("reply not relayed", "giaddr", rep.GIAddr, "err", err)
 		r.count("dropped")
+		return
+	}
+	if out.msgType() == dhcpAck && out.YIAddr.IsValid() && !out.YIAddr.IsUnspecified() && !subscriberRT.bound(ifname, out.CHAddr, out.YIAddr, dhcpLeaseOf(out)) {
 		return
 	}
 	r.mu.Lock()

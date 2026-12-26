@@ -1,0 +1,3 @@
+# Policy routing kept believing in its route after the port was made again.
+cfg: route-map PBR permit 10 / set ip next-hop 192.0.2.9 / interface lan0 / ip policy route-map PBR
+recreate up0:

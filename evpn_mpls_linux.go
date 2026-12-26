@@ -37,13 +37,16 @@ type linuxEV struct {
 
 type evLinuxPort struct {
 	evESPort
-	idx, block int
+	idx, block, flood int
 }
 
 // evpnLoad makes the maps and programs when the first instance needs them.
 func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 	if d.ev != nil {
 		return d.ev, nil
+	}
+	if err := d.evGate.open(); err != nil {
+		return nil, err
 	}
 	x := &linuxEV{fdb: -1, group: -1, nh: -1, esitx: -1, src: -1, split: -1, uni: -1, bum: -1, srcp: -1, splitp: -1, wire: -1,
 		groups: map[uint32][]uint32{}, ports: map[string]evLinuxPort{}, gw: map[uint32]int{}}
@@ -77,7 +80,7 @@ func (d *linuxL2DP) evpnLoad() (_ *linuxEV, err error) {
 		{&x.uni, evUniProgram(x.fdb, x.group, x.nh), evUniName},
 		{&x.bum, evFloodProgram(d.tx, x.esitx), evFloodProg},
 		{&x.srcp, evSrcProgram(x.src), evSrcName},
-		{&x.splitp, evSplitProgram(x.split), evSplitName},
+		{&x.splitp, evSplitProgram(x.split, d.evGate.lease, d.evGate.progs), evSplitName},
 		{&x.wire, evWireProgram(x.group, x.nh), evWireName},
 	} {
 		code, err := p.prog.assemble()
@@ -430,19 +433,25 @@ func (d *linuxL2DP) SetSegments(ports []evESPort) error {
 			errs = append(errs, err)
 			continue
 		}
-		now := evLinuxPort{p, idx, block}
+		flood, err := ifIndex(p.Flooded)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		now := evLinuxPort{p, idx, block, flood}
 		old, had := x.ports[p.Port]
 		if had && old == now {
 			continue
 		}
-		if had && (old.idx != idx || old.block != block) {
+		if had && (old.idx != idx || old.block != block || old.flood != flood) {
 			d.forgetSegmentPort(old)
 		}
 		var es []error
 		if d.lookupKey(x.split, evPairKey(uint32(idx), uint32(block)), 8) == nil {
 			es = append(es, bpfMapOp(bpfMapUpdate, x.split, evPairKey(uint32(idx), uint32(block)), make([]byte, 8)))
 		}
-		es = append(es, bpfMapOp(bpfMapUpdate, x.src, evU32(uint32(idx)), evU32(p.Source)),
+		es = append(es, bpfMapOp(bpfMapUpdate, x.split, evPairKey(uint32(idx), uint32(flood)|evGated), make([]byte, 8)),
+			bpfMapOp(bpfMapUpdate, x.src, evU32(uint32(idx)), evU32(p.Source)),
 			l2tcAttachAt(d.nl, idx, tcEgressParent, x.splitp, evSplitName, mhTCPrio, 0x0003),
 			l2nlBrport(d.nl, idx, true, p.Flood))
 		if err := errors.Join(es...); err != nil {
@@ -468,6 +477,7 @@ func (d *linuxL2DP) forgetSegmentPort(p evLinuxPort) {
 	_ = d.nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(p.idx, 1, tcEgressParent, mhTCInfo()))
 	_ = bpfMapOp(bpfMapDelete, d.ev.src, evU32(uint32(p.idx)), nil)
 	_ = bpfMapOp(bpfMapDelete, d.ev.split, evPairKey(uint32(p.idx), uint32(p.block)), nil)
+	_ = bpfMapOp(bpfMapDelete, d.ev.split, evPairKey(uint32(p.idx), uint32(p.flood)|evGated), nil)
 }
 
 func (d *linuxL2DP) SplitDrops(port string) uint64 {
@@ -497,6 +507,7 @@ func (d *linuxL2DP) evClose() {
 		}
 	}
 	d.ev.close()
+	d.evGate.close()
 	d.ev = nil
 }
 
@@ -515,7 +526,7 @@ func newEVPNMPLSKernel(ev *evL2, d *vppDP) (evpnDataplane, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &evpnMPLSKernel{&linuxEVPNDataplane{nl: nl, ports: newPortWatch("EVPN attachment circuit")}, ev, vppEVI{d}}, nil
+	return &evpnMPLSKernel{&linuxEVPNDataplane{nl: nl, saMPLS: true, ports: newPortWatch("EVPN attachment circuit")}, ev, vppEVI{d}}, nil
 }
 
 // EnsureVNI, for an instance in VPP, finds the mirror of its BVI, if the router has an

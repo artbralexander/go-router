@@ -413,6 +413,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ip-sla/aggregated":      {Sum: "Statistics of the IP SLA operations by hour", Out: []SLAAggregated{}},
 	"GET /api/ip-sla/history":         {Sum: "Kept results of the IP SLA operations", Out: []SLAHistory{}},
 	"GET /api/ip-sla/reactions":       {Sum: "IP SLA reactions and their state", Out: []SLAReactionStatus{}},
+	"GET /api/ip-sla/twamp":           {Sum: "TWAMP and STAMP: the control server, its connections and sessions, and the twamp-light sessions", Out: TWAMPStatus{}},
 	"GET /api/ip-sla/responder":       {Sum: "The IP SLA responder: listeners, ports, senders and counters", Out: SLAResponderStatus{}},
 
 	// services
@@ -501,6 +502,8 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/lan-guard":                   {Sum: "DHCP snooping, ARP inspection, IP source guard and RA guard", Out: LANGuardStatus{}},
 	"GET /api/macsec":                      {Sum: "MACsec ports, their keys, key agreement sessions and counters", Out: MACsecReport{}},
 	"POST /api/macsec/clear":               {Sum: "Start the key agreement again", Query: "interface", Out: apiCleared{}},
+	"GET /api/subscribers":                 {Sum: "Subscriber sessions (ip subscriber), their interfaces and refused hosts", Out: SubscriberStatus{}},
+	"POST /api/subscribers/clear":          {Sum: "End subscriber sessions", Query: "interface host id user", Out: apiCleared{}},
 	"GET /api/dot1x":                       {Sum: "Port access control: 802.1X, MAB, sessions, dynamic authorization", Out: Dot1xStatus{}},
 	"GET /api/dot1x/supplicant":            {Sum: "The router's own 802.1X logins", Out: []SupplicantStatus{}},
 	"POST /api/dot1x/supplicant/restart":   {Sum: "Start the router's own 802.1X logins again", Query: "interface", Out: apiCleared{}},

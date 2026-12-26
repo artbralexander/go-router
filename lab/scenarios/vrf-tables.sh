@@ -146,5 +146,6 @@ works "b with d's number" c b d c
 check "b has the table asked for, d another one" sh -c "[ $(table b) = $td ] && [ $(table d) != $td ]"
 
 section "router health"
+check "no route of a former VRF's table is taken for one that something else removed" sh -c '! grep "removed from the kernel by something else" /tmp/router.log'
 check "no ERROR in the router log" sh -c '! grep -q level=ERROR /tmp/router.log'
 summary

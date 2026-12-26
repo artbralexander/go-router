@@ -346,6 +346,7 @@ func routingGrammar(g map[string]*cliNode) {
 		g[k] = v
 	}
 	g[modeTrack] = trackMode()
+	twampModes(g)
 	pbrGrammar(g)
 }
 
@@ -411,7 +412,7 @@ func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()
 		}
 	}
 	renderSLAReactions(c, w)
-	if len(slas) > 0 || c.SLAResponder != nil || c.SLAKeyChain != "" {
+	if len(slas) > 0 || c.SLAResponder != nil || c.TWAMP != nil || c.SLAKeyChain != "" {
 		sep()
 	}
 	tracks := slices.Clone(c.Tracks)

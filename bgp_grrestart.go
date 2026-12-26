@@ -563,6 +563,9 @@ func (b *BGP) grEOR(s *session, f afiSafi) {
 		s.eorIn = map[afiSafi]bool{}
 	}
 	s.eorIn[f] = true
+	if f == famEVPN {
+		s.heard.eor.Store(true)
+	}
 	b.grCheckLocked()
 }
 

@@ -31,12 +31,13 @@ var routeCodes = map[string]string{
 	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
 	protoLISP:   "l", // what a proxy ITR attracts (lisp_dp.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	protoSub:    "U", // a subscriber's Framed-Route (subscriber.go)
 	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
        B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
-       L - this router's own address in another VRF, U - routes of VPN clients and PPP users,
+       L - this router's own address in another VRF, U - routes of VPN clients, PPP users and subscribers,
        N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
        > - selected route, * - FIB route, r - rejected route
 `

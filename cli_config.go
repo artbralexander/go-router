@@ -273,7 +273,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
 	}
-	if isLISPExit(s.mode(), first) { // ios_lisp.go
+	if isLISPExit(s.mode(), first) || isFlexExit(s.mode(), first) { // ios_lisp.go, flexalgo_config.go
 		first = "exit"
 	}
 	word := ""
@@ -897,7 +897,7 @@ func (s *cfgSession) negate(line string) {
 			keep = append(keep, l)
 			continue
 		}
-		if tokensHavePrefix(l.text, canon) || aclEntryIs(s.mode(), l.text, text) {
+		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name
