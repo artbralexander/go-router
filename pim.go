@@ -320,6 +320,7 @@ type PIM struct {
 	ifaces []*pimIface
 	byName map[string]*pimIface
 	byVif  map[int]*pimIface
+	core   *pimIface // the way to other PEs (pim_core.go), not in ifaces
 	mr     mrouteDP
 	regVif int
 
@@ -353,6 +354,9 @@ type PIM struct {
 	overrides map[jpEntry]jpOverride
 	df        map[netip.Addr]*dfRP // elections per bidirectional RP address
 	rawUni    pimUniConn
+	coreView  *pimCoreView
+	coreTell  func(*pimCoreDemand)
+	demand    *pimCoreDemand // the last one told
 	regTx     uint64
 	regRx     uint64
 
@@ -597,6 +601,9 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 			}
 			p.links.keep(nil)
 			p.autoOpens.forget(nil, autoOpened.close)
+			if p.core != nil {
+				p.dropCore()
+			}
 			mr := p.mr
 			p.mu.Unlock()
 			mr.Close()
@@ -753,11 +760,8 @@ func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo, socks pimSocks) (err er
 	if p.byName[info.Name] != nil {
 		return fmt.Errorf("%s runs already", info.Name)
 	}
-	vif := 0
-	for p.byVif[vif] != nil {
-		vif++
-	}
-	if vif >= maxVIFs-1 {
+	vif := p.freeVIF()
+	if vif < 0 {
 		return fmt.Errorf("too many interfaces for the kernel (%d)", maxVIFs-1)
 	}
 	conn, iconn := socks.pim, socks.igmp

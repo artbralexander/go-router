@@ -103,6 +103,7 @@ type VRFs struct {
 	hosts   map[netip.Addr]map[nlri]*bgpPath // MAC/IP routes of other VTEPs with an L3VNI
 	segs    vrfSegments                      // their Ethernet segments (evpn_massmove.go)
 	local   *localHosts                      // hosts that are here (evpn_irb.go)
+	mvpn    map[mvVRFFam][]uint64            // communities that name the PE and VRF of a source (mvpn.go)
 
 	qmu   sync.Mutex
 	queue []leakEvent
@@ -297,6 +298,8 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	} else if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
+		mvStrip(a)
+		a.ExtCommunities = append(a.ExtCommunities, m.mvpn[mvVRFFam{v.name, n.Fam == famIPv6}]...) // mvpn.go
 		m.global.SetLocal(v.vpnNLRI(n), a, mplsLabelField(v.p.label, true))
 	}
 	if v.cfg.VNI != 0 && !toEVPN {

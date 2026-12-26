@@ -57,6 +57,9 @@ type BGP struct {
 	onEVPNMPLS func(n nlri, best *bgpPath)
 	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
 	onVPLS func(n nlri, best *bgpPath)
+	// onMVPN is the same for the routes of multicast VPNs and for unicast VPN routes, which
+	// tell behind which PE a source is (mvpn.go).
+	onMVPN func(n nlri, best *bgpPath)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
 	pol   *routePolicy
 	netRM map[netip.Prefix]string

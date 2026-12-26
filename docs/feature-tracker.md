@@ -98,7 +98,8 @@ unchanged. The change that finishes a feature updates its row here.
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, EVPN-VPWS, pseudowires and VPLS; what VPP cannot do (control word, Ethernet segments, anycast gateways) stays in the kernel per service, with its reason in `show dataplane` | `mpls forwarding backend vpp` ([vpp.md](vpp.md#ethernet-over-mpls)) | done |
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
-| Multicast VPN (MVPN), EVPN multicast | `mdt`, `address-family ipv4 mvpn` | wave 3 |
+| Multicast VPN, IPv4 and IPv6: BGP (RFC 6514), ingress replication, source trees | `mdt`, `address-family ipv4 mvpn` ([mvpn.md](mvpn.md)) | done |
+| Multicast VPN with GRE (draft-rosen); EVPN multicast | `mdt default A.B.C.D` | wave 3 |
 
 ## Gateway redundancy
 

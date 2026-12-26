@@ -191,7 +191,11 @@ func (p *PIM) lateRefusals() {
 			p.log.Warn("register vif", "err", err)
 			p.regVif = -1
 			p.recompute()
-		} else if i := p.byVif[v]; i != nil {
+		} else if i := p.byVif[v]; i != nil && i == p.core {
+			p.log.Warn("add vif", "if", i.ifc.Name, "err", err)
+			p.dropCore() // the multicast VPN attaches it again
+			p.recompute()
+		} else if i != nil {
 			p.removeIface(i, "add vif: "+err.Error())
 		}
 	}

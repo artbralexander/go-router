@@ -19,6 +19,7 @@ import (
 //	bgp-vpn        BGP: VPNv4/VPNv6 routes re-advertised with next hop self (option B)
 //	bgp-lu         BGP: labeled unicast routes re-advertised with next hop self (option C)
 //	vrf:NAME       the VPN label of a VRF (a fixed number from the configuration)
+//	mvpn           multicast VPNs: one per VRF, and one per VRF and sending PE
 //	l2vpn          pseudowires and VPLS label blocks
 //	sr-global      segment routing's global block, held as a whole (sr_block.go)
 //	sr-local       its local block
@@ -33,6 +34,7 @@ const (
 	labelOwnerBGPLU  = "bgp-lu"
 	labelOwnerL2VPN  = "l2vpn"
 	labelOwnerEVPN   = "evpn"
+	labelOwnerMVPN   = "mvpn"
 )
 
 // labelOwnerVRF is the owner of a VRF's VPN label.
