@@ -19,12 +19,14 @@ import (
 //
 // Locks: an IGP calls publish, adjLabel and current with its own lock held, so nothing
 // here may call an IGP, the RIB or LDP while s.mu is held. The RIB reads the labels
-// from an atomic snapshot (label). What needs those three happens in Run.
+// from an atomic snapshot (label). What needs those three happens in Run. Nothing asks
+// or orders the kernel with s.mu held either: see sr_late.go.
 type SR struct {
 	labels *labelSpace
 	mrib   *MainRIB
 	ldp    atomic.Pointer[LDP]
-	dp     mplsDataplane // through the mirror (mpls_fwd.go)
+	dp     mplsDataplane      // through the mirror (mpls_fwd.go)
+	dpw    lateWriter[uint32] // and the orders to it: sr_late.go
 	log    *slog.Logger
 	kicked chan struct{}
 
@@ -42,15 +44,23 @@ type SR struct {
 	views     map[string]*srView
 	clients   map[string]func() // an IGP's "the parameters changed"
 	adjs      map[srAdjKey]*srAdjLabel
-	lfib      map[uint32]lfibEntry
-	failed    map[uint32]string // labels the kernel refused, and why
-	warned    map[string]bool   // conflicts already logged
+	lfib      map[uint32]lfibEntry // as ordered
+	failed    map[uint32]string    // labels the kernel refused, and why
+	warned    map[string]bool      // conflicts already logged
 	swept     bool
 
 	lo      func() int
 	stray   func(b SRBlock) ([]uint32, error) // labels in the kernel, for the sweep
+	strays  late[SRBlock, srStrays]           // its answers
 	adjKeep time.Duration
 	started time.Time
+
+	refusals srRefusals // sr_late.go
+}
+
+type srStrays struct {
+	labels []uint32
+	err    error
 }
 
 // srAdjKey names an adjacency; its label survives a flap.
@@ -70,18 +80,34 @@ func newSR(labels *labelSpace, mrib *MainRIB, dp mplsDataplane) *SR {
 	s := &SR{labels: labels, mrib: mrib, dp: dp, log: slog.With("proto", "sr"), kicked: make(chan struct{}, 1),
 		views: map[string]*srView{}, clients: map[string]func(){}, adjs: map[srAdjKey]*srAdjLabel{},
 		lfib: map[uint32]lfibEntry{}, failed: map[uint32]string{}, warned: map[string]bool{},
-		lo: loopbackIndex, stray: mplsKernelLabels,
+		lo: lateLoopback(), stray: mplsKernelLabels,
 		adjKeep: 30 * time.Minute} // RFC 8402 3.4: a label must not mean something else soon after a flap
+	s.dpw.bulk, s.dpw.after = true, s.orderEnded
 	s.res.Store(srCompute(nil, nil, nil, 0))
 	mrib.onSwitch(s.kick)
 	return s
 }
 
-func loopbackIndex() int {
-	if i, err := net.InterfaceByName("lo"); err == nil {
-		return i.Index
+// lateLoopback finds the loopback's index, without waiting for the kernel (late.go). It
+// never changes, so one answer is enough; until then it is what it always is.
+func lateLoopback() func() int {
+	var l late[struct{}, int]
+	var index atomic.Int64
+	return func() int {
+		if i := index.Load(); i > 0 {
+			return int(i)
+		}
+		if i, _ := l.ask(struct{}{}, func() int {
+			if i, err := net.InterfaceByName("lo"); err == nil {
+				return i.Index
+			}
+			return 0
+		}); i > 0 {
+			index.Store(int64(i))
+			return i
+		}
+		return 1
 	}
-	return 1
 }
 
 func (s *SR) kick() {
@@ -334,7 +360,6 @@ func (s *SR) Run(ctx context.Context) error {
 		if l := s.ldp.Load(); l != nil {
 			ldp = l.label
 		}
-		s.syncLFIB(res.repaired(repaired, ldp))
 		var tell []func()
 		if ps != toldParams {
 			known, toldParams = map[string]bool{}, ps
@@ -352,6 +377,7 @@ func (s *SR) Run(ctx context.Context) error {
 		}
 		active := ps != nil && len(s.views) > 0 && !s.noPush.Load()
 		s.mu.Unlock()
+		s.syncLFIB(res.repaired(repaired, ldp))
 
 		want := prefer
 		if ps != nil {
@@ -411,8 +437,9 @@ func (s *SR) finish() {
 	for l := range keep {
 		delete(s.lfib, l) // stays in the kernel; the next process writes or sweeps it
 	}
-	s.syncLFIB(nil)
 	s.mu.Unlock()
+	s.syncLFIB(nil)
+	s.dpw.flush() // the labels are free for others when Run returns
 	s.mrib.SetSRLabeler(nil, [2]bool{})
 	if !grExiting.Load() {
 		s.mrib.Relabel()
@@ -444,43 +471,6 @@ func (s *SR) expireAdjs(now time.Time) {
 	}
 }
 
-// syncLFIB programs the difference to the label table. Entries the kernel refused are
-// tried again at every call. Caller holds mu.
-func (s *SR) syncLFIB(want map[uint32]lfibEntry) {
-	if s.dp == nil {
-		return
-	}
-	for l := range s.lfib {
-		if _, ok := want[l]; !ok {
-			if err := s.dp.Delete(l); err != nil {
-				s.log.Warn("label delete", "label", l, "err", err)
-			}
-			delete(s.lfib, l)
-		}
-	}
-	for l := range s.failed {
-		if _, ok := want[l]; !ok {
-			delete(s.failed, l)
-		}
-	}
-	for l, e := range want {
-		if old, ok := s.lfib[l]; ok && old.equal(e) {
-			continue
-		}
-		if err := s.dp.Replace(l, e.Paths); err != nil {
-			if s.failed[l] != err.Error() {
-				s.log.Debug("label not installed", "label", l, "prefix", e.FEC, "err", err)
-			}
-			s.failed[l] = err.Error()
-			delete(s.lfib, l) // the kernel may hold the old entry; it is replaced or deleted below
-			_ = s.dp.Delete(l)
-			continue
-		}
-		delete(s.failed, l)
-		s.lfib[l] = e
-	}
-}
-
 // installed returns the entry of a label in the kernel's table.
 func (s *SR) installed(label uint32) (lfibEntry, bool) {
 	if s == nil {
@@ -496,32 +486,43 @@ func (s *SR) installed(label uint32) (lfibEntry, bool) {
 // kernel (a graceful restart, or a crash) and this one did not write again: when every
 // IGP that runs has published, so after the end of a graceful restart.
 func (s *SR) sweep() {
+	due := func() *srParams {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ps := s.params.Load()
+		if s.swept || ps == nil || s.stray == nil || len(s.clients) == 0 || time.Since(s.started) < 5*time.Second {
+			return nil
+		}
+		for n := range s.clients {
+			if s.views[n] == nil && time.Since(s.started) < 31*time.Minute { // the longest grace period
+				return nil
+			}
+		}
+		return ps
+	}
+	ps := due()
+	if ps == nil {
+		return
+	}
+	ans, ok := s.strays.take(ps.Global, func() (a srStrays) {
+		a.labels, a.err = s.stray(ps.Global)
+		return a
+	})
+	if !ok {
+		return // the kernel is slow: again at the next tick
+	}
+	if ans.err != nil {
+		s.log.Debug("kernel label table", "err", ans.err)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	ps := s.params.Load()
-	if s.swept || ps == nil || s.stray == nil || len(s.clients) == 0 || time.Since(s.started) < 5*time.Second {
-		return
-	}
-	for n := range s.clients {
-		if s.views[n] == nil && time.Since(s.started) < 31*time.Minute { // the longest grace period
-			return
-		}
-	}
 	s.swept = true
-	ls, err := s.stray(ps.Global)
-	if err != nil {
-		s.log.Debug("kernel label table", "err", err)
-		return
+	left := slices.DeleteFunc(ans.labels, func(l uint32) bool { _, ok := s.lfib[l]; return ok })
+	s.mu.Unlock()
+	for _, l := range left {
+		s.deleteLabel(l)
 	}
-	n := 0
-	for _, l := range ls {
-		if _, ok := s.lfib[l]; !ok {
-			_ = s.dp.Delete(l)
-			n++
-		}
-	}
-	if n > 0 {
-		s.log.Info("labels of an earlier process deleted", "labels", n)
+	if len(left) > 0 {
+		s.log.Info("labels of an earlier process deleted", "labels", len(left))
 	}
 }
 

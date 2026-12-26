@@ -356,11 +356,13 @@ func TestSRRepairPaths(t *testing.T) {
 // ---------------------------------------------------------------- the manager
 
 type srLFIB struct {
-	mu sync.Mutex
-	m  map[uint32][]lfibPath
+	kernel stall // late_test.go
+	mu     sync.Mutex
+	m      map[uint32][]lfibPath
 }
 
 func (f *srLFIB) Replace(l uint32, p []lfibPath) error {
+	f.kernel.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.m[l] = p
@@ -368,6 +370,7 @@ func (f *srLFIB) Replace(l uint32, p []lfibPath) error {
 }
 
 func (f *srLFIB) Delete(l uint32) error {
+	f.kernel.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.m, l)
@@ -406,16 +409,14 @@ func TestSRManagerWaitsForLabels(t *testing.T) {
 	v := srTestView()
 	v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
 	s.publish("isis", v, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
+	s.dpw.flush()
 	if _, ok := f.get(16002); !ok {
 		t.Error("label 16002 not installed")
 	}
 	s.configure(nil, nil, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
+	s.dpw.flush()
 	if _, ok := f.get(16002); ok || len(a.Blocks()) != 0 {
 		t.Errorf("left behind after the configuration went: %v %v", f.m, a.Blocks())
 	}
@@ -478,10 +479,10 @@ func TestSRSweep(t *testing.T) {
 	v := srTestView()
 	v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
 	s.publish("ospf", v, nil)
-	s.mu.Lock()
 	s.syncLFIB(s.res.Load().lfib)
-	s.mu.Unlock()
-	s.sweep()
+	s.dpw.flush()
+	eventually(t, 10*time.Second, "the sweep", func() bool { s.sweep(); return s.swept })
+	s.dpw.flush()
 	if _, ok := f.m[16500]; ok {
 		t.Error("label 16500 of the earlier process is still there")
 	}
