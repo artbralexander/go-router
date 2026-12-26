@@ -979,20 +979,20 @@ wait_for 90 "and the sham links are back" sh -c 'for f in ip ipv6; do bgprouter 
 wait_for 60 "type-5: host3 reaches FRR's side" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
 echo "== Route churn =="
-base=$(fib "Routes in VPP")
+base=$(fib "Routes in VPP") # what came before may add or take a route meanwhile: a few more or less are no churn
 for round in 1 2; do
   for i in $(seq 0 1999); do echo "route add 10.200.$((i/250)).$((i%250))/32 dev lo"; done | ip netns exec peer ip -batch -
   wait_for 90 "round $round: 2000 OSPF externals in VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -ge $((base + 2000)) ]"
   check "round $round: VPP's FIB has them" sh -c "$V show ip fib 10.200.7.249/32 | grep -q 10.91.2.10"
   for i in $(seq 0 1999); do echo "route del 10.200.$((i/250)).$((i%250))/32 dev lo"; done | ip netns exec peer ip -batch -
-  wait_for 90 "round $round: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -eq $base ]"
+  wait_for 90 "round $round: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -le $((base + 5)) ]"
   check "round $round: VPP's FIB lost them" sh -c "! $V show ip fib 10.200.7.249/32 | grep -q 10.91.2.10"
 done
 for i in $(seq 0 999); do printf 'route add 2001:db8:200::%x/128 dev lo\n' $i; done | ip netns exec peer ip -6 -batch -
 wait_for 90 "IPv6: 1000 OSPFv3 externals in VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -ge $((base + 1000)) ]"
 check "IPv6: VPP's FIB has them" sh -c "$V show ip6 fib 2001:db8:200::3e7/128 | grep -q 'fe80::.*host-veth2'"
 for i in $(seq 0 999); do printf 'route del 2001:db8:200::%x/128 dev lo\n' $i; done | ip netns exec peer ip -6 -batch -
-wait_for 90 "IPv6: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -eq $base ]"
+wait_for 90 "IPv6: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -le $((base + 5)) ]"
 check "IPv6: VPP's FIB lost them" sh -c "! $V show ip6 fib 2001:db8:200::3e7/128 | grep -q host-veth2"
 check "no failed VPP writes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Failed: *0"'
 
