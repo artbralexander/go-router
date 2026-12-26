@@ -23,9 +23,11 @@ pass=0; fail=0
 ok() { echo "  PASS  $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 wait_for() { # SECONDS NAME COMMAND
-  _end=$(($(date +%s) + $1))
+  _t0=$(date +%s); _end=$((_t0 + $1))
   while :; do
-    if eval "$3" >/dev/null 2>&1; then ok "$IGP: $2"; return 0; fi
+    if eval "$3" >/dev/null 2>&1; then
+      _d=$(($(date +%s) - _t0)); [ $_d -gt 3 ] && ok "$IGP: $2 (${_d}s)" || ok "$IGP: $2"; return 0
+    fi
     [ $(date +%s) -ge $_end ] && break; sleep 1
   done
   bad "$IGP: $2"; echo "    command: $3"; eval "$3" 2>&1 | head -12 | sed 's/^/    /'; diag; return 1
