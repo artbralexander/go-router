@@ -572,6 +572,33 @@ func TestPTPSimMasterLost(t *testing.T) {
 	}
 }
 
+// The step rests on all samples since the master was heard, not on the last one: packets that were
+// held up do not decide it.
+func TestPTPLine(t *testing.T) {
+	var p [][2]float64
+	for i := range 40 {
+		x := float64(i) / 8
+		p = append(p, [2]float64{x, 5e9 + 40_000*x + float64(i%3)*1000})
+	}
+	for _, i := range []int{0, 7, 19, 38, 39} {
+		p[i][1] += 30e6
+	}
+	slope, last, spread := ptpLine(p)
+	if end := 5e9 + 40_000*39.0/8; math.Abs(slope-40_000) > 1500 || math.Abs(last-end) > 5000 || spread < 1e6 {
+		t.Errorf("slope %.0f, last %.0f (want %.0f), spread %.0f", slope, last, end, spread)
+	}
+	many := make([][2]float64, 5000)
+	for i := range many {
+		many[i] = [2]float64{float64(i), 7 * float64(i)}
+	}
+	if slope, last, spread := ptpLine(many); slope != 7 || last != 7*4999 || spread != 0 {
+		t.Error(slope, last, spread)
+	}
+	if slope, last, _ := ptpLine([][2]float64{{0, 3}}); slope != 0 || last != 3 {
+		t.Error(slope, last)
+	}
+}
+
 // With noisy time stamps the frequency of the moment is worth little: a clock on its own runs at
 // the mean of the last minutes.
 func TestPTPSimNoisyHoldover(t *testing.T) {

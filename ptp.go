@@ -750,8 +750,7 @@ func (p *ptpPort) addDelay(d float64) {
 	if p.delays = append(p.delays, d); len(p.delays) > ptpDelayWindow {
 		p.delays = p.delays[1:]
 	}
-	s := slices.Sorted(slices.Values(p.delays))
-	p.delay = max((s[(len(s)-1)/2]+s[len(s)/2])/2, 0)
+	p.delay = max(ptpMedian(slices.Clone(p.delays)), 0)
 }
 
 func (e *ptpEngine) onPdelay(p *ptpPort, m *ptpMsg, raw int64) {

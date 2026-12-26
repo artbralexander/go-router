@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -252,7 +253,7 @@ func (d *ptpDisc) sample(off float64, at int64, now time.Time) (stepped bool) {
 	if n := len(d.points); n < 3 && !d.force || float64(at-d.origin)/1e9 < d.class.Span {
 		return false
 	}
-	slope, spread := ptpSlope(d.points)
+	slope, off, spread := ptpLine(d.points)
 	d.noise = spread
 	d.points = nil
 	d.base -= slope
@@ -315,26 +316,39 @@ func (d *ptpDisc) steerPI(off float64, gap time.Duration) {
 	}
 }
 
-// ptpSlope fits a line through (seconds, ns): the slope in ppb and the mean distance from it.
-func ptpSlope(p [][2]float64) (slope, spread float64) {
-	var mx, my, sxx, sxy float64
-	n := float64(len(p))
+// ptpLine lays a line through (seconds, ns) by medians (Theil and Sen), so that a few packets that
+// were held up somewhere do not move it: the slope in ppb, where the line is at the last point, and
+// the mean distance of the points from it.
+func ptpLine(p [][2]float64) (slope, last, spread float64) {
+	every := len(p)/64 + 1 // enough pairs to choose from
+	var v []float64
+	for i := 0; i < len(p); i += every {
+		for j := i + every; j < len(p); j += every {
+			if dx := p[j][0] - p[i][0]; dx > 0 {
+				v = append(v, (p[j][1]-p[i][1])/dx)
+			}
+		}
+	}
+	slope = ptpMedian(v)
+	end := p[len(p)-1][0]
+	v = v[:0]
 	for _, q := range p {
-		mx += q[0] / n
-		my += q[1] / n
+		v = append(v, q[1]+slope*(end-q[0]))
 	}
-	for _, q := range p {
-		sxx += (q[0] - mx) * (q[0] - mx)
-		sxy += (q[0] - mx) * (q[1] - my)
+	last = ptpMedian(v)
+	for _, x := range v {
+		spread += math.Abs(x-last) / float64(len(v))
 	}
-	if sxx == 0 {
-		return 0, 0
+	return slope, last, spread
+}
+
+// ptpMedian sorts v; 0 for none.
+func ptpMedian(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
 	}
-	slope = sxy / sxx
-	for _, q := range p {
-		spread += math.Abs(q[1]-my-slope*(q[0]-mx)) / n
-	}
-	return slope, spread
+	slices.Sort(v)
+	return (v[(len(v)-1)/2] + v[len(v)/2]) / 2
 }
 
 // ptpDuration writes nanoseconds for people.
