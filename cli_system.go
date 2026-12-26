@@ -625,7 +625,7 @@ type activityReader struct {
 func (a activityReader) Read(p []byte) (int, error) {
 	n, err := a.r.Read(p)
 	if n > 0 {
-		a.last.Store(time.Now().UnixNano())
+		a.last.Store(sinceStart(time.Now()))
 	}
 	return n, err
 }
@@ -638,7 +638,7 @@ func idleWatch(last *atomic.Int64, timeout time.Duration, out io.Writer, restore
 	}
 	go func() {
 		for {
-			idle := time.Since(time.Unix(0, last.Load()))
+			idle := time.Duration(sinceStart(time.Now()) - last.Load())
 			if idle >= timeout {
 				if restore != nil {
 					restore()

@@ -859,7 +859,7 @@ func (c *cliCtx) script(root *cliNode) int {
 // interactive runs the CLI on a terminal with full line editing.
 func (c *cliCtx) interactive(root *cliNode, fd int) int {
 	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	last.Store(sinceStart(time.Now()))
 	idleWatch(&last, c.idle, c.out, c.restore)
 	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }
