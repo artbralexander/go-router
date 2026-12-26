@@ -1989,6 +1989,7 @@ route-map NAME permit|deny SEQ
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
  match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
+ set metric BANDWIDTH DELAY RELIABILITY LOAD MTU  ! for redistribution into EIGRP only
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -3145,6 +3146,8 @@ router rip                                   ! RIP for IPv4; nothing runs withou
  distance 90 10.0.0.2 0.0.0.0 10             ! what 10.0.0.2 advertises, of access list 10
  distribute-list 10 in eth0
  distribute-list prefix PL out
+ distribute-list gateway GW in               ! only from the neighbors that prefix list GW permits
+ distribute-list prefix PL gateway GW in eth0
  offset-list 10 in 3 eth0
  maximum-paths 4
  auto-summary                                ! off unless configured

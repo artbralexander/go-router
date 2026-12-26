@@ -272,14 +272,31 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		}
 		if e.Type != "" {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
-		} else if e.Proto == "connected" || !e.NextHop.IsValid() && e.Iface != "" {
+		} else if e.Proto == "connected" || !e.NextHop.IsValid() && e.Iface != "" && len(e.Alt) == 0 {
 			leak := ""
 			if e.LeakFrom != "" {
 				leak = " (vrf " + e.LeakFrom + ")"
 			}
 			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
-			fmt.Fprintf(c.out, "  %s %s, via %s\n", fib, e.NextHop, orDash(e.Iface))
+			hop := func(a netip.Addr, ifn string, weight int, labels []uint32) {
+				s := "directly connected"
+				if a.IsValid() {
+					s = a.String()
+				}
+				s += ", via " + orDash(ifn)
+				if weight > 1 {
+					s += fmt.Sprintf(", weight %d", weight)
+				}
+				if len(labels) > 0 {
+					s += ", label " + labelsText(labels)
+				}
+				fmt.Fprintf(c.out, "  %s %s\n", fib, s)
+			}
+			hop(e.NextHop, e.Iface, int(e.Weight), e.Labels)
+			for _, p := range e.Alt {
+				hop(p.Addr, p.Iface, int(p.Weight), p.Labels)
+			}
 			if b := backupText(e); b != "" {
 				fmt.Fprintf(c.out, "    %s\n", b)
 			}
