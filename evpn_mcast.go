@@ -44,6 +44,7 @@ const (
 	mcRouterAge   = 255 * time.Second
 	mcLearn       = 35 * time.Second // longer than a round of queries, and than the interval of PIM hellos
 	mcOffDelay    = 5 * time.Second  // turned off: until the others flood to this VTEP again
+	mcEndedFor    = 2 * time.Second  // the routes of a VTEP that fails go within this time
 	mcLinger      = 8 * time.Second  // the joins of a VTEP that disappeared, until its hosts have answered here
 	mcLingerResp  = 4 * time.Second
 	mcLeaseFor    = 10 * time.Second
@@ -245,6 +246,7 @@ type mcPort struct {
 	leaves map[mcKey]mcLeave
 	left   map[netip.Addr]time.Time // segment: until when a join from another VTEP may be older than a leave heard here
 	linger map[mcKey]mcLinger7
+	ended  []mcEnded // joins of others that went right after a leave
 	asks   []mcAsk
 	over   bool      // more groups than the limit
 	probe  time.Time // over, but fewer now: the hosts were asked again, this is when they have answered
@@ -253,6 +255,12 @@ type mcPort struct {
 type mcLinger7 struct {
 	flags uint8
 	until time.Time
+}
+
+// mcEnded is a join that another VTEP took back while a leave was fresh.
+type mcEnded struct {
+	r  mcRoute
+	at time.Time
 }
 
 // mcSeg is what the engine needs to know of a segment's port.
@@ -497,14 +505,29 @@ func (x *evpnMcast) lostSync(v *mcVNI, r mcRoute) {
 		return
 	}
 	now := x.e.now()
-	if l, ok := p.leaves[r.key]; ok && now.Before(l.until.Add(mcOffDelay)) {
+	fresh := func(k mcKey) bool {
+		l, ok := p.leaves[k]
+		return ok && now.Before(l.until.Add(mcOffDelay))
+	}
+	if x.segs[v.VNI][p.name].has(r.orig) && (fresh(r.key) || fresh(mcKey{Grp: r.key.Grp})) {
+		// The end of the leave, if that VTEP stays. A host may have joined again since, and
+		// the VTEP failed: its routes go in any order, so the join is kept until that is clear.
+		p.ended = slices.DeleteFunc(p.ended, func(e mcEnded) bool { return now.Sub(e.at) > mcEndedFor })
+		p.ended = append(p.ended, mcEnded{r, now})
 		return
 	}
-	if l, ok := p.leaves[mcKey{Grp: r.key.Grp}]; ok && now.Before(l.until.Add(mcOffDelay)) {
-		return
-	}
-	p.linger[r.key] = mcLinger7{r.flags, now.Add(mcLinger)}
+	p.keep(r, now)
 	p.askAll(mcFam(r.key.Grp), now)
+}
+
+// keep goes on with a join of a VTEP that failed until the hosts have answered here.
+func (p *mcPort) keep(r mcRoute, now time.Time) {
+	p.linger[r.key] = mcLinger7{r.flags, now.Add(mcLinger)}
+}
+
+// has: that VTEP serves the segment too.
+func (s mcSeg) has(a netip.Addr) bool {
+	return slices.Contains(strings.Fields(strings.Trim(s.Peers, "[]")), a.String())
 }
 
 // lateSync: a join that another VTEP heard before this one heard a leave of the group. The
@@ -1032,8 +1055,14 @@ func (x *evpnMcast) sync(now time.Time) {
 					clear(p.groups) // the port-channel is down: the others ask the hosts
 					clear(p.leaves)
 					clear(p.left)
-					p.asks = nil
+					p.asks, p.ended = nil, nil
 				} else if p != nil && seg.Up && seg.Peers != v.segs[name].Peers {
+					for _, e := range p.ended {
+						if !seg.has(e.r.orig) && now.Sub(e.at) <= mcEndedFor {
+							p.keep(e.r, now)
+						}
+					}
+					p.ended = nil
 					p.askAll(0, now)
 					p.askAll(1, now)
 				}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -23,6 +24,16 @@ type mcRig struct {
 	hosts []*mcHost
 	plan  mcVNIPlan
 	dead  map[string]bool // their daemons
+	step  time.Duration   // of run; 0 is a second
+	think time.Duration   // how long hosts take to answer a query
+	later []mcAnswer
+}
+
+// mcAnswer is a query that a host has not answered yet.
+type mcAnswer struct {
+	at time.Time
+	h  *mcHost
+	q  *igmpMsg
 }
 
 type mcHost struct {
@@ -54,6 +65,10 @@ func (d *mcFake) McSend(v mcDev, port string, dst netip.Addr, b []byte) error {
 	if h, ok := mcParseFrame(mcFrame(hwaddr("02:00:00:00:00:01"), dst, b)); ok && h.Msg.Type == igmpQuery {
 		for _, x := range d.r.hosts {
 			if slices.Contains(x.at, d.vtep+"/"+port) {
+				if d.r.think > 0 {
+					d.r.later = append(d.r.later, mcAnswer{d.r.clock.Add(d.r.think), x, h.Msg})
+					continue
+				}
 				d.r.answer(x, h.Msg)
 			}
 		}
@@ -91,8 +106,16 @@ func newMcRig(t *testing.T, seed int64) *mcRig {
 
 // run lets time pass.
 func (r *mcRig) run(d time.Duration) {
-	for ; d > 0; d -= time.Second {
-		r.clock = r.clock.Add(time.Second)
+	step := cmp.Or(r.step, time.Second)
+	for ; d > 0; d -= step {
+		r.clock = r.clock.Add(step)
+		r.later = slices.DeleteFunc(r.later, func(a mcAnswer) bool {
+			if r.clock.Before(a.at) {
+				return false
+			}
+			r.answer(a.h, a.q)
+			return true
+		})
 		for i := 0; i < 5; i++ { // messages within the second
 			for a, n := range r.nodes {
 				if r.dead[a] {
@@ -465,6 +488,32 @@ func TestMcastSegmentVTEPFails(t *testing.T) {
 		for i := range 30 {
 			r.run(time.Second)
 			r.check(fmt.Sprint(i, " s after the failure of ", dead), false)
+		}
+	}
+}
+
+// A host that leaves and joins again, and then the VTEP that heard it fails: the withdrawal of
+// its join is not the end of that leave.
+func TestMcastRejoinThenVTEPFails(t *testing.T) {
+	for _, dead := range []string{"10.0.0.1", "10.0.0.2"} {
+		for seed := int64(1); seed <= 12; seed++ {
+			r := newMcRig(t, seed)
+			r.addHosts()
+			r.join(r.host("both"), "239.1.1.1", anySource())
+			r.run(45 * time.Second)
+			r.join(r.host("both"), "239.1.1.1", mcSet{})
+			r.run(4 * time.Second)
+			r.join(r.host("both"), "239.1.1.1", anySource())
+			r.run(time.Duration(seed%4+1) * time.Second)
+			r.check("joined again", false)
+			r.step, r.think = 100*time.Millisecond, 2*time.Second
+			r.off[dead], r.dead[dead] = true, true
+			r.nodes[dead].up["po1"] = false
+			r.sync()
+			for i := range 100 {
+				r.run(100 * time.Millisecond)
+				r.check(fmt.Sprintf("seed %d, %d00 ms after the failure of %s", seed, i+1, dead), false)
+			}
 		}
 	}
 }
