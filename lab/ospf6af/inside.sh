@@ -13,7 +13,13 @@ set -u
 pass=0
 failed=0
 ok() { echo "PASS $1"; pass=$((pass + 1)); }
-bad() { echo "FAIL $1"; failed=$((failed + 1)); }
+bad() { echo "FAIL $1"; failed=$((failed + 1)); evidence; }
+# what the router and b2 know at the moment of a failure
+evidence() {
+  echo "    -- $(date +%T), load $(cut -d' ' -f1-3 /proc/loadavg)"
+  { cli "show ospfv3 neighbor"; cli "show bfd peers brief"; ip route show proto ospf; ip -4 -br addr show
+    h b2 ip -4 -br addr show; b b2 show ospf neighbors o4; tail -n 25 /run/go.log; } 2>&1 | cut -c1-220 | sed 's/^/    /'
+}
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
 never() { n=$1; shift; if "$@" >/dev/null 2>&1; then bad "$n"; else ok "$n"; fi; }
 wait_for() {
