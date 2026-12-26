@@ -307,7 +307,8 @@ Runs containers on the router, for small services next to the network. Off by de
 
 Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
 IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
-[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)), and so is selective multicast with
+route types 6 to 8 ([evpn-multicast.md](evpn-multicast.md)). In the order of work:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
@@ -315,7 +316,6 @@ IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.
 | EVPN over VXLAN and EVPN over MPLS stitched at layer 2: a gateway has one bridge domain on both, so that a VLAN and its subnet reach from a VXLAN fabric into an MPLS network. It passes type 2 and 3 routes on with its own next hop and with the VNI or label of the other side, translates the route targets, never floods a frame back to the side it came from, and lets a MAC address move between the sides. Two gateways for one domain: one forwarder for flooded frames, and no loop. Built together with the VPLS interworking, which needs the same parts (split horizon between sides, one forwarder). What can run in VPP is to be found out; the rest stays in the kernel with its reason in `show dataplane`. IOS XE commands to be looked up; layer 3 is the border gateway row below | L | EVPN over MPLS, border gateways |
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, VPWS, and the pseudowires and VPLS that exist. VPP has the parts (MPLS tunnels for Ethernet, labels that end in a bridge domain, split horizon groups); without this the ports run in kernel mode. What VPP cannot do, such as the split horizon of Ethernet segments, stays in the kernel with its reason in `show dataplane` | L | EVPN over MPLS, VPWS |
 | VNIs between sites: border gateways that pass type 2 routes on between two fabrics (type 5 routes are done, also from VXLAN to an MPLS VPN), route targets for stitching, and an L3VNI that differs between the fabrics | L | - |
-| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
 | Multicast underlay instead of ingress replication | M | multicast branch |
 | EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
 

@@ -14,6 +14,7 @@ import "time"
 //	         6      GETVPN
 //	         9      subscriber sessions                    7      EVPN multihoming
 //	         0x0500 mirror                                 9      subscriber sessions
+//	                                                       10     EVPN selective multicast
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror
