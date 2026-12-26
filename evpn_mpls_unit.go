@@ -181,6 +181,7 @@ func l2vpnEVPNShowNode() *cliNode {
 	}
 	return kw("evpn", "EVPN",
 		esShowNode("ethernet-segment"), // cli_evpn_mh.go
+		evpnMcastShowNode(),
 		kw("summary", "Summary of EVPN over MPLS").do(func(c *cliCtx, _ []string) error { return c.showEVPNSummary() }),
 		kw("evi", "EVPN instances over MPLS",
 			kw("all", "All instances", kw("detail", "Labels, PEs and counters").do(evi(0, true))).do(evi(0, false)),

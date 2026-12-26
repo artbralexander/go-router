@@ -43,6 +43,9 @@ type linuxEVPNDataplane struct {
 	// evpn_single_linux.go, evpn_lease_linux.go
 	saSwept, saStopped, saMPLS bool
 	gate                       evGateMaps
+
+	mcOnce sync.Once
+	mc     *linuxMcast // evpn_mcast_linux.go
 }
 
 func newEVPNDataplane() (evpnDataplane, error) {

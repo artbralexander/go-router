@@ -565,9 +565,10 @@ func cliTree() *cliNode {
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
-			isisClearNode(),  // isis_opts.go
-			l2tpClearNode(),  // cli_l2tp.go
-			vpdnClearNode(),  // cli_vpdn.go
+			evpnMcastClearNode(),
+			isisClearNode(), // isis_opts.go
+			l2tpClearNode(), // cli_l2tp.go
+			vpdnClearNode(), // cli_vpdn.go
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

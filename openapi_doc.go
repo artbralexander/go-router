@@ -403,6 +403,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/evpn/duplicates/clear": {Sum: "Use addresses again that were frozen because they kept moving", Query: "vni=VNI,_0_for_all address=One_address_only", Out: map[string]int{}},
 	"GET /api/mvpn":                   {Sum: "Multicast VPNs: PEs, flows across the core with their receivers, limits and what stands in the way", Out: MVPNStatus{}},
 	"GET /api/evpn/mpls":              {Sum: "EVPN instances over MPLS: labels, PEs, MAC addresses, segments", Out: EVPNMPLSStatus{}},
+	"GET /api/evpn/multicast":         {Sum: "Multicast groups in the VNIs, and which VTEPs want them (RFC 9251)", Out: EVPNMcastStatus{}},
+	"POST /api/evpn/multicast/clear":  {Sum: "Forget the multicast groups of the hosts in the VNIs and ask for them again", Query: "vni=VNI,_0_for_all", Out: map[string]int{}},
 	"GET /api/evpn/es":                {Sum: "EVPN Ethernet segments (multihoming)", Out: MHStatus{}},
 	"GET /api/evpn":                   {Sum: "EVPN VNIs, routes and MAC addresses", Out: []EVPNVNIStatus{}},
 	"GET /api/l2vpn":                  {Sum: "Pseudowires and VPLS", Query: "macs", Out: L2VPNStatus{}},

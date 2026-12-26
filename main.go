@@ -1040,6 +1040,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	r.registerEVPNMPLSAPI(mux)
 	r.registerMVPNAPI(mux)
+	r.registerEVPNMcastAPI(mux)
 	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)

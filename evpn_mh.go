@@ -474,6 +474,8 @@ func (m *evpnMH) run() {
 	}
 	if m.e.mpls != nil {
 		m.e.mpls.syncWires()
+	} else {
+		m.e.mcast.setSegs(m.mcSegs())
 	}
 	if next > 0 {
 		if m.timer == nil {
@@ -1002,6 +1004,7 @@ func evpnBaseOf(c *Config) evpnBase {
 	vnis := slices.Clone(c.EVPN.VNIs)
 	for i := range vnis { // these change in place (evpn_irb.go)
 		vnis[i].StaticMACs = nil // evpn_mobility.go
+		vnis[i].Multicast = nil  // evpn_mcast.go
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}
 	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}
