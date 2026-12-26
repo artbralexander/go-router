@@ -116,6 +116,7 @@ with `mode on` is held down: without LACP the device could not tell that a link 
 | Both paths fail | Neither can know whether the other lives. Each carries on alone after twice the timeout. Traffic of a device goes to either router, and hosts that the routers do not reach themselves are cut off. No loop: nothing connects the routers. When the peer link returns it stays closed for frames until both agree |
 | The other router loses its power | Its links lose their carrier, and the devices use the others at once. This router becomes primary after twice the timeout; that takes no traffic |
 | It returns | It waits `delay restore`, then opens one vPC after the other as above |
+| A vPC is `shutdown` | Its member links go down, and the device uses the other router. They stay down and closed until `no shutdown`, and the vPC then opens like one whose cable returns |
 | A router stops as planned, or is upgraded | It tells the other one and takes its vPCs down first |
 | **A daemon crashes or stands still** | Its kernel goes on forwarding as it was, with the filters in place. The other router notices the silence, sees that the kernel answers, and changes nothing |
 | It starts again | It takes over every vPC that forwards with a filter on it. One without a filter is closed first, and opened as if its cable had returned |

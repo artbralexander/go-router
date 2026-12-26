@@ -641,7 +641,15 @@ func TestVPCFailures(t *testing.T) {
 		w.link = true // and B still passes
 		w.run(30 * time.Second)
 		w.ok()
-		w.b.frozen, w.alive = false, true
+		// B hears that A's leg is open, but its kernel takes long to block: the peer link must
+		// stay cut until it has
+		w.b.frozen, w.b.busy, w.alive = false, true, true
+		w.run(8 * time.Second)
+		w.ok()
+		if !w.a.c.synced || !w.b.k.pass[1] || !w.a.k.cut {
+			t.Fatal("not the state this is about", w.dump())
+		}
+		w.b.busy = false
 		w.until(120*time.Second, "both in use again", func() bool { return w.settled() == "" })
 		w.ok()
 	})
