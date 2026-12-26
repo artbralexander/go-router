@@ -356,8 +356,18 @@ interface vlan30
 interface vlan99
  ip address 10.99.0.1 255.255.255.0
 X
+# while /tmp/nofwd exists the router's nft refuses fwd, as on a kernel without nft_fwd_netdev
+mkdir -p /tmp/shim
+cat >/tmp/shim/nft <<X
+#!/bin/sh
+[ -e /tmp/nofwd ] && [ "\$*" = "-f -" ] || exec $(command -v nft) "\$@"
+in=\$(mktemp); cat >\$in
+if grep -q 'fwd to' \$in; then echo "Error: Could not process rule: No such file or directory" >&2; rm \$in; exit 1; fi
+$(command -v nft) -f \$in; rc=\$?; rm \$in; exit \$rc
+X
+chmod +x /tmp/shim/nft
 start() {
-	bgprouter -config /tmp/r.conf >>/tmp/router.log 2>&1 &
+	PATH=/tmp/shim:$PATH bgprouter -config /tmp/r.conf >>/tmp/router.log 2>&1 &
 	pid=$!
 	i=0
 	until cli "show version" >/dev/null 2>&1 || [ $i -gt 30 ]; do sleep 1; i=$((i + 1)); done
@@ -468,6 +478,37 @@ wait_for 30 "the known host gets in" vlan_is h4 10
 check_not "ip:inacl entries, in the order of their numbers" ping1 h4 10.10.0.12
 check_not "the unknown one behind the same port does not" vlan_is h4b 10
 check "both are listed" sh -c "bgprouter cli -c 'show authentication sessions interface p4' | grep -c '0200.0000.00[14]4' | grep -qx 2"
+
+echo "== access lists from the server next to queues for received traffic =="
+# received packets leave the port for their queues and come back behind its ingress hook:
+# the list must have seen them before, whichever of the two was there first
+conf "class-map match-any IQ" "match dscp ef" "policy-map INQ" "class IQ" "bandwidth 1000" "class class-default" "fair-queue"
+queued_in() { tc -s qdisc show dev "ifb-$1" 2>/dev/null | grep -A1 ' root ' | grep -Eq 'Sent [1-9]'; }
+conf "interface p4" "service-policy input INQ"
+wait_for 20 "the queues came after the login" sh -c 'ip link show ifb-p4'
+wait_for 20 "the host still gets through" vlan_is h4 10
+wait_for 5 "... through the queues" queued_in p4
+check_not "... and its list still stops what it names" ping1 h4 10.10.0.12
+ip -n h4 link set eth0 down; sleep 1; ip -n h4 link set eth0 up
+wait_for 30 "the login came after the queues" vlan_is h4 10
+check_not "... the list stops what it names" ping1 h4 10.10.0.12
+conf "interface p4" "no service-policy input INQ"
+wait_for 20 "the queues are gone" sh -c '! ip link show ifb-p4'
+check "the host still gets through" vlan_is h4 10
+check_not "... held to its list" ping1 h4 10.10.0.12
+# a kernel without nftables' fwd (the wrapper refuses it): no queues, but the list holds
+touch /tmp/nofwd
+conf "interface p4" "service-policy input INQ"
+wait_for 20 "a kernel that cannot do both: show gives the reason" sh -c 'bgprouter cli -c "show policy-map interface p4" | tee /dev/stderr | grep -q "queues not in place:.*access control need.*nft_fwd_netdev"'
+check_not "... no queues, no redirect" sh -c 'ip link show ifb-p4 || tc filter show dev p4 ingress | grep mirred'
+check "... the other rules are loaded" nft list table inet bgprouter_qos
+check "... the host gets through" vlan_is h4 10
+check_not "... held to its list" ping1 h4 10.10.0.12
+rm /tmp/nofwd
+wait_for 30 "with fwd the queues come by themselves" sh -c 'tc class show dev ifb-p4 | grep -q "4246:100 "'
+check_not "... and the list holds" ping1 h4 10.10.0.12
+conf "interface p4" "no service-policy input INQ"
+conf "no policy-map INQ" "no class-map match-any IQ"
 
 echo "== a phone and a PC =="
 ip -n h4 link add voice link eth0 type vlan id 30

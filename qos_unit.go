@@ -2,7 +2,7 @@ package main
 
 // The qos unit: loads table inet bgprouter_qos and builds the queues of output
 // policies with tc (iproute2, as the layer 2 code uses ip and bridge). It only
-// ever removes a root qdisc with the handle qosMajor, so a qdisc someone else
+// ever removes a root qdisc with the handle qosMajor or qosMajorIFB, so a qdisc someone else
 // installed stays. A keeper puts the queues back on a device that was recreated
 // (PPP, WireGuard, a VLAN) or that appeared after the policy was applied.
 
@@ -27,7 +27,8 @@ type qosRuntime struct {
 	applied map[string]string     // device -> the tc batch on it
 	plans   map[string]*qosTCPlan // device -> its tree with rates
 	errs    map[string]string     // device -> why its queues are not in place
-	selects map[string]string     // ifb device -> the table that selects its queues
+	selects map[string]string     // ifb device -> the table that sends packets to it
+	notes   map[string]string     // ifb device -> what of the policy is missing
 	cancel  context.CancelFunc    // the keeper and the guard's loop
 	// vlanClean: no VLAN device has a priority map of ours (qos_vlan.go)
 	vlanClean bool
@@ -75,7 +76,7 @@ type qosRootQdisc struct {
 	Dev    string `json:"dev"`
 }
 
-var qosHandle = fmt.Sprintf("%x:", qosMajor)
+var qosHandle = qosOutIDs.handle()
 
 // qosOurRoots lists the devices whose root qdisc is ours; dev "" lists all.
 func qosOurRoots(dev string) (map[string]bool, error) {
@@ -93,7 +94,7 @@ func qosOurRoots(dev string) (map[string]bool, error) {
 	}
 	ours := map[string]bool{}
 	for _, q := range qs {
-		if q.Root && q.Handle == qosHandle {
+		if q.Root && (q.Handle == qosHandle || q.Handle == qosIFBIDs.handle()) {
 			d := q.Dev
 			if d == "" {
 				d = dev
@@ -112,7 +113,7 @@ func qosDelRoot(dev string) error {
 // applyDev builds a device's queues if they differ from what is there.
 func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 	dev, pm := t.dev, t.pm
-	plan, err := planQoSTC(q, pm, dev, qosLinkRate(t.iface))
+	plan, err := planQueues(q, pm, dev, qosLinkRate(t.iface), t.ids())
 	if err != nil {
 		rt.fail(dev, err)
 		return
@@ -159,7 +160,8 @@ func (rt *qosRuntime) sync(c *Config) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.applied == nil {
-		rt.applied, rt.plans, rt.errs, rt.selects = map[string]string{}, map[string]*qosTCPlan{}, map[string]string{}, map[string]string{}
+		rt.applied, rt.plans, rt.errs = map[string]string{}, map[string]*qosTCPlan{}, map[string]string{}
+		rt.selects, rt.notes = map[string]string{}, map[string]string{}
 	}
 	want := qosTargets(c)
 	if ours, err := qosOurRoots(""); err == nil {
@@ -182,6 +184,7 @@ func (rt *qosRuntime) sync(c *Config) {
 	maps.DeleteFunc(rt.plans, func(dev string, _ *qosTCPlan) bool { return gone(dev) })
 	maps.DeleteFunc(rt.errs, func(dev, _ string) bool { return gone(dev) })
 	maps.DeleteFunc(rt.selects, func(dev, _ string) bool { return gone(dev) })
+	maps.DeleteFunc(rt.notes, func(dev, _ string) bool { return gone(dev) })
 	for _, dev := range sortedKeys(want) {
 		if t := want[dev]; t.ingress() {
 			rt.applyIngress(c, t)
