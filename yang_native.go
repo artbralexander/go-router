@@ -52,13 +52,15 @@ var yKeys = map[string][]string{
 	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"}, "SupplicantPort": {"interface"},
 	"OSPFShamConf": {"source", "destination"}, "TEHop": {"index"}, "TEPathOption": {"preference"}, "PVLANSVI": {"interface"},
 	"SubscriberIface": {"interface"}, "ControlClass": {"match", "event"}, "ControlAction": {"seq"},
+	"PTPPort": {"name"}, "PTPSource": {"address"},
 }
 
 // yIndexed have a field "name" that does not tell the entries apart.
 var yIndexed = map[string]bool{
 	"AAAList": true, "BGPPolicyRef": true, "DNSRecord": true, "DNSView": true, "DNSFilterView": true, "OSPFv3Iface": true,
 	"OSPFIfaceConf": true, "OSPF6IfaceConf": true, "ISISIfaceConf": true, "PIMIfaceConf": true, "OSPFv3IfaceConf": true, // may be named by a subnet
-	"SNMPGroup": true, "SNMPUser": true, "SNMPViewRule": true, "WANConfig": true,
+	"EIGRPProcess": true, // an AS may run for IPv4 and for IPv6
+	"SNMPGroup":    true, "SNMPUser": true, "SNMPViewRule": true, "WANConfig": true,
 }
 
 // yRepeats are arrays of simple values in which the same value twice means something. A

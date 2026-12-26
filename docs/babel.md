@@ -35,7 +35,7 @@ starts nothing, and `no router babel` also removes the `babel` lines of its inte
 | Command | Meaning | Default |
 |---|---|---|
 | `router-id 02:00:00:00:00:00:00:01` | Eight octets that identify this router as an origin | new at every start, see [Restarts](#restarts) |
-| `redistribute PROTO [metric N] [route-map NAME]` | Advertise routes of another protocol: `connected`, `static`, `bgp`, `ospf`, `ospf6`, `isis`, `dhcp`. The route-map can match, and set the metric | off |
+| `redistribute PROTO [metric N] [route-map NAME]` | Advertise routes of another protocol: `connected`, `static`, `bgp`, `ospf`, `ospf6`, `isis`, `rip`, `ripng`, `eigrp`, `eigrp6`, `dhcp`. The route-map can match, and set the metric | off |
 | `default-metric N` | Metric of redistributed routes without one of their own | 0 |
 | `default-information originate [always] [metric N] [route-map NAME]` | Advertise a default route, IPv4 and IPv6 each if the table has one from elsewhere; `always`: in any case | off; metric 1 |
 | `distance N` | Administrative distance | 100 |

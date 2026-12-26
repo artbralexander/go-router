@@ -134,6 +134,8 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
+		"rip": func(b []byte) { parseRIP(b) }, "ripng": func(b []byte) { parseRIPng(b) },
+		"eigrp": func(b []byte) { parseEIGRP(b, false) }, "eigrp6": func(b []byte) { parseEIGRP(b, true) },
 		"lisp":                    lispFuzz, // lisp_test.go
 		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
 		"babel":                   func(b []byte) { fuzzBabel(b) },
@@ -350,6 +352,7 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"acme answer":         acmeAnswers, // PKI
 		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
+		"ptp":                 ptpFuzz,
 		"nft set elements":    func(b []byte) { parseNftKeys(b) },
 		"cgnat state":         func(b []byte) { _, _ = decodeCGNState(b) },
 		"address list":        addrListParseAny, // lists from URLs

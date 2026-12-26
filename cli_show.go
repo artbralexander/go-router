@@ -22,6 +22,8 @@ import (
 
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "babel": "A", "dhcp": "D", "kernel": "K",
+	"rip": "R", "ripng": "R", // rip.go
+	"eigrp": "D", "eigrp6": "D", // eigrp.go; the letter is IOS's, which has none for DHCP
 	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
 	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
@@ -35,8 +37,8 @@ var routeCodes = map[string]string{
 	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
 
-const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS, A - Babel, V - leaked from a VRF, P - PPPoE,
+const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - EIGRP or DHCP,
+       B - BGP, O - OSPF, i - IS-IS, R - RIP, A - Babel, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - routes of VPN clients, PPP users and subscribers,
        N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
        > - selected route, * - FIB route, r - rejected route

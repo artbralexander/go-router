@@ -28,6 +28,8 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
+| [docs/rip.md](docs/rip.md) | RIPv2, RIPv1 and RIPng: commands, redistribution, timers, authentication |
+| [docs/eigrp.md](docs/eigrp.md) | EIGRP for IPv4 and IPv6, classic and named mode: commands, metrics, DUAL, authentication, interoperability |
 | [docs/policy-routing.md](docs/policy-routing.md) | IP SLA probes, track objects and policy-based routing |
 | [docs/multi-wan.md](docs/multi-wan.md) | Several Internet uplinks: health checks, failover, weighted balancing, connection persistence, per-uplink NAT |
 | [docs/vrrp.md](docs/vrrp.md) | VRRPv3 (IPv4 and IPv6): a redundant gateway address, tracking, preemption, sync groups |
@@ -77,6 +79,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/aaa.md](docs/aaa.md) | AAA: RADIUS and TACACS+ method lists for the web UI and the CLI (authentication, exec and command authorization, accounting), the management VRF for SSH, `show users` and `clear line` |
 | [docs/roles.md](docs/roles.md) | Role-based CLI: parser views and superviews, privilege levels of commands, `enable`, views from RADIUS and TACACS+ |
 | [docs/macros.md](docs/macros.md) | CLI macros: configuration lines under a name, applied to interfaces with keywords (`macro name`, `macro apply`) |
+| [docs/ptp.md](docs/ptp.md) | Precision time (PTP, IEEE 1588): ordinary and boundary clock, time stamps of the network card, who sets the system clock, wrong masters |
 | [docs/system.md](docs/system.md) | System management: host name, time zone, NTP client and server, the router's own DNS, banners, users and privilege levels, access classes and the management VRF, session timeouts, syslog and persistent logging, scheduled reloads, resources and hardware |
 | [docs/monitoring.md](docs/monitoring.md) | Monitoring: alerts by webhook and e-mail (`call-home`), history graphs in the web UI and the CLI (`history`), SNMP agent (v1/v2c/v3 USM, IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, traps), NetFlow v9/IPFIX flow export from connection tracking, Prometheus `/metrics` |
 | [docs/nbar.md](docs/nbar.md) | Application recognition: traffic statistics per application, `match protocol` for QoS and policy routing, applications of your own, what it cannot see, limits, privacy |

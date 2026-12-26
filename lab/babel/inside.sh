@@ -212,7 +212,8 @@ h sw tcpdump -i br0 -nn -s0 -w /run/lan.pcap 'udp port 6696' >/dev/null 2>&1 &
 go_up
 echo "-- $(babeld -V 2>&1), $(bird --version 2>&1), $(/usr/lib/frr/babeld --version | head -1)"
 
-check "babeld runs on d1 and d2" is 'sleep 1; bd d1 | grep -q "^version babeld" && bd d2 | grep -q "^version babeld"'
+# its greeting; Alpine's build does not know its own version
+check "babeld runs on d1 and d2" is 'sleep 1; bd d1 | grep -q "^BABEL 1" && bd d2 | grep -q "^BABEL 1"'
 ll() { h "$1" ip -6 -o addr show dev "$2" scope link | sed 's/.*inet6 \([^/]*\).*/\1/'; }
 echo "== neighbors =="
 wait_for 40 "b1 (BIRD) up" is "nbr $(ll b1 eth0) eth0"

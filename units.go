@@ -889,10 +889,13 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospf6Unit("ospf6", &r.ospf6, false))
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
-	add(r.babelUnit(""))            // babel_config.go
-	add(r.linkStateUnit())          // their databases as BGP routes (bgp_ls.go)
+	add(r.babelUnit(""))                                            // babel_config.go
+	add(r.linkStateUnit())                                          // their databases as BGP routes (bgp_ls.go)
+	for _, u := range append(r.ripUnits(""), r.eigrpUnits("")...) { // rip_config.go, eigrp_config.go
+		add(u)
+	}
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
-		for _, u := range append(r.vrfIGPUnits(name), r.babelUnit(name)) {
+		for _, u := range append(slices.Concat(r.vrfIGPUnits(name), r.ripUnits(name), r.eigrpUnits(name)), r.babelUnit(name)) {
 			add(u)
 		}
 	}
@@ -1253,6 +1256,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
 	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)
+	add(r.ptpUnit())     // PTP (ptp_unit.go)
 	add(r.lispUnit())    // router lisp (lisp_run.go)
 	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 

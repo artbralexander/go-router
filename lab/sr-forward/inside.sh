@@ -161,8 +161,9 @@ mine() { [ "$IGP" = isis ]; } # with IPv6
 # seen NS IF COMMAND...: what arrives there while the command runs, a line per packet
 seen() {
 	local n=$1 i=$2 c; shift 2
-	nsx $n timeout 30 tcpdump -p -l -n -i $i 'icmp or icmp6 or mpls' >/tmp/cap 2>/dev/null & c=$!
-	sleep 1.5; "$@" >/dev/null 2>&1; sleep 0.7; pkill -P $c 2>/dev/null; kill $c 2>/dev/null; wait $c 2>/dev/null
+	nsx $n timeout 30 tcpdump --immediate-mode -p -l -n -i $i 'icmp or icmp6 or mpls' >/tmp/cap 2>/tmp/cap.err & c=$!
+	for _ in $(seq 100); do grep -q "listening on" /tmp/cap.err && break; sleep 0.1; done
+	"$@" >/dev/null 2>&1; sleep 0.7; pkill -P $c 2>/dev/null; kill $c 2>/dev/null; wait $c 2>/dev/null
 }
 has() { [ "$(grep -cE "$1" /tmp/cap)" -ge "${2:-3}" ] || { cp /tmp/cap /tmp/cap.bad; false; }; }
 hasnot() { ! grep -qE "$1" /tmp/cap; }

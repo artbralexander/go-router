@@ -29,6 +29,7 @@ type Router struct {
 	fwdSaved    map[string]string
 	access      accessDHCP                  // v6access.go
 	twamp       atomic.Pointer[twampRun]    // twamp_unit.go
+	ptp         atomic.Pointer[ptpRun]      // ptp_unit.go
 	gnmi        atomic.Pointer[gnmiServer]  // gnmi.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
@@ -44,6 +45,7 @@ type Router struct {
 	lsProd     lsProducer // distribute link-state (bgp_ls.go)
 	ospf6v4    *OSPF6     // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis       *ISIS
+	dvIGP      dvIGP              // RIP, RIPng, EIGRP (rip_config.go)
 	babel      *Babel             // babel.go
 	vrfIGPs    map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd        *BFD
@@ -711,6 +713,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.isis != nil {
 			protos = append(protos, "isis")
 		}
+		protos = append(protos, r.dvIGP.protocols()...) // rip_status.go
 		if r.babel != nil {
 			protos = append(protos, "babel")
 		}
@@ -865,6 +868,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)        // layer 2: port mirroring (span.go)
+	r.registerPTPAPI(mux)          // ptp_unit.go
 	registerSFlowAPI(mux)          // monitoring: sFlow agent (sflow_unit.go)
 	registerNBARAPI(mux, r.config) // monitoring: application recognition (nbar_unit.go)
 	registerEEMAPI(mux)            // monitoring: event manager applets (eem_unit.go)
@@ -1097,6 +1101,8 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.ripAPI(mux, js)      // rip_status.go
+	r.eigrpAPI(mux, js)    // eigrp_status.go
 	r.babelAPI(mux, js)    // babel_status.go
 	r.registerISISAPI(mux) // isis_opts.go
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
