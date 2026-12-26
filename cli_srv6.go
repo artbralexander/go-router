@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // SRv6Status is /api/srv6.
@@ -181,6 +182,8 @@ func (c *cliCtx) showSRv6SIDs() error {
 		switch {
 		case s.VRF != "":
 			ctx = "vrf " + s.VRF
+		case strings.HasPrefix(s.Owner, "evi:"): // the interface is a device of the EVPN dataplane
+			ctx = "evi " + strings.Split(s.Owner, ":")[1]
 		case s.Iface != "":
 			ctx = s.Iface + " " + s.Neighbor.String()
 		}
