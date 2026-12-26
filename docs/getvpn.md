@@ -151,6 +151,12 @@ the interface stays closed, and the log, `show crypto gkm` and `show crypto gkm 
 The interface must be in the global table and have an Ethernet header: not a tunnel, not PPPoE,
 not in a VRF. On such an interface the group does not work and the interface is closed.
 
+Whoever authenticates to the member as its profile demands is its key server and decides what is
+encrypted and with which key. So let `match identity remote` of the member's profile match the key
+servers only: with certificates, or one pre-shared key for all sites, a wider match lets another
+site stand in for the key server if it can intercept the packets. A member never answers an
+IKE_SA_INIT, and takes keys only on an IKE SA on which the key server has authenticated.
+
 ## What happens when
 
 | When | What happens |

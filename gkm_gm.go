@@ -325,8 +325,11 @@ func (sa *ikeSA) runLeave(t *ikeTask, ask askFunc) {
 
 // gkmRekeyed answers GSA_INBAND_REKEY: new keys, or the end of old ones.
 func (sa *ikeSA) gkmRekeyed(ps []ikePayload, ns ikeNotifies, reply func([]ikePayload), now time.Time) {
+	if !sa.authed {
+		return
+	}
 	m := sa.e.gkm.members[sa.conn.conf.GKM.Member]
-	if m == nil {
+	if m == nil || !sa.gkmInUse() {
 		reply(nil)
 		return
 	}
