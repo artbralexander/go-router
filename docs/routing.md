@@ -40,10 +40,15 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
-  When several interfaces have the same subnet, routes through it leave by a port rather than
-  a loopback, and else by the interface whose name sorts first, whatever order they came up in.
-  Avoid such configurations all the same: packets to the subnet's own hosts follow the
-  kernel's route, which is that of the address set first.
+  <a id="one-subnet-on-two-interfaces"></a>When several interfaces of a table have the same
+  subnet (IOS refuses that), one of them carries it: a port rather than a loopback, and else the
+  interface whose name sorts first, whatever order they came up in. That holds for IPv4 and
+  IPv6, for every next hop in the subnet, and for the subnet's own hosts, a BGP neighbor say:
+  the router puts the kernel's connected routes in this order, because the kernel uses the
+  first of them. Avoid such configurations all the same. Hosts behind the other interface are
+  not reached, and an address on a second interface can move the traffic of a running router
+  to it: name the interface in the static route (`ip route 0.0.0.0 0.0.0.0 up0 192.0.2.9`), or
+  bridge two ports of one network ([layer2.md](layer2.md)).
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
 - **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol

@@ -218,14 +218,19 @@ do not survive a restart.
 ## Internals
 
 - [l2tp2.go](../l2tp2.go): the protocol, without I/O: messages come in through `Input`, time
-  through `Tick`, and everything it wants done goes through `l2tp2Env`. It uses the codec and
+  through `Tick`, and everything it wants done goes through `l2tp2Env`. A tunnel or session
+  that it orders there is answered later (`TunnelFailed`, `SessionStarted`, `SessionEnd`): the
+  engine never waits, because all tunnels' acknowledgements and hellos would wait too. It uses the codec and
   the reliable delivery of L2TPv3 ([l2tp_msg.go](../l2tp_msg.go), [l2tp_chan.go](../l2tp_chan.go)).
   `l2tp2_test.go` runs two engines over a network that loses, doubles and reorders packets.
 - [vpdn.go](../vpdn.go): model, validation, the reasons (`vpdnProblem`), grammar.
 - [vpdn_run.go](../vpdn_run.go): the runner. A listener per VRF takes the first messages of a
   tunnel. When a tunnel is up it gets a connected UDP socket, which is given to the kernel's
   L2TP code: from then on the kernel takes the data packets and hands us the control
-  messages. `vpdnKernel` is faked in `vpdn_test.go`.
+  messages. The slow work (sockets, `modprobe`, starting pppd) runs in a queue per tunnel, in
+  order and with no lock held: a kernel that is stuck with one tunnel holds up neither the
+  others nor the control messages of that one. Until the work is done a session shows as
+  `connecting`, for 20 seconds at most. `vpdnKernel` is faked in `vpdn_test.go`.
 - [vpdn_linux.go](../vpdn_linux.go): the sockets (`AF_PPPOX`), pppd, the channel bridge. The
   kernel's tunnel lives as long as our socket: nothing is left when the process dies.
 - **pppd** runs one process per session of an LNS, with the options, user files, session
