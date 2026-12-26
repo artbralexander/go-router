@@ -42,6 +42,7 @@ type vsRouter struct {
 	inbox   []vsMsg // session
 	leaving time.Time
 	mac     byte
+	off     map[int]bool // the port-channel is shut down in the configuration
 }
 
 type vsMsg struct {
@@ -93,6 +94,7 @@ func newVSWorld(t testing.TB, seed uint64) *vsWorld {
 	w.a = &vsRouter{name: "A", w: w, mac: 1}
 	w.b = &vsRouter{name: "B", w: w, mac: 2}
 	for _, r := range []*vsRouter{w.a, w.b} {
+		r.off = map[int]bool{}
 		for id := 1; id <= 2; id++ {
 			w.legs[r.key(id)] = true
 		}
@@ -121,9 +123,30 @@ func (r *vsRouter) start() {
 	w.nodes++
 	r.node, r.run, r.frozen, r.stage, r.inbox = w.nodes, true, false, 0, nil
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r.c = newVPCCore(vsPlan(100+int(r.mac)), r.node, [6]byte{2, 0, 0, 0, 0, r.mac}, w.now, log)
+	r.c = newVPCCore(r.plan(), r.node, [6]byte{2, 0, 0, 0, 0, r.mac}, w.now, log)
 	r.c.adopt(r.observe(0), w.now)
 	w.note("%s starts", r.name)
+}
+
+func (r *vsRouter) plan() vpcPlan {
+	p := vsPlan(100 + int(r.mac))
+	for i := range p.Legs {
+		if l := &p.Legs[i]; r.off[l.ID] {
+			l.Members, l.Off = nil, l.Members
+		}
+	}
+	return p
+}
+
+// shut is "shutdown" and "no shutdown" on a leg's port-channel. The port-channel follows at
+// once, the engine and its worker later.
+func (r *vsRouter) shut(id int, off bool) {
+	if !r.on || !r.run || r.frozen || r.off[id] == off {
+		return
+	}
+	r.off[id] = off
+	r.w.note("%s vpc %d shutdown %v", r.name, id, off)
+	r.c.configure(r.plan(), r.w.now)
 }
 
 func (r *vsRouter) kill() {
@@ -147,6 +170,9 @@ func (r *vsRouter) observe(ver uint64) vpcObs {
 	for id := 1; id <= 2; id++ {
 		o.Legs[id] = vpcObsLeg{Exists: true, Marked: r.k.marked[id], Pass: r.k.pass[id], Down: r.k.down[id], Carrier: r.legLink(id),
 			LACP: r.w.lacp[r.key(id)] >= 2*time.Second, Gate: r.k.gate[id]}
+		if r.off[id] { // no member to look at
+			o.Legs[id] = vpcObsLeg{Exists: true, Marked: r.k.marked[id], Pass: r.k.pass[id], Down: true, Loose: r.k.gate[id] != vpcGateClosed && !r.k.down[id]}
+		}
 	}
 	return o
 }
@@ -165,6 +191,9 @@ func (r *vsRouter) work() {
 		next(30)
 	case 1: // what closes
 		for _, l := range r.want.Legs {
+			if len(l.Off) > 0 {
+				l.Down, l.Gate = true, vpcGateClosed
+			}
 			r.k.marked[l.ID] = true
 			if !l.Pass {
 				r.k.pass[l.ID] = false
@@ -180,6 +209,9 @@ func (r *vsRouter) work() {
 		next(20)
 	case 2: // what opens
 		for _, l := range r.want.Legs {
+			if len(l.Off) > 0 {
+				l.Down, l.Gate = true, vpcGateClosed
+			}
 			r.k.down[l.ID] = l.Down
 			r.k.gate[l.ID] = l.Gate
 			r.k.pass[l.ID] = l.Pass
@@ -218,7 +250,7 @@ func (w *vsWorld) step() {
 			switch {
 			case !r.legLink(id):
 				w.lacp[k], w.silent[k] = 0, 0
-			case r.k.gate[id] >= vpcGateJoin:
+			case r.k.gate[id] >= vpcGateJoin && !r.off[id]:
 				w.lacp[k], w.silent[k] = w.lacp[k]+vsTick, 0
 			default:
 				if w.silent[k] += vsTick; w.silent[k] > 3*time.Second {
@@ -282,7 +314,7 @@ func (w *vsWorld) step() {
 
 // uses: the server sends and takes frames on this router's link.
 func (r *vsRouter) uses(id int) bool {
-	return r.legLink(id) && r.k.gate[id] == vpcGateOpen && r.w.lacp[r.key(id)] >= 2*time.Second
+	return !r.off[id] && r.legLink(id) && r.k.gate[id] == vpcGateOpen && r.w.lacp[r.key(id)] >= 2*time.Second
 }
 
 func (w *vsWorld) check() {
@@ -405,6 +437,8 @@ func TestVPCRandomFailures(t *testing.T) {
 			} else if !r.run {
 				r.start()
 			}
+			r.shut(1, false)
+			r.shut(2, false)
 		}
 		w.note("everything repaired")
 		w.run(60 * time.Second)
@@ -420,7 +454,7 @@ func TestVPCRandomFailures(t *testing.T) {
 func (w *vsWorld) event() {
 	r := []*vsRouter{w.a, w.b}[w.r.IntN(2)]
 	id := 1 + w.r.IntN(2)
-	switch w.r.IntN(12) {
+	switch w.r.IntN(13) {
 	case 0, 1:
 		w.link = !w.link
 		w.note("peer link %v", w.link)
@@ -454,6 +488,8 @@ func (w *vsWorld) event() {
 	case 10:
 		r.busy = !r.busy
 		w.note("%s kernel stuck %v", r.name, r.busy)
+	case 12:
+		r.shut(id, !r.off[id])
 	case 11:
 		if w.r.IntN(2) == 0 {
 			w.dead = !w.dead
@@ -608,6 +644,31 @@ func TestVPCFailures(t *testing.T) {
 		w.b.frozen, w.alive = false, true
 		w.until(120*time.Second, "both in use again", func() bool { return w.settled() == "" })
 		w.ok()
+	})
+	t.Run("a leg is shut down and used again", func(t *testing.T) {
+		w := vsUp(t, 12)
+		w.a.shut(1, true)
+		w.until(time.Second, "B lets frames from the peer link out", func() bool { return w.b.k.pass[1] })
+		w.run(10 * time.Second)
+		if !w.a.k.down[1] || w.a.k.gate[1] != vpcGateClosed || w.a.c.legs[1].why != "it is shut down" {
+			t.Fatal("the links of a leg that is shut down are not closed", w.dump())
+		}
+		// nobody says that a leg is closed while a link of it could carry frames
+		w.a.k.gate[1], w.a.k.down[1] = vpcGateOpen, false
+		w.a.c.legs[1].said = vpcOpen
+		w.a.c.observed(w.a.observe(w.a.c.ver), w.now)
+		if w.a.c.legs[1].said == vpcClosed {
+			t.Fatal("said to be closed while a link is open")
+		}
+		w.run(time.Second)
+		w.a.shut(1, false)
+		d := w.until(8*time.Second, "A's leg is back", open(w.a, 1))
+		t.Logf("in use again after %v", d)
+		w.run(5 * time.Second)
+		w.ok()
+		if w.outage[1] != 0 {
+			t.Fatalf("the server had no link for %v", w.outage[1])
+		}
 	})
 	t.Run("a planned stop", func(t *testing.T) {
 		w := vsUp(t, 8)

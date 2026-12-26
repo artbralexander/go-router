@@ -186,6 +186,7 @@ type vpcLeg struct {
 	ID      int
 	Port    string
 	Members []string // that are not shut down
+	Off     []string // the others: they stay down, and closed for when they come up again
 	Reason  string   // why it is no vPC now; it is then an ordinary port-channel
 	Hold    bool     // ... which must stay down: without LACP two of them would be a loop
 }
@@ -195,6 +196,7 @@ type vpcPlan struct {
 	Domain    int
 	PeerLink  string
 	VLAN      int
+	Down      []string   // interfaces the configuration shuts down: never brought up by vPC
 	Src, Dst  netip.Addr // keepalive path
 	VRF       string
 	Interval  time.Duration
@@ -286,6 +288,8 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 			mode = m.ChannelMode
 			if !c.ifaceShutdown(m.Name) && !c.ifaceShutdown(lp.Name) {
 				l.Members = append(l.Members, m.Name)
+			} else {
+				l.Off = append(l.Off, m.Name)
 			}
 			if problem == "" {
 				problem = vpcPortProblem(c, m.Name)
@@ -305,11 +309,18 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 			l.Reason = problem
 		}
 		slices.Sort(l.Members)
+		slices.Sort(l.Off)
 		p.Legs = append(p.Legs, l)
 	}
 	slices.SortFunc(p.Legs, func(a, b vpcLeg) int { return a.ID - b.ID })
 	slices.Sort(p.SVIs)
 	slices.Sort(p.Suspend)
+	for _, ic := range c.Interfaces {
+		if ic.Shutdown {
+			p.Down = append(p.Down, ic.Name)
+		}
+	}
+	slices.Sort(p.Down)
 	return p, ""
 }
 

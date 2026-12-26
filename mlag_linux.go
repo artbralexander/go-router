@@ -101,7 +101,7 @@ func (k *linuxVPC) Setup(p vpcPlan) error {
 		for _, l := range p.Legs {
 			if l.Reason == "" {
 				legs[l.Port] = true
-				for _, m := range l.Members {
+				for _, m := range slices.Concat(l.Members, l.Off) {
 					members[m] = true
 				}
 			}
@@ -326,6 +326,13 @@ func (k *linuxVPC) Apply(p vpcPlan, w vpcWants) error {
 				do(k.setGate(m, l.Gate))
 			}
 		}
+		// a port-channel that is shut down keeps its member links up otherwise, and would
+		// carry frames before this worker hears that it is in use again
+		for _, m := range l.Off {
+			used[m] = true
+			do(k.setLink(k.nl, m, false))
+			do(k.setGate(m, vpcGateClosed))
+		}
 	}
 	if w.Cut {
 		do(k.setCut(p.PeerLink, true))
@@ -361,16 +368,27 @@ func (k *linuxVPC) Apply(p vpcPlan, w vpcWants) error {
 		if !slices.Contains(w.Hold, m) {
 			delete(k.hold, m)
 			if !used[m] {
-				go func() { _ = errDisabled.raise(m) }() // it waits for the layer 2 planner
+				k.release(p, m)
 			}
 		}
 	}
 	for port := range k.at { // legs and links that are none any more
 		if !used[port] {
+			leg := k.at[port].leg
 			k.clean(port)
+			if !leg {
+				k.release(p, port)
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// release brings up a link that is none of a leg any more, unless something else has it down.
+func (k *linuxVPC) release(p vpcPlan, port string) {
+	if !slices.Contains(p.Down, port) && k.be.Index(port) != 0 && !linkIsUp(port) {
+		go func() { _ = errDisabled.raise(port) }() // it waits for the layer 2 planner
+	}
 }
 
 func (k *linuxVPC) clean(port string) {
@@ -410,6 +428,10 @@ func (k *linuxVPC) Observe(p vpcPlan, ver uint64) vpcObs {
 			first = false
 			x.Down = x.Down && !linkIsUp(m)
 			x.Carrier = x.Carrier || netFile(m, "carrier") == "1"
+		}
+		for _, m := range l.Off {
+			a := k.port(m, false)
+			x.Loose = x.Loose || a != nil && a.gate != vpcGateClosed && linkIsUp(m)
 		}
 		x.LACP = x.Carrier && sysLACPUp(l.Members)
 		o.Legs[l.ID] = x
@@ -528,7 +550,7 @@ func (k *linuxVPC) Heard(p vpcPlan, now time.Time) ([]vpcHeard, map[vpcMACKey]vp
 func (k *linuxVPC) Remove(p vpcPlan) {
 	for _, l := range p.Legs {
 		if l.Reason == "" {
-			for _, m := range l.Members {
+			for _, m := range slices.Concat(l.Members, l.Off) {
 				_ = k.setLink(k.nl, m, false)
 			}
 		}
@@ -545,7 +567,9 @@ func (k *linuxVPC) Remove(p vpcPlan) {
 	}
 	setBrport(p.PeerLink, "learning", "1")
 	for m := range k.hold {
-		_ = errDisabled.raise(m)
+		if !slices.Contains(p.Down, m) {
+			_ = errDisabled.raise(m)
+		}
 	}
 	if netFile(vpcDev, "ifalias") == vpcAlias {
 		_ = exec.Command("ip", "link", "del", "dev", vpcDev).Run()

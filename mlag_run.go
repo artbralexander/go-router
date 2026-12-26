@@ -208,7 +208,7 @@ func (x *vpcRuntime) slow(ctx context.Context) {
 	var warned time.Time
 	for x.pause(ctx, vpcPokeSlow, time.Second) {
 		p := x.planNow()
-		x.shutPorts(x.core.wants().Shut)
+		x.shutPorts(x.core.wants().Shut, p.Down)
 		now := time.Now()
 		heard, have, err := x.k.Heard(p, now)
 		if err != nil {
@@ -243,7 +243,9 @@ func (x *vpcRuntime) slow(ctx context.Context) {
 	}
 }
 
-func (x *vpcRuntime) shutPorts(want []string) {
+// shutPorts shuts the ports of a suspended secondary, and brings up again what it has shut,
+// except what the configuration has shut down since.
+func (x *vpcRuntime) shutPorts(want, off []string) {
 	x.mu.Lock()
 	have := x.shut
 	x.shut = want
@@ -257,7 +259,7 @@ func (x *vpcRuntime) shutPorts(want []string) {
 		}
 	}
 	for _, n := range have {
-		if !slices.Contains(want, n) {
+		if !slices.Contains(want, n) && !slices.Contains(off, n) {
 			if err := x.k.Shut(n, false); err != nil {
 				x.log.Warn("vpc: interface not brought up", "interface", n, "err", err)
 			}
@@ -734,7 +736,7 @@ func (x *vpcRuntime) halt() {
 func (x *vpcRuntime) remove() {
 	x.leave()
 	x.halt()
-	x.shutPorts(nil)
+	x.shutPorts(nil, x.planNow().Down)
 	x.k.Remove(x.planNow())
 	x.k.Close()
 }
@@ -760,6 +762,13 @@ func vpcHeld(c *Config, held map[string]bool) map[string]bool {
 		}
 		for _, m := range l.Members {
 			out[m] = true
+		}
+	}
+	for _, l := range p.Legs {
+		if l.Reason == "" {
+			for _, m := range l.Off {
+				out[m] = true
+			}
 		}
 	}
 	if x != nil {

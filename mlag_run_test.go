@@ -429,3 +429,43 @@ func vpcSeeds() [][]byte {
 	m, _ := json.Marshal(vpcMsg{Full: true, LACP: "02:76:70:63:00:07", Legs: []vpcLegMsg{{1, 1, "open"}}, Acks: []vpcAck{{1, 1}}, MACs: []vpcMACMsg{{MAC: "02:00:00:00:00:09", VLAN: 10, Leg: 1}}, Ping: 1})
 	return [][]byte{vpcHello{Domain: 7, Node: 9}.encode([]byte("key")), m}
 }
+
+// A member link that is shut down, by itself or with its port-channel, stays the leg's:
+// nothing else would keep its frames in when it comes up again.
+func TestVPCShutdown(t *testing.T) {
+	leg := func(text string) (vpcLeg, vpcPlan, map[string]bool) {
+		c := mustIOS(t, text)
+		p, idle := planVPC(c)
+		if idle != "" || len(p.Legs) != 1 {
+			t.Fatal(idle, p.Legs)
+		}
+		return p.Legs[0], p, vpcHeld(c, nil)
+	}
+	l, p, held := leg(strings.Replace(vpcTestConfig, " vpc 1\n", " vpc 1\n shutdown\n", 1))
+	if len(l.Members) != 0 || !slices.Equal(l.Off, []string{"eth2", "eth3"}) || !held["eth2"] || !held["eth3"] || !slices.Contains(p.Down, "po1") {
+		t.Errorf("the port-channel is shut down: %+v, held %v, down %v", l, held, p.Down)
+	}
+	l, _, held = leg(strings.Replace(vpcTestConfig, "interface eth2\n", "interface eth2\n shutdown\n", 1))
+	if !slices.Equal(l.Members, []string{"eth3"}) || !slices.Equal(l.Off, []string{"eth2"}) || !held["eth2"] {
+		t.Errorf("a member is shut down: %+v, held %v", l, held)
+	}
+	k := &vpcShutLog{}
+	x := newVPCRuntime(vsPlan(1), k, 1, [6]byte{2}, slog.New(slog.DiscardHandler))
+	x.shutPorts([]string{"vlan10", "vlan20"}, nil)
+	x.shutPorts(nil, []string{"vlan20"})
+	if !slices.Equal(k.up, []string{"vlan10"}) {
+		t.Errorf("brought up %v; vlan20 is shut down by the configuration", k.up)
+	}
+}
+
+type vpcShutLog struct {
+	vpcStuck
+	up []string
+}
+
+func (k *vpcShutLog) Shut(name string, down bool) error {
+	if !down {
+		k.up = append(k.up, name)
+	}
+	return nil
+}

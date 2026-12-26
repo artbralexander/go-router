@@ -84,6 +84,7 @@ type vpcObsLeg struct {
 	LACP    bool // a member carries traffic in both directions
 	Gate    int  // the most open one of the members
 	Mixed   bool // the members are not all alike
+	Loose   bool // a member that is shut down could still carry frames
 }
 
 type vpcObs struct {
@@ -98,6 +99,7 @@ type vpcWantLeg struct {
 	ID      int
 	Port    string
 	Members []string
+	Off     []string // shut down: closed whatever the leg does
 	Down    bool
 	Gate    int
 	Pass    bool
@@ -876,7 +878,7 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 		if l.why == "" || hold != "" {
 			l.why = orStr(hold, "starting")
 		}
-		if fresh && (x.Down || !x.Exists) && x.Gate == vpcGateClosed {
+		if fresh && (x.Down || !x.Exists) && x.Gate == vpcGateClosed && !x.Loose {
 			c.say(l, vpcClosed)
 		}
 		switch {
@@ -906,7 +908,7 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 			l.to(c, phaseHeld, now)
 			break
 		}
-		if fresh && x.Gate == vpcGateClosed {
+		if fresh && x.Gate == vpcGateClosed && !x.Loose {
 			c.say(l, vpcClosed)
 		}
 		if fresh && !x.Carrier {
@@ -1039,7 +1041,7 @@ func (c *vpcCore) wants() vpcWants {
 			}
 			continue
 		}
-		x := vpcWantLeg{ID: id, Port: l.Port, Members: l.Members, Pass: l.pass}
+		x := vpcWantLeg{ID: id, Port: l.Port, Members: l.Members, Off: l.Off, Pass: l.pass}
 		switch l.phase {
 		case phaseHeld:
 			x.Down = true
