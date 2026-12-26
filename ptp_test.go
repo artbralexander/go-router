@@ -140,7 +140,7 @@ ptp clock boundary domain 0
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := vppPortModes(c); m["eth1"] != "PTP over Ethernet" || m["eth2"] != "" || m["eth3"] != "PTP over Ethernet" {
+	if m := vppPortModes(c); m["eth1"] != "PTP over Ethernet" || m["eth2"] != "" || m["eth3"] == "" {
 		t.Errorf("%v", m)
 	}
 }

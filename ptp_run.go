@@ -567,11 +567,16 @@ func (r *ptpRun) align(now time.Time) {
 			continue
 		}
 		b.Disc.master, b.Disc.class0 = lead.Disc.master, lead.Disc.class0
-		if lead.UTC && e.parent == nil { // our own time, which NTP may step
+		own := lead.UTC && e.parent == nil // our own time, which NTP may step
+		if own {
 			b.Disc.settled = false
 		}
 		if off, t, ok := ahead(b.ptpTimebase); ok && b.Disc.sample(float64(off-ref), t, now) {
 			e.clockStepped(b.ptpTimebase)
+		}
+		b.Unset = b.Unset && !b.Disc.settled
+		if own && !r.sys.right() { // nobody has set our time: the first master may
+			b.Disc.settled = false
 		}
 	}
 }
