@@ -364,7 +364,7 @@ func contractLSA6(l *lsa6, v4 bool) (out *lsa6) {
 // view is the database as the SPF code and origination read it: with the types and
 // bodies of RFC 5340, whatever is on the wire. It must not be changed.
 func (o *OSPF6) view() map[lsa6Key]*lsa6 {
-	if !o.cfg.ExtendedOnly {
+	if o.cfg == nil || !o.cfg.ExtendedOnly {
 		return o.lsdb
 	}
 	if o.viewed == nil {
@@ -389,7 +389,7 @@ func (o *OSPF6) view() map[lsa6Key]*lsa6 {
 
 // viewKey is the key under which view has the LSA with key k; ok is false if it has none.
 func (o *OSPF6) viewKey(k lsa6Key) (lsa6Key, bool) {
-	if !o.cfg.ExtendedOnly {
+	if o.cfg == nil || !o.cfg.ExtendedOnly {
 		return k, true
 	}
 	if !lsa6Extended(k.Type) {

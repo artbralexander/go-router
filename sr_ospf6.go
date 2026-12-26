@@ -45,7 +45,7 @@ type ext6Link struct {
 const lsa6RangeID = 1 << 31 // link state IDs from here on: the mapping server's LSAs
 
 func (o *OSPF6) srOn() *srParams {
-	if !o.cfg.SR.on() {
+	if o.cfg == nil || !o.cfg.SR.on() {
 		return nil
 	}
 	return o.sr.current()
