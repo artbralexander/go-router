@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -175,4 +176,22 @@ func (c *cliCtx) showSRPolicy(p SRPolicyStatus) {
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+// colorText says what the colour of a route does: where its packets go.
+func (c *cliCtx) colorText(color uint32, nh netip.Addr) string {
+	var st SRPoliciesStatus
+	if err := c.get("/api/segment-routing/policies", &st); err != nil {
+		return fmt.Sprintf("Color %d", color)
+	}
+	for _, p := range st.Policies {
+		if p.Color != color || p.Endpoint != nh {
+			continue
+		}
+		if p.Up {
+			return fmt.Sprintf("Color %d, segment routing policy %s", color, p.Name)
+		}
+		return fmt.Sprintf("Color %d, segment routing policy %s is down: IGP path", color, p.Name)
+	}
+	return fmt.Sprintf("Color %d, no segment routing policy: IGP path", color)
 }

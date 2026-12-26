@@ -25,8 +25,14 @@ const (
 
 	tunnelSRPolicy = 15
 
+	// of RFC 9012, no part of a policy (section 2.3)
+	srpSubColor  = 4
+	srpSubEgress = 6
+
 	srpSubPreference = 12
 	srpSubBindingSID = 13
+	srpSubENLP       = 14
+	srpSubPriority   = 15
 	srpSubList       = 128
 	srpSubPathName   = 129
 	srpSubPolicyName = 130
@@ -95,6 +101,7 @@ type srPolicyAttr struct {
 	NeedID             bool
 	PolicyName, PathNm string
 	Lists              []srteList
+	Problem            string // well formed, but not for this router to use
 }
 
 // decodeSRPolicyAttr reads the policy out of a Tunnel Encapsulation attribute. An error
@@ -156,6 +163,19 @@ func decodeSRPolicyAttr(v []byte) (_ *srPolicyAttr, err error) {
 				return nil, err
 			}
 			p.Lists = append(p.Lists, l)
+		case srpSubENLP:
+			// the packet goes without an Explicit NULL label, which the document leaves to
+			// the head end
+			if len(x) != 3 {
+				return nil, errSRPolicy
+			}
+		case srpSubPriority:
+			if len(x) != 2 {
+				return nil, errSRPolicy
+			}
+		case srpSubColor, srpSubEgress:
+		default: // section 4.2.2: not usable, as nobody here knows what it asks for
+			p.Problem = cmp.Or(p.Problem, fmt.Sprintf("sub-TLV %d is not supported", s.Type))
 		}
 	}
 	return p, nil
@@ -219,8 +239,8 @@ func checkSRPolicy(a *pathAttrs) string {
 	if _, err := decodeSRPolicyAttr(a.TunnelEncap); err != nil {
 		return "TUNNEL_ENCAPSULATION: " + err.Error()
 	}
-	if !slices.ContainsFunc(a.ExtCommunities, isRouteTarget) && !slices.Contains(a.Communities, commNoAdvertise) {
-		return "a segment routing policy needs a route target or NO_ADVERTISE"
+	if !slices.ContainsFunc(a.ExtCommunities, func(c uint64) bool { return uint16(c>>48) == ecTransIPv4RT }) && !slices.Contains(a.Communities, commNoAdvertise) {
+		return "a segment routing policy needs a route target with an IPv4 address or NO_ADVERTISE"
 	}
 	return ""
 }
@@ -252,7 +272,7 @@ func (b *BGP) srPolicyCandidate(n nlri, best *bgpPath) *srteBGPCand {
 		return nil
 	}
 	c := &srteBGPCand{srteKey: k, srteCand: srteCand{Pref: p.Pref, Origin: srteFromBGP, Disc: disc, Name: cmp.Or(p.PathNm, p.PolicyName),
-		BSID: p.BSID, NeedID: p.NeedID, Lists: p.Lists}}
+		BSID: p.BSID, NeedID: p.NeedID, Lists: p.Lists, Problem: p.Problem}}
 	c.Node = srteNode{b.cfg.ASN, best.src.remoteID}
 	if o := best.Attrs.OriginatorID; o.IsValid() {
 		c.Node.ID = o

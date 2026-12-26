@@ -424,11 +424,14 @@ router bgp 65000
 - A route is **for this router** if one of its route targets is `ROUTER-ID:anything` (type IPv4
   address), or if it has the community `NO_ADVERTISE` and no route target. The others are only
   passed on. `show bgp ipv4 sr-policy` has a column for it.
-- A route with neither a route target nor `NO_ADVERTISE`, or without a well-formed Tunnel
+- They are passed on to internal neighbors only, never to an external one.
+- A route with neither a route target of type IPv4 address nor `NO_ADVERTISE`, or without a well-formed Tunnel
   Encapsulation attribute, is treated as withdrawn (RFC 9830 section 5). The session stays.
 - Paths from BGP join a configured policy with the same colour and end point.
 - Read: preference, binding SID and its S flag (no path without it), segment lists of labels (type A) with
-  weights, names. A list with a segment of another type is shown as not usable.
+  weights, names. A list with a segment of another type is shown as not usable, and so
+  is a path with a sub-TLV this router does not know, or with an SRv6 binding SID. The Explicit
+  NULL policy and the priority are accepted and have no effect.
 
 ### How many labels
 

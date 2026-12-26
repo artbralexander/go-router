@@ -562,6 +562,16 @@ func TestCLIShowSRPolicy(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/segment-routing/policies", func(w http.ResponseWriter, _ *http.Request) { w.Write(b) })
+	mux.HandleFunc("/api/rib", func(w http.ResponseWriter, _ *http.Request) {
+		var es []RIBEntry
+		for i, x := range []struct {
+			color uint32
+			nh    string
+		}{{10, "192.0.2.5"}, {20, "192.0.2.77"}, {30, "192.0.2.5"}} {
+			es = append(es, RIBEntry{Route: Route{Prefix: pfx(fmt.Sprintf("198.51.%d.0/24", 100+i)), NextHop: ip(x.nh), Proto: "bgp", Color: x.color}, Selected: true})
+		}
+		json.NewEncoder(w).Encode(es)
+	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	run := func(line string, want ...string) string {
@@ -583,6 +593,9 @@ func TestCLIShowSRPolicy(t *testing.T) {
 	if one := run("show segment-routing traffic-eng policy name P2", "Name: P2 (Color: 20 End-point: 192.0.2.77)"); strings.Contains(one, "P1") {
 		t.Errorf("not one policy:\n%s", one)
 	}
+	run("show ip route 198.51.100.1", "    Color 10, segment routing policy P1")
+	run("show ip route 198.51.101.1", "    Color 20, segment routing policy P2 is down: IGP path")
+	run("show ip route 198.51.102.1", "    Color 30, no segment routing policy: IGP path")
 	run("show segment-routing traffic-eng policy name P9", "% No such segment routing policy")
 	t.Log("\n" + run("show segment-routing traffic-eng policy summary"))
 }

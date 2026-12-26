@@ -1330,6 +1330,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best.llgrStale() && !s.llgrPeer() {
 		return nil // long-lived stale routes only to neighbors that understand them (RFC 9494 4.5)
 	}
+	if isSRPolicy(best.NLRI.Fam) && !peerIBGP && !s.peer.confed {
+		return nil // policies stay inside the AS (RFC 9830 4.2.3)
+	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	if !dpathFamily(fam) {

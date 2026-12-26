@@ -43,6 +43,10 @@ func srpAttrs(p *srPolicyAttr, targets ...string) *pathAttrs {
 	a := &pathAttrs{Origin: originIGP, HasLocalPref: true, LocalPref: 100, NextHop: ip("10.0.1.2"), TunnelEncap: encodeSRPolicyAttr(p)}
 	for _, s := range targets {
 		id, _, _ := strings.Cut(s, ":")
+		if !strings.Contains(id, ".") { // of type AS number
+			a.ExtCommunities = append(a.ExtCommunities, ecTransAS2RT<<48|65000<<32|1)
+			continue
+		}
 		a.ExtCommunities = append(a.ExtCommunities, ecTransIPv4RT<<48|uint64(addrToU32(ip(id)))<<16)
 	}
 	return a
@@ -115,6 +119,9 @@ func TestSRPolicyErrors(t *testing.T) {
 		"good":                      {attr: good, targets: []string{"10.255.0.1:0"}},
 		"NO_ADVERTISE":              {attr: good, comm: []uint32{commNoAdvertise}},
 		"neither":                   {attr: good, withdraw: true},
+		"another kind of target":    {attr: good, targets: []string{"65000:1"}, withdraw: true},
+		"ENLP length":               {attr: tlv(tunnelSubTLV{srpSubENLP, []byte{0, 0}}), targets: []string{"10.255.0.1:0"}, withdraw: true},
+		"priority length":           {attr: tlv(tunnelSubTLV{srpSubPriority, []byte{0}}), targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"no attribute":              {targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"another tunnel":            {attr: other, targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"two policies":              {attr: append(slices.Clone(good), good...), targets: []string{"10.255.0.1:0"}, withdraw: true},
@@ -146,6 +153,9 @@ func TestSRPolicyErrors(t *testing.T) {
 			continue
 		}
 		p, err := decodeSRPolicyAttr(u.Attrs.TunnelEncap)
+		if known := name != "sub-TLVs nobody knows"; err == nil && known != (p.Problem == "") {
+			t.Errorf("%s: %q", name, p.Problem)
+		}
 		if err != nil || tc.list != "" && p.Lists[0].Problem != tc.list {
 			t.Errorf("%s: %+v %v", name, p, err)
 		}
@@ -165,7 +175,8 @@ func TestSRPolicyRoutes(t *testing.T) {
 	s2 := &session{peer: &Peer{addr: ip("10.0.2.2"), ibgp: true, cfg: NeighborConfig{RemoteAS: 65000}}, local4: ip("10.0.2.1"), localAddr: ip("10.0.2.1"), as4: true, adjOut: map[nlri]struct{}{}}
 	s3 := &session{peer: &Peer{addr: ip("10.0.3.2"), ibgp: true, cfg: NeighborConfig{RemoteAS: 65000}}, local4: ip("10.0.3.1"), localAddr: ip("10.0.3.1"), as4: true, adjOut: map[nlri]struct{}{}}
 	si.peer.cfg.RRClient, si.remoteID, si.as4 = true, ip("7.7.7.7"), true
-	for _, s := range []*session{si, s2, s3} {
+	ext := &session{peer: &Peer{addr: ip("10.0.4.2"), cfg: NeighborConfig{RemoteAS: 65009}}, local4: ip("10.0.4.1"), localAddr: ip("10.0.4.1"), as4: true, adjOut: map[nlri]struct{}{}}
+	for _, s := range []*session{si, s2, s3, ext} {
 		s.families = map[afiSafi]bool{famIPv4: true, famSRPol4: s != s3, famSRPol6: s != s3}
 		b.sessions[s] = struct{}{}
 	}
@@ -226,6 +237,9 @@ func TestSRPolicyRoutes(t *testing.T) {
 	}
 	if n := len(lsSent(t, s3)); n != 0 {
 		t.Errorf("%d updates to a neighbor without the family", n)
+	}
+	if n := len(lsSent(t, ext)); n != 0 {
+		t.Errorf("%d updates to an external neighbor", n)
 	}
 	used := 0
 	for _, r := range b.RIBStatus() {

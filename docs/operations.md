@@ -1396,6 +1396,9 @@ with OSPFv2.
   MPLS in the kernel), a link failure, a new index. freeRtr sends OSPFv2's sub-TLV numbers in
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
   of the RFC less independently than Holo does.
+- `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
+  in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
+  what is passed on. Control plane only, so any kernel will do.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and

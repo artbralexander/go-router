@@ -250,7 +250,8 @@ says() { local w=$1; shift; "$@" 2>&1 | grep -qE -- "$w"; }
 lacks() { local w=$1; shift; ! "$@" 2>&1 | grep -qE -- "$w"; }
 srte() { cfg "segment-routing traffic-eng" "$@" >/dev/null; }
 bgp_d() {
-	nsx d ip addr add 198.18.1.1/24 dev lo; nsx d ip addr add 198.18.2.1/24 dev lo
+	# not on the loopback: the IGP announces that, and its route would win over BGP's
+	nsx d ip link add net0 type dummy; nsx d ip link set net0 up; nsx d ip addr add 198.18.1.1/24 dev net0; nsx d ip addr add 198.18.2.1/24 dev net0
 	nsx d ip link add red type vrf table 10; nsx d ip link set red up
 	nsx d sysctl -qw net.ipv4.raw_l3mdev_accept=1 net.ipv4.tcp_l3mdev_accept=1 net.mpls.conf.red.input=1
 	nsx d ip link add red0 type dummy; nsx d ip link set red0 master red up; nsx d ip addr add 10.50.4.1/32 dev red0
@@ -262,7 +263,7 @@ route-map COLOUR permit 10
 exit
 ip prefix-list NONE seq 5 permit 198.18.2.0/24
 route-map COLOUR permit 20
- set extcommunity color 01:10
+ set extcommunity color 10
 exit
 router bgp 65000
  bgp router-id 203.0.113.4
@@ -303,7 +304,7 @@ X
 bgp_d_off() {
 	cfg "no segment-routing traffic-eng" "no router bgp 65000" "no interface Loopback5" "no vrf definition red" >/dev/null
 	kill $(cat /var/run/frr/d/bgpd.pid) 2>/dev/null; rm -f /var/run/frr/d/bgpd.pid
-	nsx d ip link del red0; nsx d ip link del red; nsx d ip addr del 198.18.1.1/24 dev lo; nsx d ip addr del 198.18.2.1/24 dev lo
+	nsx d ip link del red0; nsx d ip link del red; nsx d ip link del net0
 }
 policies() {
 	local f0=$fail bsid n
