@@ -239,6 +239,16 @@ type vpdnFake struct {
 	tuns int
 	fail error
 	opts int
+	// the kernel is stuck in what concerns this peer
+	stuck    netip.Addr
+	inTunnel *stall
+	inPPP    *stall
+}
+
+func (f *vpdnFake) hang(s *stall, p l2tp2Path) {
+	if s != nil && p.Remote.Addr() == f.stuck {
+		s.wait()
+	}
 }
 
 type vpdnFakeNet struct {
@@ -293,6 +303,7 @@ type vpdnFakeTun struct{ vpdnFakeSock }
 func (t vpdnFakeTun) Send(b []byte) error { return t.vpdnFakeSock.Send(t.p, b) }
 func (t vpdnFakeTun) Close()              { t.f.mu.Lock(); t.f.tuns--; t.f.mu.Unlock() }
 func (t vpdnFakeTun) PPP(s l2tp2SessInfo, args []string, done func(error)) (func(), error) {
+	t.f.hang(t.f.inPPP, s.Path)
 	t.f.mu.Lock()
 	defer t.f.mu.Unlock()
 	if t.f.fail != nil {
@@ -326,6 +337,7 @@ func (f *vpdnFake) Listen(_ string, recv func(l2tp2Path, []byte), _ func(error))
 }
 func (f *vpdnFake) Source(string, netip.Addr) (netip.Addr, error) { return f.addr, nil }
 func (f *vpdnFake) Tunnel(t l2tp2TunInfo, _ func(l2tp2Path, []byte)) (vpdnTunnel, error) {
+	f.hang(f.inTunnel, t.Path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tuns++
@@ -547,6 +559,85 @@ func TestVPDNPendingLimit(t *testing.T) {
 	}
 	if _, p, _ := lf.count(); p != vpdnMaxPending {
 		t.Fatalf("%d sessions, want %d", p, vpdnMaxPending)
+	}
+}
+
+// A kernel that is stuck with one tunnel (modprobe, pppd) holds up nobody else, and the
+// tunnel itself still answers its peer. What is given up meanwhile leaves nothing.
+func TestVPDNStuckKernel(t *testing.T) {
+	t.Parallel()
+	for _, where := range []string{"tunnel", "pppd"} {
+		t.Run(where, func(t *testing.T) {
+			t.Parallel()
+			n := &vpdnFakeNet{at: map[netip.Addr]*vpdnFake{}}
+			text := strings.Replace(vpdnLNSText, " terminate-from hostname lac.example.com\n", "", 1)
+			lns, lf := n.router(t, "192.0.2.2", vpdnParse(t, text))
+			s := newStall(t)
+			s.stick()
+			lf.stuck = netip.MustParseAddr("192.0.2.1")
+			if where == "tunnel" {
+				lf.inTunnel = s
+			} else {
+				lf.inPPP = s
+			}
+			a, af := n.router(t, "192.0.2.1", vpdnParse(t, vpdnLACText))
+			b, _ := n.router(t, "192.0.2.9", vpdnParse(t, vpdnLACText))
+			dial := func(x *vpdnRunner, sid uint16) (chan struct{}, chan string) {
+				gone, end := make(chan struct{}), make(chan string, 1)
+				go func() {
+					end <- x.forward("ISP", &vpdnCall{Iface: "eth1", SID: sid, MAC: net.HardwareAddr{2, 0, 0, 0, 0, byte(sid)}}, gone)
+				}()
+				return gone, end
+			}
+			gone, _ := dial(a, 1)
+			vpdnWait(t, "a stuck kernel", func() bool { return s.asked.Load() > 0 })
+			quiet := make(chan bool, 1)
+			go func() {
+				// another client comes and goes
+				hang, _ := dial(b, 2)
+				vpdnWait(t, "the other client", func() bool { _, p, _ := lf.count(); return p == 1 })
+				close(hang)
+				vpdnWait(t, "its end", func() bool { _, p, _ := lf.count(); return p == 0 })
+				// the stuck tunnel's peer is heard: everything it sent is acknowledged
+				vpdnWait(t, "acknowledgements", func() bool {
+					_, _, br := af.count()
+					a.engine.mu.Lock()
+					defer a.engine.mu.Unlock()
+					for _, t := range a.engine.tunnels {
+						return br == 1 && t.state == l2tp2Up && len(t.ch.queue) == 0
+					}
+					return false
+				})
+				states := ""
+				for _, t := range lns.status().Tunnels {
+					for _, s := range t.Sessions {
+						states += s.State
+					}
+				}
+				quiet <- states == "connecting"
+			}()
+			select {
+			case ok := <-quiet:
+				if !ok {
+					t.Errorf("status %+v", lns.status().Tunnels)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("everything waits for the stuck tunnel")
+			}
+			// the client gives up before its session has started
+			close(gone)
+			vpdnWait(t, "the hang-up", func() bool { lns.mu.Lock(); defer lns.mu.Unlock(); return len(lns.sess) == 0 })
+			s.release()
+			vpdnWait(t, "nothing left", func() bool {
+				_, p, _ := lf.count()
+				lns.mu.Lock()
+				defer lns.mu.Unlock()
+				return p == 0 && len(lns.used) == 0 && len(lns.jobs) == 0
+			})
+			// and the next session of the tunnel works
+			dial(a, 3)
+			vpdnWait(t, "the next session", func() bool { _, p, _ := lf.count(); return p == 1 })
+		})
 	}
 }
 
