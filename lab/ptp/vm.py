@@ -90,7 +90,10 @@ def shows(vm, command, text):
 
 def apart():
     """b's clock minus a's in ns, by ptp4l: the median of its last measurements."""
-    out = b.sh("grep -a 'master offset' /mnt/tmp/judge.log | tail -9")
+    out = b.sh("echo NOW=$(cut -d' ' -f1 /proc/uptime)=; grep -a 'master offset' /mnt/tmp/judge.log | tail -9")
+    now, last = re.search(r"NOW=([\d.]+)=", out), re.findall(r"ptp4l\[([\d.]+)\]", out)
+    if not now or not last or float(now.group(1)) - float(last[-1]) > 5:
+        return None  # it measures nothing at present
     v = sorted(int(x) for x in re.findall(r"master offset +(-?\d+)", out))
     return v[len(v) // 2] if len(v) >= 5 else None
 
@@ -98,7 +101,7 @@ def apart():
 def near(limit):
     def probe():
         v = apart()
-        return v is not None and abs(v) < limit, "%s ns, want at most %d\n" % (v, limit) + b.cli("show ptp clock running")
+        return v is not None and abs(v) < limit, "%s ns, want at most %d\n" % (v, limit) + b.sh("tail -25 /mnt/tmp/judge.log") + b.cli("show ptp clock running")
     return probe
 
 
