@@ -837,14 +837,43 @@ aaa accounting network STOPS stop-only group G
 
 func TestVPNAcctQueueLimit(t *testing.T) {
 	x := newVPNAcct("ikev2", func() *aaaEngine { return nil })
-	stuck := vpnAcctItem{r: vpnRecord{ID: "first"}}
-	q := &vpnAcctQueue{kick: make(chan struct{}, 1), list: []vpnAcctItem{stuck}} // one that is being sent for ever
+	stuck := &vpnAcctItem{r: vpnRecord{ID: "first"}}
+	q := &vpnAcctQueue{kick: make(chan struct{}, 1), list: []*vpnAcctItem{stuck}} // one that is being sent for ever
 	x.queues["L"] = q
 	for i := range vpnAcctQueueMax + 500 {
 		x.Account(vpnRecord{List: "L", ID: fmt.Sprint(i), Status: radAcctStart + uint32(i%2)}) // starts and stops
 	}
 	if len(q.list) != vpnAcctQueueMax || q.list[0].r.ID != "first" || x.status().Lost != 501 {
 		t.Errorf("%d waiting, %+v", len(q.list), x.status())
+	}
+
+	// all sessions of a full router end while an interim record of each waits: every stop
+	// record is kept, in place of the interim record
+	x = newVPNAcct("subscribers", func() *aaaEngine { return nil })
+	q = &vpnAcctQueue{kick: make(chan struct{}, 1), list: []*vpnAcctItem{stuck}}
+	x.queues["L"] = q
+	for _, status := range []uint32{radAcctStart, radAcctInterim, radAcctInterim, radAcctStop} {
+		for i := range subMaxSess {
+			x.Account(vpnRecord{List: "L", ID: fmt.Sprint(i), Status: status})
+		}
+	}
+	n := map[uint32]int{}
+	for _, it := range q.list[1:] {
+		n[it.r.Status]++
+	}
+	if n[radAcctStart] != subMaxSess || n[radAcctStop] != subMaxSess || n[radAcctInterim] != 0 || len(q.interim) != 0 || x.status().Lost != 0 {
+		t.Errorf("waiting %v, %d interim, %+v", n, len(q.interim), x.status())
+	}
+
+	// without room an interim record goes before any other
+	q.list, x.lost = q.list[:1], 0
+	x.Account(vpnRecord{List: "L", ID: "a", Status: radAcctStart})
+	x.Account(vpnRecord{List: "L", ID: "a", Status: radAcctInterim})
+	for i := range vpnAcctQueueMax - 2 {
+		x.Account(vpnRecord{List: "L", ID: fmt.Sprint(i), Status: radAcctStop})
+	}
+	if q.list[1].r.Status != radAcctStart || q.list[2].r.Status != radAcctStop || len(q.interim) != 0 || x.lost != 1 {
+		t.Errorf("%d waiting, %d lost", len(q.list), x.lost)
 	}
 }
 

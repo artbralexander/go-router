@@ -167,8 +167,11 @@ other with segment routing.
   222) and follow its paths; the label blocks are the same for both. `multi-topology
   transition` advertises them in both forms.
 - **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
-  label for the same SID. It protects packets that this router puts the label on; packets that
-  arrive with a label follow after the next SPF run.
+  label for the same SID. The switch covers the packets this router puts the label on and
+  those that arrive with a prefix SID's label, in every forwarding backend;
+  `show mpls forwarding-table` shows the repair path while it is in use. A neighbor
+  without a label for the SID gets the packet without one, as on any path. Adjacency SIDs
+  are not repaired: they name the link that failed.
 - **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
   while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
   without `mpls ip` keeps its metric.
@@ -233,7 +236,7 @@ performance-measurement
 | ` prefix-metric` | off | Prefixes of other areas and levels need a metric of the algorithm (the M flag), see below |
 | `affinity-map NAME bit-position N` (same place as `flex-algo`) | none | The bit (0-255) of an affinity. It must be the same on all routers; the name is local |
 | `isis affinity flex-algo`, `ip ospf affinity flex-algo` / `name NAME` (interface) | none | Affinities of the link |
-| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link |
+| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link for flexible algorithms; `mpls traffic-eng administrative-weight` is for [tunnels](mpls-te.md) only |
 | `srlg gid N` (interface) | none | Shared risk link group of the link |
 | `performance-measurement` / `interface IF` / `delay-measurement` / `advertise-delay N` | none | Delay of the link in microseconds. It is the value typed here: nothing is measured |
 | `address-family ipv4\|ipv6 algorithm N` in `connected-prefix-sid-map` | none | Prefix SIDs of the algorithm. The indexes share the global block with all others: every index is used once |
@@ -297,7 +300,7 @@ Conflicts are logged once and listed by `show segment-routing mpls state` and th
 |---|---|---|
 | Linux kernel | yes | yes: the label is popped into the loopback |
 | [eBPF fast path](mpls-ebpf.md) | yes | handed to the kernel |
-| [VPP](vpp.md) | yes, in VPP's label table | handed to the kernel |
+| [VPP](vpp.md) | yes, in VPP's label table | with another label under it: VPP pops it and forwards by the next; otherwise handed to the kernel |
 
 The interfaces of the IGP take labelled packets without `mpls ip`. The router answers
 traceroute for them as it does with LDP.
@@ -317,6 +320,10 @@ uses the SIDs: its neighbors send it labels that it drops.
 - **IS-IS graceful restart** (`nsf ietf`,
   [configuration.md](configuration.md#is-is-graceful-restart)) does the same. Both neighbors of a
   path must be helpers; FRR's isisd is none, so next to it the labels go with the adjacency.
+- **FRR 10.7 with OSPF keeps SIDs that were withdrawn**: its `ospfd` ignores the flush of the
+  LSAs that carry them. After `no segment-routing mpls` or a removed SID on this
+  router, such a neighbor goes on sending the old label, and that traffic is lost. Restart
+  `ospfd` there. FRR 10.2 is not affected, nor is IS-IS.
 
 ## Commands
 
@@ -400,7 +407,9 @@ the IGPs send the same bytes as before.
 kernel with MPLS, once with IS-IS and once with OSPF: SIDs in both directions, ping through
 SID labels, a VPN over them, explicit null, a changed block, a link failure, LDP next to
 segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs no MPLS in the
-kernel. See [operations.md](operations.md#segment-routing-lab).
+kernel. `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
+through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
+link failure costs with fast reroute. See [operations.md](operations.md#segment-routing-lab).
 
 `bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
 see [operations.md](operations.md#flexible-algorithms-lab).

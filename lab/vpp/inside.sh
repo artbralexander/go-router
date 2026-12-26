@@ -534,6 +534,22 @@ wait_for 60 "IS-IS over a VPP port: IPv4 route from FRR in VPP" sh -c "$V show i
 wait_for 30 "IS-IS multi-topology: route of the IPv6 topology in VPP" sh -c "$V show ip6 fib 2001:db8:96:9::1/128 | grep -q 'fe80::.*host-veth1'"
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
+echo "== Babel through the mirrors =="
+ip netns exec peer /usr/lib/frr/babeld -d -N peer -i /run/peer/babeld.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
+ip netns exec peer sh -c 'ip link add dvbab type dummy; ip link set dvbab up; ip addr add 198.18.5.1/24 dev dvbab; ip -6 addr add 2001:db8:5200::1/64 dev dvbab nodad'
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "router babel" -c "network eth0" -c "network dvbab" -c "redistribute ipv4 connected" \
+  -c "redistribute ipv6 connected" -c "exit" -c "interface eth0" -c "babel wired" -c "babel hello-interval 2000" -c "babel update-interval 8000" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+bgprouter cli -c "configure terminal" -c "router babel" -c "distance 80" -c "interface vpp2" -c "babel enable" -c "babel hello-interval 2" -c "interface vpp1" -c "babel enable" -c "end" >/dev/null 2>&1
+wait_for 60 "Babel: neighbor up on vpp2 (ff02::1:6 punted to Linux)" sh -c 'bgprouter cli -c "show babel neighbors" | grep -q " vpp2 *up "'
+wait_for 30 "Babel: IPv4 route from FRR in the kernel" sh -c 'ip route show 198.18.5.0/24 | grep -E "proto (babel|42)" | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 30 "Babel: bgprouter wrote it to VPP" sh -c "$V show ip fib 198.18.5.0/24 | grep -q '10.91.2.10 host-veth2'"
+wait_for 30 "Babel: IPv6 route from FRR in VPP" sh -c "$V show ip6 fib 2001:db8:5200::/64 | grep -q 'fe80::.*host-veth2'"
+wait_for 30 "Babel: FRR learned vpp1's network" sh -c 'vtysh --vty_socket /run/peer -c "show babel route" | grep -q "10.91.1.0/24"'
+check "Babel: host1 reaches the prefix through VPP" ip netns exec host1 ping -c 3 -i 0.2 -W 2 198.18.5.1
+bgprouter cli -c "configure terminal" -c "no router babel" -c "end" >/dev/null 2>&1
+ip netns exec peer sh -c 'kill $(cat /run/peer/babeld.pid); ip link del dvbab'
+wait_for 20 "Babel removed: the route is gone from VPP" sh -c "! $V show ip fib 198.18.5.0/24 | grep -q '^198.18.5.0/24'"
+
 echo "== Forwarding in VPP =="
 DIAG=diag
 # Linux answers ARP for a local address on every interface, so the kernel's side of

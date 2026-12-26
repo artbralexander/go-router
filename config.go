@@ -35,6 +35,8 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
+	Babel         *BabelConfig `json:"babel,omitempty"` // babel_config.go
+	BabelIfaces   []BabelIface `json:"babel_interfaces,omitempty"`
 	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
 	// instances it resolves to, found with ospf6In.
 	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
@@ -46,6 +48,8 @@ type Config struct {
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
+	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
+	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
 	// PerfMeasure holds configured link delays, SRLG the shared risk link groups of
 	// interfaces (flexalgo_config.go)
 	PerfMeasure *PerfMeasureConfig `json:"performance_measurement,omitempty"`
@@ -151,12 +155,16 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// subscriber sessions, "ip subscriber" (subscriber_config.go)
+	Subscribers *SubscriberConfig `json:"subscribers,omitempty"`
 	// the router as an 802.1X supplicant (dot1x_supp_config.go)
 	Supplicant *SupplicantConfig `json:"supplicant,omitempty"`
 	// MACsec with MKA (macsec_config.go)
 	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// application recognition, "ip nbar" (nbar_config.go)
+	NBAR *NBARConfig `json:"nbar,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
 	AddressLists []AddressList `json:"address_lists,omitempty"`
 	// monitoring: alerts by webhook and e-mail (callhome.go)
@@ -450,6 +458,8 @@ type OSPFConfig struct {
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -519,7 +529,9 @@ type ISISConfig struct {
 	MetricStyle  string   `json:"metric_style,omitempty"`
 	Redistribute []string `json:"redistribute"`
 	// SR is segment routing (sr_config.go).
-	SR          *SRIGPConfig `json:"segment_routing,omitempty"`
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE          *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	FlexAlgoIGP              // flexalgo_config.go
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
@@ -859,6 +871,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateISIS(); err != nil {
 		return nil, err
 	}
+	if err := c.validateBabel(); err != nil { // babel_config.go
+		return nil, err
+	}
 	if err := c.validateServices(); err != nil {
 		return nil, err
 	}
@@ -868,7 +883,13 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
 		return nil, err
 	}
+	if err := c.validateTE(); err != nil { // traffic engineering (te_config.go)
+		return nil, err
+	}
 	if err := c.validateVRFs(); err != nil {
+		return nil, err
+	}
+	if err := c.validateMVPN(); err != nil {
 		return nil, err
 	}
 	if err := c.validateWGMesh(); err != nil {
@@ -1041,6 +1062,9 @@ func (c *Config) validateServices() error {
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
 		return err
 	}
+	if err := validateSubscribers(c); err != nil { // subscriber_config.go
+		return err
+	}
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
@@ -1072,6 +1096,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := validateNBAR(c); err != nil { // application recognition (nbar_config.go)
 		return err
 	}
 	if err := c.History.validate(); err != nil { // monitoring: history graphs (history.go)

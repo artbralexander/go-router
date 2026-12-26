@@ -244,7 +244,7 @@ func isisRouterLines(is *ISISConfig) []string {
 	for _, n := range is.SRv6Locators { // srv6_isis.go
 		l = append(l, "segment-routing srv6 locator "+n)
 	}
-	return append(append(append(l, isisOptLines(is)...), is.FastReroute.lines()...), append(srIGPLines(is.SR), is.FlexAlgoIGP.lines(false)...)...) // isis_opts.go, igp_frr.go, ios_sr.go, flexalgo_config.go
+	return append(append(append(l, isisOptLines(is)...), is.FastReroute.lines()...), append(append(srIGPLines(is.SR), teIGPLines(is.TE)...), is.FlexAlgoIGP.lines(false)...)...) // isis_opts.go, igp_frr.go, ios_sr.go, ios_te.go, flexalgo_config.go
 }
 
 // isisIfLines renders the "isis ..." interface commands (without ip router isis).

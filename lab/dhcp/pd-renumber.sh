@@ -36,7 +36,7 @@ kea() { # kea POOL: (re)start the ISP's DHCPv6 server delegating from POOL::/48
 }}
 EOC
   mkdir -p /run/kea /var/lib/kea /var/run/kea
-  KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none ip netns exec isp kea-dhcp6 -c /tmp/kea6.json >>/tmp/kea6.out 2>&1 &
+  KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none KEA_LOG_FILE_DIR=/tmp ip netns exec isp kea-dhcp6 -c /tmp/kea6.json >>/tmp/kea6.out 2>&1 &
 }
 kea 2001:db8:a00
 cat >/tmp/router.conf <<'EOC'

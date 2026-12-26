@@ -46,6 +46,7 @@ type FWAccelInterface struct {
 
 // accelPlan is what the configuration asks for after the eligibility analysis.
 type accelPlan struct {
+	nbar      bool // connections wait for application recognition before they are offloaded
 	Flowtable bool // the global switches
 	HWOffload bool
 	XDP       bool
@@ -79,7 +80,7 @@ func (f *FirewallConfig) accelIf(name string) *FWAccelInterface {
 // planAccel is the eligibility analysis. A backend is used for an interface
 // only when doing so cannot change what the authoritative ruleset decides.
 func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accelPlan, error) {
-	var plan accelPlan
+	plan := accelPlan{nbar: f.nbar}
 	if a := f.Acceleration; a != nil {
 		plan.Flowtable, plan.HWOffload, plan.XDP = a.Flowtable, a.HardwareOffload && a.Flowtable, a.XDP
 	}
@@ -90,6 +91,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 		plan.HWOffload = false
 		for _, w := range f.WAN {
 			exclude(w, "hardware offload", "\"ip nat outside source\" translates in the kernel, which offloaded packets pass by")
+		}
+	}
+	if plan.HWOffload && len(f.subAll) > 0 {
+		plan.HWOffload = false
+		for _, n := range f.subAll {
+			exclude(n, "hardware offload", "ip subscriber: the kernel must see each packet of a session")
 		}
 	}
 	seen := map[string]bool{}
@@ -110,6 +117,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable)
 			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
 				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
+			}
+			if why == "" && slices.Contains(f.subIfs, ai.Name) {
+				why = "ip subscriber: offloaded packets would pass by the programs of a VLAN's interface" // subscriber_config.go
+			}
+			if why == "" {
+				why = f.nbarIfs[ai.Name] // nbar_config.go
 			}
 			if why != "" {
 				exclude(ai.Name, "flowtable", why)
@@ -304,6 +317,9 @@ func nftOffloadChain(devs []string, pol *fwPolicy, w func(string, ...any)) error
 	w("  }")
 	w("  chain ft_offload {")
 	w("    type filter hook forward priority filter + 10; policy accept;")
+	if pol.Accel.nbar { // not before the application is known or the connection is given up (nbar_config.go)
+		w("    ct packets 1-%d ct label & (%s) == (%s) return", nbarLook, nbarNft(255, 0), nbarNft(0, 0))
+	}
 	w("    ct direction original ct state established meta l4proto { tcp, udp } iifname %s oifname vmap { %s }", set, strings.Join(targets, ", "))
 	w("  }")
 	return nil

@@ -21,7 +21,7 @@ import (
 // ============================================================================
 
 var routeCodes = map[string]string{
-	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "babel": "A", "dhcp": "D", "kernel": "K",
 	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
 	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
@@ -32,12 +32,13 @@ var routeCodes = map[string]string{
 	protoLISP:   "l", // what a proxy ITR attracts (lisp_dp.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
 	srv6Proto:   "s", // the SIDs of an SRv6 locator of this router (srv6.go)
+	protoSub:    "U", // a subscriber's Framed-Route (subscriber.go)
 	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
-       L - this router's own address in another VRF, U - routes of VPN clients and PPP users,
+       B - BGP, O - OSPF, i - IS-IS, A - Babel, V - leaked from a VRF, P - PPPoE,
+       L - this router's own address in another VRF, U - routes of VPN clients, PPP users and subscribers,
        N - 464XLAT, MAP and 6rd, l - LISP proxy ITR, s - SRv6 locator,
        > - selected route, * - FIB route, r - rejected route
 `
@@ -355,7 +356,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls", "link-state"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls", "link-state", "ipv4-mvpn", "ipv6-mvpn"}
 	}
 	printed := false
 	for _, fam := range fams {

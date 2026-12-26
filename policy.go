@@ -192,6 +192,9 @@ func extCommText(c uint64) string {
 	if t == 0 && st == 0x04 {
 		return fmt.Sprintf("LB:%d:%d (%.3f Mbps)", uint16(c>>32), uint32(c), math.Float32frombits(uint32(c))*8/1e6)
 	}
+	if s := mvExtCommText(c); s != "" {
+		return s
+	}
 	return extCommString(c)
 }
 
@@ -270,6 +273,8 @@ type RouteMapMatch struct {
 	IPv6Address string   `json:"ipv6_address,omitempty"` // match ipv6 address ACL
 	LengthMin   int      `json:"length_min,omitempty"`   // match length MIN MAX
 	LengthMax   int      `json:"length_max,omitempty"`
+	// match protocol APPLICATION...: policy routing only (nbar_config.go)
+	Protocol []string `json:"protocol,omitempty"`
 	// match interface NAME...: the packet's output interface (NAT route-maps);
 	// policy routing and BGP reject it
 	Interface []string `json:"interface,omitempty"`
@@ -1198,7 +1203,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		case "standard":
 			a.Communities = nil
 		case "extended":
-			if n.Fam != famEVPN && n.Fam != famVPLS { // EVPN and VPLS need their route targets and Layer2 Info
+			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) { // these need their route targets and Layer2 Info
 				a.ExtCommunities = nil
 			}
 		case "large":

@@ -29,7 +29,7 @@ const yIfTypes = "iana-if-type:softwareLoopback|iana-if-type:ethernetCsmacd|iana
 
 // yRoutingIDs are the identities of routing protocols that ietf-routing does not define;
 // bgprouter-state does.
-var yRoutingIDs = []string{"bgp", "ospf", "ospfv3", "isis", "leak", "lisp", "local", "nhrp", "pppoe", "dhcp", "other"}
+var yRoutingIDs = []string{"babel", "bgp", "ospf", "ospfv3", "isis", "leak", "lisp", "local", "nhrp", "pppoe", "dhcp", "other"}
 
 // yIETFSchema: one node a line, children indented. "ro" is state, "!" not supported; a list
 // has its keys after the name, a leaf its type and what else is true of it.
@@ -576,13 +576,13 @@ func (v *yView) routing(root *yData) error {
 	for _, vrf := range v.cfg.VRFs {
 		names = append(names, vrf.Name)
 	}
-	namer := ifaceNamer()
 	total := 0
 	for _, vrf := range names {
 		m := v.r.ribOf(vrf)
 		if m == nil {
 			continue
 		}
+		namer := ifaceNamer(m)
 		suffix := ""
 		if vrf != "" {
 			suffix = "-" + vrf

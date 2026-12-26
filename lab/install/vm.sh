@@ -17,6 +17,6 @@ upg=${iso%.iso}.upg
 kvm=
 [ -e /dev/kvm ] && kvm="--device /dev/kvm"
 docker run --rm $kvm -e "EXPECT=${EXPECT:-}" -v "$here/vm.py:/vm.py:ro" -v "$here/../upgrade/signing.py:/signing.py:ro" -v "$iso:/in/bgprouter.iso:ro" -v "$upg:/in/new.upg:ro" \
-  alpine:3.21 sh -c '
+  alpine:3.25 sh -c '
   apk add -q qemu-system-x86_64 qemu-img ovmf python3 py3-pexpect openssl >/dev/null
   mkdir -p /work && exec python3 -u /vm.py "$@"' sh "$@"

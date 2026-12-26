@@ -558,6 +558,7 @@ func (c *dot1xClient) Account(r dot1xRecord) {
 		c.acct = make(chan dot1xRecord, 1024)
 		go func(ch chan dot1xRecord) {
 			for r := range ch {
+				acctWait()
 				c.account(r)
 			}
 		}(c.acct)

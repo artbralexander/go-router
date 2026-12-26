@@ -169,8 +169,8 @@ echo "== path MTU =="
 conf r1 "pseudowire-class SITES" "ip pmtu"; conf r2 "pseudowire-class SITES" "ip pmtu"
 wait_for 20 "up again with ip pmtu" both xc:p1
 ip -n core link set c2 mtu 1300; ip -n r2 link set e0 mtu 1300
-pingn ce1 -s 1400 10.10.1.2 >/dev/null 2>&1
-wait_for 10 "the router learned the path MTU" sh -c 'ip -n r1 route get 192.0.2.2 from 192.0.2.1 | grep "mtu 1300"'
+# more than once: the first can meet the session on its way to the new setting
+wait_for 10 "the router learned the path MTU" sh -c 'ip netns exec ce1 ping -c1 -W1 -s 1400 10.10.1.2 >/dev/null 2>&1; ip -n r1 route get 192.0.2.2 from 192.0.2.1 | grep "mtu 1300"'
 sniff core c1 4 "ip proto 115 and src 192.0.2.1" >/tmp/wire & s=$!
 sleep 1; check "full-size frames still pass" pingn ce1 -s 1472 -M do 10.10.1.2; wait $s
 check "whole packets have the DF bit" grep -E "flags \[DF\]" /tmp/wire

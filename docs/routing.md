@@ -40,10 +40,15 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
-  When several interfaces have the same subnet, routes through it leave by a port rather than
-  a loopback, and else by the interface whose name sorts first, whatever order they came up in.
-  Avoid such configurations all the same: packets to the subnet's own hosts follow the
-  kernel's route, which is that of the address set first.
+  <a id="one-subnet-on-two-interfaces"></a>When several interfaces of a table have the same
+  subnet (IOS refuses that), one of them carries it: a port rather than a loopback, and else the
+  interface whose name sorts first, whatever order they came up in. That holds for IPv4 and
+  IPv6, for every next hop in the subnet, and for the subnet's own hosts, a BGP neighbor say:
+  the router puts the kernel's connected routes in this order, because the kernel uses the
+  first of them. Avoid such configurations all the same. Hosts behind the other interface are
+  not reached, and an address on a second interface can move the traffic of a running router
+  to it: name the interface in the static route (`ip route 0.0.0.0 0.0.0.0 up0 192.0.2.9`), or
+  bridge two ports of one network ([layer2.md](layer2.md)).
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
 - **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol
@@ -796,6 +801,13 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
   peer's next OPEN decides: families without the F bit are flushed at once, the others on
   End-of-RIB or after `stalepath-time`.
+- **A NOTIFICATION is always read.** A neighbor that stops for good sends one and closes
+  the connection. If a message of ours cannot be written because of that, the session
+  still reads what the neighbor sent before it ends, so the routes of a router that is
+  gone are not kept as those of one that restarts.
+- **Connection collisions.** When both routers connect at once, the connection that loses
+  (by router ID) never comes up, even if the neighbor's KEEPALIVE arrives before it is
+  closed: it cannot leave stale routes behind.
 - **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
@@ -885,7 +897,7 @@ list or map permits (a route-map's sets applied to the copy shown).
 
 ### A link that goes down
 
-OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
+OSPFv2, OSPFv3, IS-IS and Babel follow the link of their interfaces, always; there is no command for
 it. When an interface loses its carrier, is shut down or is deleted
 ([igp_linkdown.go](../igp_linkdown.go)):
 
@@ -894,6 +906,7 @@ it. When an interface loses its carrier, is shut down or is deleted
   LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
   [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
   second, as with FRR.
+  Babel drops the routes through those neighbors and tells the others in the same moment.
 - **When the link returns** the interface starts over: hellos at once, and on a broadcast
   network the state `Waiting`, so that the router does not take the DR's role from another.
 - **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered
@@ -1192,7 +1205,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering routers without taking part.
   It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
-  router information, extended prefix and extended link LSAs.
+  router information, extended prefix and extended link LSAs, and with
+  [traffic engineering](mpls-te.md) on, TE LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1260,7 +1274,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
+- Not implemented: demand circuits, multi-area adjacencies.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1368,12 +1382,13 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
   for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
 - **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
   IPv4 address of its interface. It need not be in one of our subnets: the route is then
-  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
-  this only when its own address on the link is a /32: with different subnets on the two
-  ends it has no routes through us.
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD 3
+  does the same; BIRD 2 only when its own address on the link is a /32: with different
+  subnets on the two ends it has no routes through us.
 - **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
   link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
-  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  Linux and VPP forward. BIRD 3 announces another address of its own instead, if it has
+  one, and we use that. RFC 5838 leaves this case open, and others may not do it: BIRD 2
   drops the routes through a router without IPv4 on the link. Give both ends an address,
   or borrow a loopback's with `ip unnumbered`.
 - **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
@@ -1394,7 +1409,7 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
 - **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
   IPv6 MTU TLV.
 
-Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+Tested against BIRD 2 and 3, which implement RFC 5838 (FRR does not), as DR and not, on a LAN
 and a point-to-point link, with areas and externals in both directions:
 `bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 
@@ -1774,6 +1789,7 @@ only), so it runs between bgprouters there.
 VRF's. The interface lines are the same as in the default table. The kernel keeps a multicast
 table per VRF (it needs `CONFIG_IP_MROUTE_MULTIPLE_TABLES`); its number is that of the
 VRF's routing table (`ip mroute show table N`). Traffic is never forwarded between VRFs.
+Between the sites of a VPN on different PEs it crosses the core with a [multicast VPN](mvpn.md).
 
 An `ip pim` line on an interface of a VRF **without** `ip multicast-routing vrf NAME` stays
 with the default instance, as in 0.3.0 and earlier, where it cannot forward to other interfaces; the

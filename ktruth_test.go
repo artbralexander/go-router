@@ -557,6 +557,7 @@ func (raw ktRaw) normalise() ktState {
 		}
 	}
 	for fam, b := range map[string]json.RawMessage{"IPv4": raw.Routes4, "IPv6": raw.Routes6} {
+		first := map[string]bool{} // the kernel uses the first of several connected routes for one subnet
 		for _, r := range dec(b) {
 			for _, k := range []string{"expires", "cache", "pref", "used", "users", "age"} {
 				delete(r, k)
@@ -580,6 +581,12 @@ func (raw ktRaw) normalise() ktState {
 				if s := str(r[k]); s != "[]" && k != "dst" {
 					line += " " + k + "=" + s
 				}
+			}
+			if dst := str(r["dst"]); r["protocol"] == "kernel" && r["type"] == nil && !strings.HasPrefix(dst, "fe80:") && !strings.HasPrefix(dst, "ff00:") {
+				if first[tab+" "+dst] {
+					line += " (not the first)"
+				}
+				first[tab+" "+dst] = true
 			}
 			add("routes", "%s table %s: %s%s", fam, tab, str(r["dst"]), line)
 		}

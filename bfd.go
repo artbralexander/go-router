@@ -901,7 +901,7 @@ func needBFD(c *Config) bool {
 			}
 		}
 	}
-	if c.shamBFD() { // ospf_sham.go
+	if c.shamBFD() || babelWantsBFD(c) { // ospf_sham.go, babel_config.go
 		return true
 	}
 	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)

@@ -134,8 +134,11 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"lisp": lispFuzz, // lisp_test.go
-		"gnmi": gnmiFuzz, // gnmi_test.go
+		"lisp":                    lispFuzz, // lisp_test.go
+		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
+		"babel":                   func(b []byte) { fuzzBabel(b) },
+		"gnmi":                    gnmiFuzz, // gnmi_test.go
+		"application recognition": nbarFuzz, // nbar_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
@@ -159,6 +162,10 @@ func wireParsers() map[string]func([]byte) {
 				ncFilter(f.Kids, tree, yangSchemaOf().mods)
 			}
 		},
+		"rsvp":                 func(b []byte) { _, _ = decodeRSVP(b) },
+		"rsvp packet":          func(b []byte) { readRSVPPacket(b) },
+		"ospf te":              func(b []byte) { _, _ = decodeOSPFTE(b) },
+		"isis te":              func(b []byte) { decodeISISTE(b) },
 		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },
@@ -281,6 +288,7 @@ func wireParsers() map[string]func([]byte) {
 				dot1xReadAnswer(p)
 				vpnReadGrant(p)
 				pppReadGrant(p)
+				subReadGrant(p)
 				if g, err := dot1xParseGrant(p); err == nil {
 					_, _ = dot1xACLProgs(&Config{}, g)
 				}

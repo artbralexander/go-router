@@ -328,6 +328,7 @@ func TestMWANManager(t *testing.T) {
 	}
 	be := &fakeMWAN{routes: map[mwanRouteKey]mwanRouteVal{}, links: map[string]bool{"eth1": true, "eth2": true, "eth3": true}}
 	m := newMWANManager(be)
+	m.tick = time.Hour // the test evaluates by itself, and reads the state without the lock
 	tracks := map[int]bool{1: true, 2: true}
 	var tmu sync.Mutex
 	m.trackUp = func(id int) bool { tmu.Lock(); defer tmu.Unlock(); return tracks[id] }

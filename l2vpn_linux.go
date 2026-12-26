@@ -70,6 +70,7 @@ type linuxL2DP struct {
 	tx, rx, xc    int
 	rx2           int      // two labels: EVPN and Ethernet segments
 	ev            *linuxEV // maps and programs of EVPN (evpn_mpls_linux.go)
+	mv            *linuxMV // those of multicast VPNs (mvpn_dp_linux.go)
 	evGate        evGateMaps
 	enc, dec, xcp int
 	dtc           int // the tc decapsulation program
@@ -86,6 +87,8 @@ type linuxL2DP struct {
 	l2tpFam  uint16
 	l2tpNext uint32
 	l2tpNFT  string
+	df       *l2tpDFState // l2tp_df_linux.go; nil while no pseudowire wants the DF bit
+	dfErr    string       // the last warning about it
 }
 
 // newL2Dataplane loads the programs, creates the maps, and removes what an
@@ -150,6 +153,7 @@ func (d *linuxL2DP) init() error {
 }
 
 func (d *linuxL2DP) closeFDs() {
+	d.l2tpDFClose()
 	for _, fd := range []*int{&d.enc, &d.dec, &d.xcp, &d.dtc, &d.tx, &d.rx, &d.rx2, &d.xc} {
 		if *fd >= 0 {
 			syscall.Close(*fd)
@@ -932,6 +936,7 @@ func (d *linuxL2DP) Close() {
 		_ = d.delXconnect(ac)
 	}
 	d.evClose()
+	d.mvClose()
 	for name, idx := range d.core {
 		d.detachDec(idx)
 		delete(d.core, name)
@@ -988,6 +993,7 @@ func l2vpnCleanupStale() {
 		}
 		_ = l2tcDetach(nl, ifc.Index, pwXCName)
 		_ = l2tcDetach(nl, ifc.Index, pwDecTCName)
+		_ = l2tcDetachAt(nl, ifc.Index, tcEgressParent, l2tpDFName)
 		if l2tcHasAt(nl, ifc.Index, tcEgressParent, evSplitName) { // evpn_mpls_linux.go
 			_ = nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(ifc.Index, 1, tcEgressParent, mhTCInfo()))
 		}

@@ -36,6 +36,7 @@ type yShape struct {
 // there and different in every entry. A type that is not here gets "index" (or "name",
 // when it has a string field of that name and nothing says otherwise in yIndexed).
 var yKeys = map[string][]string{
+	"NBARInterface": {"interface"}, "NBARCount": {"application"},
 	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "SRFlexMap": {"algorithm"}, "FlexAlgoConfig": {"algorithm"}, "AffinityBit": {"name"}, "PerfMeasureIface": {"interface"}, "LinkSRLG": {"interface"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
@@ -49,7 +50,8 @@ var yKeys = map[string][]string{
 	"PortSecurityConf": {"interface"}, "RAPrefixConf": {"prefix"}, "RARouteConf": {"prefix"}, "VRRPDelay": {"interface"},
 	"StormControlConf": {"interface"}, "NTPKey": {"id"}, "TrackConfig": {"id"}, "PDLANConf": {"interface"}, "SNMPCommunity": {"community"},
 	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"}, "SupplicantPort": {"interface"},
-	"OSPFShamConf": {"source", "destination"}, "PVLANSVI": {"interface"},
+	"OSPFShamConf": {"source", "destination"}, "TEHop": {"index"}, "TEPathOption": {"preference"}, "PVLANSVI": {"interface"},
+	"SubscriberIface": {"interface"}, "ControlClass": {"match", "event"}, "ControlAction": {"seq"},
 }
 
 // yIndexed have a field "name" that does not tell the entries apart.

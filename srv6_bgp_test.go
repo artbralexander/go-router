@@ -403,3 +403,58 @@ func TestSRv6VPNv4OverIPv6NextHop(t *testing.T) {
 		t.Errorf("%v %+v", err, u.MPReach)
 	}
 }
+
+// The way to a SID may be a tunnel of traffic engineering or a repair path. Neither may
+// carry packets to a SID out of the SR domain, and the tunnel's own interface says nothing:
+// what counts is the link its packets leave on.
+func TestSRv6ReachOverTunnelAndRepair(t *testing.T) {
+	m, _, tun := teRIB()
+	st := &srv6State{Ready: true, Domain: map[int]string{1: "eth0"}}
+	sid := ip("fc00:0:2:41::")
+	want := func(when, why string) {
+		t.Helper()
+		got := srv6Reach(m, st, sid)
+		if (why == "") != (got == "") || !strings.Contains(got, why) {
+			t.Errorf("%s: %q, want %q", when, got, why)
+		}
+	}
+	path := func(ifindex int, nh string) {
+		f := teForward{Name: "Tunnel1", Tail: ip("192.0.2.4")}
+		if nh != "" {
+			f.Path = lfibPath{NextHop: ip(nh), Ifindex: ifindex, Out: []uint32{100}}
+		}
+		*tun = map[int]teForward{9: f}
+		m.TunnelsChanged()
+	}
+	path(1, "10.0.1.2")
+	m.Set(&Route{Prefix: pfx("fc00:0:2::/48"), Ifindex: 9, Proto: "static", Distance: 1})
+	want("tunnel over a link of the domain", "")
+	path(2, "10.0.2.2")
+	want("tunnel moved to another link", "leaves the SR domain")
+	path(0, "")
+	want("tunnel down", "no route")
+	m.Delete("static", pfx("fc00:0:2::/48"))
+
+	loc := &Route{Prefix: pfx("fc00:0:2::/48"), NextHop: ip("fe80::2"), Ifindex: 1, Proto: "isis", Distance: 115, repair: true}
+	loc.Backup = &Route{Prefix: loc.Prefix, NextHop: ip("fe80::3"), Ifindex: 2, Proto: "isis", Distance: 115}
+	m.Set(loc)
+	want("route with a repair path", "")
+	m.FailLink(1, true)
+	want("repair path outside of the domain", "leaves the SR domain")
+	st.Domain[2] = "eth1"
+	want("repair path inside the domain", "")
+}
+
+// A route of a VRF cannot stand on a route to a SID: its packets would leave without one.
+func TestSRv6RouteResolvesNothing(t *testing.T) {
+	f := &fakeFIB{routes: map[netip.Prefix]Route{}}
+	m := newMainRIB(f)
+	m.Set(&Route{Prefix: pfx("10.5.0.0/24"), NextHop: ip("2001:db8::2"), SID: ip("fc00:0:2:41::"), Encap: "srv6", Proto: "bgp", Distance: 200})
+	m.Set(&Route{Prefix: pfx("10.6.0.0/24"), NextHop: ip("10.5.0.1"), Proto: "static", Distance: 1})
+	if r, ok := f.routes[pfx("10.6.0.0/24")]; ok {
+		t.Errorf("a static route went to the kernel through a SID: %+v", r)
+	}
+	if gw, _ := m.Gateways(ip("10.5.0.1"), ribKey{}); len(gw) != 0 {
+		t.Errorf("gateways %v, want none", gw)
+	}
+}

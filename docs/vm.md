@@ -1,6 +1,6 @@
 # Virtual machine image
 
-`vm/` builds a bootable disk image of bgprouter on Alpine Linux (kernel `linux-lts`, which has PPPoE; `linux-virt` does not,
+`vm/` builds a bootable disk image of bgprouter on Alpine Linux 3.25 (kernel `linux-lts`, Linux 7.3, which has PPPoE; `linux-virt` does not,
 OpenRC, iproute2, nftables). The router runs as the `bgprouter` service.
 
 ## Build

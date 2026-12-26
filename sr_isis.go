@@ -32,8 +32,16 @@ func (s *ISIS) capabilityTLVs(lv *isisLevel) [][]byte {
 // adjSubTLVs are the sub-TLVs of the extended IS reachability entry for adjs: the one
 // neighbor of a point-to-point circuit, or every neighbor on a LAN. mt is the topology the
 // entry belongs to: 0 (TLV 22) or mtIPv6 (TLV 222).
-func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
-	out := append(s.flexLinkSubTLVs(c, adjs), s.srAdjSubTLVs(c, adjs, mt)...) // flexalgo_isis.go
+func (s *ISIS) adjSubTLVs(level int, c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
+	// traffic engineering first: when the entry is split its attributes stay together (te_isis.go)
+	out := s.teSubTLVs(level, c, adjs, mt)
+	for _, x := range s.flexLinkSubTLVs(c, adjs) { // flexalgo_isis.go
+		// both name the link by its addresses, which an entry has once
+		if !slices.ContainsFunc(out, func(y []byte) bool { return y[0] == x[0] }) {
+			out = append(out, x)
+		}
+	}
+	out = append(out, s.srAdjSubTLVs(c, adjs, mt)...)
 	for _, a := range adjs {
 		out = append(out, s.srv6EndX(c, a, mt)...) // srv6_isis.go
 	}

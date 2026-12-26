@@ -198,7 +198,7 @@ func captureExecNode() *cliNode {
 				return c.captureDo(CapRequest{Name: a[0], Action: "export", File: a[1]})
 			})),
 	)
-	return kw("monitor", "Monitoring different system events", kw("capture", "Embedded packet capture", name))
+	return kw("monitor", "Monitoring different system events", kw("capture", "Embedded packet capture", name), nbarMonitorNode())
 }
 
 func captureShowNode() *cliNode {

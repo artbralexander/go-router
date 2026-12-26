@@ -107,6 +107,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.dirty, o.spfDirty = true, true
 	o.syncFast() // ospf_ifopts.go
 	o.srAttach() // sr_ospf.go
+	o.teAttach() // te_ospf.go
 	o.updateRedist()
 	o.timers()
 }
@@ -119,6 +120,7 @@ func (o *OSPF) shutdown() {
 	}
 	o.grShutdown()      // ospf_gr.go
 	o.sr.detach("ospf") // sr.go
+	o.te.detach("ospf") // te.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -289,6 +291,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 	}
 	s.lastWatch = time.Time{}
 	s.srAttach() // sr_isis.go
+	s.teAttach() // te_isis.go
 	s.markDirty()
 	s.markSPF()
 	s.updateRedist()
@@ -303,6 +306,7 @@ func (s *ISIS) shutdown() {
 	s.srv6Drop() // srv6_isis.go
 	s.mu.Unlock()
 	s.sr.detach("isis") // sr.go
+	s.te.detach("isis") // te.go
 	s.mrib.Flush("isis")
 }
 
@@ -382,6 +386,8 @@ func (r *Router) ospfUnit() *unit {
 			if err == nil {
 				o.sr = r.sr // segment routing (sr_ospf.go)
 				o.srAttach()
+				o.te = r.te // traffic engineering (te_ospf.go)
+				o.teAttach()
 			}
 			return o, err
 		},
@@ -417,6 +423,8 @@ func (r *Router) isisUnit() *unit {
 				r.onStop("isis", func() { r.srv6ISIS.Store(nil) })
 				s.sr = r.sr // segment routing (sr_isis.go)
 				s.srAttach()
+				s.te = r.te // traffic engineering (te_isis.go)
+				s.teAttach()
 			}
 			return s, err
 		},

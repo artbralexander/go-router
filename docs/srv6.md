@@ -151,8 +151,12 @@ More that follows from it:
   not sent to them without it (RFC 9252 section 9). A customer's route never brings a SID
   into the VPN: the attribute is removed at the VRF.
 - With [fast reroute](routing.md#fast-reroute), a repair path over an interface outside the
-  domain carries no SRv6 packets: they are dropped until the IGP has converged. Put every
-  core interface that may be a repair path into the domain.
+  domain carries no SRv6 packets. While it is in use, the SIDs behind it count as
+  unreachable: their VPN routes use another path if there is one, and return when the IGP has
+  converged. Put every core interface that may be a repair path into the domain.
+- [MPLS tunnels](mpls-te.md) take no routes to locators by themselves: `autoroute announce` is
+  for IPv4. A static route to a locator may point to a tunnel; what counts is the interface
+  the tunnel's packets leave on, which must be in the domain.
 - The function of a SID stays reserved for its VRF after the VRF is gone, so that packets
   still on their way never end in another VRF.
 

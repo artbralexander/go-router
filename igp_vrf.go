@@ -442,6 +442,7 @@ type vrfIGP struct {
 	ospf  *OSPF
 	ospf6 *OSPF6
 	isis  *ISIS
+	babel *Babel
 
 	ospf6v4 *OSPF6 // OSPFv3's IPv4 address family
 }

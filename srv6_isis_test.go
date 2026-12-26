@@ -475,9 +475,17 @@ func TestSRv6ISISBesideMPLS(t *testing.T) {
 		cfg.SRv6Locators = []string{"A"}
 		cfg.FlexAlgos = []FlexAlgoConfig{{Algorithm: 128, Advertise: i == 1}} // flexalgo_isis.go
 		cfg.Interfaces[1].TEMetric = 7
+		cfg.TE = &TEIGPConfig{Levels: []int{2}} // te_isis.go
 		addr := []string{"10.0.12.1/24", "10.0.12.2/24"}[i]
 		rs[i] = n.router(cfg, isisIf{"lo", "", loops[i]}, isisIf{"eth0", "l12", addr})
 		net = append(net, n.srOn(rs[i], srLoopMap(map[string]uint32{loops[i]: uint32(i + 1)}), loops[i], addr))
+		s := rs[i].s
+		s.te = labTE("eth0")
+		tc := *s.te.conf
+		tc.RID = map[string]netip.Addr{"isis": pfx(loops[i]).Addr()}
+		s.te.configure(time.Now(), &tc)
+		s.te.step(time.Now())()
+		s.teAttach()
 		nodes[i] = srv6ISISNode(t, rs[i], locs[i])
 		go nodes[i].Run(n.ctx)
 		inner, ll := rs[i].s.resolve, ip([]string{"fe80::1", "fe80::2"}[i])
@@ -521,17 +529,20 @@ func TestSRv6ISISBesideMPLS(t *testing.T) {
 						}
 					}
 				case tlvExtISReach:
-					adj, endX, attrs := false, false, false
+					adj, endX, attrs, te := false, false, false, 0
 					for _, x := range parseTLVs(t.v[11 : 11+int(t.v[10])]) {
 						adj = adj || x.t == isisSubAdjSID
 						endX = endX || x.t == nbrSubEndX
 						attrs = attrs || x.t == isisSubASLA
+						if x.t == isisSubTELocal || x.t == isisSubTERes || x.t == isisSubTEFree {
+							te++ // each once
+						}
 					}
-					nbr = nbr || adj && endX && attrs
+					nbr = nbr || adj && endX && attrs && te == 3
 				}
 			}
 		}
-		last = fmt.Sprintf("%d capability TLVs with %v, algorithms %v, both SIDs and the link attributes in one entry: %v", caps, seen, algos, nbr)
+		last = fmt.Sprintf("%d capability TLVs with %v, algorithms %v, both SIDs and the link attributes of flexible algorithms and tunnels in one entry: %v", caps, seen, algos, nbr)
 		return caps == 1 && len(algos) == 1 && slices.Equal(algos[0], []byte{0, 128}) && seen[capSubSRv6] == 1 && seen[isisSubSRCap] == 1 && seen[isisSubFAD] == 1 && nbr
 	})
 	nodes[1].configure(srv6Want{})

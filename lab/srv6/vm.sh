@@ -27,7 +27,7 @@ done
 script=${1:-lab.sh}; [ $# -gt 0 ] && shift
 mkdir -p "$work"
 if [ -z "$keep" ] || [ ! -f "$work/base.cpio.gz" ]; then
-  docker run --rm -v "$work:/work" alpine:3.21 sh -c '
+  docker run --rm -v "$work:/work" alpine:3.25 sh -c '
     set -e
     apk add -q cpio kmod >/dev/null
     mkdir -p /r/etc/apk; cp /etc/apk/repositories /r/etc/apk/; cp -r /etc/apk/keys /r/etc/apk/
@@ -74,7 +74,7 @@ else
   printf 'bash ./%q' "$script" > "$work/files/lab/run"
   printf ' %q' "$@" >> "$work/files/lab/run"; echo >> "$work/files/lab/run"
 fi
-docker run --rm --privileged -v "$work:/work" alpine:3.21 sh -c '
+docker run --rm --privileged -v "$work:/work" alpine:3.25 sh -c '
   apk add -q cpio qemu-system-x86_64 >/dev/null
   cd /work/files && chmod +x lab/* && { cat ../base.cpio.gz; find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1; } > ../initrd
   a=; [ -c /dev/kvm ] && a="-enable-kvm -cpu host"
