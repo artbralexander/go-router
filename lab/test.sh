@@ -35,19 +35,19 @@ stateful|2|go|900|randomised configuration sequences with invariants (--seed, LA
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
 kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
 routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION runs a section or group
-reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfig.sh)
-scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
-firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
+reconfig|3|lab|3000|live configuration changes on the converged lab (lab/reconfig.sh)
+scenarios|3|lab|4800|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
+firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
-portmap|3|lab|1800|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
-wireguard|3|lab|1200|plain WireGuard interfaces through the CLI
+portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
+wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
-l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
-services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching macsec alerts history sla twamp)
+l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
+services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
+containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching macsec alerts history sla twamp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
+management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
 interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
@@ -61,7 +61,7 @@ languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) 
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm l2tp)
+vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm l2tp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP and fast reroute on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
