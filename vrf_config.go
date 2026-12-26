@@ -34,6 +34,9 @@ type VRFConfig struct {
 	PIM *PIMConfig `json:"pim,omitempty"`
 	// PIM6 has the IPv6 instance's global settings; interface lines are in Config.PIM6.
 	PIM6 *PIMConfig `json:"pim6,omitempty"`
+	// "address-family ipv4|ipv6" of the definition: multicast VPN (mvpn_config.go)
+	MVPN  *MVPNConfig `json:"mvpn,omitempty"`
+	MVPN6 *MVPNConfig `json:"mvpn6,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.

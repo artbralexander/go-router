@@ -72,7 +72,10 @@ const (
 	pwRxValueLen = 32
 
 	pwFlagCW   = 1 // a control word follows the labels
+	pwFlagIP   = 4 // rx: an IP packet, for a VRF's multicast (mvpn_bpf.go); the sender's number is in the bits from pwSenderShift
 	pwFlagVLAN = 2 // tx: push the VLAN tag in pwTxPushTCI; rx: pop the frame's outer VLAN tag
+
+	pwSenderShift = 8
 
 	pwMaxLabels = 3
 
@@ -133,6 +136,10 @@ type pwRxValue struct {
 	Ifindex uint32 // the outer veth end
 	CW      bool
 	PopVLAN bool
+	// IP: the label is for multicast packets of a VRF, which get an Ethernet header that
+	// names the PE the label was given to (mvpn_bpf.go)
+	IP     bool
+	Sender uint32 // 24 bits
 }
 
 func (v *pwRxValue) bytes() []byte {
@@ -144,6 +151,9 @@ func (v *pwRxValue) bytes() []byte {
 	}
 	if v.PopVLAN {
 		flags |= pwFlagVLAN
+	}
+	if v.IP {
+		flags |= pwFlagIP | v.Sender<<pwSenderShift
 	}
 	binary.NativeEndian.PutUint32(b[pwRxFlags:], flags)
 	return b
@@ -421,6 +431,9 @@ func pwDecProgram(rxMap, rx2Map int) *bpfAsm {
 	a.movX(r9, r0)
 	a.ldx(bpfW, r5, rFP, pwTCI)
 	a.ldx(bpfW, r3, r9, pwRxFlags)
+	a.movX(r4, r3)
+	a.andK(r4, pwFlagIP)
+	a.jK(bpfJNE, r4, 0, "ip")
 	for _, hdr := range []int{18, 22, 26} {
 		for _, cw := range []bool{false, true} {
 			for _, pop := range []bool{false, true} {
@@ -473,6 +486,27 @@ func pwDecProgram(rxMap, rx2Map int) *bpfAsm {
 			}
 		}
 	}
+	// ip: a header is written over the labels, in front of the packet
+	a.label("ip")
+	for _, hdr := range []int32{18, 22} {
+		next := a.unique("ip")
+		a.jK(bpfJNE, r5, hdr, next)
+		need(hdr+20, "drop")
+		a.ldx(bpfB, r1, r7, int16(hdr))
+		mvEtherType(a, "drop")
+		at := int16(hdr - 14)
+		a.rshK(r3, pwSenderShift)
+		a.be(r3, 32)
+		a.st(bpfW, r7, at, mvDstMACLow)
+		a.st(bpfH, r7, at+4, 0)
+		a.st(bpfH, r7, at+6, mvSrcMACLow)
+		a.stx(bpfW, r7, at+8, r3)
+		a.stx(bpfH, r7, at+12, r2)
+		a.movK(r5, hdr-14)
+		a.ja("out")
+		a.label(next)
+	}
+	a.ja("drop")
 	// out: r5 is what goes; count, strip and redirect
 	a.label("out")
 	a.movK(r1, 1)
@@ -516,10 +550,10 @@ func pwDecTCProgram(rxMap, rx2Map int) *bpfAsm {
 	const (
 		sType  = -24 // 2 bytes: an ethertype
 		sLSE   = -32 // 4 bytes: a label stack entry or the control word
-		sMAC   = -48 // 12 bytes: the inner MAC addresses
-		sTotal = -56 // the inner frame's length
-		sLen   = -64 // the current chunk's length
-		sBuf   = -64 - pwDecTCChunk
+		sMAC   = -56 // 20 bytes: the inner MAC addresses, or the start of an IP packet
+		sTotal = -64 // the inner frame's length
+		sLen   = -72 // the current chunk's length
+		sBuf   = -72 - pwDecTCChunk
 	)
 	ld := func(slot int16, n int32, fail string) { // r2: the offset in the packet
 		a.movX(r1, r6)
@@ -588,6 +622,9 @@ func pwDecTCProgram(rxMap, rx2Map int) *bpfAsm {
 	a.movX(r9, r0)
 	a.ldx(bpfW, r1, r9, pwRxFlags)
 	a.stx(bpfW, rFP, pwTCI, r1)
+	a.andK(r1, pwFlagIP)
+	a.jK(bpfJNE, r1, 0, "ip")
+	a.ldx(bpfW, r1, rFP, pwTCI)
 	a.andK(r1, pwFlagCW)
 	a.jK(bpfJEQ, r1, 0, "nocw")
 	a.movX(r2, r8)
@@ -625,6 +662,32 @@ func pwDecTCProgram(rxMap, rx2Map int) *bpfAsm {
 	a.jK(bpfJNE, r0, 0, "drop")
 	a.addK(r8, 4)
 	a.subK(r7, 4)
+
+	a.ja("copy")
+	a.label("ip") // a header is written over the labels, in front of the packet
+	a.movX(r2, r8)
+	ld(sMAC, 20, "drop") // a whole header is there; its first octet has the version
+	a.ldx(bpfB, r1, rFP, sMAC)
+	mvEtherType(a, "drop")
+	a.stx(bpfH, rFP, sMAC+12, r2)
+	a.ldx(bpfW, r3, rFP, pwTCI)
+	a.rshK(r3, pwSenderShift)
+	a.be(r3, 32)
+	a.st(bpfW, rFP, sMAC, mvDstMACLow)
+	a.st(bpfH, rFP, sMAC+4, 0)
+	a.st(bpfH, rFP, sMAC+6, mvSrcMACLow)
+	a.stx(bpfW, rFP, sMAC+8, r3)
+	a.subK(r8, 14)
+	a.movX(r1, r6)
+	a.movX(r2, r8)
+	a.movX(r3, rFP)
+	a.addK(r3, sMAC)
+	a.movK(r4, 14)
+	a.movK(r5, 0)
+	a.call(fnSkbStoreBytes)
+	a.jK(bpfJNE, r0, 0, "drop")
+	a.ldx(bpfW, r7, r6, 0)
+	a.subX(r7, r8)
 
 	a.label("copy")
 	a.jK(bpfJGT, r7, pwDecTCChunks*pwDecTCChunk, "drop")

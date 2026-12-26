@@ -801,6 +801,13 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
   peer's next OPEN decides: families without the F bit are flushed at once, the others on
   End-of-RIB or after `stalepath-time`.
+- **A NOTIFICATION is always read.** A neighbor that stops for good sends one and closes
+  the connection. If a message of ours cannot be written because of that, the session
+  still reads what the neighbor sent before it ends, so the routes of a router that is
+  gone are not kept as those of one that restarts.
+- **Connection collisions.** When both routers connect at once, the connection that loses
+  (by router ID) never comes up, even if the neighbor's KEEPALIVE arrives before it is
+  closed: it cannot leave stale routes behind.
 - **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
@@ -1779,6 +1786,7 @@ only), so it runs between bgprouters there.
 VRF's. The interface lines are the same as in the default table. The kernel keeps a multicast
 table per VRF (it needs `CONFIG_IP_MROUTE_MULTIPLE_TABLES`); its number is that of the
 VRF's routing table (`ip mroute show table N`). Traffic is never forwarded between VRFs.
+Between the sites of a VPN on different PEs it crosses the core with a [multicast VPN](mvpn.md).
 
 An `ip pim` line on an interface of a VRF **without** `ip multicast-routing vrf NAME` stays
 with the default instance, as in 0.3.0 and earlier, where it cannot forward to other interfaces; the

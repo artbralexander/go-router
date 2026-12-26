@@ -978,10 +978,17 @@ func (b *BGP) recompute(n nlri) {
 		if b.onVPN != nil {
 			b.onVPN(n, best)
 		}
+		if b.onMVPN != nil { // where the sources are
+			b.onMVPN(n, best)
+		}
 		b.offerVPNBackup(n, d) // bgp_pic.go
 	case famVPLS:
 		if b.onVPLS != nil {
 			b.onVPLS(n, best)
+		}
+	case famMVPN4, famMVPN6:
+		if b.onMVPN != nil {
+			b.onMVPN(n, best)
 		}
 	case famEVPN:
 		if b.onEVPN != nil {
@@ -1332,8 +1339,8 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	// sent them, as on IOS and FRR, unless "next-hop-self all" (FRR: force) says so.
 	nhSelfCfg := s.peer.cfg.NextHopSelfAll || s.peer.cfg.NextHopSelf && !reflect
 	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || nhSelfCfg
-	if fam == famEVPN || fam == famVPLS && best.src == nil {
-		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address
+	if fam == famEVPN || isMVPN(fam) || fam == famVPLS && best.src == nil {
+		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address, and so do those of multicast VPNs
 	}
 	if nhSelf {
 		switch fam {
@@ -1491,7 +1498,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if fam.flow() && a != nil && !discardAction(a) {
 		return nil
 	}
-	if a != nil && isVPN(fam) && s.families[famRTC] && !s.rtc.permits(a.ExtCommunities) {
+	if a != nil && (isVPN(fam) || isMVPN(fam)) && s.families[famRTC] && !s.rtc.permits(a.ExtCommunities) {
 		return nil
 	}
 	if a != nil && s.peer.cfg.overlay() {
@@ -1853,6 +1860,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	}
 	if x.Attrs.HasLocalPref {
 		r.LocalPref = strconv.FormatUint(uint64(x.Attrs.LocalPref), 10)
+	}
+	if _, l, _, ok := mvTunnel(x.Attrs.PMSI); ok && isMVPN(n.Fam) && l != 0 {
+		r.Labels = strconv.FormatUint(uint64(l), 10)
 	}
 	if n.Fam == famVPLS {
 		if vr, err := decodeVPLSKey(n.EVPN, x.extra); err == nil && vr.VBS > 0 {

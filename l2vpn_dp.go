@@ -116,9 +116,9 @@ type L2VPNMAC struct {
 func l2BridgeName(id int) string { return fmt.Sprintf("l2bd%d", id) }
 
 // l2vpnDeviceRE matches the internal devices of L2VPN: the two ends of a
-// pseudowire's veth pair, a bridge domain's bridge, and the hidden outer end of a
+// pseudowire's veth pair, those of a VRF's multicast VPN, a bridge domain's bridge, and the hidden outer end of a
 // pw-ether interface.
-var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[iot]|l2e[vbtsw][0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
+var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[iot]|l2e[vbtsw][0-9]+[io]|mv[0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
 
 // isL2VPNDevice reports whether name is one of the L2VPN dataplane's own devices.
 // They are internal, like a VRF's devices: never listed as interfaces, so never

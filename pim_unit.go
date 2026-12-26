@@ -120,7 +120,8 @@ func (r *Router) pimUnit(v6 bool, vrf string) *unit {
 			r.pims = pimRunning{}
 		}
 		r.pims[key] = p
-		r.onStop(name, func() { delete(r.pims, key) })
+		r.mvPIMs.set(key, p) // mvpn_unit.go
+		r.onStop(name, func() { delete(r.pims, key); r.mvPIMs.set(key, nil) })
 		r.launch(name, name, func(ctx context.Context) error { return p.Run(ctx, dp) })
 		return nil
 	}

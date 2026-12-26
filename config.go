@@ -870,6 +870,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateVRFs(); err != nil {
 		return nil, err
 	}
+	if err := c.validateMVPN(); err != nil {
+		return nil, err
+	}
 	if err := c.validateWGMesh(); err != nil {
 		return nil, err
 	}

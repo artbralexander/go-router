@@ -401,6 +401,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/pim/rp-hash":            {Sum: "The RP used for a multicast group", Query: "group!=Multicast_group vrf", Out: PIMGroupRP{}},
 	"GET /api/evpn/irb":               {Sum: "EVPN gateways, addresses of hosts and frozen addresses per VNI", Out: IRBStatus{}},
 	"POST /api/evpn/duplicates/clear": {Sum: "Use addresses again that were frozen because they kept moving", Query: "vni=VNI,_0_for_all address=One_address_only", Out: map[string]int{}},
+	"GET /api/mvpn":                   {Sum: "Multicast VPNs: PEs, flows across the core with their receivers, limits and what stands in the way", Out: MVPNStatus{}},
 	"GET /api/evpn/mpls":              {Sum: "EVPN instances over MPLS: labels, PEs, MAC addresses, segments", Out: EVPNMPLSStatus{}},
 	"GET /api/evpn/es":                {Sum: "EVPN Ethernet segments (multihoming)", Out: MHStatus{}},
 	"GET /api/evpn":                   {Sum: "EVPN VNIs, routes and MAC addresses", Out: []EVPNVNIStatus{}},

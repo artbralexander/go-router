@@ -1573,7 +1573,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1968,9 +1968,18 @@ vrf definition NAME
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
+ address-family ipv4 | ipv6        ! multicast VPN (mvpn.md), all off by default
+  mdt auto-discovery ingress-replication
+  mdt default ingress-replication
+  mdt overlay use-bgp [spt-only]   ! source trees only, with or without the word
+  mdt limit joins N                ! 1-10000 (1000) flows across the core, each direction
+  mdt limit sources N              ! 1-10000 (1000) active sources, each direction
+ exit-address-family
 ```
 
-[vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
+[vrf-vpn.md](vrf-vpn.md) explains how VRFs work, [mvpn.md](mvpn.md) multicast between the sites
+of a VPN. The three `mdt` lines, `ip multicast-routing vrf NAME` and `address-family ipv4 mvpn` in
+`router bgp` belong together; `show mvpn` says what is missing.
 
 Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
 `ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
