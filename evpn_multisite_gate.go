@@ -14,7 +14,7 @@ import (
 //     it, and only then may the VNI be joined;
 //   - pes: PEs of the EVPN instance in the bridge domain. A pseudowire to one of them would
 //     be a second way to the same place (RFC 8560 section 3.1);
-//   - ready: how many pseudowires could forward.
+//   - ready: which peers of the pseudowires could be reached, and which not (false).
 type bdGates struct {
 	mu      sync.Mutex
 	manager bool // one runs
@@ -26,7 +26,7 @@ type bdGates struct {
 type bdGate struct {
 	closed, applied bool
 	pes             map[netip.Addr]bool
-	ready           int
+	ready           map[netip.Addr]bool
 }
 
 func newBDGates() *bdGates { return &bdGates{bds: map[int]*bdGate{}} }
@@ -78,10 +78,14 @@ func (g *bdGates) confirmed(bd int) bool {
 	return !g.manager || g.of(bd).applied
 }
 
-func (g *bdGates) canForward(bd int) bool {
+// peers are those the pseudowires of a bridge domain lead to, and whether they could forward.
+func (g *bdGates) peers(bd int) map[netip.Addr]bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.manager && g.of(bd).ready > 0
+	if !g.manager {
+		return nil
+	}
+	return g.of(bd).ready // never changed, only replaced
 }
 
 // ---------------------------------------------------------------- the manager's side
@@ -98,7 +102,7 @@ func (g *bdGates) attach(kick func()) {
 	g.mu.Lock()
 	g.manager, g.kick = kick != nil, kick
 	for _, b := range g.bds {
-		b.applied, b.ready = false, 0
+		b.applied, b.ready = false, nil
 	}
 	g.mu.Unlock()
 	g.call(true, &g.wake)
@@ -127,12 +131,12 @@ func (b bdGate) why(peer netip.Addr) string {
 }
 
 // done reports a pass that used v.
-func (g *bdGates) done(v map[int]bdGate, ready map[int]int) {
+func (g *bdGates) done(v map[int]bdGate, ready map[int]map[netip.Addr]bool) {
 	g.mu.Lock()
 	changed := false
 	for id, b := range g.bds {
 		applied := b.closed && v[id].closed
-		changed = changed || applied != b.applied || (ready[id] > 0) != (b.ready > 0)
+		changed = changed || applied != b.applied || !maps.Equal(ready[id], b.ready)
 		b.applied, b.ready = applied, ready[id]
 	}
 	g.mu.Unlock()

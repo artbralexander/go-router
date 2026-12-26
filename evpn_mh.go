@@ -489,6 +489,11 @@ func (m *evpnMH) run() {
 	if !m.started {
 		return
 	}
+	// The other goroutines wake up as early as the one that renews: before they elect, announce or
+	// tell the other gateways anything, this router has to know that it stood still.
+	if old, now := m.leaseEnd.Load(), m.e.now(); old != nil && now.After(old.t) {
+		m.lapsed(now, old)
+	}
 	next := m.links()
 	changed := len(m.dirty) > 0
 	for esi := range m.dirty {
