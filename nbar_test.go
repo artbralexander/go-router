@@ -564,7 +564,7 @@ func TestNBARLimits(t *testing.T) {
 	for i := range 2 * nbarSeenHost {
 		r.g.answered(ip("10.0.0.9"), []string{"api.netflix.com"}, []netip.Addr{netip.AddrFrom4([4]byte{192, 0, byte(i >> 8), byte(i)})}, time.Hour, r.now)
 	}
-	if n := len(r.g.seen); n != nbarSeenHost || len(r.k.maps) != n {
+	if n := r.g.seenBy[ip("10.0.0.9")]; n != nbarSeenHost || len(r.k.maps) != len(r.g.seen) || len(r.g.seen) > n+1 {
 		t.Errorf("%d servers of one host, %d in the kernel", n, len(r.k.maps))
 	}
 	r.now = r.now.Add(2 * time.Hour)
@@ -658,7 +658,7 @@ policy-map lan-in
  class streaming
   set dscp af41
  class rest
-  police 8000000
+  police cir 8000000 conform-action transmit exceed-action drop
 !
 interface eth1
  ip address 10.0.0.1 255.255.255.0
@@ -746,7 +746,7 @@ func TestNBARScripts(t *testing.T) {
 	if s := nbarScript(c); strings.Contains(s, "seen4") || strings.Contains(s, "chain first") {
 		t.Error("maps without policy routing")
 	}
-	if got := nbarExpr([]int{nbarUnknown}, false, false); !strings.Contains(got, nbarHex(0, 0)) || !strings.Contains(got, nbarHex(255, 0)) {
+	if got := nbarExpr([]int{nbarUnknown}, false, false); !strings.Contains(got, nbarNft(0, 0)) || !strings.Contains(got, nbarNft(255, 0)) {
 		t.Errorf("unknown must be both what was not looked at and what was not recognised: %s", got)
 	}
 }

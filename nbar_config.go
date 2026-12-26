@@ -84,16 +84,30 @@ func nbarLabelApp(labels []byte) int {
 	return int(labels[15])
 }
 
-func nbarHex(app, expected int) string {
-	return fmt.Sprintf("0x%02x%02x%028x", app, expected, 0)
+// nbarNft writes a label in nftables' language, where a number is not a value but the
+// position of one bit.
+func nbarNft(app, expected int) string {
+	var bits []string
+	for i, v := 0, expected|app<<8; i < 16; i++ {
+		if v>>i&1 != 0 {
+			bits = append(bits, strconv.Itoa(112+i))
+		}
+	}
+	if len(bits) == 0 {
+		return nbarNone
+	}
+	return strings.Join(bits, " | ")
 }
+
+// nbarNone is a label without bits: what bits 0 and 1 have in common.
+const nbarNone = "0 & 1"
 
 // nbarExpr is an nftables match for connections of applications. expected selects the
 // field that policy routing uses.
 func nbarExpr(ids []int, not, expected bool) string {
-	mask, val := nbarHex(255, 0), func(id int) string { return nbarHex(id, 0) }
+	mask, val := nbarNft(255, 0), func(id int) string { return nbarNft(id, 0) }
 	if expected {
-		mask, val = nbarHex(0, 255), func(id int) string { return nbarHex(0, id) }
+		mask, val = nbarNft(0, 255), func(id int) string { return nbarNft(0, id) }
 	}
 	var vals []string
 	for _, id := range ids {
@@ -106,11 +120,11 @@ func nbarExpr(ids []int, not, expected bool) string {
 	if not {
 		op = "!="
 	}
-	set := vals[0]
+	set := "(" + vals[0] + ")"
 	if len(vals) > 1 {
 		set = "{ " + strings.Join(vals, ", ") + " }"
 	}
-	return "ct label & " + mask + " " + op + " " + set
+	return "ct label & (" + mask + ") " + op + " " + set
 }
 
 // ---------------------------------------------------------------- who uses it
@@ -342,9 +356,9 @@ func nbarScript(c *Config) string {
 		nbarFirstChain(w, t, want)
 	}
 	nbarCountChains(w, t, c.NBAR.discovery())
-	mask := nbarHex(255, 0)
+	mask := nbarNft(255, 0)
 	// never used: the kernel gives connections room for labels only while a rule sets some
-	w("  chain labels {\n    ct label set %s\n  }", nbarHex(255, 255))
+	w("  chain labels {\n    ct label set %s\n  }", nbarNft(255, 255))
 	w("  chain copy {")
 	for _, f := range [][2]string{{"4", "ip"}, {"6", "ip6"}} {
 		w("    add @hosts%s { ct original %s saddr limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
@@ -361,7 +375,7 @@ func nbarScript(c *Config) string {
 	// are not looked at.
 	w("  chain look {")
 	w("    type filter hook forward priority filter + 6; policy accept;")
-	w("    ct packets 1-%d ct label & %s == %s jump pick", nbarLook, mask, nbarHex(0, 0))
+	w("    ct packets 1-%d ct label & (%s) == (%s) jump pick", nbarLook, mask, nbarNft(0, 0))
 	w("  }")
 	w("  chain pick {")
 	w("    meta l4proto tcp tcp flags & (syn | fin | rst) == 0 meta length > 60 goto copy")
@@ -382,14 +396,14 @@ func nbarFirstChain(w func(string, ...any), t *nbarTable, want []int) {
 	var ports []string
 	for p, id := range t.ports {
 		if slices.Contains(want, id) {
-			ports = append(ports, fmt.Sprintf("%s . %d : %s", map[uint8]string{6: "tcp", 17: "udp"}[p.Proto], p.Port, nbarHex(0, id)))
+			ports = append(ports, fmt.Sprintf("%s . %d : %s", map[uint8]string{6: "tcp", 17: "udp"}[p.Proto], p.Port, nbarNft(0, id)))
 		}
 	}
 	slices.Sort(ports)
-	none := "ct label & " + nbarHex(0, 255) + " == " + nbarHex(0, 0)
+	none := "ct label & (" + nbarNft(0, 255) + ") == (" + nbarNft(0, 0) + ")"
 	w("  chain expect {")
 	// a repeated first packet must not add a second number to the first
-	w("    ct label & %s != %s return", nbarHex(0, 255), nbarHex(0, 0))
+	w("    ct label & (%s) != (%s) return", nbarNft(0, 255), nbarNft(0, 0))
 	w("    ct label set ip saddr . ip daddr . meta l4proto . th dport map @seen4")
 	w("    ct label set ip6 saddr . ip6 daddr . meta l4proto . th dport map @seen6")
 	w("    %s ct label set ip saddr . ip daddr map @asked4", none)
@@ -417,10 +431,10 @@ func nbarCountChains(w func(string, ...any), t *nbarTable, ifs []string) {
 			var m []string
 			for _, id := range ids {
 				w("  counter %s {\n  }", nbarCounter(d.dir, i, id))
-				m = append(m, nbarHex(id, 0)+" : \""+nbarCounter(d.dir, i, id)+"\"")
+				m = append(m, nbarNft(id, 0)+" : \""+nbarCounter(d.dir, i, id)+"\"")
 			}
-			m = append(m, nbarHex(0, 0)+" : \""+nbarCounter(d.dir, i, nbarUnknown)+"\"")
-			w("  chain %s%d {\n    counter name ct label & %s map { %s }\n  }", d.dir, i, nbarHex(255, 0), strings.Join(m, ", "))
+			m = append(m, nbarNft(0, 0)+" : \""+nbarCounter(d.dir, i, nbarUnknown)+"\"")
+			w("  chain %s%d {\n    counter name ct label & (%s) map { %s }\n  }", d.dir, i, nbarNft(255, 0), strings.Join(m, ", "))
 		}
 		w("  chain count_%s {", d.dir)
 		w("    type filter hook %s priority %s; policy accept;", d.hook, d.prio)

@@ -318,7 +318,7 @@ func nftOffloadChain(devs []string, pol *fwPolicy, w func(string, ...any)) error
 	w("  chain ft_offload {")
 	w("    type filter hook forward priority filter + 10; policy accept;")
 	if pol.Accel.nbar { // not before the application is known or the connection is given up (nbar_config.go)
-		w("    ct packets 1-%d ct label & %s == %s return", nbarLook, nbarHex(255, 0), nbarHex(0, 0))
+		w("    ct packets 1-%d ct label & (%s) == (%s) return", nbarLook, nbarNft(255, 0), nbarNft(0, 0))
 	}
 	w("    ct direction original ct state established meta l4proto { tcp, udp } iifname %s oifname vmap { %s }", set, strings.Join(targets, ", "))
 	w("  }")
