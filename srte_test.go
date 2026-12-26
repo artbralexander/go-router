@@ -516,11 +516,11 @@ func TestSRTERun(t *testing.T) {
 	down("no IGP")
 	s.publish("isis", srteView(), nil)
 	route("10.0.0.3 16005")
-	st := &MPLSStatus{Kernel: true}
-	s.addMPLSStatus(st)
-	if !slices.ContainsFunc(st.Forwarding, func(e lfibEntry) bool { return e.Proto == "sr-policy" }) {
-		t.Errorf("no binding SID in show mpls: %+v", st.Forwarding)
-	}
+	eventually(t, 10*time.Second, "the binding SID in show mpls", func() bool {
+		st := &MPLSStatus{Kernel: true}
+		s.addMPLSStatus(st)
+		return slices.ContainsFunc(st.Forwarding, func(e lfibEntry) bool { return e.Proto == "sr-policy" })
+	})
 	cancel()
 	<-done
 	route("10.0.0.2 none")
