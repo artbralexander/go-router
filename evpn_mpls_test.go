@@ -638,3 +638,34 @@ func TestEVPNMPLSCommunities(t *testing.T) {
 		t.Error("no Ethernet A-D route per segment")
 	}
 }
+
+// Over MPLS a PE takes no role from another one while it has no labelled path to the PEs that
+// need it, but not for ever.
+func TestEVPNMPLSNoPathNoRole(t *testing.T) {
+	for _, comes := range []bool{true, false} {
+		r := newEVRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: oneSeg(100), vB: oneSeg(200)})
+		r.nodes[vB].e.mh.speaks = func(time.Time) bool { return true }
+		r.link(vB, "po1", false)
+		r.pass(5 * time.Second)
+		r.wantForwarder("alone", vA)
+		r.lost[vC] = true
+		r.link(vB, "po1", true)
+		r.pass(20 * time.Second)
+		r.wantForwarder("the new one has no path", vA)
+		if comes {
+			delete(r.lost, vC)
+			r.pass(8 * time.Second)
+			r.wantForwarder("it has one", vB)
+			continue
+		}
+		r.pass(50 * time.Second)
+		r.wantForwarder("the limit", vB)
+	}
+	// nobody else serves the segment: nothing to wait for
+	r := newEVRig(t, []string{vA, vC}, map[string]mhSegPlan{vA: oneSeg(100)})
+	r.link(vA, "po1", false)
+	r.lost[vC] = true
+	r.link(vA, "po1", true)
+	r.pass(4 * time.Second)
+	r.wantForwarder("the only one", vA)
+}

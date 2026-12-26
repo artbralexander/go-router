@@ -850,3 +850,14 @@ tunnel, crypto map, remote access session and GETVPN membership.
   later. Now the new SA takes over.
 - The first fix works on the router that answers a rekey, the second on the one whose own request stays
   unanswered. Either can be either end: upgrade both.
+
+### EVPN multihoming: starts and changes of the forwarder
+
+**Changed after 0.3.0.** Nothing is translated and no command changed.
+
+- A router whose start takes longer than `delay-restore` waits for BGP and the IGP before it serves its Ethernet
+  segments, as one that starts quickly did already. Over MPLS it also waits for labelled paths to the
+  other PEs if somebody else serves the segment. A minute is the limit, as before.
+- Type 1 routes per VNI or instance carry the Layer 2 Attributes community, which says who the designated
+  forwarder is. A new forwarder waits for it. An older release ignores the community and does not send it:
+  until all VTEPs of a segment are upgraded, a change of the forwarder is as it was.

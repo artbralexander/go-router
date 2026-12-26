@@ -622,7 +622,7 @@ func TestLDPRejectsUnknownSession(t *testing.T) {
 	if _, err := conn.Write(ldpPDU(me, init.msg(5))); err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(ldpEarlyWait + 10*time.Second)) // its Hello may be late
 	pdu, err := ldpReadPDU(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -715,5 +715,100 @@ func TestLFIBInstallIsRetried(t *testing.T) {
 	l.syncLFIB(nil)
 	if len(l.lfibFail) != 0 {
 		t.Errorf("tries left %v", l.lfibFail)
+	}
+}
+
+// The connection of a neighbor can be faster than its Hello. It must wait, not be refused.
+func TestLDPConnectionBeforeHello(t *testing.T) {
+	if ln, err := net.Listen("tcp4", "127.0.14.1:0"); err != nil {
+		t.Skip("no extra loopback addresses: ", err)
+	} else {
+		ln.Close()
+	}
+	bus := newLDPBus()
+	a := newLDPTestRouter(t, bus, MPLSConfig{Neighbors: []LDPNeighbor{{Address: "9.9.9.8", Password: "s3cret"}}},
+		"127.0.14.1", map[string]string{"x": "10.4.0.1/24"})
+	var addr string
+	ldpWait(t, "listening", func() bool {
+		bus.mu.Lock()
+		defer bus.mu.Unlock()
+		addr = bus.listen[a.net.transport]
+		return addr != ""
+	})
+	hello := func(lsr, from string) {
+		a.l.mu.Lock()
+		defer a.l.mu.Unlock()
+		a.l.hello("x", ldpID{LSR: ip(lsr)}, ip("10.4.0.9"), ldpHello{HoldTime: 15, Transport: ip(from)}, time.Now())
+	}
+	connect := func(lsr, from string) net.Conn {
+		t.Helper()
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}}
+		c, err := d.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		init := ldpSessionParams{Version: 1, Keepalive: 30, Receiver: a.l.id}
+		if _, err := c.Write(ldpPDU(ldpID{LSR: ip(lsr)}, init.msg(5))); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// what the router answers first
+	answer := func(step string, c net.Conn, refused bool) {
+		t.Helper()
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+		pdu, err := ldpReadPDU(c)
+		if err != nil {
+			t.Fatal(step, err)
+		}
+		_, msgs, err := ldpParsePDU(pdu)
+		if err != nil || len(msgs) == 0 {
+			t.Fatal(step, msgs, err)
+		}
+		if code, _ := ldpParseStatus(&msgs[0]); refused != (msgs[0].Type != ldpMsgInit) || refused && code != ldpStatusFatal|ldpStatusNoHello {
+			t.Errorf("%s: message %x, status %x", step, msgs[0].Type, code)
+		}
+	}
+	waiting := func(n int) {
+		t.Helper()
+		ldpWait(t, fmt.Sprint(n, " waiting connections"), func() bool {
+			a.l.mu.Lock()
+			defer a.l.mu.Unlock()
+			return len(a.l.early) == n
+		})
+	}
+	c := connect("9.9.9.1", "127.0.14.11")
+	waiting(1)
+	hello("9.9.9.1", "127.0.14.11")
+	answer("connection, then Hello", c, false)
+	waiting(0)
+
+	hello("9.9.9.2", "127.0.14.12")
+	answer("Hello, then connection", connect("9.9.9.2", "127.0.14.12"), false)
+
+	old := connect("9.9.9.3", "127.0.14.13")
+	waiting(1)
+	c = connect("9.9.9.3", "127.0.14.13")
+	answer("replaced by a newer connection", old, true)
+	hello("9.9.9.4", "127.0.14.14") // of somebody else
+	answer("no Hello at all", c, true)
+
+	// its key belongs to another address: the connection had none
+	c = connect("9.9.9.8", "127.0.14.18")
+	answer("a connection that nothing has authenticated", c, true)
+
+	var cs []net.Conn
+	for i := 0; i < ldpEarlyMax; i++ {
+		cs = append(cs, connect("9.9.9.20", fmt.Sprintf("127.0.14.%d", 100+i)))
+	}
+	waiting(ldpEarlyMax)
+	begin := time.Now()
+	answer("one too many", connect("9.9.9.20", "127.0.14.200"), true)
+	if d := time.Since(begin); d > ldpEarlyWait/2 {
+		t.Errorf("refused after %v", d)
+	}
+	for _, c := range cs {
+		c.Close()
 	}
 }

@@ -152,6 +152,7 @@ const (
 	l2AttrC         = 4 // Layer 2 Attributes: control word wanted
 	ecL2Attr        = 0x0604
 	tunnelEncapMPLS = 10
+	evNoPath        = "no labelled path to the PE"
 )
 
 // fieldLabel reads the label out of a 3-octet label field, whose low 4 bits are not
@@ -628,7 +629,7 @@ func (m *evpnMPLS) path(pe netip.Addr) evPath {
 	if p, ok := m.paths[pe]; ok {
 		return p
 	}
-	p := evPath{why: "no labelled path to the PE"}
+	p := evPath{why: evNoPath}
 	for _, h := range m.transport(pe) {
 		if h.Ifindex == 0 || !h.Addr.Is4() {
 			continue
@@ -644,6 +645,30 @@ func (m *evpnMPLS) path(pe netip.Addr) evPath {
 		m.paths[pe] = p
 	}
 	return p
+}
+
+// reaches: there is a labelled path to every PE that has routes for what the segment
+// serves. LDP can take much longer than the IGP and BGP.
+func (m *evpnMPLS) reaches(s *mhSeg) bool {
+	ok := func(pe netip.Addr) bool { return m.path(pe).why != evNoPath }
+	for id := range s.Access {
+		if v := m.e.vnis[id]; v != nil {
+			for pe := range v.mpls.tx {
+				if !ok(pe) {
+					return false
+				}
+			}
+		}
+		if w := m.wires[id]; w != nil {
+			picks, _ := m.pickWire(w)
+			for _, r := range picks {
+				if !ok(r.pe) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // flush follows the routing table.
