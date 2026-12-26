@@ -57,7 +57,8 @@ vrf definition red
 !
 access-list 1 permit 10.1.0.0 0.0.0.255
 ip nat inside source list 1 interface eth2 overload
-ip nat inside source list 1 interface eth3 overload
+access-list 2 permit 10.1.0.0 0.0.0.255
+ip nat inside source list 2 interface eth3 overload
 ip nbar custom backup composite server-name *.backup.example.com
 ip nbar custom backup udp 9102
 !
@@ -101,6 +102,7 @@ ip route 203.0.113.0 255.255.255.0 10.2.0.2
 ip route vrf red 203.0.113.0 255.255.255.0 10.5.0.2
 ipv6 route 2001:db8:80::/64 2001:db8:2::2
 ip dns server
+ip dns listen interface eth1
 ip host api.netflix.com 203.0.113.81
 EOC
 start() { bgprouter -config /tmp/r.conf >>/tmp/router.log 2>&1 & pid=$!; local i=0; until cli "show version" >/dev/null 2>&1 || [ $i -gt 30 ]; do sleep 1; i=$((i + 1)); done; }
@@ -119,6 +121,11 @@ to() { echo "--connect-to $1::203.0.113.$2:"; }
 
 check "the servers answer (precondition)" ip netns exec h1 curl -sk -m 10 --retry 5 --retry-all-errors -o /dev/null http://203.0.113.80/1
 check "the servers answer over IPv6 (precondition)" ip netns exec h1 curl -sk -m 10 --retry 5 --retry-all-errors -o /dev/null 'http://[2001:db8:80::80]/1'
+if [ "$failed" -gt 0 ]; then
+	echo "  the lab has no traffic: nothing here is a result about recognition"
+	nft list table inet bgprouter 2>/dev/null | grep -A12 postrouting; ip route; tail -5 /tmp/router.log; conntrack -L 2>/dev/null | head
+	exit 2
+fi
 echo "== recognition on eth1 =="
 b=$(tx netflix); get $(to api.netflix.com 80) https://api.netflix.com/200000
 more "TLS: 200 kB from *.netflix.com are netflix" 190000 "$b" "$(tx netflix)"
