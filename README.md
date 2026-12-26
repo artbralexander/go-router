@@ -18,6 +18,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/gnmi.md](docs/gnmi.md) | gNMI over gRPC and TLS: Get, Set and Subscribe on the same YANG models |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
+| [docs/vpc.md](docs/vpc.md) | Multichassis port-channels (vPC): two routers as one LACP system to a switch or server, for plain VLANs |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
 | [docs/subscribers.md](docs/subscribers.md) | Subscriber sessions on Ethernet (IPoE): RADIUS decides who gets in, with which address, speed, access list and limits, with accounting |

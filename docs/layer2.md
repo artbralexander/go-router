@@ -102,6 +102,8 @@ removing `primary`, makes a new bond device: the channel's traffic stops until i
 have joined it, a few seconds with LACP. Members, VLANs and addresses are set again. Any
 other change leaves the bond alone.
 
+A bundle whose links go to two routers is a [multichassis port-channel](vpc.md) (`vpc N`).
+
 ### Bonding modes, link monitoring and min-links
 
 A channel whose members use LACP (`active`/`passive`) is an 802.3ad bond. A static

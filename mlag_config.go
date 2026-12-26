@@ -241,6 +241,12 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 	case link.Mode != "trunk":
 		return p, "the peer link " + link.Name + " is not a trunk (switchport mode trunk)"
 	}
+	for i := range c.L2.Ports {
+		m := &c.L2.Ports[i]
+		if (m == link || m.ChannelGroup != 0 && channelDev(m.ChannelGroup) == link.Name) && slices.Contains(macsecPorts(c), m.Name) {
+			return p, "MACsec is on " + m.Name + ", a link of the peer link"
+		}
+	}
 	k := d.Keepalive
 	p.Dst, _ = netip.ParseAddr(k.Destination)
 	p.Src, _ = netip.ParseAddr(k.Source)
@@ -317,6 +323,9 @@ func vpcPortProblem(c *Config, port string) string {
 	}
 	if slices.Contains(dot1xEnforced(c), port) {
 		return "802.1X is on " + port
+	}
+	if slices.Contains(macsecPorts(c), port) { // our filters sit where frames are encrypted
+		return "MACsec is on " + port
 	}
 	return ""
 }

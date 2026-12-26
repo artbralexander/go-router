@@ -631,6 +631,31 @@ and returns. `--section go,frr,go6,frr6,single,crash,crashall` picks parts, `KEE
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
+## Multichassis port-channels
+
+`bash lab/mlag/verify.sh` (`bash lab/test.sh interop:mlag`) runs two routers with a
+[vPC domain](vpc.md), a server and an upstream host with an LACP bond to both, and a host on each router
+alone. It counts every flooded frame at every host and what numbered UDP flows lose or get twice while
+cables, the peer link, the keepalive path, a router or a daemon fail and return; a leg that returns while
+the other daemon is dead or frozen; and a wrong key. Sections: `links`, `peerlink`, `router`, `daemon`,
+`config`. `KEEP=1` leaves it up, `BIN=` uses another static binary.
+
+| What you see | Meaning and what to do |
+|---|---|
+| `show vpc`: *State: idle* | The reason is behind it: something is missing (`key`, `peer-keepalive`, the peer link or its trunk mode) or a spanning tree is configured. The port-channels are ordinary ones then |
+| *has another "key"* in `show vpc peer-keepalive`, `vpc: hello refused` (WARN) | The keys differ. Type `key` again on one router |
+| *waiting for the other router* | It was not heard since the start. After `auto-recovery reload-delay` (240 s) this router carries on alone, unless `no auto-recovery` |
+| *delay restore, N s left* | Normal after a start or a return of the peer link |
+| *the other router's daemon does not answer, but its kernel does: nothing changes until it is back* | That router forwards without its daemon. Look at it: `rc-service bgprouter status` and its log. A leg of this router that fails and returns stays closed meanwhile |
+| *closed for frames until both routers agree again* under *Peer-link* | After a time alone. It ends with the session. If it does not: *Session* says why there is none |
+| *Session: down* with the peer link *alive* | TCP port 3782 does not pass in the control VLAN, or the keys differ |
+| *no link* or *LACP has no partner yet* | The cable, or LACP is not active on the device's port. A device whose other link is up uses only one bundle: both links must be in one LACP port-channel there |
+| *the routers have different system-macs* | The domain numbers or `system-mac` differ: the device uses the links to one router only |
+| *the peer-keepalive path is down* | Traffic goes on. Repair it before the peer link fails too |
+| `VLAN 4094 is reserved for the vpc peer link` | Use another VLAN there, or `peer-link control-vlan N` on both routers |
+| `vpc: the peer link cannot be used yet` (WARN) | `err` says why: the port-channel does not exist, or the kernel refused a classifier (it needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT`) |
+| `vpc N is closed: ...`, `the other router is gone ...`, `the peer link is lost ...` (INFO) | State changes; `show vpc history` keeps the last ones |
+
 ## EVPN gateway lab
 
 `bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -2178,6 +2203,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
 | `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
+| `show vpc` says *idle*, or a vPC does not come up | See [Multichassis port-channels](#multichassis-port-channels) |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |

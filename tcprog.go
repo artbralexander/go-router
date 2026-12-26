@@ -9,10 +9,12 @@ import "time"
 //
 // The order on a port, by priority:
 //
-//	ingress  4      MACsec                         egress  4      MACsec: encrypted, leaves
+//	ingress  2, 3   vPC: LACP ports, closed links  egress  2, 3   vPC, likewise
+//	         4      MACsec                                 4      MACsec: encrypted, leaves
 //	         5      port access control                    5      port access control
 //	         6      GETVPN
 //	         9      subscriber sessions                    7      EVPN multihoming
+//	                                                       8      vPC: frames from the peer link
 //	         0x0500 mirror                                 9      subscriber sessions
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs

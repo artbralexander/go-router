@@ -5611,6 +5611,25 @@ interface eth1
  udld port
 ```
 
+Multichassis port-channels, described in [vpc.md](vpc.md). Off by default:
+
+| Command | JSON |
+|---|---|
+| `vpc domain N` with `peer-keepalive destination A source B [vrf V] [interval MS] [timeout S]`, `key WORD`, `role priority N`, `system-mac H.H.H`, `system-priority N`, `delay restore S`, `[no] auto-recovery [reload-delay S]`, `dual-active exclude interface-vlan LIST`, `peer-link control-vlan N` | `vpc` |
+| on port-channels: `vpc N`; on the trunk between the routers: `vpc peer-link`; on switch ports: `vpc orphan-port suspend` | `l2.ports[].vpc`, `vpc_peer_link`, `vpc_orphan_suspend` |
+
+```
+interface po1
+ switchport access vlan 10
+ vpc 1
+interface po10
+ switchport mode trunk
+ vpc peer-link
+vpc domain 7
+ peer-keepalive destination 192.0.2.2 source 192.0.2.1
+ key a-long-shared-secret
+```
+
 Protection against rogue hosts on switch and bridge-group ports, described in
 [lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,
 `ip dhcp snooping information option allow-untrusted`, `no ip dhcp snooping verify mac-address`,
