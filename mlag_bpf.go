@@ -4,6 +4,7 @@ import (
 	"hash/fnv"
 	"net"
 	"slices"
+	"strings"
 )
 
 // The classifiers of a vPC domain (mlag.go decides which is where). They have no maps:
@@ -141,8 +142,14 @@ func lacpPortProgram(off int32, from, to byte) *bpfAsm {
 // vpcOwnMAC is the address this router is known by in the domain. It must be the same after
 // every start: the numbers of the LACP ports follow from it, and a partner that sees another
 // number starts the bundle anew. A port-channel's own address is not, it is random until the
-// first link has joined.
+// first link has joined, and that link may come after the daemon. So the address is noted
+// where the state of the kernel is: the alias of the control VLAN's device.
 func vpcOwnMAC(p vpcPlan, file func(dev, file string) string) (mac [6]byte) {
+	if s, ok := strings.CutPrefix(file(vpcDev, "ifalias"), vpcAlias+" "); ok {
+		if hw, err := net.ParseMAC(s); err == nil && len(hw) == 6 {
+			return [6]byte(hw)
+		}
+	}
 	for _, dev := range slices.Concat(p.LinkPorts, []string{p.PeerLink, switchBridge}) {
 		for _, f := range []string{"bonding_slave/perm_hwaddr", "address"} {
 			if hw, err := net.ParseMAC(file(dev, f)); err == nil && len(hw) == 6 && [6]byte(hw) != mac {

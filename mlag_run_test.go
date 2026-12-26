@@ -496,6 +496,14 @@ func TestVPCOwnMAC(t *testing.T) {
 	if got := vpcOwnMAC(p, read); got != first || got != [6]byte{2, 0, 0, 0, 0, 0x11} {
 		t.Errorf("%x, then %x", first, got)
 	}
+	// the link comes after the daemon: the first start knows the random address only
+	delete(files, "eth1 address")
+	delete(files, "eth1 bonding_slave/perm_hwaddr")
+	first = vpcOwnMAC(p, read)
+	files[vpcDev+" ifalias"], files["eth1 address"] = vpcAlias+" "+net.HardwareAddr(first[:]).String(), "02:00:00:00:00:11"
+	if got := vpcOwnMAC(p, read); got != first || got != [6]byte{0x5a, 0x11, 0x22, 0x33, 0x44, 0x55} {
+		t.Errorf("a link that came late: %x, then %x", first, got)
+	}
 	if got := vpcOwnMAC(p, func(string, string) string { return "" }); got != [6]byte{} {
 		t.Errorf("no device: %x", got)
 	}

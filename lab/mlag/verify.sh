@@ -109,6 +109,8 @@ up() {
   local h; for h in srv up sa sb; do host_ $h; done
   for h in srv up; do sh_ $h "ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4; ip addr add $(addr $h)/24 dev bond0; ip link set bond0 up"; done
   router_ va; router_ vb
+  # vb's daemon starts before its peer link has a port, as with a driver that is late: what
+  # it is known by must be the same after a restart all the same
   plug vb; plug va both
   wait_for 90 "both vPCs are up on both routers" ready_
   wait_for 30 "both links of either bond carry traffic" bundled_both

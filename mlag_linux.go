@@ -21,6 +21,7 @@ type linuxVPC struct {
 	be     tcBackend // the fast worker's
 	nl     *nlSock
 	fdb    *nlSock // the slow worker's
+	mac    [6]byte // what the domain knows this router by
 	space  byte    // LACP port numbers
 	loaded [2]int  // peer link and VLAN of the programs
 	at     map[string]*vpcAt
@@ -46,7 +47,7 @@ func openVPCKernel(p vpcPlan) (vpcKernel, [6]byte, error) {
 	if mac == [6]byte{} {
 		return nil, mac, fmt.Errorf("the peer link %s does not exist", p.PeerLink)
 	}
-	k := &linuxVPC{space: vpcPortSpace(net.HardwareAddr(mac[:]).String()), at: map[string]*vpcAt{}, hold: map[string]bool{}, wrote: map[vpcMACKey]time.Time{}}
+	k := &linuxVPC{mac: mac, space: vpcPortSpace(net.HardwareAddr(mac[:]).String()), at: map[string]*vpcAt{}, hold: map[string]bool{}, wrote: map[vpcMACKey]time.Time{}}
 	var err error
 	if k.be, err = openTCBackend(); err != nil {
 		return nil, mac, err
@@ -153,7 +154,7 @@ func (k *linuxVPC) controlVLAN(p vpcPlan, link int) error {
 			}
 			return nil
 		}
-		if netFile(vpcDev, "ifalias") != vpcAlias {
+		if !strings.HasPrefix(netFile(vpcDev, "ifalias"), vpcAlias) {
 			return fmt.Errorf("the interface %s is not this feature's", vpcDev)
 		}
 		if err := ip("link", "del", "dev", vpcDev); err != nil {
@@ -163,7 +164,7 @@ func (k *linuxVPC) controlVLAN(p vpcPlan, link int) error {
 	if err := ip("link", "add", "link", p.PeerLink, "name", vpcDev, "type", "vlan", "id", strconv.Itoa(p.VLAN)); err != nil {
 		return err
 	}
-	if err := ip("link", "set", "dev", vpcDev, "alias", vpcAlias); err != nil {
+	if err := ip("link", "set", "dev", vpcDev, "alias", vpcAlias+" "+net.HardwareAddr(k.mac[:]).String()); err != nil {
 		return err
 	}
 	_ = writeSysctl("net/ipv6/conf/"+vpcDev+"/disable_ipv6", "0")
@@ -565,7 +566,7 @@ func (k *linuxVPC) Remove(p vpcPlan) {
 			_ = errDisabled.raise(m)
 		}
 	}
-	if netFile(vpcDev, "ifalias") == vpcAlias {
+	if strings.HasPrefix(netFile(vpcDev, "ifalias"), vpcAlias) {
 		_ = exec.Command("ip", "link", "del", "dev", vpcDev).Run()
 	}
 }
