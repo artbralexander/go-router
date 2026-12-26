@@ -706,6 +706,14 @@ the change over with `transition`, summaries and distance, LDP synchronization, 
 originator, `clear isis`, and a graceful restart with a ping running through the router.
 `HOLD=1` keeps the container.
 
+## IGP goodbye lab
+
+`bash lab/igpgoodbye/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the traffic between
+two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
+broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
+fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+
 ## Sham link lab
 
 `bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab

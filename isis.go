@@ -185,10 +185,11 @@ type ISIS struct {
 	lastWatch time.Time
 	carrier   igpLinks // igp_linkdown.go
 
-	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
-	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
-	ldps ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
-	gr   igpGR                    // graceful restart (isis_gr.go)
+	sums    [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
+	wake    chan struct{}            // an SPF run is due (isis_spfdelay.go)
+	ldps    ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
+	gr      igpGR                    // graceful restart (isis_gr.go)
+	leaving bool                     // the goodbye is on its way (igp_goodbye.go)
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
@@ -544,6 +545,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
+			s.goodbyeAll() // igp_goodbye.go
 			for _, c := range s.circuits {
 				if c.conn != nil {
 					c.conn.Close()

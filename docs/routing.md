@@ -994,6 +994,35 @@ neighbor is an upper bound; it stands on the smaller side of every inequality, w
 the result loop-free. `lfaCalc.beyond` is asked when no neighbor will do, and
 `lfaRepair.labels` carries a label stack: that is where TI-LFA fits in.
 
+### Stopping an IGP
+
+When the router stops, restarts without a graceful restart, or an OSPF, OSPFv3 or IS-IS
+instance is removed or has to start again, the instance says goodbye
+([igp_goodbye.go](../igp_goodbye.go)): on every interface with a neighbor it sends one more
+hello that lists no neighbor. A neighbor takes the adjacency down at once and moves its traffic
+to another path, instead of sending it to a stopped router until its dead interval (OSPF, 40 s
+by default) or hold time (IS-IS, 30 s) ends. There is nothing to configure.
+
+- OSPFv2 and OSPFv3: the empty neighbor list is the 1-WayReceived event of RFC 2328. On
+  non-broadcast networks each neighbor gets its own, virtual links and sham links are included.
+- IS-IS: on a LAN the hello of each level lacks the neighbor's address, on a point-to-point
+  circuit its three-way state is Down (RFC 5303). Its hold time is 1 s, for a neighbor
+  that does not do the three-way handshake.
+  Before that hello it purges its own LSPs (remaining lifetime 0). Without this, a LAN whose
+  designated router stops is worse off than after a crash: FRR (10.2) goes on announcing its
+  link to the pseudonode when no neighbor is left there, and all routers would compute paths
+  through the stopped one while its LSPs live, up to 20 minutes. After a restart the router
+  continues above the purges' sequence numbers, which its neighbors give back to it.
+- The goodbye is sent once. Where it is lost, the timers do their work as before.
+- With a planned [graceful restart](#igp-graceful-restart) of the instance, or of
+  [BGP](#graceful-restart), whose next hops the IGP finds, no goodbye is sent: the neighbors
+  are to keep their routes. A crash or a loss of power sends none either.
+- Protocols that share a BFD session with FRR: when one instance is removed, FRR's protocol
+  leaves the session and FRR says plain Down on it, so another IGP over the same link loses its
+  adjacency for about a second. This was so before too, at the end of the dead interval.
+
+`lab/igpgoodbye/verify.sh` measures the outage at FRR neighbors.
+
 ### IGP graceful restart
 
 [igp_gr.go](../igp_gr.go) holds what OSPFv2 ([ospf_gr.go](../ospf_gr.go), RFC 3623) and
@@ -1455,6 +1484,9 @@ VRF is noticed about a second later.
   transmit timers, poll/final sequences, a 1 s start-up rate until the session is Up,
   detect time computed from the negotiated intervals, passive mode, admin shutdown
   signalled with the AdminDown state and diagnostic 7, diagnostics 1, 3 and 7.
+  A router that stops sends no AdminDown: a neighbor's clients must not take that for a failure
+  (RFC 5882), so one without a goodbye of its own, such as a static route, would keep sending to
+  the stopped router, where it now switches after the detection time.
 - **Defaults:** detect multiplier 3, receive and transmit interval 300 ms (as FRR).
   Intervals are 10-60000 ms, the multiplier 2-255. Profiles hold shared timers; a peer
   entry overrides the profile.

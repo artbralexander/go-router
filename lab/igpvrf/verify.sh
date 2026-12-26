@@ -82,7 +82,16 @@ docker exec ivrf-go bgprouter cli -c "configure terminal" -c "no router ospf 2 v
 wait_for 30 "no router ospf 2 vrf red: ce's OSPF routes leave vrf red" sh -c '! docker exec ivrf-go ip route show vrf red 10.89.9.3 | grep -q via'
 check "the default OSPF still Full with core" sh -c 'docker exec ivrf-go bgprouter cli -c "show ip ospf neighbor" | grep -qi "10.88.0.2 .*full"'
 check "the default table still has core's 10.89.9.2" sh -c 'docker exec ivrf-go ip route show 10.89.9.2 | grep -q eth0'
-check "vrf red keeps its IS-IS route" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.1.1 | grep -q eth1'
+# FRR's OSPF, once its neighbor is gone (at the goodbye, or without one after the dead interval),
+# gives up its share of the BFD session with IS-IS, and FRR says plain Down on it: IS-IS drops
+# the adjacency for about a second. This router must not touch IS-IS itself.
+wait_for 10 "vrf red keeps its IS-IS route" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.1.1 | grep -q eth1'
+check "vrf red's IS-IS lost its neighbor at most to FRR's BFD Down" sh -c '
+	docker logs ivrf-go 2>&1 | sed -n "/unit=.ospf vrf red. action=stop/,\$p" >/tmp/ivrf-change.log
+	grep -q action=stop /tmp/ivrf-change.log && ! grep -q "unit=.isis" /tmp/ivrf-change.log || exit 1
+	drops=$(grep "proto=isis vrf=red" /tmp/ivrf-change.log | grep -cE "to=Down|dropping adjacency")
+	signals=$(grep "proto=bfd peer=10.88.2.3 " /tmp/ivrf-change.log | grep -c "to=Down diag=.Neighbor Signaled")
+	cat /tmp/ivrf-change.log; [ "$drops" -le "$signals" ]'
 check "the interface lines of eth1 went with the instance" sh -c '! docker exec ivrf-go bgprouter cli -c "show running-config" | grep -q "ip ospf 2 area"'
 docker exec ivrf-go bgprouter cli -c "configure terminal" -c "router ospf 2 vrf red" -c "router-id 10.88.0.11" -c "redistribute static" -c "exit" \
 	-c "interface eth1" -c "ip ospf 2 area 0.0.0.0" -c "ip ospf network point-to-point" -c "ip ospf hello-interval 2" -c "ip ospf dead-interval 8" -c "end" >/dev/null 2>&1
