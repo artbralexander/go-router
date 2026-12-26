@@ -214,6 +214,10 @@ uses the SIDs: its neighbors send it labels that it drops.
 - **IS-IS graceful restart** (`nsf ietf`,
   [configuration.md](configuration.md#is-is-graceful-restart)) does the same. Both neighbors of a
   path must be helpers; FRR's isisd is none, so next to it the labels go with the adjacency.
+- **FRR 10.7 with OSPF keeps SIDs that were withdrawn**: its `ospfd` ignores the flush of the
+  LSAs that carry them. After `no segment-routing mpls` or a removed SID on this
+  router, such a neighbor goes on sending the old label, and that traffic is lost. Restart
+  `ospfd` there. FRR 10.2 is not affected, nor is IS-IS.
 
 ## Commands
 
