@@ -228,7 +228,7 @@ section change "Turned off and on, and restarted, with receivers" && {
       send sa $G 5002 200 18 & p=$!; sleep 2
       case $how in
         restart*) sh_ $v 'touch /hold; pkill -TERM bgprouter; while pgrep bgprouter >/dev/null; do sleep 0.1; done; rm /hold' ;;
-        *) conft $v "l2vpn evpn" "vni 10100" "multicast advertise $how" >/dev/null ;;
+        *) conft $v "l2vpn evpn" "vni 10100" "multicast advertise $how" >/dev/null; cli $v write memory >/dev/null ;; # the next start reads it
       esac
       wait $p; fin a b
       measure "$v, $how: longest gap at hc and at srv" "$(val a gap)/$(val b gap)" ms
