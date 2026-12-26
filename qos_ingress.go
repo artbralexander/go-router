@@ -4,18 +4,25 @@ package main
 // other queuing actions. Linux has no queue on the receiving side, so the port's
 // packets take a detour through an intermediate functional block (ifb) device:
 //
-//	eth0 ingress -- tc: matchall, mirred redirect --> ifb-eth0 (the HTB or cake tree)
-//	             <-- back into the receive path once the tree lets them out --
+//	eth0 ingress hook -- class rules, fwd --> ifb-eth0 (the HTB or cake tree)
+//	                  <-- back into the receive path once the tree lets them out --
 //
-// The tree is the one an output policy gets (planQoSTC). Which queue a packet takes is
-// decided before anything of the router has seen it, by nftables on the ifb's egress
-// hook (table netdev bgprouter_ifb_N: the same class rules, but they only set the
-// queue); policing and marking stay in prerouting, after the queues.
+// The tree is the one an output policy gets (planQueues). Which queue a packet takes is
+// decided by nftables on the port's own ingress hook (table netdev bgprouter_ifb_N: the
+// same class rules, but they only choose the queue); policing and marking stay in
+// prerouting, after the queues.
 //
-// The redirect is written last and removed first: without it the ifb gets nothing,
-// and a tree that cannot be built leaves the port unshaped, never cut off. The filter
-// has the last priority on the clsact qdisc, after LAN guard and the translators.
-// Packets that an eBPF or XDP fast path takes at the port do not reach it.
+// Why there: tc redirects packets before that hook, and the kernel shows a packet that tc
+// has redirected to no netfilter hook of a device again (nf_skip_egress), so a chain on
+// the ifb's egress never sees one. The packets come back behind the ingress hook. So this
+// chain is the last of the router's on it (qosIFBHook): the access lists of port access
+// control and of subscribers are before it, the flowtable, which would forward the packet
+// without the queue, after it. tc's programs (LAN guard, the translators) are before all
+// of them. Packets that an eBPF or XDP fast path takes at the port do not reach it.
+//
+// A kernel without nftables' fwd gets the redirect of tc instead: the tree works, but
+// everything waits in the queue of class-default, which "show" tells. Not on ports with
+// access control, whose access lists it would pass by: they stay without queues.
 
 import (
 	"encoding/json"
@@ -23,12 +30,15 @@ import (
 	"hash/crc32"
 	"log/slog"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 )
 
 const (
 	qosIFBAlias = "bgprouter:qos:" // then the interface it serves
 	qosIFBPref  = "61680"          // 0xf0f0
+	qosIFBHook  = -5               // after dot1xHook and the others, before the flowtable (0)
 )
 
 func qosIFBSum(iface string) string {
@@ -73,16 +83,29 @@ func qosTargets(c *Config) map[string]qosTarget {
 
 func (t qosTarget) ingress() bool { return t.dev != t.iface }
 
-// qosIFBScript is the table that selects the queues on an ifb, "" when there is only
-// one queue.
-func qosIFBScript(c *Config, t qosTarget) (string, error) {
-	q := c.QoS
-	nodes := qosTree(q, t.pm)
-	if !qosQueued(q, t.pm) || len(nodes) == 1 && nodes[0].leaf() {
-		return "", nil
+func (t qosTarget) ids() qosIDs {
+	if t.ingress() {
+		return qosIFBIDs
 	}
+	return qosOutIDs
+}
+
+// oneQueue: there is no class to choose.
+func (t qosTarget) oneQueue(q *QoSConfig) bool {
+	if !qosQueued(q, t.pm) {
+		return true
+	}
+	nodes := qosTree(q, t.pm)
+	return len(nodes) == 1 && nodes[0].leaf()
+}
+
+// qosIFBScript is the table that sends a port's packets to the queues of its ifb.
+func qosIFBScript(c *Config, t qosTarget) (string, error) {
 	w := &qosNftWriter{c: c}
-	top := w.policyChain("q", qosAt(c, t.pm, qosDirIFB, t.iface), nodes, true)
+	rule := "fwd to " + nftQuote(t.dev)
+	if !t.oneQueue(c.QoS) {
+		rule = "jump " + w.policyChain("q", qosAt(c, t.pm, qosDirIFB, t.iface), qosTree(c.QoS, t.pm), true)
+	}
 	if w.err != nil {
 		return "", w.err
 	}
@@ -96,7 +119,7 @@ func qosIFBScript(c *Config, t qosTarget) (string, error) {
 		}
 		b.WriteString("  }\n")
 	}
-	fmt.Fprintf(&b, "  chain select {\n    type filter hook egress device %s priority 0; policy accept;\n    jump %s\n  }\n}\n", nftQuote(t.dev), top)
+	fmt.Fprintf(&b, "  chain select {\n    type filter hook ingress device %s priority %d; policy accept;\n    %s\n  }\n}\n", nftQuote(t.iface), qosIFBHook, rule)
 	return b.String(), nil
 }
 
@@ -137,7 +160,19 @@ func qosIFBs() (map[string]string, error) {
 	return out, nil
 }
 
-// qosRedirected says whether the interface's packets go to the ifb.
+// qosNftSelect reads the chain on a port's ingress hook; the tests replace it.
+var qosNftSelect = func(iface string) string {
+	out, err := exec.Command("nft", "list", "chain", "netdev", qosIFBTable(iface), "select").Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+// qosSelected says whether the chain is on the port: it goes with the device.
+func qosSelected(iface string) bool { return strings.Contains(qosNftSelect(iface), nftQuote(iface)) }
+
+// qosRedirected says whether tc sends the interface's packets to the ifb.
 func qosRedirected(iface, ifb string) bool {
 	out, err := qosTCRun("filter", "show", "dev", iface, "ingress", "pref", qosIFBPref)
 	return err == nil && strings.Contains(string(out), "mirred") && strings.Contains(string(out), ifb+")")
@@ -149,18 +184,19 @@ func qosUnredirect(iface string) {
 	}
 }
 
-// dropIFB takes an interface's detour away: the redirect first.
+// dropIFB takes an interface's detour away: what sends packets there first.
 func (rt *qosRuntime) dropIFB(dev, iface string) {
-	qosUnredirect(iface)
 	if err := qosNftLoad(qosIFBClear(iface)); err != nil {
 		slog.Debug("qos: no input queue table to remove", "interface", iface, "err", err)
 	}
+	qosUnredirect(iface)
 	if _, err := qosIPRun("link", "del", "dev", dev); err != nil {
 		slog.Warn("qos: removing the input queues", "interface", iface, "err", err)
 	}
 	delete(rt.applied, dev)
 	delete(rt.plans, dev)
 	delete(rt.selects, dev)
+	delete(rt.notes, dev)
 }
 
 // dropStaleIFBs removes the detours no policy wants. rt.mu is held.
@@ -214,24 +250,42 @@ func (rt *qosRuntime) applyIngress(c *Config, t qosTarget) {
 			rt.dropIFB(t.dev, t.iface)
 			return
 		}
-		if old, ok := rt.selects[t.dev]; !ok || old != script {
-			load := script
-			if load == "" {
-				load = qosIFBClear(t.iface)
-			}
-			if err = qosNftLoad(load); err == nil {
-				rt.selects[t.dev] = script
-			}
-		}
-	}
-	if err == nil && !qosRedirected(t.iface, t.dev) {
-		_, _ = qosTCRun("qdisc", "add", "dev", t.iface, "clsact") // there already: fine
-		qosUnredirect(t.iface)                                    // a matchall filter cannot be replaced
-		_, err = qosTCRun("filter", "add", "dev", t.iface, "ingress", "protocol", "all", "pref", qosIFBPref,
-			"matchall", "action", "mirred", "egress", "redirect", "dev", t.dev)
+		err = rt.detour(c, t, script)
 	}
 	if err != nil {
 		rt.fail(t.dev, err)
 		rt.dropIFB(t.dev, t.iface)
 	}
+}
+
+// detour sends the port's packets to the ifb, whose tree is there.
+func (rt *qosRuntime) detour(c *Config, t qosTarget, script string) error {
+	if old, ok := rt.selects[t.dev]; ok && old == script && qosSelected(t.iface) {
+		return nil
+	}
+	delete(rt.selects, t.dev)
+	nftErr := qosNftLoad(script)
+	if nftErr == nil {
+		rt.selects[t.dev] = script
+		delete(rt.notes, t.dev)
+		qosUnredirect(t.iface) // an older release's, or the one of below
+		return nil
+	}
+	if slices.Contains(dot1xEnforced(c), t.iface) || c.Subscribers.iface(t.iface) != nil {
+		// tc is before the access lists of the port's hosts: they would see nothing
+		return fmt.Errorf("queues for received packets on a port with access control need nftables' fwd (kernel module nft_fwd_netdev): %w", nftErr)
+	}
+	if !qosRedirected(t.iface, t.dev) {
+		_, _ = qosTCRun("qdisc", "add", "dev", t.iface, "clsact") // there already: fine
+		qosUnredirect(t.iface)                                    // a matchall filter cannot be replaced
+		if _, err := qosTCRun("filter", "add", "dev", t.iface, "ingress", "protocol", "all", "pref", qosIFBPref,
+			"matchall", "action", "mirred", "egress", "redirect", "dev", t.dev); err != nil {
+			return fmt.Errorf("received packets cannot be sent to the queues: %w; %w", nftErr, err)
+		}
+	}
+	if note := "all received packets wait in the queue of class-default: choosing a class needs nftables' fwd (kernel module nft_fwd_netdev): " + nftErr.Error(); !t.oneQueue(c.QoS) && rt.notes[t.dev] != note {
+		slog.Warn("qos: "+note, "interface", t.iface)
+		rt.notes[t.dev] = note
+	}
+	return nil
 }

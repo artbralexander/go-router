@@ -133,5 +133,19 @@ check "without a prefix the device goes" no ip link show dev $dev
 check "and nothing is translated" no ip netns exec lan ping -6 -c1 -W2 2001:db8:64::c000:250
 cfg -c "nat64 prefix stateful 64:ff9b::/96"
 check "back again" ip netns exec lan ping -6 -c2 -W2 $S
+
+# queues for received traffic on both ports: the translator is before them on one, and the
+# device it hands packets to is behind them on the other
+cfg -c "policy-map INQ" -c "class class-default" -c "shape average 200000000" -c "fair-queue" -c exit -c exit \
+  -c "interface lan0" -c "service-policy input INQ" -c "interface wan0" -c "service-policy input INQ"
+sleep 3
+queued() { tc -s qdisc show dev ifb-$1 | grep -A1 ' root ' | grep -Eq 'Sent [1-9]'; }
+check "with queues for received traffic: ping" ip netns exec lan ping -6 -c3 -W2 $S
+check "... download intact" download
+check "... upload intact" upload
+check "... packets from the IPv6 side were in the queues" queued lan0
+check "... from the IPv4 side too" queued wan0
+cfg -c "interface lan0" -c "no service-policy input INQ" -c "interface wan0" -c "no service-policy input INQ"
+check "... and without them again" ip netns exec lan ping -6 -c3 -W2 $S
 check "router log: no errors" sh -c "! grep -E 'level=(ERROR|WARN)' /tmp/router.log"
 kill %1 %2 %3 %4 2>/dev/null

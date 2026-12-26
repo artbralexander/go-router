@@ -469,6 +469,25 @@ check_not "ip:inacl entries, in the order of their numbers" ping1 h4 10.10.0.12
 check_not "the unknown one behind the same port does not" vlan_is h4b 10
 check "both are listed" sh -c "bgprouter cli -c 'show authentication sessions interface p4' | grep -c '0200.0000.00[14]4' | grep -qx 2"
 
+echo "== access lists from the server next to queues for received traffic =="
+# received packets leave the port for their queues and come back behind its ingress hook:
+# the list must have seen them before, whichever of the two was there first
+conf "class-map match-any IQ" "match dscp ef" "policy-map INQ" "class IQ" "bandwidth 1000" "class class-default" "fair-queue"
+queued_in() { tc -s qdisc show dev "ifb-$1" 2>/dev/null | grep -A1 ' root ' | grep -Eq 'Sent [1-9]'; }
+conf "interface p4" "service-policy input INQ"
+wait_for 20 "the queues came after the login" sh -c 'ip link show ifb-p4'
+wait_for 20 "the host still gets through" vlan_is h4 10
+wait_for 5 "... through the queues" queued_in p4
+check_not "... and its list still stops what it names" ping1 h4 10.10.0.12
+ip -n h4 link set eth0 down; sleep 1; ip -n h4 link set eth0 up
+wait_for 30 "the login came after the queues" vlan_is h4 10
+check_not "... the list stops what it names" ping1 h4 10.10.0.12
+conf "interface p4" "no service-policy input INQ"
+wait_for 20 "the queues are gone" sh -c '! ip link show ifb-p4'
+check "the host still gets through" vlan_is h4 10
+check_not "... held to its list" ping1 h4 10.10.0.12
+conf "no policy-map INQ" "no class-map match-any IQ"
+
 echo "== a phone and a PC =="
 ip -n h4 link add voice link eth0 type vlan id 30
 ip -n h4 link set voice address "$(mac aa)"

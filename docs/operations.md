@@ -1109,7 +1109,9 @@ only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs 
 script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
 `lab/qos-more.sh` (about 5 minutes; `bash lab/test.sh network:qos-more`) checks three-colour
 policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
-policing under a flood with BGP and OSPF up. To run the first lab by hand:
+policing under a flood with BGP and OSPF up. `lab/qos-ingress.sh` (`network:qos-ingress`, and
+`vmkernel:qos-ingress` with the VM image's kernel) counts received packets per class queue, for
+every kind of match, and runs again as a kernel without nftables' `fwd`. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
@@ -1875,6 +1877,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Symptom | Where to look |
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
+| An input policy says `% all received packets wait in the queue of class-default` | The kernel lacks nftables' `fwd` (`modprobe nft_fwd_netdev`; the VM image has it). The total rate, `police` and `set` work; the classes share one queue ([qos.md](qos.md#shaping-received-traffic)). On a port with access control there are no queues at all then (`% queues not in place`). The router tries again every 10 seconds. |
+| An input policy says `% the queues of an input policy cannot tell applications` | `match protocol APPLICATION` has no queue on input: match on DSCP or an access list there, or shape on the output of the LAN interface. |
 | Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
 | An OSPF or OSPFv3 interface stays in `Waiting`, its neighbors in `2-Way` | It listens for a designated router for the dead interval (40 seconds by default) before it holds an election. Normal on a LAN whose routers all started together; on a link with two routers use the network type `point-to-point`, see [routing.md](routing.md). |
 | A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -358,17 +359,17 @@ func TestQoSIngressScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkChains(t, s)
-	wantAll(t, "ifb table", s, "table netdev bgprouter_ifb_", `type filter hook egress device "ifb-eth0" priority 0`,
-		"meta protocol ip tcp dport 22 goto", "meta priority set 4242:11 accept")
+	wantAll(t, "ifb table", s, "table netdev bgprouter_ifb_", `type filter hook ingress device "eth0" priority -5`,
+		"meta protocol ip tcp dport 22 goto", `meta priority set 4246:110 fwd to "ifb-eth0"`)
 	if strings.Contains(s, "counter") || strings.Contains(s, "nfproto") {
 		t.Errorf("the queue table counts or uses nfproto:\n%s", s)
 	}
 	if n := qosIFBName("enp0s31f6.4094"); len(n) > 15 || n == qosIFBName("enp0s31f6.4093") {
 		t.Errorf("name %q", n)
 	}
-	// one queue needs no selection
+	// one queue: nothing to choose
 	c = qosCfg(t, "policy-map P\n class class-default\n  shape average 1000000\ninterface eth0\n service-policy input P\n")
-	if s, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"]); s != "" || err != nil {
+	if s, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"]); err != nil || strings.Contains(s, "jump") || !strings.Contains(s, "accept;\n    fwd to \"ifb-eth0\"") {
 		t.Errorf("%q %v", s, err)
 	}
 	// a tagged frame still has its tag on the port's ifb, not on a subinterface's
@@ -426,19 +427,44 @@ func TestQoSVLANMaps(t *testing.T) {
 type fakeIFB struct {
 	*fakeTC
 	links map[string]string // ifb -> alias
-	redir map[string]string // interface -> ifb
+	redir map[string]string // interface -> ifb, by tc
+	fwd   map[string]string // the same, by nftables
 	log   []string
+	noFwd bool   // the kernel has no nftables fwd
 	deny  string // an "ip" or "tc" command with this text fails
 }
 
 func (f *fakeIFB) install(t *testing.T) {
 	f.fakeTC.install(t)
-	ip, exists, tc, load := qosIPRun, qosDevExists, qosTCRun, qosNftLoad
-	t.Cleanup(func() { qosIPRun, qosDevExists = ip, exists }) // the others: fakeTC
+	ip, exists, tc, load, sel := qosIPRun, qosDevExists, qosTCRun, qosNftLoad, qosNftSelect
+	t.Cleanup(func() { qosIPRun, qosDevExists, qosNftSelect = ip, exists, sel }) // the others: fakeTC
+	f.fwd = map[string]string{}
+	qosNftSelect = func(iface string) string {
+		if f.fwd[iface] == "" {
+			return ""
+		}
+		return "type filter hook ingress device " + nftQuote(iface)
+	}
+	fwdRE := regexp.MustCompile(`hook ingress device "([^"]+)"[^}]*?(?:fwd to|jump)`)
 	qosDevExists = func(dev string) bool { return strings.HasPrefix(dev, "eth") || f.links[dev] != "" }
 	qosNftLoad = func(s string) error {
 		if strings.Contains(s, "table netdev") {
-			f.log = append(f.log, "nft")
+			if m := fwdRE.FindStringSubmatch(s); m == nil {
+				for iface := range f.links {
+					if iface = strings.TrimPrefix(iface, "ifb-"); strings.Contains(s, qosIFBTable(iface)) {
+						f.log = append(f.log, "nft-off "+iface)
+						delete(f.fwd, iface)
+					}
+				}
+			} else if f.noFwd {
+				return errors.New("no fwd here")
+			} else {
+				if qosIFBName(m[1]) != "ifb-"+m[1] || f.links["ifb-"+m[1]] == "" || f.roots["ifb-"+m[1]] == "" {
+					t.Errorf("packets of %s are sent to a device without queues", m[1])
+				}
+				f.log = append(f.log, "nft-on "+m[1])
+				f.fwd[m[1]] = "ifb-" + m[1]
+			}
 		}
 		return load(s)
 	}
@@ -459,6 +485,9 @@ func (f *fakeIFB) install(t *testing.T) {
 		case strings.HasPrefix(s, "link set") && args[4] == "alias":
 			f.links[args[3]] = args[5]
 		case strings.HasPrefix(s, "link del"):
+			if i := strings.TrimPrefix(args[3], "ifb-"); f.fwd[i] != "" || f.redir[i] != "" {
+				t.Errorf("%s is removed while packets of %s go there", args[3], i)
+			}
 			f.log = append(f.log, "del "+args[3])
 			delete(f.links, args[3])
 			delete(f.roots, args[3])
@@ -501,30 +530,52 @@ func TestQoSIngressRuntime(t *testing.T) {
 	if err := r.startQoS(c); err != nil {
 		t.Fatal(err)
 	}
-	// a crashed run's detour goes, redirect first; ours is built, redirect last
-	if want := []string{"unredirect eth9", "nft", "del ifb-eth9", "nft", "unredirect eth0", "redirect eth0"}; !slices.Equal(f.log, want) {
+	// a crashed run's detour goes, what sends packets first; ours is built, that last
+	if want := []string{"nft-off eth9", "unredirect eth9", "del ifb-eth9", "nft-on eth0", "unredirect eth0"}; !slices.Equal(f.log, want) {
 		t.Errorf("order %v, want %v", f.log, want)
 	}
-	if f.redir["eth0"] != "ifb-eth0" || f.roots["ifb-eth0"] != qosHandle || f.links["ifb0"] == "" || f.links["ifb-eth9"] != "" {
-		t.Errorf("state %v %v %v", f.redir, f.roots, f.links)
+	if f.fwd["eth0"] != "ifb-eth0" || f.roots["ifb-eth0"] != "4246:" || f.links["ifb0"] == "" || f.links["ifb-eth9"] != "" {
+		t.Errorf("state %v %v %v", f.fwd, f.roots, f.links)
 	}
 	rep := r.qos.report(c)
-	if v := rep.Interfaces[0]; v.Direction != "input" || v.Queues != "htb" || v.Rate != 20000000 || v.Problem != "" || v.Classes[1].Queue == nil {
+	if v := rep.Interfaces[0]; v.Direction != "input" || v.Queues != "htb" || v.Rate != 20000000 || v.Problem != "" || len(v.Notes) != 0 || v.Classes[1].Queue == nil || v.Classes[1].Queue.ClassID != "4246:110" {
 		t.Errorf("report %+v", v)
 	}
 	// nothing missing: nothing done
 	f.log = nil
-	r.qos.mu.Lock()
-	r.qos.restore(c)
-	if len(f.log) != 0 {
+	restore := func() {
+		r.qos.mu.Lock()
+		defer r.qos.mu.Unlock()
+		r.qos.restore(c)
+	}
+	if restore(); len(f.log) != 0 {
 		t.Errorf("restore did %v", f.log)
 	}
-	// the interface was recreated
-	delete(f.redir, "eth0")
-	r.qos.restore(c)
+	// the interface was recreated: the chain went with it
+	delete(f.fwd, "eth0")
+	if restore(); f.fwd["eth0"] != "ifb-eth0" {
+		t.Error("the chain was not put back")
+	}
+	// a kernel without fwd: one queue for all, and "show" says so
+	f.noFwd = true
+	delete(f.fwd, "eth0")
+	restore()
+	restore()
+	v := r.qos.report(c).Interfaces[0]
+	if f.redir["eth0"] != "ifb-eth0" || v.Problem != "" || v.Rate != 20000000 || len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "queue of class-default") {
+		t.Errorf("without fwd: %v %+v", f.redir, v)
+	}
+	// ... but never past the access lists of a port's hosts
+	guarded := qosCfg(t, text+"dot1x system-auth-control\ninterface eth0\n authentication port-control auto\n mab\n")
+	r.qos.mu.Lock()
+	r.qos.restore(guarded)
 	r.qos.mu.Unlock()
-	if f.redir["eth0"] != "ifb-eth0" {
-		t.Error("the redirect was not put back")
+	if v := r.qos.report(guarded).Interfaces[0]; f.redir["eth0"] != "" || f.links["ifb-eth0"] != "" || !strings.Contains(v.Problem, "access control need") {
+		t.Errorf("without fwd on a controlled port: %v %v %+v", f.redir, f.links, v)
+	}
+	f.noFwd = false
+	if restore(); f.redir["eth0"] != "" || f.fwd["eth0"] == "" || len(r.qos.report(c).Interfaces[0].Notes) != 0 {
+		t.Errorf("fwd is back: %v %v", f.redir, f.fwd)
 	}
 	// queues that cannot be built leave the port alone
 	f.fail = "ifb-eth0"
@@ -532,24 +583,79 @@ func TestQoSIngressRuntime(t *testing.T) {
 	if err := r.startQoS(c2); err != nil {
 		t.Fatal(err)
 	}
-	if f.redir["eth0"] != "" || f.links["ifb-eth0"] != "" || r.qos.errs["ifb-eth0"] == "" {
-		t.Errorf("after a failure: %v %v %v", f.redir, f.links, r.qos.errs)
+	if f.fwd["eth0"] != "" || f.links["ifb-eth0"] != "" || r.qos.errs["ifb-eth0"] == "" {
+		t.Errorf("after a failure: %v %v %v", f.fwd, f.links, r.qos.errs)
 	}
-	f.fail, f.deny = "", "mirred"
+	f.fail, f.deny, f.noFwd = "", "mirred", true
 	if err := r.startQoS(c2); err != nil {
 		t.Fatal(err)
 	}
 	if f.links["ifb-eth0"] != "" || r.qos.errs["ifb-eth0"] == "" {
-		t.Errorf("without a redirect: %v %v", f.links, r.qos.errs)
+		t.Errorf("without any way to the queues: %v %v", f.links, r.qos.errs)
 	}
-	f.deny = ""
-	if err := r.startQoS(c2); err != nil || f.redir["eth0"] == "" || r.qos.errs["ifb-eth0"] != "" {
+	f.deny, f.noFwd = "", false
+	if err := r.startQoS(c2); err != nil || f.fwd["eth0"] == "" || r.qos.errs["ifb-eth0"] != "" {
 		t.Fatalf("not repaired: %v %v", err, r.qos.errs)
 	}
 	r.stopUnit("qos")
-	if f.redir["eth0"] != "" || f.links["ifb-eth0"] != "" || f.links["ifb0"] == "" {
-		t.Errorf("after stop: %v %v", f.redir, f.links)
+	if f.fwd["eth0"] != "" || f.links["ifb-eth0"] != "" || f.links["ifb0"] == "" {
+		t.Errorf("after stop: %v %v", f.fwd, f.links)
 	}
+}
+
+// Whatever filters on a port's ingress hook must run before the tables that take packets
+// away from it, whichever was loaded first: so no two have the same priority.
+func TestIngressHookOrder(t *testing.T) {
+	re := regexp.MustCompile(`hook ingress [^;]*priority (-?\d+|filter);`)
+	prio := func(name, script string) int {
+		m := re.FindStringSubmatch(script)
+		if m == nil {
+			t.Fatalf("%s has no ingress hook:\n%s", name, script)
+		}
+		if m[1] == "filter" {
+			return 0
+		}
+		return atoiSigned(m[1])
+	}
+	c := qosCfg(t, "policy-map IN\n class class-default\n  shape average 1000000\npolicy-map POL\n class class-default\n  police cir 1000000\ninterface eth0\n service-policy input IN\n")
+	queues, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := sessBuild(sessPolicies(c), userSpeed{In: speedHalf{Policy: "POL"}}, "ppp0", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := []struct {
+		name string
+		prio int
+	}{
+		{"sessions", prio("sessions", sess.Nft)},
+		{"802.1X", prio("802.1X", dot1xACLScript([]dot1xACLHost{{Port: "eth0"}}, nil))},
+		{"queues", prio("queues", queues)},
+		{"flowtable", 0},
+	}
+	for i := 1; i < len(order); i++ {
+		if order[i-1].prio >= order[i].prio {
+			t.Errorf("%s (%d) is not before %s (%d)", order[i-1].name, order[i-1].prio, order[i].name, order[i].prio)
+		}
+	}
+	// a new table on this hook belongs into the list above
+	known := map[string]bool{"qos_ingress.go": true, "qos_session.go": true, "dot1x_acl.go": true, "subscriber.go": true, "fwaccel.go": true}
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || known[f] {
+			continue
+		}
+		if b, _ := os.ReadFile(f); strings.Contains(string(b), "hook ingress device") || strings.Contains(string(b), "hook ingress priority") {
+			t.Errorf("%s has a chain on the ingress hook: give it a priority before the queues for received packets", f)
+		}
+	}
+}
+
+func atoiSigned(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // ---------------------------------------------------------------- control plane
