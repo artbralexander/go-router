@@ -212,6 +212,7 @@ measure() {
   set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
   [ $IGP = isis ] || l6=$l4
   echo "    $1: ms lost: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
+  [ $IGP = isis ] || set -- "$1" $2 $3 $4 $5 $6 $7 0 0 0
   for _h in "$3 $4" "$6 $7" "$9 ${10}"; do # 2 s after the start of the flows something fails, not before
     [ ${_h% *} -eq 0 ] || [ ${_h% *} -lt 100 ] || [ ${_h#* } -ge 1500 ] || { bad "$1: the traffic flows before the failure"; { cat /tmp/samples; ns s ip neigh; ns s ip route; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; break; }
   done
