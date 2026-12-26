@@ -166,7 +166,7 @@ v = apart()
 check("one minute on its own", v is not None and abs(v) < 1_000_000, "%s ns" % v)
 
 print("== NTP and PTP ==", flush=True)
-a.conf("ntp master 5", "interface " + SW, "exit")
+a.conf("access-list 99 permit any", "ntp access-group serve-only 99", "ntp master 5", "interface " + SW, "exit")
 b.conf("ntp server 198.51.100.1")
 wait("NTP takes over", 180, shows(b, "show ntp status", r"Clock is synchronized, .*198\.51\.100\.1"))
 wait("the clocks agree", 60, near(5_000_000))
@@ -176,7 +176,7 @@ wait("the clocks agree", 60, near(200_000))
 check("NTP says so", re.search("PTP", b.cli("show ntp status")) is not None, b.cli("show ntp status"))
 
 print("== the clock of the network card ==", flush=True)
-a.conf("no ptp clock", "no ntp master")
+a.conf("no ptp clock", "no ntp master", "no ntp access-group")
 b.conf("no ptp clock", "no ntp server 198.51.100.1")
 hw = re.search("/dev/ptp0", a.sh("ls /dev/ptp0")) is not None
 check("the machines have one", hw, a.sh("ls -l /dev/ptp*; dmesg | grep -i igb"))

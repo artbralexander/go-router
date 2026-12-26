@@ -196,10 +196,10 @@ wait_for 40 "a port in a VRF" near r1
 check "it is shown there" shows r1 "show ptp port dataset port" "VRF: blue"
 
 echo "== clock protocol ptp without the right to set the clock =="
-conf $S1 "ntp master 8" "clock protocol ptp" >/dev/null
+conf $S1 "access-list 99 permit any" "ntp access-group serve-only 99" "ntp master 8" "clock protocol ptp" >/dev/null
 wait_for 40 "the kernel's refusal is shown" shows r1 "show ptp clock running" "not permitted"
 check "NTP says who owns the clock" shows r1 "show ntp status" "PTP sets the system clock"
-conf $S1 "no clock protocol ptp" "no ntp master" >/dev/null
+conf $S1 "no clock protocol ptp" "no ntp master" "no ntp access-group" >/dev/null
 unptp sl
 
 echo "== the end =="
