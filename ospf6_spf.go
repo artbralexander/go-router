@@ -530,6 +530,9 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 }
 
 func (o *OSPF6) spf() {
+	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left) > 0 {
+		o.hold.farEnd(d, o.mrib, o.farEnds()) // igp_microloop.go
+	}
 	tbl := map[netip.Prefix]*route6{}
 	rtrs := map[uint32]*route6{}
 	offerRtr := func(rid uint32, r *route6) {

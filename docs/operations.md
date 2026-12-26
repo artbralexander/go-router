@@ -1412,9 +1412,13 @@ lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
 inter-AS lab) runs in the VM, once with IS-IS and once with OSPFv2: a ring of one bgprouter
 and four FRR 10 routers in which no neighbor can be a loop-free alternate, with a second
 bgprouter behind it as PE. Two of the FRR routers wait two seconds before their SPF, so that
-a microloop shows. It measures one way, at 100 packets a second, a VPN that passes through the
+a microloop shows. It measures one way, with a packet every 10 to 20 ms, a VPN that passes through the
 repairing router by label, and that router's own IPv4 and (IS-IS) IPv6 packets: loss of carrier without
-TI-LFA, with it, and with microloop avoidance too; then a failure that only BFD notices.
+TI-LFA, with it, and with microloop avoidance too; then, still with it, a loss of carrier at the
+other end only, and a failure that only BFD notices. `isis` or `ospf` as an argument runs one
+protocol, `repeat=N` the last three failures N times. FRR's ospfd 10.2.1 can crash when it starts
+with an SPF delay of seconds and segment routing LSAs arrive before its first SPF, so the lab
+sets that delay after the network has converged.
 
 ## BGP options lab
 

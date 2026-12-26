@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -741,4 +743,140 @@ func TestTILFAShow(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show isis fast-reroute"), "repair path via 10.0.2.2, eth2, label 16003/24001/16002, router b, metric 130",
 		"TI-LFA segments: d, d-e", "TI-LFA is configured but not used: segment routing is not running")
 	wantLines(t, cliRun(t, c, out, "show isis fast-reroute prefix-summary"), "With segments")
+}
+
+// TestMicroloopFarEnd: the router at the other end of a link says that it is gone while the
+// adjacency still stands here. The routes go to their repair path and wait there.
+func TestMicroloopFarEnd(t *testing.T) {
+	k, other := PathKey{ip("10.0.1.2"), 1}, PathKey{ip("10.0.2.2"), 2}
+	m := newMainRIB(nil)
+	var h frrHold
+	for _, x := range []struct {
+		what  string
+		delay time.Duration
+		now   map[PathKey]bool
+		dead  bool
+	}{
+		{"starting", time.Second, map[PathKey]bool{k: false, other: true}, false},
+		{"both list the link", time.Second, map[PathKey]bool{k: true, other: true}, false},
+		{"left out", time.Second, map[PathKey]bool{k: false, other: true}, true},
+		{"still", time.Second, map[PathKey]bool{k: false, other: true}, true},
+		{"back", time.Second, map[PathKey]bool{k: true, other: true}, false},
+		{"without the delay", 0, map[PathKey]bool{k: false, other: true}, false},
+		{"listed again", time.Second, map[PathKey]bool{k: true, other: true}, false},
+		{"left out again", time.Second, map[PathKey]bool{k: false, other: true}, true},
+		{"the feature goes away: the failure stays", 0, map[PathKey]bool{k: false, other: true}, true},
+		{"until the link is back", 0, map[PathKey]bool{k: true, other: true}, false},
+		{"left out once more", time.Second, map[PathKey]bool{k: false, other: true}, true},
+		{"the adjacency ends: it says when the neighbor is back", time.Second, map[PathKey]bool{other: true}, true},
+		{"up again, not listed yet", time.Second, map[PathKey]bool{k: false, other: true}, true},
+	} {
+		h.farEnd(x.delay, m, x.now)
+		f := m.failures()
+		if got := f != nil && f.has(k.Addr, k.Ifindex); got != x.dead || f != nil && f.has(other.Addr, other.Ifindex) {
+			t.Errorf("%s: failed %v, want %v", x.what, got, x.dead)
+		}
+	}
+}
+
+// farEndFails takes the link away at the other end only, and checks what the router here
+// does with its route p over interface was: first the repair, then the path through b.
+func farEndFails(t *testing.T, m *MainRIB, route func() (Route, bool), p netip.Prefix, fail func()) {
+	t.Helper()
+	testConnected(m, "10.0.1.0/24")
+	testConnected(m, "10.0.2.0/24")
+	var was Route
+	eventually(t, 20*time.Second, "a repair path", func() bool { r, ok := route(); was = r; return ok && r.Backup != nil })
+	time.Sleep(300 * time.Millisecond) // the last SPF of the start
+	fail()
+	var held time.Time
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+		r, ok := route()
+		switch {
+		case !ok:
+			t.Fatal("the route is gone")
+		case r.Ifindex != was.Ifindex:
+			if held.IsZero() {
+				t.Fatal("the route went to the new path without its repair path and the wait")
+			}
+			if d := time.Since(held); d < 700*time.Millisecond {
+				t.Fatalf("the wait was %v, want 1 s", d)
+			}
+			return
+		case held.IsZero() && m.BackupActive(p):
+			held = time.Now()
+		}
+	}
+	t.Fatal("the route never went to the new path")
+}
+
+func TestMicroloopFarEndOSPF(t *testing.T) {
+	t.Parallel()
+	for _, bcast := range []bool{false, true} {
+		t.Run(map[bool]string{false: "point-to-point", true: "broadcast"}[bcast], func(t *testing.T) {
+			t.Parallel()
+			l := newOSPFLab(t)
+			c := OSPFConfig{}
+			c.FastReroute = &FRRConfig{Areas: map[string]string{"": "low"}, Microloop: true, MicroloopDelay: 1000}
+			s := l.router("s", "192.0.2.1", c, labIf{seg: "se", addr: "10.0.1.1/24", cost: 10, bcast: bcast}, labIf{seg: "sb", addr: "10.0.2.1/24", cost: 10})
+			l.router("e", "192.0.2.2", OSPFConfig{}, labIf{seg: "se", addr: "10.0.1.2/24", cost: 10, bcast: bcast}, labIf{seg: "be", addr: "10.0.3.2/24", cost: 10}, labIf{addr: "192.0.2.2/32", loop: true})
+			l.router("b", "192.0.2.3", OSPFConfig{}, labIf{seg: "sb", addr: "10.0.2.3/24", cost: 10}, labIf{seg: "be", addr: "10.0.3.3/24", cost: 10})
+			p := pfx("192.0.2.2/32")
+			farEndFails(t, s.mrib, func() (Route, bool) {
+				r, ok := s.route(p.String())
+				if !ok {
+					return Route{}, false
+				}
+				return *r, true
+			}, p, func() { l.setDown("e-a", true) })
+		})
+	}
+}
+
+func TestMicroloopFarEndOSPF6(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	c := OSPF6Config{}
+	c.FastReroute = &FRRConfig{Areas: map[string]string{"": "low"}, Microloop: true, MicroloopDelay: 1000}
+	s := l.router("s", "192.0.2.1", c, labIf6{seg: "se", ll: "fe80::1:1", cost: 10}, labIf6{seg: "sb", ll: "fe80::2:1", cost: 10})
+	l.router("e", "192.0.2.2", OSPF6Config{}, labIf6{seg: "se", ll: "fe80::1:2", cost: 10}, labIf6{seg: "be", ll: "fe80::3:2", cost: 10}, labIf6{addr: "2001:db8::2/128", loop: true})
+	l.router("b", "192.0.2.3", OSPF6Config{}, labIf6{seg: "sb", ll: "fe80::2:3", cost: 10}, labIf6{seg: "be", ll: "fe80::3:3", cost: 10})
+	p := pfx("2001:db8::2/128")
+	farEndFails(t, s.mrib, func() (Route, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r := s.routes[p]; r != nil {
+			return *r, true
+		}
+		return Route{}, false
+	}, p, func() { l.setDown("e-a", true) })
+}
+
+func TestMicroloopFarEndISIS(t *testing.T) {
+	t.Parallel()
+	n := newISISNet(t)
+	cost := func(name string) ISISIfaceConf { c := fastIf(name); c.Metric = 10; return c }
+	cs := isisCfg("s", "0001", "level-2-only", cost("e1"), cost("e2"))
+	cs.FastReroute = &FRRConfig{Levels: map[string]string{"level-2": "all"}, Microloop: true, MicroloopDelay: 1000}
+	s := n.router(cs, isisIf{"e1", "se", "10.0.1.1/24"}, isisIf{"e2", "sb", "10.0.2.1/24"})
+	e := n.router(isisCfg("e", "0002", "level-2-only", loopIf("lo"), cost("e1"), cost("e2")), isisIf{"lo", "", "192.0.2.2/32"}, isisIf{"e1", "se", "10.0.1.2/24"}, isisIf{"e2", "be", "10.0.3.2/24"})
+	n.router(isisCfg("b", "0003", "level-2-only", cost("e1"), cost("e2")), isisIf{"e1", "sb", "10.0.2.3/24"}, isisIf{"e2", "be", "10.0.3.3/24"})
+	var gone atomic.Bool
+	real := e.s.resolve
+	e.s.resolve = func(name, vrf string) (*ifaceInfo, error) {
+		if gone.Load() && name == "e1" {
+			return nil, errors.New("no such interface")
+		}
+		return real(name, vrf)
+	}
+	n.start()
+	p := pfx("192.0.2.2/32")
+	farEndFails(t, s.rib, func() (Route, bool) {
+		s.s.mu.Lock()
+		defer s.s.mu.Unlock()
+		if r := s.s.installed[p]; r != nil {
+			return *r, true
+		}
+		return Route{}, false
+	}, p, func() { gone.Store(true) })
 }

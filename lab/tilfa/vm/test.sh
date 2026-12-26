@@ -119,7 +119,6 @@ frr_cfg() { # NAME N, then IF ADDR COST...
     case $_name in b|c) echo " spf-delay-ietf init-delay 2000 short-delay 2000 long-delay 2000 holddown 5000 time-to-learn 5000" ;; esac
   else
     echo "router ospf"; echo " ospf router-id 192.0.2.$_num"; echo " capability opaque"; echo " router-info area"
-    case $_name in b|c) echo " timers throttle spf 2000 2000 5000" ;; esac
   fi
   echo " segment-routing on"; echo " segment-routing global-block 16000 23999 local-block 5000 5999"; echo " segment-routing node-msd 8"
   echo " segment-routing prefix 192.0.2.$_num/32 index $_num"
@@ -178,35 +177,44 @@ teardown() {
 }
 
 # ---- measuring
-COUNT=1200 # packets 10 ms apart
+COUNT=1200 # packets, one per timer tick of the kernel or 10 ms
 silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; done; }
 arrivals() { # NS FILE FILTER...: starts a capture of what arrives
   _ns=$1 _f=$2; shift 2
-  ip netns exec $_ns tcpdump -p -ln -Q in "$@" > $_f 2>/dev/null &
+  ip netns exec $_ns tcpdump -p -ln -tt -Q in "$@" > $_f 2>$_f.err &
   caps="$caps $!"
 }
-missing() { # FILE: packets that did not arrive, and the longest hole
-  grep -oE 'seq [0-9]+' $1 | awk -v n=$COUNT '{s[$2]=1} END {for (i=1; i<=n; i++) if (i in s) run=0; else {m++; if (++run > max) {max=run; at=i-run+1}}; print m+0, max+0, at+0}'
+# missing FILE: the time without packets, the longest hole and its start, in ms. ping sends
+# them further apart than it is told, so the captured times say how far.
+missing() {
+  sed -nE 's/^([0-9.]+) .* seq ([0-9]+).*/\1 \2/p' $1 | awk -v n=$COUNT '
+    {s[$2]=1; if (!f) {f=$2; t=$1}; l=$2; u=$1}
+    END {if (l <= f) {print 99999, 99999, 0; exit}; d=1000*(u-t)/(l-f)
+      for (i=1; i<=n; i++) if (i in s) run=0; else {m++; if (++run > max) {max=run; at=i-run}}; printf "%d %d %d\n", m*d, max*d, at*d}'
 }
-# measure NAME carrier|silent: three flows while br1 fails; sets lv (VPN from pe1: s swaps
-# labels), l4 and l6 (s's own packets to e), the packets lost, with their longest holes
+# measure NAME carrier|far|silent: three flows while br1 fails (far: only e loses the carrier);
+# sets lv (VPN from pe1: s swaps labels), l4 and l6 (s's own packets to e), the ms lost
 measure() {
   caps=
   arrivals h2 /tmp/av -i eth0 'icmp[icmptype] == icmp-echo and src 10.82.1.10'
   arrivals e /tmp/a4 -i any 'icmp[icmptype] == icmp-echo and dst 192.0.2.4'
   arrivals e /tmp/a6 -i any 'icmp6 and ip6[40] == 128 and dst 2001:db8::4'
-  sleep 2
+  _w=0; until [ $(cat /tmp/av.err /tmp/a4.err /tmp/a6.err | grep -c "listening on") = 3 ] || [ $_w -ge 60 ]; do sleep 0.5; _w=$((_w+1)); done
+  [ $_w -le 4 ] || echo "    the captures took $((_w/2)) s to start"
   ip netns exec h1 ping -n -q -i 0.01 -c $COUNT -W 1 10.82.2.10 >/dev/null 2>&1 & p1=$!
   ip netns exec s ping -n -q -i 0.01 -c $COUNT -W 1 -I 192.0.2.2 192.0.2.4 >/dev/null 2>&1 & p2=$!
   [ $IGP = isis ] && { ip netns exec s ping -n -q -i 0.01 -c $COUNT -W 1 -I 2001:db8::2 2001:db8::4 >/dev/null 2>&1 & p3=$!; }
   sleep 2
-  if [ $2 = silent ]; then silent on; else ip link set br1-s down; fi
+  case $2 in silent) silent on ;; far) ip link set br1-e down ;; *) ip link set br1-s down ;; esac
   _t0=$(date +%s.%N); sample & sampler=$!
   sleep 1.4; gcli s "show ip route 192.0.2.4" > /tmp/during; ns s ip -f mpls route show 16004 > /tmp/during.mpls
   wait $p1 $p2 $p3; kill $sampler; wait $sampler 2>/dev/null; sleep 1; kill $caps 2>/dev/null; wait $caps 2>/dev/null; p3=
   set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
   [ $IGP = isis ] || l6=$l4
-  echo "    $1: lost of $COUNT, 10 ms apart: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
+  echo "    $1: ms lost: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
+  for _h in "$3 $4" "$6 $7" "$9 ${10}"; do # 2 s after the start of the flows something fails, not before
+    [ ${_h% *} -eq 0 ] || [ ${_h% *} -lt 100 ] || [ ${_h#* } -ge 1500 ] || { bad "$1: the traffic flows before the failure"; { cat /tmp/samples; ns s ip neigh; ns s ip route; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; break; }
+  done
   alive > /tmp/alive || { bad "FRR's daemons are all alive"; sed 's/^/    | /' /tmp/alive | cut -c1-240; }
 }
 sample() { # how the routers forward, whenever that changes
@@ -227,15 +235,34 @@ alive() { # every FRR daemon still runs
 less() { [ $lv -le $1 ] && [ $l4 -le $1 ] && [ $l6 -le $1 ]; }
 more() { [ $lv -ge $1 ] && [ $l4 -ge $1 ] && [ $l6 -ge $1 ]; }
 ready() { ns s ip route show 192.0.2.4 | grep 'dev eth2' && ns s ip -f mpls route show 16004 | grep 'dev eth2' && ns h1 ping -c2 -i0.2 -W1 10.82.2.10; }
-heal() { ip link set br1-s up; silent off; wait_for 90 "$1: the link is used again" ready; sleep 6; }
+heal() { ip link set br1-s up; ip link set br1-e up; silent off; wait_for 90 "$1: the link is used again" ready; sleep 6; }
 FRR() { gcli s "show $SHOW fast-reroute 192.0.2.4" | tr -s '\n ' '  '; }
+
+lost() { check "$1" "less $2" || { cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'; }
+avoid() { # the failures, with microloop avoidance
+  measure "carrier lost, TI-LFA and microloop avoidance" carrier
+  lost "at most 0.2 s of traffic lost" 200
+  check "s's routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
+  check "and so were labelled packets" "grep -E 'as to 16003/[0-9]+ .*dev eth3' /tmp/during.mpls"
+  check "after the delay they are on the new path" "ns s ip route show 192.0.2.4 | grep -E 'encap mpls *16004 .*dev eth3' && ns s ip -f mpls route show 16004 | grep 'as to 16004 .*dev eth3'"
+  heal "carrier"
+  wait_for 20 "the repair is back" "FRR | grep 'TI-LFA segments: $1, $1-$2'"
+  measure "carrier lost at e's end only" far
+  lost "e's link state or BFD (0.9 s) starts the repair, at most 0.4 s more lost" 1300
+  check "far end: the routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
+  heal "far end"
+  wait_for 20 "far end: the repair is back" "FRR | grep 'TI-LFA segments: $1, $1-$2'"
+  measure "failure behind the switch, BFD" silent
+  lost "at most the detection time of BFD (0.9 s) and 0.4 s lost" 1300
+  heal "BFD"
+}
 
 run() {
   gconf s "$1" "$2" >/dev/null
   sleep 3
   check "loop-free alternates only: nobody can repair" "FRR | grep 'no repair path'"
   measure "carrier lost, no TI-LFA" carrier
-  check "the traffic waits for the others (precondition: more than 1 s)" "more 100"
+  check "the traffic waits for the others (precondition: more than 1 s)" "more 1000"
   heal "no TI-LFA"
 
   gconf s "$1" "$3" >/dev/null
@@ -244,21 +271,12 @@ run() {
   check "through b, with d's SID" "FRR | grep -E 'via 10.80.3.6, eth3, label 16003/[0-9]+'"
   measure "carrier lost, TI-LFA" carrier
   sed 's/^/    | /' /tmp/samples; tail -n 12 /var/log/ti-s.log | cut -c1-200 | sed 's/^/    | /'
-  check "without microloop avoidance s is on the new path before b (precondition)" "more 50"
+  check "without microloop avoidance s is on the new path before b (precondition)" "more 1000"
   heal "TI-LFA"
 
   gconf s "$1" "microloop avoidance protected" "microloop avoidance rib-update-delay 5000" >/dev/null
   wait_for 20 "the repair is there again" "FRR | grep 'TI-LFA segments: $4, $4-$5'"
-  measure "carrier lost, TI-LFA and microloop avoidance" carrier
-  check "at most 0.2 s of traffic lost" "less 20" || { cat /tmp/samples; tail -n 15 /var/log/ti-s.log | cut -c1-200; } | sed 's/^/    | /'
-  check "s's routes were on the repair path meanwhile" "grep -E '16003' /tmp/during"
-  check "and so were labelled packets" "grep -E 'as to 16003/[0-9]+ .*dev eth3' /tmp/during.mpls"
-  check "after the delay they are on the new path" "ns s ip route show 192.0.2.4 | grep -E 'encap mpls *16004 .*dev eth3' && ns s ip -f mpls route show 16004 | grep 'as to 16004 .*dev eth3'"
-  heal "carrier"
-  wait_for 20 "the repair is back" "FRR | grep 'TI-LFA segments: $4, $4-$5'"
-  measure "failure behind the switch, BFD" silent
-  check "at most the detection time of BFD (0.9 s) and 0.4 s lost" "less 130"
-  heal "BFD"
+  for _i in $(seq ${REPEAT:-1}); do avoid "$4" "$5"; done
 
   gconf s "$1" "no $3" >/dev/null
   wait_for 20 "no TI-LFA: no repair path" "FRR | grep 'no repair path'"
@@ -269,6 +287,7 @@ rc-service bgprouter stop >/dev/null 2>&1
 for m in mpls_router mpls_iptunnel mpls_gso vrf dummy veth bridge; do modprobe $m 2>/dev/null; done
 [ -x $here/bgprouter ] && cp $here/bgprouter "$(command -v bgprouter)"
 addgroup -S frr 2>/dev/null; addgroup -S frrvty 2>/dev/null; adduser -S -D -H -G frr frr 2>/dev/null; addgroup frr frrvty 2>/dev/null
+REPEAT=$(sed -n 's/^repeat=//p' $here/scenarios) # "run.sh repeat=10 ospf": look for what is rare
 IGPS=$(grep -xE 'isis|ospf' $here/scenarios | tr '\n' ' ') # "run.sh isis": that one only
 for IGP in ${IGPS:-isis ospf}; do
   echo "== $IGP =="
@@ -280,6 +299,9 @@ for IGP in ${IGPS:-isis ospf}; do
   start_frr c 5 eth1 10.80.4.5 10 eth2 10.80.5.5 10
   start_frr b 6 eth1 10.80.3.6 10 eth2 10.80.4.6 10
   wait_for 120 "h1 reaches h2 through the VPN, s forwards by label" ready
+  # not in the configuration they start with: ospfd 10.2.1 crashes when it gets segment
+  # routing LSAs before its first SPF run
+  [ $IGP = ospf ] && for r in b c; do vtysh -N $r -c "configure terminal" -c "router ospf" -c "timers throttle spf 2000 2000 5000"; done
   sleep 5
   if [ $IGP = isis ]; then run "router isis" "fast-reroute per-prefix level-2 all" "fast-reroute ti-lfa level-2" d e
   else run "router ospf 1" "fast-reroute per-prefix enable prefix-priority low" "fast-reroute per-prefix ti-lfa" 192.0.2.3 192.0.2.4; fi
