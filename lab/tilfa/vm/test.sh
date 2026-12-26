@@ -165,7 +165,7 @@ start_frr() { # as frr_cfg
   mkdir -p /etc/frr/$1 /var/run/frr/$1 /var/lib/frr/$1 /lib/frr/$1
   frr_cfg "$@" > /etc/frr/$1/frr.conf; echo "service integrated-vtysh-config" > /etc/frr/$1/vtysh.conf
   chown -R frr:frr /etc/frr/$1 /var/run/frr /var/lib/frr
-  for d in mgmtd zebra ${IGPD} bfdd bgpd; do (uts $1 /usr/lib/frr/$d -d -N $1) </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
+  for d in mgmtd zebra ${IGPD} bfdd bgpd; do (uts $1 /usr/lib/frr/$d -d -N $1 --log file:/var/log/frr-$1-$d.log --log-level info) </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
   sleep 2; vtysh -N $1 -f /etc/frr/$1/frr.conf >/var/log/vtysh-$1.log 2>&1 || { bad "FRR takes the configuration of $1"; grep -v "^Waiting\|processing failure" /var/log/vtysh-$1.log | head -8; }
 }
 teardown() {
@@ -207,6 +207,7 @@ measure() {
   set -- "$1" $(missing /tmp/av) $(missing /tmp/a4) $(missing /tmp/a6); lv=$2 l4=$5 l6=$8
   [ $IGP = isis ] || l6=$l4
   echo "    $1: lost of $COUNT, 10 ms apart: VPN $lv (longest hole $3 from $4), s to e $l4 ($6 from $7)$([ $IGP = isis ] && echo ", IPv6 $l6 ($9 from ${10})")"
+  alive > /tmp/alive || { bad "FRR's daemons are all alive"; sed 's/^/    | /' /tmp/alive | cut -c1-240; }
 }
 sample() { # how the routers forward, whenever that changes
   : > /tmp/samples; rm -f /tmp/was
@@ -215,6 +216,13 @@ sample() { # how the routers forward, whenever that changes
     cmp -s /tmp/now /tmp/was || { date +%s.%N | awk -v t=$_t0 '{printf "+%.1f s\n", $1 - t}'; cat /tmp/now; } >> /tmp/samples
     cp /tmp/now /tmp/was; sleep 0.2
   done
+}
+alive() { # every FRR daemon still runs
+  _a=0
+  for _r in d e c b; do for _d in zebra $IGPD bfdd bgpd; do
+    kill -0 $(cat /var/run/frr/$_r/$_d.pid) 2>/dev/null || { echo "$_d of $_r is gone"; tail -n 40 /var/log/frr-$_r-$_d.log; _a=1; }
+  done; done
+  return $_a
 }
 less() { [ $lv -le $1 ] && [ $l4 -le $1 ] && [ $l6 -le $1 ]; }
 more() { [ $lv -ge $1 ] && [ $l4 -ge $1 ] && [ $l6 -ge $1 ]; }
@@ -275,7 +283,7 @@ for IGP in ${IGPS:-isis ospf}; do
   sleep 5
   if [ $IGP = isis ]; then run "router isis" "fast-reroute per-prefix level-2 all" "fast-reroute ti-lfa level-2" d e
   else run "router ospf 1" "fast-reroute per-prefix enable prefix-priority low" "fast-reroute per-prefix ti-lfa" 192.0.2.3 192.0.2.4; fi
-  teardown
+  teardown; rm -f /var/log/frr-*.log
   for r in pe1 s; do
     grep -E 'level=(ERROR)|panic|DATA RACE' /var/log/ti-$r.log | head -5 | cut -c1-240 | sed 's/^/    /' > /tmp/errs
     if [ -s /tmp/errs ]; then bad "no errors in $r's log"; cat /tmp/errs; else ok "no errors in $r's log"; fi
