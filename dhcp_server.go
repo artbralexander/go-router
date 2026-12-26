@@ -579,7 +579,23 @@ func (d *DHCPServer) receive(p dhcpPkt, in dhcpIn) {
 	if req.Op != 1 {
 		return // a reply: for a relay agent
 	}
+	// a host without a session gets no answer; it is served when it has one (subscriber.go)
+	if in.ifname != "" && !subscriberRT.gate(in.ifname, req, func() { d.receive(p, in) }) {
+		return
+	}
 	rep, to, relay := d.process(req, in)
+	if in.ifname != "" {
+		switch typ := req.msgType(); {
+		case typ == dhcpRequest && rep != nil && rep.msgType() == dhcpAck:
+			if !subscriberRT.bound(in.ifname, req.CHAddr, rep.YIAddr, dhcpLeaseOf(rep)) {
+				return
+			}
+		case typ == dhcpRelease:
+			subscriberRT.released(in.ifname, req.CHAddr, req.CIAddr)
+		case typ == dhcpDecline:
+			subscriberRT.released(in.ifname, req.CHAddr, req.optAddr(optRequested))
+		}
+	}
 	d.log.Debug("request", "if", in.ifname, "vrf", in.vrf, "type", dhcpTypeNames[req.msgType()], "mac", req.CHAddr.String(), "giaddr", req.GIAddr)
 	if rep == nil {
 		return

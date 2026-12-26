@@ -5670,6 +5670,29 @@ interface eth2
  dot1x pae authenticator
 ```
 
+Subscriber sessions ([subscribers.md](subscribers.md)): `policy-map type control NAME` with
+`class type control always event session-start` and in it
+`N authorize [aaa [list LIST] [password WORD]] identifier mac-address|remote-id|circuit-id|source-ip-address`;
+on interfaces `service-policy type control NAME` and `ip subscriber l2-connected|routed`, with
+`initiator dhcp` and `initiator unclassified mac-address|ip-address`. The interface is
+closed at once for every host that the servers do not admit, and for the router's own services
+on it:
+
+```
+aaa new-model
+aaa authorization network AUTHOR group radius
+aaa accounting network default start-stop group radius
+policy-map type control CUSTOMERS
+ class type control always event session-start
+  10 authorize aaa list AUTHOR password lanpass identifier mac-address
+interface eth1
+ ip address 10.20.0.1 255.255.255.0
+ service-policy type control CUSTOMERS
+ ip subscriber l2-connected
+  initiator dhcp
+  initiator unclassified mac-address
+```
+
 MACsec ([macsec.md](macsec.md)): `key chain NAME macsec` with `key HEX` and in it
 `key-string HEX`, `cryptographic-algorithm aes-128-cmac|aes-256-cmac` and `lifetime START END`;
 `mka policy NAME` with `key-server priority N`, `macsec-cipher-suite gcm-aes-128|gcm-aes-256`,

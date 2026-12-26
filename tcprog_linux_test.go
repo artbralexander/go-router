@@ -30,6 +30,7 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"cdp udld", snapMaps, snapProgs},
 		{"lisp", lispMaps[:], lispProgs},
 		{"MACsec", macsecMaps, macsecProgs},
+		{"subscribers", subMapDefs, subPrograms(1)},
 	} {
 		t.Run(set.name, func(t *testing.T) {
 			be, err := openTCBackend()
