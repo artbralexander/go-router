@@ -821,8 +821,12 @@ clock, so the lab runs without the right to set it and checks measurements only.
 `bash lab/ptp/vm.sh`, or `bash lab/test.sh vmkernel:ptp`, sets clocks: two virtual machines (1 GB
 each) with the VM image, one of them an hour off. `ptp4l` in another domain judges how far the two
 clocks are apart. It checks the first step, a master that jumps forward and back, `ptp clock step`, holdover,
-the handover between NTP and PTP both ways, time stamps of QEMU's `igb` card, and that BGP,
-BFD and OSPF sessions live through every step.
+the handover between NTP and PTP both ways, and that BGP, BFD and OSPF sessions live through every step.
+On QEMU's `igb` card it runs `TestPTPCard`: reading, stepping and tuning the card's clock, and its time
+stamps of sent messages. That card gives no time stamps of received messages, to linuxptp neither: the lab
+asks linuxptp first, says `SKIP` for following a master with the card, and checks that the port falls back
+to software time stamps. To follow with a real card, use two machines that have one. `PTP_PART=hw` runs
+the part about the card only.
 
 ## Configuration management lab
 

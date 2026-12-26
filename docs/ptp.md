@@ -131,7 +131,8 @@ earlier runs at the frequency of the moment, which with noisy software time stam
 some 50 microseconds per second.
 
 bgprouter uses the card when it can, and falls back by itself: when the card gives no stamps for
-sent packets, to the kernel, and then to the queue. `show ptp clock running` shows under
+sent packets, or for 16 received event messages in a row, to the kernel, and when the kernel gives none
+for sent packets, to the queue. The card is tried again when the port is configured anew. `show ptp clock running` shows under
 `Time stamps` which are in use, and why the card's are not.
 
 With hardware time stamps, the card's own clock follows the master (or, on a master, the
