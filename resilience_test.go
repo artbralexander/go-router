@@ -341,6 +341,7 @@ func wireParsers() map[string]func([]byte) {
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"acme answer":         acmeAnswers, // PKI
 		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
+		"ptp":                 ptpFuzz,
 		"nft set elements":    func(b []byte) { parseNftKeys(b) },
 		"cgnat state":         func(b []byte) { _, _ = decodeCGNState(b) },
 		"address list":        addrListParseAny, // lists from URLs

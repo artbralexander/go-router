@@ -29,6 +29,7 @@ type Router struct {
 	fwdSaved    map[string]string
 	access      accessDHCP                  // v6access.go
 	twamp       atomic.Pointer[twampRun]    // twamp_unit.go
+	ptp         atomic.Pointer[ptpRun]      // ptp_unit.go
 	gnmi        atomic.Pointer[gnmiServer]  // gnmi.go
 	l3mdevSaved map[string]string           // l3mdev.go
 	inventory   func() ([]ifaceView, error) // optional inventory provider
@@ -857,6 +858,7 @@ func (r *Router) apiHandler() http.Handler {
 	registerSnapAPI(mux)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)     // layer 2: port mirroring (span.go)
+	r.registerPTPAPI(mux)       // ptp_unit.go
 	registerSFlowAPI(mux)       // monitoring: sFlow agent (sflow_unit.go)
 	registerEEMAPI(mux)         // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux)    // monitoring: alerts by webhook and e-mail (callhome_unit.go)
