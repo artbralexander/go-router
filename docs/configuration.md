@@ -61,8 +61,9 @@ In `configure terminal`:
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
 - `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
-  configured, because those lines turn multicast routing on by themselves; remove them
-  first.
+  configured in that table, because those lines turn multicast routing on by themselves; remove
+  them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
+  NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
   until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.

@@ -51,6 +51,17 @@ func isMulticastLine(l *cfgLine) bool {
 	return strings.HasPrefix(l.text, "ip pim ") || strings.HasPrefix(l.text, "ip igmp ")
 }
 
+// multicastTable is the VRF whose multicast instance the lines of an interface belong to:
+// its own if that has one, else the default table ("").
+func multicastTable(tree []*cfgLine, ifc *cfgLine) string {
+	for _, l := range ifc.children {
+		if vrf, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && multicastOn(tree, vrf) {
+			return vrf
+		}
+	}
+	return ""
+}
+
 // multicastOn reports whether the global lines turn IPv4 multicast routing on in a VRF, or
 // in the default table for "".
 func multicastOn(tree []*cfgLine, vrf string) bool {

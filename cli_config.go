@@ -876,7 +876,7 @@ func (s *cfgSession) negate(line string) {
 			return false
 		}
 		for _, l := range *list {
-			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
+			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, isMulticastLine) && multicastTable(s.tree, l) == vrf {
 				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\", \"ip igmp\", \"ip msdp\" or \"ip mroute\" is configured (%s): remove those lines first\n", l.text)
 				return
 			}

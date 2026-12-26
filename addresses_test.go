@@ -73,6 +73,15 @@ func TestCLIVRFChangeKeepsMulticastOff(t *testing.T) {
 			t.Errorf("%q %s:\n%s\n%s", x.global, x.cmd, out, run)
 		}
 	}
+	// an instance stays while an interface of its table uses it, and only then
+	g := newModelRig(t, strings.Replace(base, "%s", on, 1), "eth0")
+	if out := g.session(t, "no ip multicast-routing vrf red", "end"); !strings.Contains(out, "% Multicast routing stays on") {
+		t.Errorf("the VRF's instance went from under its interface:\n%s", out)
+	}
+	g.mustApply(t, "no ip multicast-routing", "end")
+	if run := g.state().running; strings.Contains(run, on) || !strings.Contains(run, "ip multicast-routing vrf red\n") || !strings.Contains(run, pim) {
+		t.Errorf("no ip multicast-routing with PIM in a VRF only:\n%s", run)
+	}
 	// a file is taken as before
 	c, err := parseIOS("router-id 1.1.1.1\ninterface eth0\n ip pim sparse-mode\n")
 	if err != nil || c.PIM == nil {
