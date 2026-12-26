@@ -42,6 +42,7 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN border gateways, layer 3: between VXLAN fabrics, and VXLAN to MPLS VPN, with D-PATH (RFC 10039) | `peer-type fabric-external`, `import ... re-originate`, `domain identifier` ([vrf-vpn.md](vrf-vpn.md#border-gateways)) | done for layer 3; stretched VNIs, stitching route targets and L3VNIs that differ not |
 | EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs; the limits also over MPLS |
 | EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
+| EVPN segments: a forwarder whose daemon dies or stands still stops forwarding before another takes over, VXLAN and MPLS | automatic ([evpn-multihoming.md](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)) | done; FRR as the other VTEP takes over without the safety margin |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
 | OSPFv2 and OSPFv3 sham links, domain ID, DN bit | ospf-sham | done |
 | IPsec with IKEv2, `tunnel mode ipsec`, certificates | ipsec | done |

@@ -621,13 +621,13 @@ leaves the lab up.
 
 ## EVPN multihoming lab
 
-`bash lab/evpnmh/verify.sh` (about 35 minutes, in your private Docker daemon after the lab
+`bash lab/evpnmh/verify.sh` (about 50 minutes, in your private Docker daemon after the lab
 image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
 then bgprouter and FRR, with a remote VTEP of each kind; both again over an IPv6 underlay; and
 a switch without spanning tree on a single-active segment, also with the daemon of the blocked VTEP
-killed. It counts every flooded frame at every
+killed, and of the forwarder killed or standing still (all-active too). It counts every flooded frame at every
 host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
-and returns. `--section go,frr,go6,frr6,single` picks parts, `KEEP=1` leaves the lab up,
+and returns. `--section go,frr,go6,frr6,single,crash,crashall` picks parts, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
@@ -2018,12 +2018,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
-| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`. |
+| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`, or `waiting until BGP with EVPN routes and the IGP have been up for the wait time`: look at `show bgp summary`, `show ip ospf neighbor` or `show isis neighbors`, and over MPLS at `show mpls ldp neighbor`. Without a session the links come up a minute after the delay. |
 | The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
 | Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| Log line `ethernet segments: this router stood still, its ports stopped forwarding for them` | The daemon did not run for longer than a neighbor waits (`expected` names the timer, `late` says by how much): a paused or migrated VM, no CPU, or a deadlock. Another VTEP has taken over meanwhile, and this one joins the election again by itself. If it comes again: look at the host's load, and use a longer BGP hold time or BFD interval ([why](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)). |
+| Log line `ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding` | The kernel refused an eBPF map operation (the error says why). The ports stay shut, and another VTEP should forward: give it the role with a higher `df-election preference`, and restart this daemon. |
 | Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |
 | Log line `routes of a vtep not used: its address is not of this vtep's address family`, or a VTEP is missing in `show evpn vni` | One of the two VTEPs has an IPv4 address and the other an IPv6 one. All VTEPs of a VNI must have the same family ([evpn.md](evpn.md#ipv6-underlay)). |
 | Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |

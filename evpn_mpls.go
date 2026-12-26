@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 )
 
 // EVPN over MPLS (RFC 7432). The engine is the one of VXLAN: MAC routes, mobility,
@@ -49,6 +50,7 @@ type evDataplane interface {
 	NexthopCounters(id uint32) l2PWCounters
 	// SetSegments sets the split horizon and the flooding of the segments' ports.
 	SetSegments(ports []evESPort) error
+	SetLease(until time.Time) error
 	// Close removes everything.
 	Close()
 }
@@ -70,6 +72,8 @@ type evESPort struct {
 	Flood  bool   // this PE is the designated forwarder
 	Source uint32 // names the segment in l2PWPlan.ESITx: frames from the port are of it
 	Block  string // the device of the segment's own frames: never back to the port
+	// the device where flooded frames come out: to the port only while the daemon lives
+	Flooded string
 }
 
 // evInst is the MPLS side of an instance.
@@ -874,7 +878,7 @@ func (m *evpnMPLS) syncFilter() {
 			}
 			m.setPW(l2PWPlan{VPP: i.plan.VPP, Name: i.esi[s.ESI], EV: evFlood, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: true,
 				RxLabel: i.bum, RxESI: m.segmentLabel(s.ESI), Rx: pwRxValue{CW: i.plan.CW}})
-			ports = append(ports, evESPort{Port: port, Flood: s.df[v.vni].DF, Source: uint32(s.ID), Block: i.esi[s.ESI] + "i"})
+			ports = append(ports, evESPort{Port: port, Flood: s.df[v.vni].DF, Source: uint32(s.ID), Block: i.esi[s.ESI] + "i", Flooded: evFloodName(v.vni) + "i"})
 		}
 		for esi, n := range i.esi {
 			if !want[esi] {

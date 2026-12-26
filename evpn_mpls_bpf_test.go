@@ -102,7 +102,7 @@ func TestEVPNMPLSFloodProgram(t *testing.T) {
 }
 
 func TestEVPNMPLSSegmentPrograms(t *testing.T) {
-	src, split := assemblePW(t, evSrcProgram(9)), assemblePW(t, evSplitProgram(10))
+	src, split := assemblePW(t, evSrcProgram(9)), assemblePW(t, evSplitProgram(10, 11, 12))
 	vm := evTestVM()
 	const port, block = 21, 22
 	vm.maps[9].hash[pwKeyBytes(port)] = evU32(5)
@@ -119,6 +119,21 @@ func TestEVPNMPLSSegmentPrograms(t *testing.T) {
 		res, err := vm.runProg(split, vmRun{frame: frame, tc: true, ifindex: port, iif: iif})
 		if err != nil || int32(res.verdict) != verdict {
 			t.Errorf("out of the segment's port from %d: %v, verdict %d", iif, err, int32(res.verdict))
+		}
+	}
+	// what the others flood passes while the daemon lives
+	vm.maps[10].hash[string(evPairKey(port, 23|evGated))] = make([]byte, 8)
+	for _, x := range []struct {
+		now   uint64
+		alive bool
+		want  int32
+	}{{50, true, tcActUnspec}, {100, true, tcActShot}, {50, false, tcActShot}} {
+		vm.now, vm.maps[11], vm.progs = x.now, gateLease(100), map[int]bool{12: x.alive}
+		for iif, want := range map[int]int32{23: x.want, 77: tcActUnspec} {
+			res, err := vm.runProg(split, vmRun{frame: frame, tc: true, ifindex: port, iif: iif})
+			if err != nil || int32(res.verdict) != want {
+				t.Errorf("at %d, alive %v, from %d: %v, verdict %d", x.now, x.alive, iif, err, int32(res.verdict))
+			}
 		}
 	}
 	if n := binary.NativeEndian.Uint64(vm.maps[10].hash[string(evPairKey(port, block))]); n != 1 {

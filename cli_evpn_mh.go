@@ -92,6 +92,10 @@ func (c *cliCtx) esDetail(st MHStatus) {
 		fmt.Fprintf(c.out, "Tracked uplinks: %s\n", strings.Join(us, ", "))
 	}
 	fmt.Fprintf(c.out, "Start-up delay %d s, MAC hold time %d s\n", st.Delay, st.MACHold)
+	if st.Lease > 0 {
+		fmt.Fprintf(c.out, "If this daemon stood still, its ports would stop forwarding for the segments in %s (%s)\n",
+			time.Duration(st.Lease)*time.Millisecond, st.LeaseWhy)
+	}
 	for _, s := range st.Segments {
 		fmt.Fprintf(c.out, "\nESI %s\n", s.ESI)
 		if s.Local {

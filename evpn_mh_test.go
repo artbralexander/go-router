@@ -275,8 +275,8 @@ func TestConfigValidationEVPNMultihoming(t *testing.T) {
 func TestEVPNMHFilterProgram(t *testing.T) {
 	const port, vx, mk = 7, 9, 0x5e01
 	ports, peers, known := newVMHash(4, mhPortLen), newVMHash(mhPeerKeyLen, 4), newVMHash(mhKnownKeyLen, 4)
-	vm := &bpfVM{maps: map[int]*vmMap{1: ports, 2: peers, 3: known}}
-	code, err := mhFilterProgram(1, 2, 3).assemble()
+	vm := &bpfVM{maps: map[int]*vmMap{1: ports, 2: peers, 3: known, 4: gateLease(100)}, now: 50, progs: map[int]bool{5: true}}
+	code, err := mhFilterProgram(1, 2, 3, 4, 5).assemble()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +318,17 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 			t.Errorf("%s: verdict %d", x.name, res.verdict)
 		}
 	}
+	// without its daemon the forwarder drops what it would send as such, and nothing else
+	ports.hash[string(nlU32(port))] = mhPortValue(vx, true)
+	for _, dead := range []func(){func() { vm.now = 100 }, func() { vm.now, vm.progs[5] = 50, false }} {
+		dead()
+		for dst, want := range map[string]bool{bcast: false, unknown: false, host.String(): true} {
+			res, err := vm.runProg(code, vmRun{frame: frame(dst), tc: true, ifindex: port, iif: vx})
+			if err != nil || (int32(res.verdict) == tcActUnspec) != want {
+				t.Errorf("no daemon, to %s: verdict %d %v, want pass %v", dst, res.verdict, err, want)
+			}
+		}
+	}
 	rules := mhRules(map[netip.Addr]uint32{ip("10.0.0.2"): 0x5e01, ip("10.0.0.10"): 0x5e02})
 	if !strings.Contains(rules, "elements = { 10.0.0.2 : 0x5e01, 10.0.0.10 : 0x5e02 }") {
 		t.Errorf("rules:\n%s", rules)
@@ -346,6 +357,9 @@ type mhBridge struct {
 	up     map[string]bool   // carriers
 
 	blocked   map[string]bool
+	open      map[string]bool // through the gate
+	lease     time.Time       // the end of the gate, if set
+	dead      bool            // the process is gone, and the gate shut
 	announced []string
 	now       func() time.Time
 
@@ -425,8 +439,12 @@ func (d *mhBridge) SetKnown(_ string, m net.HardwareAddr, on bool) error {
 }
 func (d *mhBridge) FilterDrops(string) (uint64, uint64) { return 0, 0 }
 func (d *mhBridge) SetBlocked(ps []mhBlock) error {
-	d.blocked = map[string]bool{}
+	d.blocked, d.open = map[string]bool{}, map[string]bool{}
 	for _, p := range ps {
+		if p.Open {
+			d.open[p.Port] = true
+			continue
+		}
 		d.blocked[p.Port] = true
 		for _, t := range d.table { // flushed
 			for m, l := range t {
@@ -438,6 +456,7 @@ func (d *mhBridge) SetBlocked(ps []mhBlock) error {
 	}
 	return nil
 }
+func (d *mhBridge) SetLease(t time.Time) error { d.lease = t; return nil }
 func (d *mhBridge) AnnounceMACs(port string, macs []net.HardwareAddr) error {
 	for _, m := range macs {
 		d.announced = append(d.announced, port+" "+m.String())
@@ -454,10 +473,11 @@ func (d *mhBridge) SetLinks(names []string, up bool) error {
 var errNotLinuxTest = fmt.Errorf("not supported")
 
 type mhNode struct {
-	e    *EVPN
-	dp   *mhBridge
-	up   map[string]bool // carriers
-	seen map[string]map[nlri]string
+	e      *EVPN
+	dp     *mhBridge
+	up     map[string]bool // carriers
+	frozen bool
+	seen   map[string]map[nlri]string
 }
 
 type mhRig struct {
@@ -488,8 +508,9 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 		}
 		e.log, e.now = discardLogger(), now
 		e.mh.member = &mhLinkState{}
-		e.mh.linkUp = func(name string) bool { return n.up[name] }
+		e.mh.linkUp = func(name string) bool { return n.up[name] && !(name == "po1" && n.held(a)) }
 		e.mh.lacpUp = func([]string) bool { return true }
+		e.mh.speaks = func(time.Time) bool { return !r.off[a] }
 		n.e = e
 		p := mhPlan{Hold: 1080, Aging: 300}
 		if s, ok := on[a]; ok {
@@ -508,6 +529,12 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 	}
 	r.sync()
 	return r
+}
+
+// held: the daemon keeps the member link of po1 down, and po1 with it.
+func (n *mhNode) held(vtep string) bool {
+	on, known := n.dp.links["m-"+vtep]
+	return known && !on
 }
 
 // rigID is the router ID of a VTEP: its address, or one made from an IPv6 address.
@@ -536,7 +563,7 @@ func (r *mhRig) sync() {
 			}
 			f.e.bgp.mu.Unlock()
 			for to, tn := range r.nodes {
-				if to == from {
+				if to == from || tn.frozen {
 					continue
 				}
 				seen := tn.seen[from]
@@ -646,7 +673,13 @@ func (r *mhRig) want(step string, want map[string]string) {
 	}
 }
 
-func (r *mhRig) df() (out []string) {
+// df is who the forwarders are, once a role that is changing hands has done so.
+func (r *mhRig) df() []string {
+	r.pass0(mhGainMargin)
+	return r.dfNow()
+}
+
+func (r *mhRig) dfNow() (out []string) {
 	for _, a := range slices.Sorted(maps.Keys(r.nodes)) {
 		if r.nodes[a].dp.filter["po1"].DF {
 			out = append(out, a)
@@ -949,6 +982,9 @@ func TestCLIEVPNMultihoming(t *testing.T) {
 	r, r1 := r2, r
 	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "Single-active: only", "algorithm lowest-preference, preference 9, non-revertive, access-driven; single-active",
 		"Warning: redundancy differs: 10.0.0.2 is all-active", "the port is blocked in both directions")
+	r.nodes[vA].e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(time.Hour), "BGP hold time of 192.0.2.1"} }
+	r.nodes[vA].e.mh.renew(time.Now())
+	wantLines(t, cliRun(t, c, out, "show evpn es detail"), "If this daemon stood still, its ports would stop forwarding for the segments in 59m59.", "(BGP hold time of 192.0.2.1)")
 	r = r1
 	node = vC
 	wantLines(t, cliRun(t, c, out, "show evpn l2-nh"), vA+", "+vB, "per flow")
