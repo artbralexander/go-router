@@ -66,8 +66,7 @@ func TestCLIVRFChangeKeepsMulticastOff(t *testing.T) {
 		{"ip multicast-routing vrf blue\n", "vrf forwarding blue", true, false},
 		{on, "no vrf forwarding", true, true},
 	} {
-		g := newModelRig(t, "", "eth0")
-		g.mustApply(t, append(strings.Split(strings.TrimSpace(strings.Replace(base, "%s", x.global, 1)), "\n"), "end")...)
+		g := newModelRig(t, strings.Replace(base, "%s", x.global, 1), "eth0")
 		out := g.session(t, "interface eth0", x.cmd, "end")
 		run := g.state().running
 		if strings.Contains(run, pim) != x.keeps || strings.Contains(run, on) != x.on || strings.Contains(out, "lines removed due to") == x.keeps {
