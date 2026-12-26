@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +273,113 @@ func TestTEISISNetwork(t *testing.T) {
 		defer y.mu.Unlock()
 		_, _, _, err := y.cspf(teRequest{To: ip("192.0.2.3"), Bytes: 1000000})
 		return err != nil && strings.Contains(err.Error(), "bandwidth")
+	})
+}
+
+// A link's attributes for tunnels and those for flexible algorithms are different settings
+// (RFC 9479, RFC 9492): each is announced once, in its own place, and read by its own user.
+func TestTENextToFlexAlgoISIS(t *testing.T) {
+	t.Parallel()
+	n := newISISNet(t)
+	var rs []*ISIS
+	for i, name := range []string{"a", "b"} {
+		lo := fmt.Sprintf("192.0.2.%d/32", i+1)
+		e := fastIf("e1")
+		e.Affinity, e.TEMetric = []string{"RED"}, 55
+		cfg := isisCfg(name, fmt.Sprintf("%04d", i+1), "", loopIf("lo"), e)
+		cfg.TE = &TEIGPConfig{Levels: []int{2}}
+		cfg.FlexAlgoIGP = FlexAlgoIGP{Affinities: []AffinityBit{{"RED", 3}}, FlexAlgos: []FlexAlgoConfig{{Algorithm: 128, Advertise: true, Metric: "te"}}}
+		one := srLoopMap(map[string]uint32{lo: uint32(i + 1)})
+		x := n.srRouter(cfg, one, isisIf{"lo", "", lo}, isisIf{"e1", "ab", fmt.Sprintf("10.0.1.%d/24", i+1)})
+		ps := flexParamsOf(one, map[string]uint32{"128 " + lo: uint32(801 + i)}, nil)
+		ps.SRLG = map[string][]uint32{"e1": {100}} // names the link by its addresses, as traffic engineering does
+		x.sr.configure(ps, nil, nil)
+		s := n.rtrs[i].s
+		s.te = labTE("e1")
+		tc := *s.te.conf
+		w := uint32(77)
+		tc.Ifaces[0].Weight = &w
+		tc.RID = map[string]netip.Addr{"isis": netip.MustParsePrefix(lo).Addr()}
+		s.te.configure(time.Now(), &tc)
+		s.te.step(time.Now())()
+		s.teAttach()
+		rs = append(rs, s)
+	}
+	n.start()
+	b := rs[1]
+	var counts map[uint8]int
+	eventually(t, 20*time.Second, "a's link with both kinds of attributes at b", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		counts = map[uint8]int{}
+		legacy, flex := teAttrs{}, flexAttr{}
+		for id, l := range b.lv[2].lsdb {
+			if sysOfLSP(id) != rs[0].sys {
+				continue
+			}
+			f := &isisFlexNode{prefixes: map[netip.Prefix]*isisFlexPrefix{}, defs: map[uint8]*flexDef{}}
+			for _, v := range l.tlvs() {
+				f.read(v, 0, id[7] == 0)
+				if v.t == tlvExtISReach && len(v.v) >= 11 {
+					subs := v.v[11 : 11+int(v.v[10])]
+					legacy = decodeISISTE(subs)
+					for _, x := range parseTLVs(subs) {
+						counts[x.t]++
+					}
+				}
+			}
+			for i := range f.links {
+				flex = f.attr(&f.links[i])
+			}
+		}
+		return legacy.Flags == 1 && legacy.Metric == 77 && legacy.Local == ip("10.0.1.1") && legacy.Remote == ip("10.0.1.2") &&
+			flex.TE == 55 && flex.Group.has(3) && !flex.Group.has(0) && slices.Equal(flex.SRLG, []uint32{100})
+	})
+	for _, k := range []uint8{3, 6, 8, 9, 10, 11, 18, isisSubASLA} {
+		if counts[k] != 1 {
+			t.Errorf("sub-TLV %d is there %d times: %v", k, counts[k], counts)
+		}
+	}
+	teViewIs(t, b.te, "isis", "level-2", rs[0].sys.String()+">"+rs[1].sys.String()+" 10.0.1.1 1 8000", rs[1].sys.String()+">"+rs[0].sys.String()+" 10.0.1.2 1 8000")
+}
+
+func TestTENextToFlexAlgoOSPF(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	bits := FlexAlgoIGP{Affinities: []AffinityBit{{"RED", 3}}, FlexAlgos: []FlexAlgoConfig{{Algorithm: 128, Advertise: true, Metric: "te"}}}
+	flex := FlexAlgoIface{Affinity: []string{"RED"}, TEMetric: 55}
+	var os []*OSPF
+	for i, name := range []string{"a", "b"} {
+		_, o := l.flexOSPF(name, i+1, "", OSPFConfig{TE: &TEIGPConfig{Areas: []string{"0.0.0.0"}}}, bits, nil, labIf{seg: "ab", addr: fmt.Sprintf("10.0.1.%d/24", i+1), flex: flex})
+		m := labTE(name + "-b")
+		o.mu.Lock()
+		o.te = m
+		o.teAttach()
+		o.mu.Unlock()
+		os = append(os, o)
+	}
+	b := os[1]
+	teViewIs(t, b.te, "ospf", "0.0.0.0", "192.0.2.1>192.0.2.2 10.0.1.1 1 8000", "192.0.2.2>192.0.2.1 10.0.1.2 1 8000")
+	eventually(t, 20*time.Second, "a's attributes for flexible algorithms at b", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		te, found := 0, 0
+		for k, x := range b.lsdb {
+			if k.Adv != addrToU32(ip("192.0.2.1")) {
+				continue
+			}
+			if isTEOpaque(k) && k.ID&0xffffff != 0 {
+				te++
+			}
+			if k.Type == lsaOpaqueArea && k.ID>>24 == ospfOpaqueLink {
+				e, err := decodeOSPFExtLink(x.body())
+				if subs, _ := flexChoose(e.ASLA); err == nil && len(e.ASLA) == 1 {
+					if at := ospfAttrTypes.decode(subs); at.TE == 55 && at.Group.has(3) && !at.Group.has(0) {
+						found++
+					}
+				}
+			}
+		}
+		return te == 1 && found == 1
 	})
 }

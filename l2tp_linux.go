@@ -295,6 +295,7 @@ func (d *linuxL2DP) stopL2TP(name string, st *l2pwState) {
 	if k.dev != 0 {
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(k.dev)), nil)
 	}
+	_ = l2tcDetach(d.nl, st.outer, pwXCName)
 	if d.gen != nil {
 		_ = d.gen.request(d.l2tpFam, 0, l2tpDeleteBody(k.tunnel, k.plan.LocalSID))
 		_ = d.gen.request(d.l2tpFam, 0, l2tpDeleteBody(k.tunnel, 0))

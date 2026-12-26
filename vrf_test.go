@@ -564,6 +564,30 @@ func TestRouteMsgVRF(t *testing.T) {
 	}
 }
 
+// TestRouteMsgBehindLocal: a host route of a VRF must not hide that its address is the
+// router's own.
+func TestRouteMsgBehindLocal(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, typ string
+		table       uint32
+		want        bool
+	}{
+		{"10.1.0.2/32", "", 1001, true},
+		{"10.1.0.2/32", "blackhole", 1001, true},
+		{"10.1.0.2/32", "", rtTableMain, false},
+		{"10.1.0.0/24", "", 1001, false},
+		{"2001:db8::1/128", "", 1001, false},
+	} {
+		r := &Route{Prefix: pfx(tc.prefix), Type: tc.typ, Ifindex: 3, Proto: "local"}
+		if got := rtattrs(t, routeMsg(rtmNewRoute, r, tc.table))[rtaPriority]; (got != nil) != tc.want {
+			t.Errorf("%+v: metric %x", tc, got)
+		}
+		if got := rtattrs(t, routeMsg(rtmDelRoute, r, tc.table))[rtaPriority]; got != nil {
+			t.Errorf("%+v: the deletion names the metric %x", tc, got)
+		}
+	}
+}
+
 func TestVPNExportNextHopSelf(t *testing.T) {
 	r := newVRFRig(t, VRFConfig{Name: "red", RD: "65000:1", RouteTargets: []string{"65000:100"}}, &PolicyConfig{})
 	p := pfx("2001:db8:7::/48")

@@ -54,7 +54,9 @@ kept and does nothing; `show mpls traffic-eng tunnels` says what is missing.
   use the link. Nothing polices or schedules the traffic: a reservation is
   bookkeeping, as on IOS. Use [QoS](qos.md) to enforce it.
 - `administrative-weight` is the metric tunnels use instead of the IGP's; `attribute-flags` are the
-  link's colours.
+  link's colours. [Flexible algorithms](segment-routing.md#flexible-algorithms) do not use
+  either: they have their own per interface (`isis|ip ospf affinity flex-algo`, `te-metric
+  flex-algo`), as on IOS XE. Set both if both features should see the same link.
 
 IS-IS needs an IPv4 address on both ends of a link, and so does OSPF: tunnels do not use unnumbered
 links.
@@ -180,9 +182,13 @@ engineering forwards RSVP messages like any other packet.
 Its sub-TLVs come from one function, `adjSubTLVs`: traffic engineering adds its own there next
 to segment routing's adjacency SIDs, so the entry is written once. OSPFv2 has two different LSAs:
 the TE LSA (opaque type 1, RFC 3630) and the extended link LSA (opaque type 8, RFC 7684), which
-stays segment routing's. Neither carries what the other one has. These classic TE attributes
+stays segment routing's and the flexible algorithms'. The IS-IS entry has the link's addresses once,
+although both traffic engineering and the shared risk groups of flexible algorithms need them. These classic TE attributes
 belong to RSVP-TE alone: segment routing and flexible algorithms have application-specific ones
-(RFC 9479, RFC 9492) and must not read these.
+(RFC 9479, RFC 9492) with the application bit of flexible algorithms, and do not read these unless
+another router's advertisement says so (the L flag). Traffic engineering does not read theirs. So two
+different metrics or colours on one link are two settings, not a conflict
+(`TestTENextToFlexAlgoISIS`, `TestTENextToFlexAlgoOSPF`).
 
 **Tunnels in the RIB.** A route through a tunnel names the tunnel's interface; its next hop is
 the tail. The last step before the FIB replaces that by the LSP's neighbor, interface and

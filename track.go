@@ -148,7 +148,7 @@ func (s IPSLAConfig) check() error {
 			return fmt.Errorf("%s: give the port in the URL", where)
 		}
 	case "":
-		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo or dns)", where)
+		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo, dns, twamp or twamp-light)", where)
 	default:
 		var err error
 		if v6, err = s.checkType(where); err != nil {
@@ -419,6 +419,7 @@ type slaOp struct {
 type trackObj struct {
 	cfg        TrackConfig
 	up         bool // the state clients see
+	unknown    bool // the kernel has not said yet what it watches: up says nothing
 	changes    int
 	lastChange time.Time
 	pending    bool      // a change against up is being held back
@@ -803,6 +804,7 @@ func (t *Tracker) Evaluate() {
 			return
 		}
 		var raw bool
+		o.unknown = false
 		switch o.cfg.Type {
 		case "ip-sla":
 			o.slaCode, o.slaRTT = slaUnknown, 0
@@ -813,7 +815,7 @@ func (t *Tracker) Evaluate() {
 		case "interface":
 			known := false
 			if raw, known = linkUp[o.cfg.Interface]; !known {
-				raw = o.up // the kernel has not said yet
+				raw, o.unknown = o.up, true
 			}
 		case "ip-route":
 			raw = routeUp[id]
@@ -823,6 +825,10 @@ func (t *Tracker) Evaluate() {
 				eval(m.ID)
 				v := false
 				if mo := t.tracks[m.ID]; mo != nil {
+					if mo.unknown {
+						o.unknown = true
+						continue
+					}
 					v = mo.up
 				}
 				if m.Not {
@@ -833,6 +839,9 @@ func (t *Tracker) Evaluate() {
 				} else {
 					raw = raw || v
 				}
+			}
+			if o.unknown = o.unknown && raw == (o.cfg.ListOp == "and"); o.unknown {
+				raw = o.up // the others do not decide it, and "not" would make up of this one
 			}
 		}
 		t.step(id, o, raw, now)

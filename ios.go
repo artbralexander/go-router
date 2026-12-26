@@ -132,6 +132,7 @@ type iosB struct {
 	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
 	tePath   string       // current "ip explicit-path" (ios_te.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
+	flexst   iosFlex      // flexible algorithms: current algorithm (flexalgo_config.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1970,6 +1971,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addLISPGrammar(g)        // router lisp (ios_lisp.go)
 	addSRGrammar(g)          // segment-routing (ios_sr.go)
 	addTEGrammar(g)          // mpls traffic-eng, ip rsvp, ip explicit-path (ios_te.go)
+	addFlexAlgoGrammar(g)    // flexible algorithms, after segment-routing (flexalgo_config.go)
 	addOSPFv3Grammar(g)      // router ospfv3 and interface ospfv3, after every ipv6 router ospf command (ios_ospfv3.go)
 	addOSPFv3Redist(g)       // redistribute ospfv3 N, after every option of redistribute ospf6 (ospfv3_redist.go)
 	return g
@@ -2097,7 +2099,7 @@ func parseCfgTree(text string) []*cfgLine {
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" || isLISPExitLine(trimmed) {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" || isLISPExitLine(trimmed) || isFlexExit("affinity", trimmed) {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -2621,8 +2623,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderCMapInterface(c.IPsec, add) // IPsec: crypto map (ios_cmap.go)
-	renderPortMapInterface(c, add)    // NAT: ip nat port-mapping (ios_portmap.go)
-	renderPBRInterface(c, add)        // routing: ip policy route-map (ios_pbr.go)
+	for _, l := range c.SRLG {        // flexalgo_config.go
+		for _, g := range l.Groups {
+			add(l.Interface, fmt.Sprintf("srlg gid %d", g))
+		}
+	}
+	renderPortMapInterface(c, add) // NAT: ip nat port-mapping (ios_portmap.go)
+	renderPBRInterface(c, add)     // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
 	renderHSRPInterface(c, add) // standby (ios_hsrp.go)
@@ -2665,6 +2672,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				if i.NoNodeSID { // ios_sr.go
 					add(ref, "ip ospf prefix-attributes n-flag-clear")
+				}
+				for _, l := range i.FlexAlgoIface.lines("ip ospf") { // flexalgo_config.go
+					add(ref, l)
 				}
 				for _, l := range i.FRRIface.lines() { // igp_frr.go
 					add(ref, "ip ospf "+l)
@@ -2835,6 +2845,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMPLS(w, sep, c.MPLS)
 	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
 	renderTE(w, sep, c.TE)                         // ios_te.go
+	renderPerfMeasure(w, sep, c.PerfMeasure)       // flexalgo_config.go
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
@@ -3162,6 +3173,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderIGPGR(w, "nsf ietf", o.GR)                                  // ios_igpgr.go
 			for _, l := range append(srIGPLines(o.SR), teIGPLines(o.TE)...) { // ios_sr.go, ios_te.go
+				w(1, "%s", l)
+			}
+			for _, l := range o.FlexAlgoIGP.lines(true) { // flexalgo_config.go
 				w(1, "%s", l)
 			}
 			if o.LDPSync { // ldp_igp_sync.go

@@ -327,6 +327,11 @@ See [policy-routing.md](policy-routing.md).
 | `show ip sla reaction-configuration`, `show ip sla reaction-configuration <1-2147483647>` | Reactions: thresholds, type, action, last value, state, how often they occurred |
 | `show ip sla reaction-trigger`, `show ip sla reaction-trigger <1-2147483647>` | Which operation starts which, and the state of the started one |
 | `show ip sla responder` | The IP SLA responder: where it listens, control messages, refusals, permanent ports, current senders |
+| `show ip sla twamp connection requests` | The [TWAMP](policy-routing.md#twamp-and-stamp) server: whether and where it listens (or what is missing), refused connections, and the control connections |
+| `show ip sla twamp connection detail` | Each control connection: client, VRF, mode, state, number of test requests, age |
+| `show ip sla twamp session` | Test sessions of the server's clients: addresses, ports, packets received and sent |
+| `show ip sla twamp session source-ip A.B.C.D`, `show ip sla twamp session source-ip A.B.C.D source-port <1-65535>`, `show ip sla twamp session source-ip X:X::X`, `show ip sla twamp session source-ip X:X::X source-port <1-65535>` | Those of one sender, with DSCP and padding |
+| `show ip sla twamp-light session` | Sessions of `ip sla responder twamp-light`: status, addresses, packets, senders heard of |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
@@ -711,6 +716,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
 | `show ip ospf segment-routing` | Segment routing in OSPF: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
+| `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
+| `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
+| `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
 | `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
 | `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
@@ -799,6 +807,9 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
 | `show isis segment-routing` | Segment routing in IS-IS: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
+| `show isis flex-algo`, `show isis flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
+| `show isis topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
+| `show isis rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -823,7 +834,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
-| `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped |
+| `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped, how long the ports would stay open if the daemon stood still and why (`lease_ms`, `lease_reason` in `/api/evpn/es`) |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
@@ -1371,6 +1382,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip-sla/history` | `show ip sla history`: per operation the kept `entries` |
 | `/api/ip-sla/reactions` | `show ip sla reaction-configuration` |
 | `/api/ip-sla/responder` | `show ip sla responder` |
+| `/api/ip-sla/twamp` | `show ip sla twamp ...` and `show ip sla twamp-light session`: the server (`enabled`, `why`), `connections`, `sessions`, `light`, dropped packets |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
@@ -1382,7 +1394,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
 | `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
 | `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
-| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs |
+| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |

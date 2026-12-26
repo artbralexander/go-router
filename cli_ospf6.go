@@ -60,6 +60,9 @@ func (c *cliCtx) showOSPF6Interfaces() error {
 		return err
 	}
 	for _, i := range st.Interfaces {
+		if c.ospfDownIface(i.OSPFIfaceStatus, i.Area) {
+			continue
+		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
 		fmt.Fprintf(c.out, "  Link-local address %s, Area %s\n", i.Address, i.Area)
 		fmt.Fprintf(c.out, "  Process ID %d, Instance ID %d, Router ID %s, Network Type %s, Cost: %d\n", cmp.Or(st.Process, 1), i.Instance, st.RouterID, strings.ToUpper(i.Type), i.Cost)

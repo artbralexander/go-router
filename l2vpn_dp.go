@@ -46,6 +46,8 @@ type l2Dataplane interface {
 	MACs(bridge int) ([]L2VPNMAC, error)
 	// ACUp reports whether an attachment circuit's link is up.
 	ACUp(ifname string) bool
+	// ACIndex is an attachment circuit's interface index, 0 when there is no such device.
+	ACIndex(ifname string) int
 	// Close removes every device and program the dataplane created.
 	Close()
 }
@@ -138,6 +140,7 @@ type fakeL2DP struct {
 	macs     map[int][]L2VPNMAC
 	flushes  []string
 	down     map[string]bool
+	index    map[string]int
 	failPW   error
 	counters map[string]l2PWCounters
 }
@@ -225,6 +228,12 @@ func (f *fakeL2DP) MACs(bridge int) ([]L2VPNMAC, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.macs[bridge]), nil
+}
+
+func (f *fakeL2DP) ACIndex(ifname string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.index[ifname]
 }
 
 func (f *fakeL2DP) ACUp(ifname string) bool {

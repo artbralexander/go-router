@@ -31,7 +31,8 @@ import "encoding/binary"
 //	nh     next hop -> pwTxValue
 //	esitx  ifindex of an l2et outer end, segment -> pwTxValue with the segment's label
 //	src    ifindex of a segment's port -> segment
-//	split  ifindex of a segment's port, of its l2es inner end -> dropped frames
+//	split  ifindex of a segment's port, of its l2es inner end -> dropped frames;
+//	       with evGated, of the inner end of l2eb: such frames pass the gate only
 
 const (
 	evUniName   = "bgpr_ev_uni"
@@ -167,19 +168,34 @@ func evSrcProgram(src int) *bpfAsm {
 	return a
 }
 
-// evSplitProgram keeps the segment's own frames off its port.
-func evSplitProgram(split int) *bpfAsm {
+// evGated marks the device of flooded frames in a key of the split map.
+const evGated = 1 << 31
+
+// evSplitProgram keeps the segment's own frames off its port, and what the other PEs flood
+// once the daemon is gone: the bridge would go on flooding (evpn_lease.go).
+func evSplitProgram(split, lease, progs int) *bpfAsm {
 	a := newBPFAsm()
+	a.movX(r6, r1)
 	a.ldx(bpfW, r2, r1, 40)
 	a.stx(bpfW, rFP, pwKey, r2)
 	a.ldx(bpfW, r2, r1, 36)
 	a.stx(bpfW, rFP, pwKey+4, r2)
 	evLookup(a, split, pwKey)
-	a.jK(bpfJEQ, r0, 0, "pass")
+	a.jK(bpfJEQ, r0, 0, "other")
 	a.movK(r1, 1)
 	a.xadd(r0, 0, r1)
+	a.label("drop")
 	a.movK(r0, tcActShot)
 	a.exit()
+	a.label("other")
+	a.ldx(bpfW, r2, r6, 36)
+	a.mov32K(r3, -1<<31)
+	a.orX(r2, r3)
+	a.stx(bpfW, rFP, pwKey+4, r2)
+	evLookup(a, split, pwKey)
+	a.jK(bpfJEQ, r0, 0, "pass")
+	evGate(a, lease, progs)
+	a.ja("drop")
 	a.label("pass")
 	a.movK(r0, tcActUnspec) // the port's other classifiers come next (tcprog.go)
 	a.exit()

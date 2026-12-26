@@ -639,7 +639,7 @@ func (d *vppDP) routeOps(k vppKey, ops []vppOp, after []func(error)) ([]vppOp, [
 			delete(d.have, k)
 			delete(d.failed, k)
 		})
-		return ops, after
+		return d.resetSubnet(k, ops, after)
 	}
 	if !d.tables[k.Table] && k.Table != 0 {
 		ops, after = d.tableOps(k.Table, ops, after)

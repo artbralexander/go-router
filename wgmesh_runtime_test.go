@@ -16,7 +16,7 @@ func discoveryRig(t *testing.T) (*wgMesh, *session, *wgSiteAdvert, *pathAttrs, t
 	t.Helper()
 	e, keys, now := localSiteRig(t)
 	c := e.r.config()
-	site, err := c.WGMesh.localAdvert(keys, c.BGP.ASN, []wgVRFEntry{{RT: mustRT("203873:100"), Port: 51901}}, nil, now)
+	site, err := c.WGMesh.localAdvert(keys, c.BGP.ASN, []wgVRFEntry{{RT: mustRT("65550:100"), Port: 51901}}, nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}

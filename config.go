@@ -48,6 +48,10 @@ type Config struct {
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
 	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
 	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
+	// PerfMeasure holds configured link delays, SRLG the shared risk link groups of
+	// interfaces (flexalgo_config.go)
+	PerfMeasure *PerfMeasureConfig `json:"performance_measurement,omitempty"`
+	SRLG        []LinkSRLG         `json:"srlg,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -85,6 +89,7 @@ type Config struct {
 	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
 	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
 	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
+	TWAMP        *TWAMPConfig        `json:"twamp,omitempty"` // twamp_config.go
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -459,6 +464,7 @@ type OSPFConfig struct {
 	Summaries    []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
 	Discard      *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
 	OSPF2Options                    // ospf2_opts.go
+	FlexAlgoIGP                     // flexalgo_config.go
 }
 
 type OSPFIfaceConf struct {
@@ -494,6 +500,7 @@ type OSPFIfaceConf struct {
 	NoNodeSID      bool `json:"n_flag_clear,omitempty"`
 	OSPF2IfaceOpts      // ospf2_opts.go
 	FRRIface            // igp_frr.go
+	FlexAlgoIface       // flexalgo_config.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -517,7 +524,8 @@ type ISISConfig struct {
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
 	// TE is traffic engineering (te_config.go).
-	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
+	TE          *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
+	FlexAlgoIGP              // flexalgo_config.go
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
 	// SetOverload sets the overload bit (other routers stop transiting us);
@@ -575,7 +583,8 @@ type ISISIfaceConf struct {
 	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 	// NoNodeSID ("isis prefix-attributes n-flag-clear"): the SIDs of the interface's host
 	// addresses name several routers, an anycast address (sr_isis.go).
-	NoNodeSID bool `json:"n_flag_clear,omitempty"`
+	NoNodeSID     bool `json:"n_flag_clear,omitempty"`
+	FlexAlgoIface      // flexalgo_config.go
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -854,6 +863,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateServices(); err != nil {
+		return nil, err
+	}
+	if err := c.validateFlexAlgo(); err != nil { // flexalgo_config.go
 		return nil, err
 	}
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)

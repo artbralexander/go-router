@@ -418,6 +418,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ip-sla/history":               {Sum: "Kept results of the IP SLA operations", Out: []SLAHistory{}},
 	"GET /api/ip-sla/reactions":             {Sum: "IP SLA reactions and their state", Out: []SLAReactionStatus{}},
 	"GET /api/ip-sla/responder":             {Sum: "The IP SLA responder: listeners, ports, senders and counters", Out: SLAResponderStatus{}},
+	"GET /api/ip-sla/twamp":                 {Sum: "TWAMP and STAMP: the control server, its connections and sessions, and the twamp-light sessions", Out: TWAMPStatus{}},
 
 	// services
 	"GET /api/dhcp/leases":                   {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},
