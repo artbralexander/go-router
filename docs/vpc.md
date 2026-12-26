@@ -131,6 +131,10 @@ frames from the peer link away from that device, so whatever arrives at the livi
 lost until the daemon is back. That is the traffic of the living router's orphan ports, and about half
 of that from other vPCs. The other direction, from the device, goes on.
 
+What a flow notices, measured in the lab (Linux bonds with fast LACP and `miimon 100`, a timeout of 3 s, veth cables): a cable that
+fails, a vPC that is shut down or a planned stop costs up to 0.1 s; one that returns up to 0.3 s, for the flows the device moves back
+before the leg is open; a router that loses its power up to 0.9 s; a daemon that is killed or stands still, and starts again, nothing.
+
 ## Looking at it
 
 ```
@@ -214,7 +218,9 @@ every 30 s only; a leg that waited longer is therefore taken down for half a sec
 
 **LACP.** Both bonds get the same system MAC, and the vPC number as the key, so links of two vPCs never form
 one bundle. Port numbers must differ within a system: `bgpr_vpc_lacp` changes the high octet of this router's in
-messages that leave, and changes it back in the partner's echo.
+messages that leave, and changes it back in the partner's echo. The octet follows from an address of this router, the permanent one of the peer link's
+first port. It must not change when the daemon starts again, or the partners would start the bundles anew, so it is noted in the
+alias of `vpc-peer`.
 
 **Messages.** The routers talk on UDP and TCP port 3782. Hellos go to `ff02::1` in the control VLAN (the device
 `vpc-peer`, link-local addresses only) and to the keepalive address, each with an HMAC-SHA256 and a sequence number that must rise.
