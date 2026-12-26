@@ -190,6 +190,16 @@ echo "     $(cat /tmp/flood.out) connections in 5 s, $((a - b)) packets looked a
 check "a flood from one host is looked at, but 200 times a second, no more" [ $((a - b)) -ge 200 -a $((a - b)) -le 1500 ]
 check "the rest is counted" sh -c 'bgprouter cli -c "show ip nbar statistics" | grep -qE "[1-9][0-9]* over the limit of a host"'
 more "meanwhile another host's connections are recognised" 95000 "$n" "$(tx netflix)"
+looked() { bgprouter api /api/nbar | tr -d ' \n' | sed 's/.*"packets":\([0-9]*\),"unreadable.*/\1/'; }
+srcs=
+for i in $(seq 100 163); do ip -n h1 addr add 2001:db8:1::$i/64 dev eth0 nodad; srcs="$srcs,2001:db8:1::$i"; done
+b=$(looked)
+ip netns exec h1 tool flood "${srcs#,}" '[2001:db8:80::80]:4000' 5 >/tmp/flood.out
+sleep 1
+a=$(looked)
+echo "     $(cat /tmp/flood.out) connections in 5 s from 64 addresses of one IPv6 network, $((a - b)) packets looked at"
+check "an IPv6 host that changes its address is one host" [ $((a - b)) -ge 200 -a $((a - b)) -le 1500 ]
+for i in $(seq 100 163); do ip -n h1 addr del 2001:db8:1::$i/64 dev eth0; done
 conntrack -F >/dev/null 2>&1
 
 echo "== policy routing =="

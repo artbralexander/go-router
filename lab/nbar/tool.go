@@ -8,7 +8,8 @@
 //	tool split SRC DST NAME N      HTTPS GET /N whose ClientHello is sent in three segments
 //	tool ech SRC DST OUTER INNER   a ClientHello with the inner name encrypted
 //	tool say SRC DST               16 short lines of nothing known, over TCP
-//	tool flood SRC DST SECONDS     UDP datagrams from ever new ports, as fast as it goes
+//	tool flood SRC[,SRC...] DST SECONDS
+//	                               UDP datagrams from ever new ports, as fast as it goes
 package main
 
 import (
@@ -152,9 +153,9 @@ func main() {
 	case "flood":
 		secs, _ := strconv.Atoi(a[3])
 		dst := must(net.ResolveUDPAddr("udp", a[2]))
-		n := 0
+		n, srcs := 0, strings.Split(a[1], ",")
 		for end := time.Now().Add(time.Duration(secs) * time.Second); time.Now().Before(end); {
-			c, err := net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(a[1])}, dst)
+			c, err := net.DialUDP("udp", &net.UDPAddr{IP: net.ParseIP(srcs[n%len(srcs)])}, dst)
 			if err != nil {
 				continue
 			}
