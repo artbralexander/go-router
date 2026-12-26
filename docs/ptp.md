@@ -124,6 +124,12 @@ These are estimates to plan with, not promises: a switch without PTP support add
 every row, and a way that is slower in one direction adds half of the difference
 (`delay-asymmetry`). NTP over the same LAN reaches some 100 microseconds to a few milliseconds.
 
+A clock without its master runs on at the mean frequency of the last minutes (five with software
+time stamps, half a minute with hardware). It knows that mean three minutes after the first
+synchronisation (hardware: after a little more than half a minute); a clock that loses its master
+earlier runs at the frequency of the moment, which with noisy software time stamps can be wrong by
+some 50 microseconds per second.
+
 bgprouter uses the card when it can, and falls back by itself: when the card gives no stamps for
 sent packets, to the kernel, and then to the queue. `show ptp clock running` shows under
 `Time stamps` which are in use, and why the card's are not.

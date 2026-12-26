@@ -51,11 +51,13 @@ type ptpServoClass struct {
 	Step     float64 // ns: the first correction is a step from here on
 	LockAt   float64 // ns: below this the phase is aligned
 	NoiseMin float64 // ns: a sample this far from the last ones is never an outlier
+	Settle   float64 // seconds of following until the frequency counts for the mean
+	Mean     float64 // seconds that the mean frequency looks back: the one for holdover
 }
 
 var (
-	ptpServoHW = ptpServoClass{Kp: 0.7, Ki: 0.3, Span: 1, Step: 20e3, LockAt: 5e3, NoiseMin: 2e3}
-	ptpServoSW = ptpServoClass{Kp: 0.1, Ki: 0.003, Span: 4, Step: 100e3, LockAt: 1e6, NoiseMin: 500e3}
+	ptpServoHW = ptpServoClass{Kp: 0.7, Ki: 0.3, Span: 1, Step: 20e3, LockAt: 5e3, NoiseMin: 2e3, Settle: 30, Mean: 30}
+	ptpServoSW = ptpServoClass{Kp: 0.1, Ki: 0.003, Span: 4, Step: 100e3, LockAt: 1e6, NoiseMin: 500e3, Settle: 120, Mean: 300}
 )
 
 type ptpDisc struct {
@@ -82,6 +84,9 @@ type ptpDisc struct {
 
 	base     float64 // ppb, the frequency found so far
 	setPPB   float64 // what the clock has now
+	steered  float64 // seconds of following since the last acquisition
+	mean     float64 // ppb, of base over a longer time: base itself moves with the noise of the samples
+	known    bool    // mean is good for something
 	points   [][2]float64
 	origin   int64 // local time of the first point
 	bad      int
@@ -147,6 +152,9 @@ func (d *ptpDisc) restart() {
 func (d *ptpDisc) hold() {
 	if d.state == ptpFree || d.state == ptpMeasuring {
 		return
+	}
+	if d.state != ptpHoldover && d.known {
+		d.base = d.mean
 	}
 	d.state = ptpHoldover
 	if d.setPPB != d.base { // the part that was correcting the phase ends here
@@ -248,6 +256,11 @@ func (d *ptpDisc) sample(off float64, at int64, now time.Time) (stepped bool) {
 	d.noise = spread
 	d.points = nil
 	d.base -= slope
+	// what a few noisy samples say of the frequency is believed only where it cannot be the noise
+	if d.known && math.Abs(d.base-d.mean) < 4*spread/d.class.Span {
+		d.base = d.mean
+	}
+	d.steered = 0
 	if m := d.maxPPB(); math.Abs(d.base) > m {
 		d.base = min(max(d.base, -m), m)
 	}
@@ -284,6 +297,14 @@ func (d *ptpDisc) steerPI(off float64, gap time.Duration) {
 		d.base = next
 	}
 	d.setFreq(ppb)
+	if d.steered += t; d.steered > d.class.Settle {
+		w := d.class.Mean
+		if !d.known { // the plain mean at first
+			w = min(d.steered-d.class.Settle, w)
+			d.known = w > d.class.Mean/5
+		}
+		d.mean += (d.base - d.mean) * min(1, t/w)
+	}
 	switch a := math.Abs(off); {
 	case a <= d.class.LockAt:
 		if d.good++; d.good >= ptpLockSamples {

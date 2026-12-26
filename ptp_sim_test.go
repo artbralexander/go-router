@@ -572,6 +572,36 @@ func TestPTPSimMasterLost(t *testing.T) {
 	}
 }
 
+// With noisy time stamps the frequency of the moment is worth little: a clock on its own runs at
+// the mean of the last minutes.
+func TestPTPSimNoisyHoldover(t *testing.T) {
+	for seed := range uint64(8) {
+		s := newPTPSim(t)
+		s.rnd = rand.New(rand.NewPCG(seed, 7))
+		pc := ptpSimPort(ptpDynamic)
+		pc.Sync, pc.DelayReq = -3, -3
+		m, sl := s.node("master", ptpGood(10), ptpServoSW, true, pc), s.node("slave", ptpGood(128), ptpServoSW, true, pc)
+		m.clk.osc, sl.clk.osc = 5_000, -40_000
+		sl.clk.phase += 3.2e9
+		s.link(50*time.Microsecond, 300_000, m, 0, sl, 0)
+		s.start()
+		s.run(8 * time.Minute)
+		s.near(fmt.Sprint("seed ", seed, ": noisy"), sl, m, 1_000_000)
+		moment := sl.tb.Disc.base
+		m.down = true
+		s.run(20 * time.Second)
+		was := ptpBetween(sl, m)
+		s.run(time.Minute)
+		if d := math.Abs(ptpBetween(sl, m) - was); d > 300_000 {
+			t.Errorf("seed %d: %s after a minute alone (%.0f ppb, before %.0f, right is 45000)", seed, ptpDuration(d), sl.clk.freq, moment)
+		}
+		m.down = false
+		m.tick()
+		s.run(20 * time.Second)
+		s.near(fmt.Sprint("seed ", seed, ": the master is back"), sl, m, 1_000_000)
+	}
+}
+
 // A clock that must not be changed is measured, and a boundary clock with such a clock never
 // claims its master's time.
 func TestPTPSimMeasuresOnly(t *testing.T) {

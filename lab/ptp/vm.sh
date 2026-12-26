@@ -4,6 +4,7 @@
 # The image of lab/ptp/verify.sh goes along as a second disk: ptp4l, as the independent judge.
 # Run it in your private Docker daemon (AGENTS.md): bash lab/ptp/vm.sh [--keep]
 #   --keep    reuse the VM image built by the previous run
+# PTP_PART=hw runs the part about the network card's clock only.
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,5 +35,5 @@ docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r && tar xf /work/rootfs.tar -C /r && rm -rf /r/usr/share/doc /r/usr/share/wireshark &&
    rm -f /work/data.img /work/rootfs.tar && truncate -s 1G /work/data.img && mkfs.ext4 -q -F -d /r /work/data.img'
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
-docker run --rm $kvm -v "$work:/work" alpine:3.21 \
+docker run --rm $kvm -e PTP_PART="${PTP_PART:-}" -v "$work:/work" alpine:3.21 \
   sh -c 'apk add -q qemu-system-x86_64 python3 py3-pexpect >/dev/null && python3 -I /work/vm.py'

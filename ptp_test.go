@@ -249,6 +249,7 @@ type ptpTestHost struct {
 	card   *ptpTestClock // nil: no hardware time stamps
 	addr   netip.Addr
 	mute   string // "hw", "all": no time stamps of sent messages
+	deaf   bool   // the card stamps nothing that it receives
 	mu     sync.Mutex
 	opened []string
 	hwOn   int
@@ -287,7 +288,7 @@ func (c *ptpTestConn) send(b []byte, typ uint8, _ netip.Addr) (int64, bool, erro
 		}
 		at := o.stamp(now.Add(5 * time.Microsecond))
 		select {
-		case o.in <- func(got func([]byte, int64, bool, netip.Addr)) { got(b, at, true, c.h.addr) }:
+		case o.in <- func(got func([]byte, int64, bool, netip.Addr)) { got(b, at, !o.hw || !o.h.deaf, c.h.addr) }:
 		default:
 		}
 	}
@@ -505,6 +506,21 @@ func TestPTPRunnerNoStamps(t *testing.T) {
 			t.Error("no reason shown")
 		}
 	}
+}
+
+// A card that does not stamp what it receives, such as one that does not know a version of PTP.
+func TestPTPRunnerDeafCard(t *testing.T) {
+	t.Parallel()
+	n := &ptpTestNet{}
+	m := n.host(t, 1, 0, nil, ptpTestGM)
+	s := n.host(t, 2, 1e6, &ptpTestClock{}, ptpTestSlave)
+	s.deaf = true
+	go m.run.run(t.Context())
+	go s.run.run(t.Context())
+	eventually(t, 30*time.Second, "the slave follows with software time stamps", func() bool {
+		st := s.run.status()
+		return st.State == "PHASE_ALIGNED" && st.Ports[0].Stamps == "software" && strings.Contains(st.Ports[0].StampsNote, "received")
+	})
 }
 
 // ---------------------------------------------------------------- the owner of the clock

@@ -414,9 +414,19 @@ func (r *ptpRun) openPort(p *ptpPortRun, now time.Time) {
 	e := r.eng
 	e.setUp(p.n, true, b.ptpTimebase, now)
 	done := make(chan struct{})
+	hard := p.hw != ""
 	go func() {
 		defer close(done)
+		bare := 0 // event messages in a row that the card did not stamp
 		err := c.receive(func(m []byte, at int64, stamped bool, from netip.Addr) {
+			if hard && len(m) > 0 && ptpIsEvent(m[0]&15) {
+				if bare++; stamped {
+					bare = 0
+				} else if bare == ptpMaxBare {
+					r.noStamps(p, c, "received")
+					return
+				}
+			}
 			e.input(p.n, m, at, stamped, from, r.now())
 			r.poke()
 		})
@@ -474,12 +484,17 @@ func (r *ptpRun) sender(p *ptpPortRun, c ptpConn, e *ptpEngine, done <-chan stru
 			continue
 		}
 		missed = 0
-		r.noStamps(p, c)
+		r.noStamps(p, c, "sent")
 	}
 }
 
-// noStamps: the driver sends without telling when. The next best stamps are taken from now on.
-func (r *ptpRun) noStamps(p *ptpPortRun, c ptpConn) {
+// ptpMaxBare is after how many messages without a time stamp the card is not trusted to give any. A
+// card may miss some: many stamp one message at a time.
+const ptpMaxBare = 16
+
+// noStamps: the driver sends, or receives, without telling when. The next best stamps are taken
+// from now on.
+func (r *ptpRun) noStamps(p *ptpPortRun, c ptpConn, what string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p.conn != c {
@@ -487,8 +502,8 @@ func (r *ptpRun) noStamps(p *ptpPortRun, c ptpConn) {
 	}
 	switch {
 	case p.hw != "":
-		r.closePort(p, p.hw+" gives no time stamps of sent messages: software time stamps are used")
-		p.noHW, p.missed = "the card gives no time stamps of sent messages", 1
+		r.closePort(p, p.hw+" gives no time stamps of "+what+" messages: software time stamps are used")
+		p.noHW, p.missed = "the card gives no time stamps of "+what+" messages", 1
 	case !p.sched:
 		p.sched = true
 		r.closePort(p, "the driver gives no time stamps of sent messages: those of the send queue are used")
