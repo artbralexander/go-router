@@ -208,9 +208,11 @@ func udpSLAProbe(ctx context.Context, c IPSLAConfig) slaResult {
 		if port != to.Port() { // the responder chose another port
 			conn.Close()
 			to = netip.AddrPortFrom(to.Addr(), port)
-			if conn, err = slaDialUDP(ctx, c, local.Port(), to); err != nil {
+			next, err := slaDialUDP(ctx, c, local.Port(), to)
+			if err != nil { // conn stays the closed one: it is closed again on the way out
 				return slaFailure(ctx, err)
 			}
+			conn = next
 		}
 	}
 	p := &slaPackets{ss: make([]slaSample, c.packets()), wire: make([]ntpTime, c.packets()), all: make(chan struct{})}

@@ -327,6 +327,11 @@ See [policy-routing.md](policy-routing.md).
 | `show ip sla reaction-configuration`, `show ip sla reaction-configuration <1-2147483647>` | Reactions: thresholds, type, action, last value, state, how often they occurred |
 | `show ip sla reaction-trigger`, `show ip sla reaction-trigger <1-2147483647>` | Which operation starts which, and the state of the started one |
 | `show ip sla responder` | The IP SLA responder: where it listens, control messages, refusals, permanent ports, current senders |
+| `show ip sla twamp connection requests` | The [TWAMP](policy-routing.md#twamp-and-stamp) server: whether and where it listens (or what is missing), refused connections, and the control connections |
+| `show ip sla twamp connection detail` | Each control connection: client, VRF, mode, state, number of test requests, age |
+| `show ip sla twamp session` | Test sessions of the server's clients: addresses, ports, packets received and sent |
+| `show ip sla twamp session source-ip A.B.C.D`, `show ip sla twamp session source-ip A.B.C.D source-port <1-65535>`, `show ip sla twamp session source-ip X:X::X`, `show ip sla twamp session source-ip X:X::X source-port <1-65535>` | Those of one sender, with DSCP and padding |
+| `show ip sla twamp-light session` | Sessions of `ip sla responder twamp-light`: status, addresses, packets, senders heard of |
 | `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
@@ -1361,6 +1366,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip-sla/history` | `show ip sla history`: per operation the kept `entries` |
 | `/api/ip-sla/reactions` | `show ip sla reaction-configuration` |
 | `/api/ip-sla/responder` | `show ip sla responder` |
+| `/api/ip-sla/twamp` | `show ip sla twamp ...` and `show ip sla twamp-light session`: the server (`enabled`, `why`), `connections`, `sessions`, `light`, dropped packets |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |

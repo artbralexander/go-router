@@ -167,7 +167,7 @@ func svcBindings(c *Config) []svcBinding {
 	if c.SNMP.enabled() {
 		add(svcBinding{name: "snmp", vrfs: c.SNMP.bind(), udp: []int{snmpAgentPort}, line: "snmp-server vrf"})
 	}
-	for _, b := range slaSvcBindings(c) {
+	for _, b := range append(slaSvcBindings(c), twampSvcBindings(c)...) {
 		add(b)
 	}
 	if t := c.TFTPServer; t != nil && len(t.Files) > 0 {

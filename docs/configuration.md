@@ -1274,6 +1274,10 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
+ip sla 16
+ twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 17
+ twamp-light 192.0.2.10 862 reflector-mode stateful num-packets 50 interval 20   ! TWAMP Light or STAMP; or stateless
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
 ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
@@ -1284,6 +1288,25 @@ ip sla responder vrf blue                       ! only there; repeatable, or "de
 ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
 ip sla responder tcp-connect port 5001 vrf blue
 ```
+
+Being measured with [TWAMP and STAMP](policy-routing.md#twamp-and-stamp):
+
+```
+ip sla server twamp                             ! control protocol; does nothing without the next block
+ port 862                                       ! TCP, default 862
+ timer inactivity 900                           ! seconds, 1-6000, default 900
+ access-group CLIENTS                           ! default: everybody may connect
+ vrf blue                                       ! only there; repeatable, or "default"
+ip sla responder twamp                          ! reflects the test packets of the server's clients
+ timeout 900                                    ! seconds, 1-604800, default 900
+ip sla responder twamp-light test-session 1 local-ip 192.0.2.1 local-port 862 remote-ip 198.51.100.7
+ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 remote-ip 198.51.100.7 remote-port 6000 vrf blue
+```
+
+`no` removes each block or line; `no ip sla responder` leaves the TWAMP lines alone. JSON: `twamp` with `server` (`port`, `inactivity_timer_seconds`,
+`access_group`, `vrf`, `vrfs`), `responder` (`timeout_seconds`) and the list `light` (`id`, `local_ip`,
+`local_port`, `remote_ip`, `remote_port`, `vrf`); the operations are types `twamp` and `twamp-light` of
+`ip_sla`, with `stateless`.
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
@@ -5410,7 +5433,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf`, `ip sla responder vrf` and `vrf` in `ip sla server twamp` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an
