@@ -47,6 +47,9 @@ ip -n srv -6 route add default via 2001:db8:2::1
 ip -n h2 route add default via 10.4.0.1
 ip -n srv2 addr add 203.0.113.80/32 dev lo
 ip -n srv2 route add default via 10.5.0.1
+# The servers are 10 ms away. An application is known a moment after the first packets; without
+# a delay a whole download can be over by then, and counts as unknown.
+for d in "srv wan1" "srv wan2" "srv2 eth0"; do tc -n ${d% *} qdisc add dev ${d#* } root netem delay 10ms limit 200000 || exit 2; done
 ip netns exec srv tool serve >/tmp/srv.log 2>&1 &
 ip netns exec srv2 tool serve >/tmp/srv2.log 2>&1 &
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
