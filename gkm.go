@@ -31,6 +31,13 @@ type gkmSA struct {
 	regs map[string]*gkmReg // key server: the groups the peer is a member of
 }
 
+// gkmInUse says whether keys and registrations may go over this SA: the peer has
+// authenticated, and the SA is not being deleted. One that was replaced counts, for a
+// message that was on its way.
+func (sa *ikeSA) gkmInUse() bool {
+	return sa.authed && (sa.state == saUp || sa.state == saReplaced)
+}
+
 // gkmState is the engine's part.
 type gkmState struct {
 	servers map[string]*gkmServer

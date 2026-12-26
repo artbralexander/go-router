@@ -1037,6 +1037,9 @@ itself. Other vendors are untested.
 
 ## Design
 
+- **Before the peer has authenticated** an IKE SA serves no request but the authentication itself
+  (`serves` in [ike_sa.go](../ike_sa.go)): until then anybody on the way can be its other end. A new
+  exchange is refused there without an entry; `ike_preauth_test.go` tries all of them.
 - **IKE** ([ike_sa.go](../ike_sa.go), [ike_child.go](../ike_child.go)) is an engine that
   knows neither sockets nor clock nor kernel; the tests run two of them over a simulated
   network that loses, repeats and reorders packets. **ESP** is the kernel's (XFRM).
