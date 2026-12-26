@@ -335,7 +335,7 @@ func ptpStampOf(oob []byte, hw bool) (at int64, id uint32, ok bool) {
 			}
 			at, ok = sec*1e9+ns, sec != 0 || ns != 0
 		case (h.Level == syscall.SOL_IP && h.Type == syscall.IP_RECVERR || h.Level == syscall.SOL_IPV6 && h.Type == syscall.IPV6_RECVERR ||
-			h.Level == 263 && h.Type == 19) && len(m.Data) >= 16: // struct sock_extended_err
+			h.Level == 263 && h.Type == 16) && len(m.Data) >= 16: // struct sock_extended_err; 263, 16: PACKET_TX_TIMESTAMP
 			id = binary.NativeEndian.Uint32(m.Data[12:])
 		}
 	}
