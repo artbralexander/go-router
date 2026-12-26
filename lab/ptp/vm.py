@@ -116,6 +116,14 @@ b = VM("b", 2, "connect")
 for vm in (a, b):
     vm.login()
     vm.sh("mkdir -p /mnt && mount /dev/vda /mnt && for d in proc sys dev; do mount --rbind /$d /mnt/$d; done; mount -t tmpfs t /mnt/tmp; mount -t tmpfs t /mnt/run")
+for vm in (a, b):  # the login prompt may come before the router is up
+    for _ in range(60):
+        out = vm.cli("show version")
+        if "cannot reach" not in out:
+            break
+        time.sleep(2)
+    else:
+        sys.exit("INFRASTRUCTURE: the router of %s does not start: %s" % (vm.name, out))
 names = a.sh("for i in /sys/class/net/eth*; do echo CARD=${i##*/}=$(cat $i/address)=; done")
 HW = re.search(r"CARD=(eth\d)=52:54:00:00:00:", names).group(1)
 SW = re.search(r"CARD=(eth\d)=52:54:00:00:01:", names).group(1)
