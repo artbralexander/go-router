@@ -47,6 +47,9 @@ ip -n srv -6 route add default via 2001:db8:2::1
 ip -n h2 route add default via 10.4.0.1
 ip -n srv2 addr add 203.0.113.80/32 dev lo
 ip -n srv2 route add default via 10.5.0.1
+# The servers are 10 ms away. An application is known a moment after the first packets; without
+# a delay a whole download can be over by then, and counts as unknown.
+for d in "srv wan1" "srv wan2" "srv2 eth0"; do tc -n ${d% *} qdisc add dev ${d#* } root netem delay 10ms limit 200000 || exit 2; done
 ip netns exec srv tool serve >/tmp/srv.log 2>&1 &
 ip netns exec srv2 tool serve >/tmp/srv2.log 2>&1 &
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
@@ -150,7 +153,7 @@ more "IPv6" 95000 "$b" "$(tx netflix)"
 b=$(rx netflix)
 ip netns exec h1 timeout 3 openssl s_client -quic -alpn h3 -servername www.netflix.com -connect 203.0.113.80:443 </dev/null >/tmp/quic.out 2>&1
 more "QUIC: OpenSSL's client" 1000 "$b" "$(rx netflix)"
-b=$(rx ssh); ip netns exec h1 timeout 2 nc 203.0.113.80 2022 </dev/null >/dev/null 2>&1
+b=$(rx ssh); (sleep 1; echo SSH-2.0-client; sleep 1) | ip netns exec h1 timeout 3 nc 203.0.113.80 2022 >/dev/null 2>&1
 more "SSH on another port, by the server's banner" 40 "$b" "$(rx ssh)"
 b=$(rx unknown); ip netns exec h1 tool say 10.1.0.10 203.0.113.80:4000
 more "an unknown protocol is unknown" 500 "$b" "$(rx unknown)"

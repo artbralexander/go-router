@@ -83,6 +83,8 @@ restarts or crashes, and in both directions. The daemon sees no more packets of 
 
 **The first packets have no application yet.** A class-map puts them into the class that
 matches `unknown`, or into `class-default`. This is a handful of packets.
+The traffic counts have them under `unknown` too, and with them a connection that is over within
+a few milliseconds, before the daemon has read its opening.
 
 ### Policy routing
 

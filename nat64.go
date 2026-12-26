@@ -647,7 +647,7 @@ func nat64Status() []NAT64Status {
 		x.mu.Lock()
 		for _, b := range x.by6 {
 			s.Bindings = append(s.Bindings, NAT64Binding{IPv6: b.v6.String(), IPv4: b.v4.String(),
-				Age: int64(now.Sub(b.created).Seconds()), Idle: max(0, int64(now.Sub(time.Unix(0, x.lastUsed(b))).Seconds()))})
+				Age: int64(now.Sub(b.created).Seconds()), Idle: max(0, int64(time.Duration(sinceStart(now)-x.lastUsed(b)).Seconds()))})
 		}
 		x.mu.Unlock()
 		sort.SliceStable(s.Bindings, func(i, j int) bool {

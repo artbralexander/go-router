@@ -323,6 +323,7 @@ func (a *allowList) protocols() {
 	}
 	a.slaResponderAllow()
 	a.twampAllow()
+	a.ptp() // ptp_config.go
 	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
 		for _, in := range a.boundMatches(c.TFTPServer.bind()) {
 			a.add("tftp server", "%sudp dport 69", in)

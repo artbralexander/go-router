@@ -96,6 +96,9 @@ func sampleParam(n *cliNode) string {
 	if strings.Contains(help, "process id") {
 		return "1" // one OSPF process, shown as 1 whatever number was typed
 	}
+	if lo, hi, ok := signedRange(n.word); ok {
+		return strconv.FormatInt(lo+(hi-lo)/3, 10)
+	}
 	if strings.HasPrefix(n.word, "<") && strings.HasSuffix(n.word, ">") {
 		lo, hi, ok := strings.Cut(n.word[1:len(n.word)-1], "-")
 		l, e1 := strconv.ParseUint(lo, 10, 64)

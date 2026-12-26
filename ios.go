@@ -102,13 +102,14 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
-	pwClass   string // current "pseudowire-class"
-	l2vfi     string // current "l2vpn vfi context"
-	l2tpClass string // current "l2tp-class" (ios_l2tp.go)
-	vpdnName  string // current "vpdn-group" (vpdn.go)
-	bdomain   int    // current "bridge-domain"
-	dv        iosDV  // RIP: current address family and process (ios_rip.go)
-	babelVRF  string // VRF of the current "router babel" (ios_babel.go)
+	pwClass     string // current "pseudowire-class"
+	l2vfi       string // current "l2vpn vfi context"
+	l2tpClass   string // current "l2tp-class" (ios_l2tp.go)
+	vpdnName    string // current "vpdn-group" (vpdn.go)
+	bdomain     int    // current "bridge-domain"
+	dv          iosDV  // RIP: current address family and process (ios_rip.go)
+	babelVRF    string // VRF of the current "router babel" (ios_babel.go)
+	ptpPortName string // current "clock-port" (ios_ptp.go)
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -1939,6 +1940,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, stormGrammar())              // layer 2: storm control (storm.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
 	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
+	addPTPGrammar(g)                                                       // PTP (ios_ptp.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addNBARGrammar(g)                                                      // application recognition (nbar_config.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
@@ -2463,6 +2465,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
+	renderPTP(w, sep, c)  // ios_ptp.go
 	renderNBAR(w, sep, c) // application recognition (nbar_config.go)
 	renderCallHome(w, c)  // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)

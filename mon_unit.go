@@ -448,6 +448,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
 	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
+	ptpVPPModes(c, set)   // PTP over Ethernet (ptp_config.go)
 	if c.Flow == nil {
 		return
 	}
