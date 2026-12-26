@@ -29,7 +29,8 @@ func srShowNode() *cliNode {
 			}),
 			kw("connected-prefix-sid-map", "SIDs of this router's prefixes, and the SIDs in use", fam((*cliCtx).showSRConnected)...),
 			kw("mapping-server", "Mapping server entries, configured and received", fam((*cliCtx).showSRMapping)...),
-		))
+		),
+		srteShowNode()) // cli_srte.go
 }
 
 // withSR fetches the status and hands it to f, unless segment routing is off.

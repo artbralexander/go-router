@@ -50,7 +50,7 @@ func srAFMode(mode string, v6 bool) string {
 func srDataplaneNodes() []*cliNode {
 	return []*cliNode{
 		kw("mpls", "Segment routing with the MPLS data plane").enter(modeSR).set(func(b *iosB, _ []string) error { b.srMPLS(); return nil }),
-		srteNode(), // srte_config.go
+		srteConfigNode(), // srte_config.go
 	}
 }
 

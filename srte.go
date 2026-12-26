@@ -37,6 +37,21 @@ const (
 	srteFromConfig = 30
 )
 
+// srteNode is the originator of a candidate path.
+type srteNode struct {
+	AS uint32
+	ID netip.Addr
+}
+
+func (n srteNode) compare(o srteNode) int { return cmp.Or(cmp.Compare(n.AS, o.AS), n.ID.Compare(o.ID)) }
+
+func (n srteNode) String() string {
+	if !n.ID.IsValid() {
+		return ""
+	}
+	return fmt.Sprintf("%d:%s", n.AS, n.ID)
+}
+
 // srteSeg is one segment: a label, or the link to a neighbor.
 type srteSeg struct {
 	Label uint32
@@ -54,8 +69,8 @@ type srteList struct {
 type srteCand struct {
 	Pref   uint32
 	Origin uint8
-	Node   string // the originator: AS and address; empty for our own
-	Disc   uint32 // discriminator
+	Node   srteNode // the originator; empty for our own
+	Disc   uint32   // discriminator
 	Name   string
 	BSID   uint32
 	NeedID bool // the path is not valid without its binding SID (S flag, RFC 9830 2.4.2)
@@ -70,7 +85,7 @@ type srteCand struct {
 // srteBetter orders the candidate paths of a policy: RFC 9256 section 2.9, without the
 // rule that prefers the path in use, so that the choice does not depend on the past.
 func srteBetter(a, b *srteCand) int {
-	return cmp.Or(cmp.Compare(b.Pref, a.Pref), cmp.Compare(b.Origin, a.Origin), cmp.Compare(a.Node, b.Node), cmp.Compare(b.Disc, a.Disc))
+	return cmp.Or(cmp.Compare(b.Pref, a.Pref), cmp.Compare(b.Origin, a.Origin), a.Node.compare(b.Node), cmp.Compare(b.Disc, a.Disc))
 }
 
 // srtePolicyIn is a policy with everything known about it.
@@ -254,7 +269,7 @@ func srteCompute(n *srteNet, in []srtePolicyIn, sid func(srteKey, uint32) (uint3
 		}
 		for i := range p.Cands {
 			c := &p.Cands[i]
-			cs := SRCandidateStatus{Preference: c.Pref, Origin: "configuration", Discriminator: c.Disc, Originator: c.Node, Name: c.Name, Dynamic: c.Dynamic, Metric: c.Metric, Algorithm: c.Algo}
+			cs := SRCandidateStatus{Preference: c.Pref, Origin: "configuration", Discriminator: c.Disc, Originator: c.Node.String(), Name: c.Name, Dynamic: c.Dynamic, Metric: c.Metric, Algorithm: c.Algo}
 			if c.Origin == srteFromBGP {
 				cs.Origin = "bgp"
 			}

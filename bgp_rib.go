@@ -990,6 +990,10 @@ func (b *BGP) recompute(n nlri) {
 		if b.onMVPN != nil {
 			b.onMVPN(n, best)
 		}
+	case famSRPol4, famSRPol6:
+		if b.onSRPolicy != nil {
+			b.onSRPolicy(n, b.srPolicyCandidate(n, best))
+		}
 	case famEVPN:
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
@@ -1344,7 +1348,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
-		case famLS:
+		case famLS, famSRPol4, famSRPol6:
 			a.NextHop, a.LinkLocal = s.lsNextHop() // bgp_ls.go
 		case famRTC:
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
@@ -1634,9 +1638,10 @@ type BGPRouteStatus struct {
 	Backup       bool    `json:"backup,omitempty"`
 	BestExternal bool    `json:"best_external,omitempty"`
 	Multipath    bool    `json:"multipath,omitempty"`
-	AIGP         *uint64 `json:"aigp,omitempty"`         // accumulated IGP metric (bgp_aigp.go)
-	DomainPath   string  `json:"domain_path,omitempty"`  // D-PATH: the domains it has left (evpn_border.go)
-	FIB          string  `json:"fib_suppress,omitempty"` // "pending" or "failed": not advertised (bgp_fibpending.go)
+	AIGP         *uint64 `json:"aigp,omitempty"`           // accumulated IGP metric (bgp_aigp.go)
+	DomainPath   string  `json:"domain_path,omitempty"`    // D-PATH: the domains it has left (evpn_border.go)
+	SRPolicy     bool    `json:"sr_policy_used,omitempty"` // a policy that is for this router (bgp_srpolicy.go)
+	FIB          string  `json:"fib_suppress,omitempty"`   // "pending" or "failed": not advertised (bgp_fibpending.go)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1772,6 +1777,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 				st.FIB = []string{"", "pending", "failed"}[d.fib]
 			}
 			st.Backup, st.BestExternal, st.Multipath = x == d.backup, x == d.ext, slices.Contains(d.multi, x)
+			st.SRPolicy = isSRPolicy(n.Fam) && x == d.best && x.src != nil && srPolicyForUs(x.Attrs, b.routerID)
 			out = append(out, st)
 		}
 	}

@@ -1208,7 +1208,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		case "standard":
 			a.Communities = nil
 		case "extended":
-			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) { // these need their route targets and Layer2 Info
+			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) && !isSRPolicy(n.Fam) { // these need their route targets and Layer2 Info
 				a.ExtCommunities = nil
 			}
 		case "large":

@@ -244,8 +244,8 @@ func (b *iosB) srtePath() *SRTEPath {
 	return &p.Paths[at()]
 }
 
-// srteNode is the child of the global "segment-routing" keyword.
-func srteNode() *cliNode {
+// srteConfigNode is the child of the global "segment-routing" keyword.
+func srteConfigNode() *cliNode {
 	return kw("traffic-eng", "Segment routing policies").enter(modeSRTE).set(func(b *iosB, _ []string) error { b.srTE(); return nil })
 }
 
