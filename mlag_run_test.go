@@ -508,3 +508,18 @@ func TestVPCOwnMAC(t *testing.T) {
 		t.Errorf("no device: %x", got)
 	}
 }
+
+// On VPP the kernel forwards the ports of vPCs and of the peer link, and says why.
+func TestVPCOnVPP(t *testing.T) {
+	c := mustIOS(t, vpcTestConfig+"dataplane vpp\n port eth1 af-packet v1\n port eth2 af-packet v2\n port eth3 af-packet v3\n port eth8 af-packet v8\n")
+	m := vppPortModes(c)
+	for _, p := range []string{"eth1", "eth2", "eth3"} {
+		if m[p] == "" {
+			t.Errorf("%s has no reason to be in kernel mode: %v", p, m)
+		}
+	}
+	if m["eth8"] != "" {
+		t.Errorf("eth8 is in kernel mode: %s", m["eth8"])
+	}
+	t.Log(m)
+}
