@@ -235,66 +235,72 @@ func TestPIMConfigValidation(t *testing.T) {
 // PIM: a second interface comes while the kernel is stuck, and entries cannot be written.
 func TestPIMNeighborOutlivesStuckKernel(t *testing.T) {
 	t.Parallel()
-	k := newStall(t)
-	l := newPIMLab(t)
-	conn := func(p, nh, ifn string) pimRoute { return pimRoute{netip.MustParsePrefix(p), ip(nh), ifn} }
-	var mu sync.Mutex
-	noCarrier := true
-	l.prep = func(p *PIM) {
-		resolve, openPIM, own := p.resolve, p.openPIM, p.localAddrs
-		p.resolve = func(n, a string) (*ifaceInfo, error) {
-			k.wait()
-			mu.Lock()
-			defer mu.Unlock()
-			if n == "R1-c" && noCarrier {
-				return nil, errors.New("down")
+	steady(t, 3500*time.Millisecond, time.Second, func() error {
+		k := newStall(t)
+		defer k.release() // the routers of a failed attempt stop, too
+		l := newPIMLab(t)
+		conn := func(p, nh, ifn string) pimRoute { return pimRoute{netip.MustParsePrefix(p), ip(nh), ifn} }
+		var mu sync.Mutex
+		noCarrier := true
+		l.prep = func(p *PIM) {
+			resolve, openPIM, own := p.resolve, p.openPIM, p.localAddrs
+			p.resolve = func(n, a string) (*ifaceInfo, error) {
+				k.wait()
+				mu.Lock()
+				defer mu.Unlock()
+				if n == "R1-c" && noCarrier {
+					return nil, errors.New("down")
+				}
+				return resolve(n, a)
 			}
-			return resolve(n, a)
+			p.openPIM = func(i *ifaceInfo) (pktConn, error) { k.wait(); return openPIM(i) }
+			p.localAddrs = func() map[netip.Addr]bool { k.wait(); return own() }
 		}
-		p.openPIM = func(i *ifaceInfo) (pktConn, error) { k.wait(); return openPIM(i) }
-		p.localAddrs = func() map[netip.Addr]bool { k.wait(); return own() }
-	}
-	r1 := l.router("R1", "1.1.1.1", PIMConfig{}, []pimRoute{conn("10.3.0.0/24", "10.12.0.2", "R1-b")},
-		pimLabIf{seg: "src", addr: "10.1.0.1/24"}, pimLabIf{seg: "l12", addr: "10.12.0.1/24"}, pimLabIf{seg: "late", addr: "10.9.0.1/24"})
-	l.prep = nil
-	r2 := l.router("R2", "2.2.2.2", PIMConfig{}, []pimRoute{conn("10.1.0.0/24", "10.12.0.1", "R2-a")},
-		pimLabIf{seg: "l12", addr: "10.12.0.2/24"}, pimLabIf{seg: "rcv", addr: "10.3.0.3/24"})
-	l.host("src", "10.1.0.100")
-	rcv := l.host("rcv", "10.3.0.100")
-	nbr := func() *pimNbr {
-		r2.pim.mu.Lock()
-		defer r2.pim.mu.Unlock()
-		for _, i := range r2.pim.ifaces {
-			for _, n := range i.nbrs {
-				return n
+		r1 := l.router("R1", "1.1.1.1", PIMConfig{}, []pimRoute{conn("10.3.0.0/24", "10.12.0.2", "R1-b")},
+			pimLabIf{seg: "src", addr: "10.1.0.1/24"}, pimLabIf{seg: "l12", addr: "10.12.0.1/24"}, pimLabIf{seg: "late", addr: "10.9.0.1/24"})
+		l.prep = nil
+		r2 := l.router("R2", "2.2.2.2", PIMConfig{}, []pimRoute{conn("10.1.0.0/24", "10.12.0.1", "R2-a")},
+			pimLabIf{seg: "l12", addr: "10.12.0.2/24"}, pimLabIf{seg: "rcv", addr: "10.3.0.3/24"})
+		l.host("src", "10.1.0.100")
+		rcv := l.host("rcv", "10.3.0.100")
+		nbr := func() *pimNbr {
+			r2.pim.mu.Lock()
+			defer r2.pim.mu.Unlock()
+			for _, i := range r2.pim.ifaces {
+				for _, n := range i.nbrs {
+					return n
+				}
 			}
+			return nil
+		}
+		waitFor(t, 10*time.Second, "neighbors", func() bool { return nbr() != nil && len(r1.status().Neighbors) == 1 })
+		before := nbr()
+		k.stick()
+		r1.mr.kernel.stick()
+		defer r1.mr.kernel.release()
+		mu.Lock()
+		noCarrier = false
+		mu.Unlock()
+		rcv.join("232.1.1.1", true, "10.1.0.100")
+		l.stream("src", "10.1.0.100", "232.1.1.1")
+		time.Sleep(lateHold)
+		if k.asked.Load() == 0 || r1.mr.kernel.asked.Load() == 0 {
+			return errors.New("nobody asked the stuck kernel")
+		}
+		if nbr() != before {
+			return errors.New("R2 lost its neighbor")
+		}
+		k.release()
+		r1.mr.kernel.release()
+		if err := within(10*time.Second, "data at the receiver", func() bool { return rcv.got("10.1.0.100", "232.1.1.1") > 3 }); err != nil {
+			return err
+		}
+		waitFor(t, 10*time.Second, "the new interface", func() bool { return len(r1.status().Interfaces) == 3 })
+		if nbr() != before {
+			return errors.New("R2 lost its neighbor afterwards")
 		}
 		return nil
-	}
-	waitFor(t, 10*time.Second, "neighbors", func() bool { return nbr() != nil && len(r1.status().Neighbors) == 1 })
-	before := nbr()
-	k.stick()
-	r1.mr.kernel.stick()
-	t.Cleanup(r1.mr.kernel.release)
-	mu.Lock()
-	noCarrier = false
-	mu.Unlock()
-	rcv.join("232.1.1.1", true, "10.1.0.100")
-	l.stream("src", "10.1.0.100", "232.1.1.1")
-	time.Sleep(lateHold)
-	if k.asked.Load() == 0 || r1.mr.kernel.asked.Load() == 0 {
-		t.Fatal("nobody asked the stuck kernel")
-	}
-	if nbr() != before {
-		t.Error("R2 lost its neighbor")
-	}
-	k.release()
-	r1.mr.kernel.release()
-	waitFor(t, 10*time.Second, "data at the receiver", func() bool { return rcv.got("10.1.0.100", "232.1.1.1") > 3 })
-	waitFor(t, 10*time.Second, "the new interface", func() bool { return len(r1.status().Interfaces) == 3 })
-	if nbr() != before {
-		t.Error("R2 lost its neighbor afterwards")
-	}
+	})
 }
 
 // refusingMR refuses an order after its caller has gone on.

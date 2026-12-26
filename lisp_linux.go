@@ -5,12 +5,13 @@ import (
 	"net/netip"
 )
 
-// lispKernelAddrs reads the addresses of the interfaces in a table.
-func lispKernelAddrs(vrf string) map[string][]lispIfAddr {
+// lispKernelAddrs reads the addresses of the interfaces in a table; not ok: the kernel gave no
+// list, which does not mean that there are none.
+func lispKernelAddrs(vrf string) (_ map[string][]lispIfAddr, ok bool) {
 	out := map[string][]lispIfAddr{}
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return out
+		return nil, false
 	}
 	for _, i := range ifs {
 		_, in := svcMasters.vrfOf(i.Index)
@@ -26,5 +27,5 @@ func lispKernelAddrs(vrf string) map[string][]lispIfAddr {
 			}
 		}
 	}
-	return out
+	return out, true
 }

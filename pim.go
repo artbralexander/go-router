@@ -672,6 +672,8 @@ func (p *PIM) scanIfaces(now time.Time) {
 	if own, ok := p.owns.ask(struct{}{}, p.localAddrs); ok && !maps.Equal(own, p.own) {
 		p.own = own
 		p.recompute()
+	} else if !ok {
+		p.nextScan = now // at the next tick
 	}
 	conf := func(i *pimIface) *PIMIfaceConf {
 		for k := range p.cfg.Interfaces {

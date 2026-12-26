@@ -188,13 +188,17 @@ func TestBGPSessionMovesToUpdateSource(t *testing.T) {
 	}
 	refused := func(what string, end <-chan *notifyError) {
 		t.Helper()
-		select {
-		case n := <-end:
-			if n == nil || n.Code != 6 || n.Subcode != 7 {
-				t.Fatalf("%s: ended with %v, not Cease, Connection Collision Resolution", what, n)
+		var n *notifyError
+		waitFor(t, 5*time.Second, what+" to end", func() bool {
+			select {
+			case n = <-end:
+				return true
+			default:
+				return false
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: still open", what)
+		})
+		if n == nil || n.Code != 6 || n.Subcode != 7 {
+			t.Fatalf("%s: ended with %v, not Cease, Connection Collision Resolution", what, n)
 		}
 	}
 	wrong := call("127.0.0.3")

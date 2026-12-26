@@ -415,6 +415,21 @@ func TestOSPF6NonBroadcast(t *testing.T) {
 			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
 	}
 	r1, r2, r3 := mk(1, &one, poll("fe80::2", "fe80::3")), mk(2, &one, poll("fe80::1", "fe80::3")), mk(3, &zero, poll("fe80::1", "fe80::2"))
+	t.Cleanup(func() {
+		for _, o := range []*OSPF6{r1, r2, r3} {
+			if st := o.Status(); t.Failed() {
+				o.mu.Lock()
+				t.Logf("%s: interface %+v\n  neighbors %+v", st.RouterID, st.Interfaces[0], st.Neighbors)
+				for k, l := range o.lsdb {
+					t.Logf("  LSA %+v seq %x age %d", k, l.Seq, l.Age())
+				}
+				for _, n := range o.ifaces[0].nbrs {
+					t.Logf("  %s: state %d dr %x bdr %x master %v requests %d retransmissions %d", u32ToAddr(n.rid), n.state, n.dr, n.bdr, n.master, len(n.lsReq), len(n.rxmt))
+				}
+				o.mu.Unlock()
+			}
+		}
+	})
 	for _, x := range []struct {
 		o *OSPF6
 		p string

@@ -879,6 +879,48 @@ list or map permits (a route-map's sets applied to the copy shown).
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
 
+### A link that goes down
+
+OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
+it. When an interface loses its carrier, is shut down or is deleted
+([igp_linkdown.go](../igp_linkdown.go)):
+
+- **Its neighbors go down at once,** without waiting for the dead interval or the hold time.
+  The router gives up the role of DR or DIS there. The link and its network leave the router
+  LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
+  [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
+  second, as with FRR.
+- **When the link returns** the interface starts over: hellos at once, and on a broadcast
+  network the state `Waiting`, so that the router does not take the DR's role from another.
+- **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered
+  links. The kernel reports each of these itself. On VPP the port's own link counts, for its
+  subinterfaces too; see [vpp.md](vpp.md).
+- **Passive interfaces and loopbacks** have no neighbors: only their network is withdrawn.
+  A bridge or VLAN interface without any active port has no link, so its network is not
+  advertised either, as on IOS.
+- **Not covered:** sham links and virtual links, which depend on a route, not on an interface.
+- **A failure behind a switch** leaves the carrier up. Only BFD or the dead interval sees it.
+- **A flapping link** does not cause a storm of SPF runs. The first event runs SPF at once; the
+  following ones wait as `timers throttle spf` says. Without that command they use a hold time
+  of 200 ms that doubles up to 5 seconds, or the protocol's own tick when that comes first:
+  once a second for OSPF, twice for IS-IS. IS-IS follows `spf-interval MAX INITIAL SECOND` or
+  `spf-delay-ietf` in the same way, and only that: with an initial delay, the first run waits
+  for it too. LSAs keep their minimum interval. There is no `carrier-delay` command.
+- **Graceful restart:** a router that helps a neighbor stops when the link to it goes down.
+  A router that restarts itself waits up to 10 seconds for a link that goes away meanwhile:
+  a flap does not end the restart, and a link that stays away does not hold it up.
+  That limit also holds when the kernel is slow to answer about the interface. An interface
+  that is only not open yet, whose link is not known to be lost, is waited for without it.
+- **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
+  act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
+  IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's
+  state asks for, and the holddown starts again.
+  None of this waits for a configuration change that is being applied.
+
+`show ip ospf interface`, `show ipv6 ospf interface` and `show isis interface` show such an
+interface as down. An event that gets lost is noticed within two seconds, by the check that
+also finds deleted interfaces.
+
 ### Fast reroute
 
 ```
@@ -900,7 +942,9 @@ All options are in [configuration.md](configuration.md#fast-reroute).
 - **What triggers the switch:** the link to the next hop loses its carrier or goes down,
   or BFD reports the neighbor (`ip ospf bfd`, `ipv6 ospf bfd`, `isis bfd`). Configure BFD
   wherever a neighbor can disappear while the link stays up, behind a switch for example.
-  Otherwise the dead interval or hold time decides, as without fast reroute.
+  Otherwise the dead interval or hold time decides, as without fast reroute. A lost link is
+  [acted on at once](#a-link-that-goes-down) without fast reroute too: what it saves then is
+  the time of the SPF run and the route updates.
 - **Equal-cost paths** need no alternate: with fast reroute, a path over a failed link or to
   a lost neighbor is left out at once and the others carry on.
 - **Which alternate:** the policy of IOS as far as it applies: a path that is a shortest path

@@ -67,6 +67,7 @@ type OSPF6 struct {
 	lastWatch time.Time
 	openSock  func(*ifaceInfo) (pktConn, error)
 	resolve   func(name string) (*ifaceInfo, error)
+	carrier   igpLinks                    // igp_linkdown.go
 	links     lateIfaces[string, pktConn] // resolve and openSock, without waiting (late_iface.go)
 }
 
@@ -233,6 +234,9 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		}
 		return nil, err
 	}
+	if o.carrier.fails(info.Index) {
+		return fail(noLink(info))
+	}
 	if passive(info) != (conn == nil) {
 		return fail(errNotYet) // that changed while the socket was being opened
 	}
@@ -303,7 +307,7 @@ func (o *OSPF6) watchIfaces() {
 		if i.virtual() {
 			continue
 		}
-		info, err := o.links.look(i.cfg.Name, func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name) })
+		info, err := lookAttached(&o.carrier, i.ifc, &o.links, i.cfg.Name, func() (*ifaceInfo, error) { return o.resolve(i.cfg.Name) })
 		if err == errNotYet {
 			continue
 		}
@@ -328,7 +332,7 @@ func (o *OSPF6) watchIfaces() {
 			}
 			continue
 		}
-		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
+		o.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", i.ifc.Name, "err", err)
 		o.detach(i)
 		o.pending = append(o.pending, i.cfg)
 	}
@@ -337,8 +341,8 @@ func (o *OSPF6) watchIfaces() {
 	for _, ic := range o.pending {
 		i, err := o.initIface(o.ctx, ic)
 		if err != nil {
+			o.asking = o.carrier.unanswered(ic.Name, err) || o.asking
 			if err == errNotYet {
-				o.asking = true
 				o.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, ic)
@@ -362,7 +366,7 @@ func (o *OSPF6) Run(ctx context.Context) error {
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
-			o.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ic.Name, "err", err)
+			o.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ic.Name, "err", err)
 			o.pending = append(o.pending, ic)
 			o.asking = o.asking || err == errNotYet
 			continue
