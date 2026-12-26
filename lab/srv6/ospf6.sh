@@ -171,7 +171,7 @@ for t in "r1 $S1 a1 10.1.0.2" "r3 $S3 a3 10.3.0.2"; do set -- $t
   refute "x at r1: $1's red SID" seen $3 10.66.6.6 shoot x $4 encap seg6 mode encap segs $2 via 192.0.2.1 dev e0
   refute "y at r2: $1's" seen $3 10.66.6.6 shoot y $4 encap seg6 mode encap segs $2 via 198.51.100.1 dev e0
 done
-check "the border has the locators OSPFv3 learned" sh -c "ip netns exec r1 nft list table inet bgprouter_srv6 | grep -q fc00:0:3:: && ip netns exec r3 nft list table inet bgprouter_srv6 | grep -q fc00:0:1::"
+check "the border has the locators OSPFv3 learned" sh -c "ip netns exec r1 nft get element inet bgprouter_srv6 sids '{ fc00:0:3:: }' && ip netns exec r3 nft get element inet bgprouter_srv6 sids '{ fc00:0:1:: }'"
 
 section "failures and changes"
 stop_go() { kill -$2 $(cat /tmp/$1.pid); wait $(cat /tmp/$1.pid) 2>/dev/null; }
