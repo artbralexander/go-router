@@ -339,10 +339,20 @@ func (k *chCollector) igp(s *chSnapshot, c *Config) {
 			add("IS-IS", vrf, ifs, as)
 		}
 	}
+	dv := func(vrf string, d dvIGP) { // RIP has no adjacencies
+		for name, p := range map[string]*EIGRP{"EIGRP": d.eigrp, "EIGRP-IPv6": d.eigrp6} {
+			if p != nil {
+				ifs, as := p.adjStates()
+				add(name, vrf, ifs, as)
+			}
+		}
+	}
 	inst("", k.r.ospf, k.r.ospf6, k.r.ospf6v4, k.r.isis, k.r.babel)
+	dv("", k.r.dvIGP)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
 			inst(vrf, h.ospf, h.ospf6, h.ospf6v4, h.isis, h.babel)
+			dv(vrf, h.dv)
 		}
 	}
 }

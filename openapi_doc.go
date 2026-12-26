@@ -264,6 +264,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/system/delete":          {Sum: "Delete a system image", Query: "name!", Out: apiText{}},
 	"POST /api/system/boot-previous":   {Sum: "Boot the previous version next", Out: apiText{}},
 	"POST /api/system/reload":          {Sum: "Restart the machine", Out: apiText{}},
+	"GET /api/ptp":                     {Sum: "PTP: the clock, its ports, masters and what sets the system clock", Out: PTPStatus{}},
+	"POST /api/ptp/step":               {Sum: "Accept the time of a PTP master that is refused because it is too far away, once", Out: ""},
 	"GET /api/ntp":                     {Sum: "NTP associations", Out: NTPStatus{}},
 	"GET /api/logging":                 {Sum: "Logging destinations", Out: LoggingStatus{}},
 	"GET /api/logs":                    {Sum: "Last log lines", Query: "n", Out: []string{}},
@@ -428,6 +430,12 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ip-sla/twamp":                 {Sum: "TWAMP and STAMP: the control server, its connections and sessions, and the twamp-light sessions", Out: TWAMPStatus{}},
 	"GET /api/isis/srv6":                    {Sum: "SRv6 locators and SIDs in the IS-IS database", Out: []isisSRv6Node{}},
 	"GET /api/srv6":                         {Sum: "Segment routing over IPv6: locators, SIDs, domain", Out: SRv6Status{}},
+	"GET /api/eigrp":                        {Sum: "EIGRP for IPv4", Query: "vrf", Out: EIGRPStatus{}},
+	"GET /api/eigrp6":                       {Sum: "EIGRP for IPv6", Query: "vrf", Out: EIGRPStatus{}},
+	"POST /api/eigrp/clear":                 {Sum: "Reset EIGRP adjacencies (IPv4)", Query: "neighbor interface vrf", Out: json.RawMessage{}},
+	"POST /api/eigrp6/clear":                {Sum: "Reset EIGRP adjacencies (IPv6)", Query: "neighbor interface vrf", Out: json.RawMessage{}},
+	"GET /api/rip":                          {Sum: "RIP", Query: "vrf", Out: RIPStatus{}},
+	"GET /api/ripng":                        {Sum: "RIPng", Query: "vrf", Out: RIPStatus{}},
 
 	// services
 	"GET /api/dhcp/leases":                   {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},

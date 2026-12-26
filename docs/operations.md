@@ -605,6 +605,31 @@ docker build -t bgplab-gorouter . && bash lab/firewall/verify.sh   # in your pri
 bash lab/firewall/vm.sh                                            # in your private daemon
 ```
 
+## RIP lab
+
+`bash lab/rip/verify.sh` (about 4 minutes, in your private Docker daemon after the lab image
+is built) runs go-router between two FRR routers with ripd and ripngd: `core` in the default
+table with MD5 authentication and BFD, `ce` in VRF `red` with a plain text password. It
+checks routes, metrics and tags in both directions, separation of the tables, traffic,
+withdrawals, filters and summaries changed on the running router, key changes, version 1
+and removal. `KEEP=1` leaves the lab up. RIP's own troubleshooting table is in
+[rip.md](rip.md#troubleshooting).
+
+## EIGRP lab
+
+`bash lab/eigrp/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) runs go-router between an FRR router with eigrpd (`eth0`, IPv4, classic
+metrics) and a second bgprouter (`eth1`: classic with MD5, IPv6 and named mode with
+HMAC-SHA-256 in VRF `red`), because eigrpd lacks most of the protocol; see
+[eigrp.md](eigrp.md#interoperability). It checks routes in both directions, traffic, queries
+after a loss, summaries, variance, stub, authentication and removal. `KEEP=1` leaves the lab
+up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
+
+`bash lab/eigrpfreertr/verify.sh` (about 3 minutes, and a few more for the first build) puts
+freeRtr, built from a pinned commit of its source, between a bgprouter in classic mode and one
+in named mode: IPv4 and IPv6, external routes, queries, stub and loss of the neighbor. Without
+network access for the first build it ends with `INFRASTRUCTURE` and exit code 2.
+
 ## IGP-in-VRF lab
 
 `bash lab/multicast/verify.sh [rp|bsr|hash|autorp|anycast|msdp|assert|vrf|groups|proxy|rp6|bsr6|embedded6|vrf6|bidir|bidir6]` (about 35 minutes for all,
@@ -829,6 +854,24 @@ in one direction and must be shown there; DSCP and TTL of the answers; `twping` 
 bgprouter and the operation against `twampd`; that Wireshark reads the packets and that answers are no
 longer than questions; access list, VRF and port changes on the running router; and that nothing listens
 after removal.
+
+## PTP labs
+
+`bash lab/ptp/verify.sh`, or `bash lab/test.sh containers:ptp`, runs [PTP](ptp.md) against
+linuxptp's `ptp4l`: as its slave and its master over IPv4, IPv6 and Ethernet with both delay
+mechanisms, the election on a LAN, G.8275.1, unicast between two bgprouters, a VRF, Wireshark's
+reading of the messages, and that nothing is left after `no ptp clock`. All containers of a machine share its
+clock, so the lab runs without the right to set it and checks measurements only.
+
+`bash lab/ptp/vm.sh`, or `bash lab/test.sh vmkernel:ptp`, sets clocks: two virtual machines (1 GB
+each) with the VM image, one of them an hour off. `ptp4l` in another domain judges how far the two
+clocks are apart. It checks the first step, a master that jumps forward and back, `ptp clock step`, holdover,
+the handover between NTP and PTP both ways, and that BGP, BFD and OSPF sessions live through every step.
+On QEMU's `igb` card it runs `TestPTPCard`: reading, stepping and tuning the card's clock, and its time
+stamps of sent messages. That card gives no time stamps of received messages, to linuxptp neither: the lab
+asks linuxptp first, says `SKIP` for following a master with the card, and checks that the port falls back
+to software time stamps. To follow with a real card, use two machines that have one. `PTP_PART=hw` runs
+the part about the card only.
 
 ## Configuration management lab
 
@@ -1856,6 +1899,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show tunnel` says `line protocol down:` for a `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t` or `ipv6ip 6rd` interface | The reason follows: no NAT64 prefix, delegated prefix, AFTR, mapping rule or DHCP option is known yet. For 6rd see [tunnels.md](tunnels.md#6rd). [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
+| PTP: the clock is not set, stays in `MEASURING`, or says that the master is too far away | `show ptp clock running` names the reason: `clock protocol ptp` is missing, NTP has another opinion, or the master jumped by more than 128 ms (`ptp clock step` accepts it once). See [ptp.md](ptp.md#troubleshooting) |
+| `clock: PTP no longer sets the system clock` (WARN) | There has been no master for the `persist` time, or PTP was removed. NTP sets the clock again. `clock: PTP sets the system clock from now on` is the opposite |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
 | The log says `offset ... is over the 1000 s limit: not followed` | The clock is far off after it was synchronised once; NTP will not jump that far on its own. Set it with `clock set`, or restart the router to let NTP step it at the first synchronisation. |
 | A syslog server receives nothing | `show logging` lists each host with sent, dropped and error counters and the last error. UDP errors are rare (no route, or no `vrf`); for TCP, `not connected` with a refusal means nothing listens there. Check `logging trap` is not stricter than the messages you expect. |
@@ -2104,6 +2149,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | OSPF over an `ip unnumbered` link: neighbor Full but no traffic | `ip route show PREFIX` must show `via NEIGHBOR dev IF onlink`; `ip neigh show dev IF` must show the neighbor's address `REACHABLE`, not `FAILED`; `show ip ospf interface` must say `Interface is unnumbered` | Without `onlink` the interface was not seen as unnumbered: it must have no IPv4 address but the borrowed /32. A `FAILED` neighbor entry means the other end does not answer ARP from an address on no shared subnet: turn `rp_filter` off there (see the row above), and on IOS check `ip unnumbered` on its side. Both ends must run point-to-point. |
 | An OSPF external route is in `show ip ospf database` but not in the routing table | The LSA may have a forwarding address: on FRR `show ip ospf database external PREFIX` shows it. Run `show ip route ADDRESS` | The forwarding address must be reachable over an OSPF intra-area or inter-area route (RFC 2328 16.4), for a type 7 LSA inside the NSSA. Run OSPF, passively if need be, on the network it is in. |
 | Routes redistributed inside an OSPFv3 NSSA do not leave the area | On the ASBR, `show ipv6 interface`: a global address on an interface of the area | Without a global address the type 7 LSA has no forwarding address, and border routers do not translate it. Give a loopback in the area one. |
+| An IS-IS adjacency ends some seconds after an MTU was changed | The log line `MTU changed` on each router; `ip link show IF` at both ends | Hellos are padded to the MTU. Give both ends the same one; the adjacency returns by itself. |
 | Log line `LSP is larger than the interface can send` | `lsp-mtu` (default 1492) of the router named in `lsp`, and the interface's MTU | Set `lsp-mtu` to at most the smallest link MTU minus 3 on every IS-IS router. Until then the neighbor misses the routes in that LSP. |
 | `ospfv3 N ipv4 area A` is configured, and no neighbor appears | `show ospfv3 ipv4 interface IF` must list the interface; `debug ipv6 ospf` names what is dropped | The interface needs IPv6 (a link-local address, `show ipv6 interface IF`), and the neighbor an IPv4 address family with the same instance ID (64 unless set). FRR has none. A router that uses instance 64 for plain OSPFv3 does not set the AF-bit and is ignored. |
 | An OSPFv3 virtual link stays down | `show ipv6 ospf virtual-links` gives the reason; `show ipv6 ospf database detail adv-router PEER` must show a /128 with `LA` in the transit area | `not reachable through the transit area`: no path inside that area. `no global address`: give this router one on an interface in the transit area. `announces no address`: the far end has no `virtual-link` with our router ID, or no global address there. Up without a neighbor: the timers or keys differ. |
@@ -2647,7 +2693,8 @@ logs. `probe: nothing-ran-for-...ms` there means that the machine stood still: p
 | All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
 | Validation follows a backup RPKI cache | `show ip bgp rpki servers`: the preferred cache is `connecting`, `stale` or `expired` and shows the last error | Fix the preferred cache; the router returns to it as soon as it synchronizes. The log says `RPKI caches in use` on every switch. |
 | Two caches of the same preference disagree | `show ip bgp rpki servers` lists both in use | Equal preference means the union of their records: a record either one has authorizes the route. Give them different preferences to make one the backup. |
-| A cache's records are gone right after an error | `show ip bgp rpki servers`: `last error`; log `RPKI data dropped after a fatal protocol error` | The cache sent something malformed or reported an error, so its data is not trusted. Fix or upgrade the cache; it is asked again after the retry interval. A lost connection alone keeps the data. |
+| A cache's records are gone right after an error | `show ip bgp rpki servers`: `last error`; log `RPKI data dropped after a fatal protocol error` | The cache sent something malformed or reported an error, so its data is not trusted. Fix or upgrade the cache; it is asked again after the retry interval, or within a minute after `corrupt data`. A lost connection or a restart alone keeps the data. |
+| ASPA records are gone, origin validation works | Log `RPKI cache serves an older RTR version than before` | The cache was replaced by one without RTR version 2, or it now refuses it. Upgrade it, or enable ASPA there. |
 | Every path is `unknown` with ASPA validation | `show ip bgp rpki servers`: `ASPA needs version 2`, or 0 ASPA records | The cache speaks only RTR version 1, or has ASPA switched off. Enable it there. Unknown paths are used as before. |
 | A neighbor's paths have no ASPA state | `show ip bgp rpki aspa`: `Not validated, no local-role` | Configure `neighbor X local-role`; if it is set and only old routes lack a state, the log says that the neighbor offers no route refresh: `clear ip bgp X`. |
 | Good routes are ASPA `invalid` | `show ip bgp rpki aspa route PREFIX` names the two ASes; `show ip bgp rpki aspa customer ASN` | Usually the customer AS forgot a provider in its record, or our `local-role` toward the neighbor is wrong (a provider treated as a peer makes its whole table invalid). Use `validate` without `reject-invalid` until the list of `show ip bgp leaks` looks right. |

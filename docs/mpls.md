@@ -67,7 +67,7 @@ interfaces that have `mpls ip`. MPLS interfaces must be in the default table.
 | Route in the default table | Local label |
 |---|---|
 | Connected network | implicit null (3), or explicit null (0) with `mpls ldp explicit-null` |
-| OSPF, IS-IS or static route | one from the label range |
+| OSPF, IS-IS, RIP, EIGRP, Babel or static route | one from the label range |
 | iBGP or eBGP route, DHCP, default route, IPv6 | none |
 
 This is what IOS XE and FRR do. **LDP never binds a BGP-learned prefix**, whatever the

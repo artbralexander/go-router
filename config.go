@@ -35,17 +35,22 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
-	Babel         *BabelConfig `json:"babel,omitempty"` // babel_config.go
-	BabelIfaces   []BabelIface `json:"babel_interfaces,omitempty"`
+	// RIP and RIPng, and the interface commands of the distance vector protocols (rip_config.go)
+	RIP           *RIPConfig     `json:"rip,omitempty"`
+	RIPng         *RIPConfig     `json:"ripng,omitempty"`
+	EIGRP         []EIGRPProcess `json:"eigrp,omitempty"` // eigrp_config.go
+	RoutingIfaces []RoutingIface `json:"routing_interfaces,omitempty"`
+	BFD           *BFDConfig     `json:"bfd,omitempty"`
+	PIM           *PIMConfig     `json:"pim,omitempty"`
+	PIM6          *PIMConfig     `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
+	EVPN          *EVPNConfig    `json:"evpn"`
+	MPLS          *MPLSConfig    `json:"mpls,omitempty"`
+	Babel         *BabelConfig   `json:"babel,omitempty"` // babel_config.go
+	BabelIfaces   []BabelIface   `json:"babel_interfaces,omitempty"`
 	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
 	// instances it resolves to, found with ospf6In.
 	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
 	ospfv3Eff map[ospf6Table]*OSPF6Config
-	BFD       *BFDConfig  `json:"bfd,omitempty"`
-	PIM       *PIMConfig  `json:"pim,omitempty"`
-	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
-	EVPN      *EVPNConfig `json:"evpn"`
-	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
 	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
@@ -92,6 +97,7 @@ type Config struct {
 	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
 	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
 	TWAMP        *TWAMPConfig        `json:"twamp,omitempty"` // twamp_config.go
+	PTP          *PTPConfig          `json:"ptp,omitempty"`   // ptp_config.go
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -871,6 +877,12 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateISIS(); err != nil {
 		return nil, err
 	}
+	if err := c.validateRIP(); err != nil { // rip_config.go
+		return nil, err
+	}
+	if err := c.validateEIGRP(); err != nil { // eigrp_config.go
+		return nil, err
+	}
 	if err := c.validateBabel(); err != nil { // babel_config.go
 		return nil, err
 	}
@@ -905,6 +917,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := validateMacros(&c); err != nil { // climacro.go
+		return nil, err
+	}
+	if err := c.validatePTP(); err != nil { // ptp_config.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)

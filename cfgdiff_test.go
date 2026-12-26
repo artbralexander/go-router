@@ -894,10 +894,10 @@ func wholeNeighbor(line string) []string {
 }
 
 // ownNo: lines whose "no" is a setting of its own, shown in the configuration, and not
-// just the absence of the line. OSPF and Babel keep "no passive-interface X", which means
+// just the absence of the line. OSPF, RIP, EIGRP and Babel keep "no passive-interface X", which means
 // something under "passive-interface default".
 func ownNo(b *cfgLine, line string) bool {
-	return line == "bgp default ipv4-unicast" || strings.TrimPrefix(line, "no ") == "cdp enable" || line != "passive-interface default" && (strings.Contains(b.text, "router ospf") || strings.Contains(b.text, "router babel")) &&
+	return line == "bgp default ipv4-unicast" || strings.TrimPrefix(line, "no ") == "cdp enable" || line != "passive-interface default" && regexp.MustCompile(`router (ospf|rip|eigrp|babel)`).MatchString(b.text) &&
 		strings.HasPrefix(strings.TrimPrefix(line, "no "), "passive-interface ")
 }
 

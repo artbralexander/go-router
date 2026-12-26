@@ -539,7 +539,7 @@ func (p *PIM) isLocal(a netip.Addr) bool {
 // because an earlier one was pending would wait for the tick, and an override that late
 // comes after the upstream router has stopped forwarding.
 func (p *PIM) wakeAt(t time.Time) {
-	k := t.UnixNano()/int64(pimWakeStep) + 1
+	k := sinceStart(t)/int64(pimWakeStep) + 1
 	if p.wakes[k] {
 		return
 	}
@@ -553,12 +553,12 @@ func (p *PIM) armWake() {
 		return
 	}
 	first := slices.Min(slices.Collect(maps.Keys(p.wakes)))
-	p.wake.Reset(max(time.Until(time.Unix(0, first*int64(pimWakeStep))), 0))
+	p.wake.Reset(max(time.Until(processStart.Add(time.Duration(first)*pimWakeStep)), 0))
 }
 
 // woken forgets the times that have come and sets the timer for the next one.
 func (p *PIM) woken(now time.Time) {
-	n := now.UnixNano() / int64(pimWakeStep)
+	n := sinceStart(now) / int64(pimWakeStep)
 	maps.DeleteFunc(p.wakes, func(k int64, _ bool) bool { return k <= n })
 	p.armWake()
 }

@@ -167,6 +167,34 @@ conf go "router isis" "no lsp-mtu 180" >/dev/null
 wait_for 20 "FRR has go's purge of the fragment, with its originator" is 'db go.00-01 | grep -qi "Purge Originator Identification"'
 check "gc shows it too" is 'c gc "show isis database detail" | grep -q "Purge Originator: go"'
 
+section "MTU changes"
+# hellos are padded to the MTU: with an old one they are too long for the link
+lost() { grep -h "msg=adjacency" /tmp/go.log /tmp/gc.log | grep -c "to=Down"; }
+l0=$(lost)
+conf go "interface eth2" "mtu 1400" >/dev/null; conf gc "interface eth0" "mtu 1400" >/dev/null
+wait_for 10 "mtu 1400 on both ends: go and gc use it" is '[ $(log go "MTU changed.*to=1400") = 1 ] && [ $(log gc "MTU changed.*to=1400") = 1 ]'
+sleep 6 # past the 4 s hold time
+check "the adjacency stayed" [ "$(lost)" = "$l0" ]
+check "and packets of that size pass" is "h gc ping -c1 -W1 -s 1372 -M do 10.76.14.1"
+conf go "interface eth2" "no mtu" >/dev/null; conf gc "interface eth0" "no mtu" >/dev/null
+wait_for 10 "no mtu: back to 1500" is '[ $(log go "MTU changed.*to=1500") = 1 ] && [ $(log gc "MTU changed.*to=1500") = 1 ]'
+sleep 6
+check "the adjacency stayed" [ "$(lost)" = "$l0" ]
+h go ip link set eth1 mtu 1400; h fa ip link set eth0 mtu 1400 # by somebody else, and FRR at the other end
+wait_for 10 "changed with ip link: go uses it" is '[ $(log go "MTU changed.*if=eth1.*to=1400") = 1 ]'
+sleep 6
+wait_for 10 "go and FRR are adjacent" is "adjs go 3 && v 'show isis neighbor' | grep go | grep -q Up"
+h go ip link set eth1 mtu 1500
+sleep 6 # FRR's end is not changed yet
+h fa ip link set eth0 mtu 1500
+wait_for 10 "raised one after the other: go and FRR are adjacent" is "adjs go 3 && v 'show isis neighbor' | grep go | grep -q Up"
+h go ip link set eth2 mtu 1300
+wait_for 15 "changed at one end only: long hellos are lost, and the adjacency ends" adjs go 2
+h gc ip link set eth0 mtu 1300
+wait_for 6 "the other end follows: adjacent again" is "adjs go 3 && adjs gc 1"
+h go ip link set eth2 mtu 1500; h gc ip link set eth0 mtu 1500
+wait_for 10 "and with the old MTU" is '[ $(log go "MTU changed.*if=eth2.*to=1500") = 2 ] && adjs go 3 && adjs gc 1'
+
 section "clear isis"
 c go "clear isis neighbors fa" >/dev/null
 wait_for 20 "clear isis neighbors NAME: the adjacency forms again" is 'c go "show isis neighbors detail" | grep -A1 " fa, " | grep -qE "uptime [0-9]s" && adjs go 3'

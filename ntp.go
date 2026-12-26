@@ -245,6 +245,7 @@ type ntpEngine struct {
 	keys  map[int]*ntpKey
 	peers []*ntpPeer
 	clock clockControl
+	ref   func() *clockRef // the time of PTP while that sets the clock (sysclock.go)
 	now   func() time.Time
 	// query sends one request; tests replace it
 	query func(ctx context.Context, p *ntpPeer, pkt []byte) ([]byte, time.Time, time.Time, error)
@@ -258,6 +259,8 @@ type ntpEngine struct {
 	lastAdjust time.Time
 	lastOffset float64
 	clockErr   string
+	disagrees  bool // PTP sets the clock, and the servers have another time
+	void       bool // the clock had another owner and was not corrected since
 	steps      int
 	slews      int
 
@@ -267,7 +270,7 @@ type ntpEngine struct {
 }
 
 func newNTPEngine(cfg *NTPConfig, clock clockControl) *ntpEngine {
-	e := &ntpEngine{clock: clock, now: time.Now, interval: func(exp int) time.Duration { return time.Duration(1<<exp) * time.Second }}
+	e := &ntpEngine{clock: clock, now: time.Now, ref: func() *clockRef { return nil }, interval: func(exp int) time.Duration { return time.Duration(1<<exp) * time.Second }}
 	e.query = e.udpQuery
 	e.setConfig(cfg)
 	return e
@@ -527,13 +530,36 @@ func (e *ntpEngine) selectLocked() {
 		}
 	}
 	e.sysPeer = best
-	e.synced = best != nil && e.everSynced && e.clockErr == ""
+	e.synced = best != nil && e.everSynced && e.clockErr == "" && !e.void && !e.held()
+}
+
+// held: PTP sets the clock at the moment, NTP only measures (sysclock.go).
+func (e *ntpEngine) held() bool {
+	c, ok := e.clock.(interface{ held() bool })
+	return ok && c.held()
+}
+
+// clockChanged voids what was measured: somebody else stepped the clock, or it has another owner.
+func (e *ntpEngine) clockChanged() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range e.peers {
+		p.samples, p.offset = nil, 0
+	}
+	e.bigCount, e.clockErr, e.disagrees = 0, "", false
+	e.synced, e.void = false, true // until the next correction
 }
 
 // discipline steers the clock by the system peer's offset.
 func (e *ntpEngine) discipline(p *ntpPeer) {
 	off := p.offset
-	if e.cfg.NoUpdateTime {
+	if held := e.held(); held || e.cfg.NoUpdateTime {
+		if far := held && math.Abs(off) > ntpStepThreshold; far != e.disagrees {
+			if e.disagrees = far; far {
+				slog.Warn("ntp: the time of PTP, which sets the clock, is not that of the NTP server", "proto", "ntp",
+					"server", p.cfg.Host, "offset", time.Duration(off*float64(time.Second)).Round(time.Microsecond))
+			}
+		}
 		e.lastOffset = off
 		return
 	}
@@ -578,7 +604,7 @@ func (e *ntpEngine) discipline(p *ntpPeer) {
 		slog.Info("ntp: clock synchronised", "proto", "ntp", "server", p.cfg.Host, "offset", time.Duration(off*float64(time.Second)).Round(time.Microsecond))
 	}
 	e.clockErr = ""
-	e.everSynced, e.synced = true, true
+	e.everSynced, e.synced, e.void = true, true, false
 	e.lastAdjust, e.lastOffset = e.now(), off
 }
 
@@ -716,7 +742,15 @@ func (e *ntpEngine) serveReply(raw []byte, from netip.Addr, rx time.Time, permit
 	}
 	resp := &ntpPacket{Version: req.Version, Mode: ntpModeServer, Poll: req.Poll, Precision: -20,
 		Origin: req.Transmit, Receive: toNTP(rx)}
-	switch p := e.sysPeer; {
+	switch p, ref := e.sysPeer, e.ref(); {
+	case ref != nil && (ref.Stratum != 0 || e.cfg.Master > 0): // PTP sets the clock
+		var id [4]byte
+		copy(id[:], ref.ID)
+		resp.Stratum, resp.RefID = ref.Stratum, binary.BigEndian.Uint32(id[:])
+		if ref.Stratum == 0 { // the grandmaster does not say where its time is from
+			resp.Stratum = uint8(e.cfg.Master)
+		}
+		resp.RootDelay, resp.RootDisp, resp.RefTime = secondsToShort(ref.Delay), secondsToShort(ref.Disp), toNTP(ref.At)
 	case e.synced && p != nil:
 		resp.Stratum = p.stratum + 1
 		resp.RootDelay = secondsToShort(p.rootDelay + p.delay)
@@ -847,6 +881,8 @@ type NTPStatus struct {
 	LastUpdate    string        `json:"last_update,omitempty"`
 	ClockError    string        `json:"clock_error,omitempty"`
 	ClockUpdate   bool          `json:"clock_update"`
+	ClockOwner    string        `json:"clock_owner,omitempty"` // ptp: PTP sets the clock, NTP measures
+	Disagrees     bool          `json:"ptp_differs,omitempty"` // ... and the NTP servers have another time
 	Steps         int           `json:"steps"`
 	Slews         int           `json:"slews"`
 	Serving       bool          `json:"serving"`
@@ -893,6 +929,9 @@ func (e *ntpEngine) status() NTPStatus {
 	st := NTPStatus{Synchronized: e.synced, Stratum: ntpMaxStratum, ClockError: e.clockErr, ClockUpdate: !e.cfg.NoUpdateTime,
 		Steps: e.steps, Slews: e.slews, Served: e.served, Refused: e.refused,
 		Master: e.cfg.Master, Authenticate: e.cfg.Authenticate, Associations: []NTPAssoc{}}
+	if e.held() {
+		st.ClockOwner, st.Disagrees = "ptp", e.disagrees
+	}
 	if p := e.sysPeer; p != nil {
 		st.Stratum = int(p.stratum) + 1
 		st.Reference = p.addr.String()

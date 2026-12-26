@@ -28,7 +28,12 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show logging persistent` | The last 500 lines of the persistent log files |
 | `show startup-config` | Contents of startup configuration |
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
-| `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show clock detail` | Also the time source: NTP, PTP, another NTP client, or none |
+| `show ptp clock running`, `show ptp clock running domain <0-127>` | The [PTP](ptp.md) clock: state, who sets the system clock, ports with role, state and time stamps, peers, and the clocks that PTP reads or sets |
+| `show ptp clock dataset default`, `show ptp clock dataset current`, `show ptp clock dataset parent`, `show ptp clock dataset time-properties` | This clock; steps, offset and delay to the master; the master and grandmaster; UTC offset and leap seconds |
+| `show ptp port dataset port`, `show ptp port dataset foreign-master` | Each clock port with its settings; the masters it hears (`*`: followed) |
+| `show ptp port counters` | PTP messages by type, ignored, malformed, over the rate limit, without a time stamp |
+| `ptp clock step` | Accept the time of a master that is refused because it is over 128 ms away, once, within the next minute |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
 | `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
 | `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
@@ -711,6 +716,24 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 
 | Command | Shows |
 |---|---|
+| `show ip rip`, `show ip rip vrf NAME` | RIP state: timers, next update, versions per interface, gateways (`/api/rip`, `?vrf=NAME`) |
+| `show ip rip database`, `show ip rip vrf NAME database` | Every prefix RIP knows: connected, redistributed, learned with hop count, next hop and age, or held down |
+| `show ip rip neighbors`, `show ip rip vrf NAME neighbors` | Routers heard from: version, distance, last update, bad packets and routes |
+| `show ip rip interface`, `show ip rip vrf NAME interface` | Interfaces in RIP: versions, authentication, split horizon, updates received, sent and ignored |
+| `show ipv6 rip`, `show ipv6 rip vrf NAME` | RIPng state (`/api/ripng`, `?vrf=NAME`); `database`, `neighbors` and `interface` as for RIP |
+| `show ipv6 rip database`, `show ipv6 rip neighbors`, `show ipv6 rip interface` | RIPng prefixes, neighbors and interfaces, also with `vrf NAME` |
+| `show ip route rip`, `show ipv6 route rip` | Routes from RIP and RIPng |
+| `show ip eigrp neighbors`, `show ip eigrp neighbors detail`, `show ip eigrp vrf NAME neighbors` | EIGRP neighbors: hold time, uptime, SRTT, RTO, queue (`/api/eigrp`, `?vrf=NAME`); `detail` adds version, stub, BFD and retransmissions |
+| `show ip eigrp topology`, `show ip eigrp vrf NAME topology` | Destinations with successors and feasible successors |
+| `show ip eigrp topology all-links`, `show ip eigrp topology active` | Also the paths that are not feasible; only the routes that are being computed, with the neighbors they wait for |
+| `show ip eigrp topology A.B.C.D`, `show ip eigrp topology A.B.C.D/M` | Every path of one destination with its metric components and external data |
+| `show ip eigrp interfaces`, `show ip eigrp interfaces detail`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
+| `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
+| `show ipv6 eigrp neighbors detail`, `show ipv6 eigrp interfaces detail`, `show ipv6 eigrp topology all-links`, `show ipv6 eigrp topology active`, `show ipv6 eigrp topology X:X::X`, `show ipv6 eigrp topology X:X::X/M` | The detailed forms, as for IPv4 |
+| `show ip route eigrp`, `show ipv6 route eigrp` | Routes from EIGRP |
+| `clear ip eigrp neighbors [ADDRESS\|IF]`, `clear ip eigrp vrf NAME neighbors` | Reset EIGRP adjacencies (`POST /api/eigrp/clear?neighbor=ADDRESS&interface=IF`) |
+| `clear ipv6 eigrp neighbors [ADDRESS\|IF]`, `clear ipv6 eigrp vrf NAME neighbors` | The same for IPv6 (`POST /api/eigrp6/clear`) |
 | `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) and the [OSPFv2 options](configuration.md#ospfv2-options) in effect: ABR type, RFC 1583, prefix suppression, `max-lsa` (LSAs now, time until OSPF starts again), redistribution limit. `/api/ospf`: `options`, and per interface `options` |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
@@ -1558,8 +1581,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logs/clear` | POST: `clear logging` |
 | `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
-| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
-| `/api/ntp` | NTP status and associations; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
+| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `ptp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
+| `/api/ptp` | The [PTP](ptp.md) clock: state, offset, master, time properties, ports, clocks; 404 without `ptp clock` |
+| `/api/ptp/step` | POST, local socket only: `ptp clock step` |
+| `/api/ntp` | NTP status and associations; `clock_owner` is `ptp` while PTP sets the clock, `ptp_differs` when the servers have another time; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |

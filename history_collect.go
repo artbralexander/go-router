@@ -356,10 +356,20 @@ func (k *histReader) igp(add histAdd) {
 			count("isis", vrf, a)
 		}
 	}
+	dv := func(vrf string, d dvIGP) {
+		for name, p := range map[string]*EIGRP{"eigrp": d.eigrp, "eigrp6": d.eigrp6} {
+			if p != nil {
+				_, a := p.adjStates()
+				count(name, vrf, a)
+			}
+		}
+	}
 	inst("", k.r.ospf, k.r.ospf6, k.r.isis, k.r.babel)
+	dv("", k.r.dvIGP)
 	for vrf, h := range k.r.vrfIGPs {
 		if h != nil {
 			inst(vrf, h.ospf, h.ospf6, h.isis, h.babel)
+			dv(vrf, h.dv)
 		}
 	}
 }
