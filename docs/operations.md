@@ -784,6 +784,9 @@ image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the t
 two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
 broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
 fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+Three more triangles (`ospf-fast`, `ospf6-fast`, `isis-fast`) have a bgprouter with
+[fast reroute and microloop avoidance](routing.md#microloop-avoidance) next to the one that stops:
+its route must be on the repair path at once and wait there, and at most 0.3 s may be lost.
 
 ## Sham link lab
 
@@ -1461,7 +1464,9 @@ with OSPFv2.
   stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
   must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
   and the lab counts the pings lost of packets the router labels and of packets that arrive
-  with a label. SKIP without MPLS in the kernel.
+  with a label. At the end the other neighbor stops being an alternate, and the same is done with
+  [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a

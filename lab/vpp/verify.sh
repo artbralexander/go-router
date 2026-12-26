@@ -9,7 +9,7 @@
 #   bash lab/vpp/verify.sh l2    # pseudowires, VPLS, EVPN over MPLS and VPWS (l2.sh)
 #   bash lab/vpp/verify.sh te    # RSVP-TE: labels pushed, swapped and popped in VPP (te.sh)
 #   bash lab/vpp/verify.sh lfa   # fast reroute of OSPF and IS-IS on VPP (lab/fastreroute/inside.sh)
-#   bash lab/vpp/verify.sh sr    # segment routing, and fast reroute of labelled packets (lab/sr-forward)
+#   bash lab/vpp/verify.sh sr    # segment routing, fast reroute of labelled packets, TI-LFA (lab/sr-forward)
 #   bash lab/vpp/verify.sh map   # VPP as the provider: MAP and 6rd border relay (map.sh)
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
