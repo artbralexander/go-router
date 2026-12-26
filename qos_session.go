@@ -269,28 +269,6 @@ func sessBuild(pols map[string]sessPolicy, u userSpeed, dev string, index int) (
 	return w, nil
 }
 
-// qosQueuedPorts are the ports whose received packets wait in queues (qos_ingress.go).
-func qosQueuedPorts(c *Config) (out []string) {
-	for _, t := range qosTargets(c) {
-		if t.ingress() {
-			out = append(out, t.iface)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// sessPassedBy says which traffic does not meet the rules for what a session gets. The kernel
-// runs no egress hook of any device for a packet that has been in an ifb (nf_skip_egress stays
-// set), so the session's table never sees it. The queues are tc's: they do see it.
-func sessPassedBy(pols map[string]sessPolicy, u userSpeed, ports []string) string {
-	if len(ports) == 0 || u.Out.Policy == "" || pols[u.Out.Policy].Out.Rule == "" {
-		return ""
-	}
-	return "what comes in on " + strings.Join(ports, ", ") + " does not meet the classes, police and set of policy " +
-		u.Out.Policy + ": that port has queues for received traffic"
-}
-
 // ---------------------------------------------------------------- the kernel
 
 // sessQoSDevs are the devices whose queues belong to sessions: the qos unit, which removes

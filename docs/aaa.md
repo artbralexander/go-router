@@ -299,12 +299,6 @@ session gets queues of its own. The policies need no `service-policy` line.
   `show ppp interface` says so under `Speed problem`.
 - If the kernel refuses the queues, the session goes on **without a limit**. The log warns,
   `Speed problem` has the reason, and the router tries again every 30 seconds.
-- **Next to queues for received traffic:** what came in on a port with an
-  [input policy with queues](qos.md#shaping-received-traffic) does not meet the classes, `police` and `set` of the policy
-  for what the user gets, because the kernel skips the session's egress hook for such packets. They wait in the queue
-  of `class-default`, so a rate around the classes and a plain rate hold. `show ppp interface`
-  names the port under `Speed note`. Give the uplink an input policy without queues if the
-  sessions need their classes.
 - `show policy-map interface` lists only `service-policy` lines. The counters of a session are in
   `nft list table netdev bgprouter_sq_DEVICE` and `tc -s class show dev DEVICE`.
 

@@ -369,21 +369,6 @@ func TestPPPSpeed(t *testing.T) {
 	}
 	change(text)
 	wait("the policy is back", func() bool { return k.has("ppp1", "20000000", true) && r.x.status().Sessions[0].SpeedProblem == "" })
-	// queues for received traffic on a port: the sessions' own rules miss what came through them
-	in := "policy-map IN\n class class-default\n  shape average 9000000\ninterface eth7\n service-policy input IN\n"
-	change(text + in)
-	if st := r.x.status().Sessions; !strings.Contains(st[0].SpeedNote, "comes in on eth7 does not meet the classes") {
-		t.Errorf("%+v", st[0])
-	}
-	for _, u := range []userSpeed{{}, {Out: speedHalf{Bps: 3e6}}, {In: speedHalf{Policy: "UP"}}} {
-		if n := sessPassedBy(r.x.plan.QoS, u, r.x.plan.Queued); n != "" {
-			t.Errorf("%+v: %s", u, n)
-		}
-	}
-	change(text)
-	if st := r.x.status().Sessions; st[0].SpeedNote != "" {
-		t.Errorf("%+v", st[0])
-	}
 	g.hangup(1)
 	u.hangup(1)
 	for range 5 {
