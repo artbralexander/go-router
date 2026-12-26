@@ -141,7 +141,8 @@ wait_for 20 "the port says that the master is gone" shows r1 "show ptp clock dat
 
 echo "== Wireshark =="
 for t in ipv4 ethernet; do
-	conf $S1 "no ptp clock" "ptp clock ordinary domain 0" "clock-port DOWN master" "transport $t multicast interface b0" "sync interval -3" "announce interval -1" >/dev/null
+	conf $S1 "no ptp clock" >/dev/null # a step of its own: a clock that is only changed keeps the time scale of its last master
+	conf $S1 "ptp clock ordinary domain 0" "clock-port DOWN master" "transport $t multicast interface b0" "sync interval -3" "announce interval -1" >/dev/null
 	wait_for 10 "$t: it is the master" shows r1 "show ptp clock running" "DOWN .* Master "
 	ip netns exec sl timeout 8 tshark -q -i b0 -w /tmp/ptp.pcap >/dev/null 2>&1
 	# in two passes: in one, no Sync has its Follow_Up yet; the capture may end between the two

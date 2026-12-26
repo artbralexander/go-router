@@ -272,7 +272,7 @@ States of the clock: `FREERUN` (no master), `MEASURING` (a master, but the clock
 | A master is in `foreign-master`, but `Qualified` is false | Only one Announce was heard. Its interval is longer than this port's `announce interval`, or messages are lost |
 | The port stays `Uncalibrated` | Offsets are measured, but the clock is not aligned. In state `MEASURING` see the first row. Otherwise the delay is missing: the two ends have different `delay-mechanism`, or delay requests are not answered |
 | `the master is ... away from this clock` | See [above](#a-master-that-is-wrong). Find out who is right (`show ntp associations` is a second opinion), then `ptp clock step` |
-| An offset of exactly 37 s between this router and another device | One of them treats PTP time as UTC. Masters with the flag `PTP timescale` give TAI; `show ptp clock dataset time-properties` shows what is assumed |
+| An offset of exactly 37 s between this router and another device | One of them treats PTP time as UTC. Masters with the flag `PTP timescale` give TAI; `show ptp clock dataset time-properties` shows what is assumed. A router that has followed a master without the flag keeps giving out that time, without the flag, until it follows another master or `no ptp clock` is applied by itself |
 | `several neighbors answer` | `delay-mechanism p2p` measures one cable. A switch without peer delay support is in between: use `e2e` |
 | `Operation not permitted` under `CLOCKS` | The router may not set the clock: it runs in a container without `CAP_SYS_TIME`. There the clock belongs to the host |
 | The clocks differ by a constant that PTP does not show | The two ways take different times: measure it once and set `delay-asymmetry` |
