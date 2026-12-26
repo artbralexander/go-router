@@ -294,7 +294,7 @@ func (p *aclProg) eval(k aclPkt) (int, bool) {
 // ---------------------------------------------------------------------------
 // parsing entries
 
-var aclProtoNames = map[string]int{"tcp": 6, "udp": 17, "gre": 47, "esp": 50, "ahp": 51, "ospf": 89, "pim": 103, "igmp": 2}
+var aclProtoNames = map[string]int{"tcp": 6, "udp": 17, "gre": 47, "esp": 50, "ahp": 51, "ospf": 89, "eigrp": 88, "pim": 103, "igmp": 2}
 
 // aclProtoNum resolves a protocol word: -1 for any.
 func aclProtoNum(s string, v6 bool) (int, error) {

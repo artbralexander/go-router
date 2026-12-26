@@ -124,6 +124,11 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 	newer := ours == nil || l.seq > ours.seq ||
 		(l.seq == ours.seq && l.checksum != ours.checksum && l.remaining() > 0) ||
 		(l.seq == ours.seq && l.remaining() == 0)
+	if !newer && lspNewer(l.seq, l.remaining(), ours.seq, ours.remaining()) < 0 {
+		cl.srm[l.id] = time.Time{} // the neighbor holds an old one (ISO 10589 7.3.16.4)
+		delete(cl.ssn, l.id)
+		return
+	}
 	if !newer {
 		delete(cl.srm, l.id) // the neighbor already holds our current LSP
 		if !c.lan {
@@ -141,15 +146,28 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 	if l.remaining() == 0 {
 		s.logPurge(l) // isis_purge.go
 	}
+	if ours == nil && l.id[6] == 0 && l.id[7] == 0 && !s.leaving {
+		lv.dirty, lv.ownAt = true, time.Time{} // there always is one, only not yet
+		return
+	}
 	if ours == nil || ours.remaining() == 0 {
 		if l.remaining() > 0 {
 			s.purgeOwn(lv, l.id, l.seq) // a fragment or pseudonode we no longer generate
 		}
 		return
 	}
-	delete(lv.lsdb, l.id) // regenerate with a higher sequence number
-	lv.dirty = true
-	lv.ownAt = time.Time{}
+	// Ours again, with a higher sequence number, at once: without it in the database another
+	// neighbor's copy of the old one would look like an LSP this router no longer has.
+	if len(ours.content) == 0 { // taken back after a restart (isis_gr.go): made anew by originate
+		lv.dirty, lv.ownAt = true, time.Time{}
+		return
+	}
+	seq := lv.seqs[l.id] + 1
+	lv.seqs[l.id] = seq
+	n := s.makeLSP(lv, l.id, seq, s.lspLife(), ours.content[0], ours.content[1:])
+	n.content = ours.content
+	lv.lsdb[l.id] = n
+	s.flood(lv, l.id)
 }
 
 func (s *ISIS) recordLSP(l *isisLSP) {

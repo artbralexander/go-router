@@ -205,9 +205,9 @@ ip netns exec cpe ip link add lan type dummy
 ip netns exec cpe ip link set lan up
 ip netns exec cpe ip addr add 192.168.99.1/24 dev lan
 ip netns exec cpe sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1
-ip netns exec cpe tcpdump -l -i wan -nn udp port 67 >/tmp/discover.txt 2>/dev/null &
+ip netns exec cpe tcpdump --immediate-mode -l -i wan -nn udp port 67 >/tmp/discover.txt 2>/tmp/discover.err &
 tdp=$!
-sleep 1
+for _ in $(seq 1 100); do grep -q "listening on" /tmp/discover.err && break; sleep 0.1; done
 ip netns exec cpe bgprouter -config /tmp/cpe.conf >/tmp/cpe.log 2>&1 &
 cpid=$!
 wait_api CPE || fail "cpe did not start"
@@ -215,6 +215,7 @@ for _ in $(seq 1 30); do ip netns exec cpe ip -4 addr show wan | grep -q "198.51
 addr=$(ip netns exec cpe ip -4 -o addr show wan | awk '{print $4}')
 [ -n "$addr" ] || fail "WAN got no address: $(tail /tmp/cpe.log)"
 ok "WAN address $addr"
+for _ in $(seq 1 50); do [ -s /tmp/discover.txt ] && break; sleep 0.1; done
 kill $tdp 2>/dev/null || true
 grep -q "0.0.0.0.68 > 255.255.255.255.67" /tmp/discover.txt || fail "DISCOVER not from 0.0.0.0: $(head -5 /tmp/discover.txt)"
 grep -q "192.168.99.1.68 >" /tmp/discover.txt && fail "a request left from the LAN address"

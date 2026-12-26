@@ -61,8 +61,9 @@ In `configure terminal`:
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
 - `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
-  configured, because those lines turn multicast routing on by themselves; remove them
-  first.
+  configured in that table, because those lines turn multicast routing on by themselves; remove
+  them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
+  NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
   until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.
@@ -171,6 +172,7 @@ ntp access-group serve-only 10         ! serve time to the clients ACL 10 permit
 ntp vrf mgmt                           ! ... only in this VRF; repeatable, "default" is the global table
 ntp master 8                           ! serve time even when not synchronised
 no ntp update-clock                    ! measure only, never change the clock
+clock protocol ptp                     ! PTP sets the system clock (below); clock protocol ntp is the default
 logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
 logging buffered 65536 informational
 logging trap notifications
@@ -229,6 +231,49 @@ a `no` form and does nothing until configured.
 
 Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
 `reload cancel`, `show reload`, `clear logging`.
+
+### PTP
+
+[ptp.md](ptp.md) explains the commands, their defaults and the election.
+
+```
+clock protocol ptp                               ! PTP sets the system clock; without it PTP only measures
+ptp clock boundary domain 0                      ! or: ptp clock ordinary domain 0
+ priority1 100
+ priority2 128
+ utc-offset 37                                   ! TAI - UTC while no master tells it
+ time-properties persist 300                     ! seconds
+ clock-port UP slave                             ! or master; neither: the election decides
+  transport ipv4 unicast interface Loopback0     ! ipv4 | ipv6 | ethernet, unicast | multicast
+  clock source 192.0.2.10 1                      ! a master, priority 0-2
+  clock destination 192.0.2.20                   ! a slave (on a port that may be a master)
+  delay-asymmetry 250                            ! ns
+  sync interval -3                               ! powers of two of a second
+  announce interval 1
+  announce timeout 3
+  delay-req interval -3
+  time-stamping software                         ! not the network card's
+ clock-port DOWN master
+  transport ipv6 multicast interface eth2
+  delay-mechanism p2p                            ! or e2e
+```
+
+With the telecom profile G.8275.1, which all ports of a clock have or none has:
+
+```
+ptp clock boundary domain 24                     ! 24-43
+ local-priority 128
+ clock-port CORE profile g8275.1 local-priority 10
+  transport ethernet multicast interface eth3
+ clock-port EDGE master profile g8275.1
+  transport ethernet multicast interface eth4
+```
+
+JSON: `system.clock_protocol`, and `ptp` with `boundary`, `domain`, `priority1`, `priority2`,
+`local_priority`, `utc_offset`, `time_properties_persist_seconds` and `ports` (`name`, `role`, `profile`,
+`local_priority`, `transport`, `unicast`, `interface`, `sources` with `address` and `priority`,
+`destinations`, `peer_delay`, `sync_interval`, `announce_interval`, `delay_req_interval`,
+`announce_timeout`, `delay_asymmetry_ns`, `software_timestamps`).
 
 ## Monitoring: SNMP, flow export, metrics
 
@@ -1945,6 +1990,7 @@ route-map NAME permit|deny SEQ
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
  match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
+ set metric BANDWIDTH DELAY RELIABILITY LOAD MTU  ! for redistribution into EIGRP only
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -1956,7 +2002,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|babel|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|eigrp|eigrp6|babel|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -2007,7 +2053,13 @@ Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interf
 % Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
 ```
 
-Enter the addresses again after it. Entering the VRF the interface is already in changes
+Enter the addresses again after it.
+
+The `ip pim` and `ip igmp` lines go too, with a message, when the interface leaves a VRF that has
+`ip multicast-routing vrf NAME` for the default table, or for a VRF without that line, while
+multicast routing is off in the default table: they would turn it on there. Where it is on, they stay.
+
+Entering the VRF the interface is already in changes
 nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
 A configuration file or API upload is taken as written, with both the VRF and the
 addresses.
@@ -2076,7 +2128,7 @@ segment-routing mpls                              ! off by default
  global-block 16000 23999                         ! labels of prefix SIDs (SRGB), the default
  local-block 15000 15999                          ! SRLB, the default
  connected-prefix-sid-map
-  address-family ipv4                             ! or ipv6 (IS-IS)
+  address-family ipv4                             ! or ipv6 (IS-IS, OSPFv3)
    192.0.2.1/32 index 1 range 1                   ! or: 192.0.2.1/32 absolute 16001 range 1
   exit-address-family
  set-attributes
@@ -2090,18 +2142,24 @@ segment-routing mpls                              ! off by default
     198.51.100.0/32 index 200 range 50
    exit-address-family
 !
-router isis                                       ! or router ospf N
+router isis                                       ! or router ospf N, ipv6 router ospf N, router ospfv3 N
  segment-routing mpls
  segment-routing prefix-sid-map advertise-local   ! send the mapping server's entries
  segment-routing prefix-sid-map receive disable   ! ignore those of others
 interface Loopback1
  isis prefix-attributes n-flag-clear              ! an anycast address
  ip ospf prefix-attributes n-flag-clear
+ ipv6 ospf prefix-attributes n-flag-clear         ! or: ospfv3 [N [ipv4|ipv6]] prefix-attributes n-flag-clear
+ipv6 router ospf 1                                ! or router ospfv3 N, or an address family of it
+ extended-lsa only                                ! RFC 8362 LSAs instead of RFC 5340's, on every router
 ```
 
 Every router gets its own index. Changes apply without resetting an adjacency. A label range
 that is already in use is reported by `show segment-routing mpls state` and segment routing
-waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
+waits for it. OSPFv3 carries SIDs in extended LSAs, by default beside the usual ones: use
+`extended-lsa only` only if all its routers do ([why](segment-routing.md#ospfv3)).
+In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and `ospf6`
+(there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
 
@@ -3033,7 +3091,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | ospfv3 N | isis | babel ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis | rip | ripng | eigrp | eigrp6 | babel ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -3075,6 +3133,143 @@ Refused in a VRF instance: an interface the configuration puts in another table,
 `mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
 OSPF virtual links, and an area that is not a dotted quad. See
 [vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
+
+## RIP and RIPng
+
+[rip.md](rip.md) explains every command, its default and what can go wrong.
+
+```text
+router rip                                   ! RIP for IPv4; nothing runs without a network statement
+ version 2
+ timers basic 30 180 180 240                 ! update, invalid, holddown, flush
+ passive-interface default
+ no passive-interface eth0
+ network 10.0.0.0                            ! the class A network; also 10.1.0.0/16
+ neighbor 10.0.0.9                           ! updates by unicast
+ redistribute static metric 3 route-map RM   ! connected and static need no metric, others do
+ default-information originate route-map RM
+ default-metric 2
+ distance 130
+ distance 90 10.0.0.2 0.0.0.0 10             ! what 10.0.0.2 advertises, of access list 10
+ distribute-list 10 in eth0
+ distribute-list prefix PL out
+ distribute-list gateway GW in               ! only from the neighbors that prefix list GW permits
+ distribute-list prefix PL gateway GW in eth0
+ offset-list 10 in 3 eth0
+ maximum-paths 4
+ auto-summary                                ! off unless configured
+ no validate-update-source
+ bfd all-interfaces
+ !
+ address-family ipv4 vrf red                 ! the same commands for the VRF's instance
+  version 2
+  network 10.0.0.0
+!
+ipv6 router rip HOME                         ! RIPng; "ipv6 router rip NAME vrf red" in a VRF
+ timers 30 180 0 120
+ redistribute connected
+ distance 120
+ distribute-list prefix-list P6 in eth0
+ poison-reverse
+ no split-horizon
+!
+interface eth0
+ ip rip send version 2
+ ip rip receive version 1 2
+ ip rip v2-broadcast
+ ip rip authentication mode md5              ! or text, the default
+ ip rip authentication key-chain RIPKEY
+ ip rip split-horizon poisoned-reverse
+ no ip split-horizon
+ ip summary-address rip 10.4.0.0 255.252.0.0
+ ip rip bfd                                  ! or: ip rip bfd disable
+ ipv6 rip HOME enable                        ! starts the process by itself
+ ipv6 rip HOME metric-offset 3
+ ipv6 rip HOME summary-address 2001:db8::/32
+ ipv6 rip HOME default-information originate metric 4   ! or: only
+```
+
+JSON: `rip` and `ripng` at the top level and in `vrfs[]`, with `version`, `networks`,
+`passive_interface_default`, `passive_interfaces`, `no_passive_interfaces`, `neighbors`,
+`redistribute`, `redistribute_options`, `default_information`, `default_metric`, `distance`,
+`distances`, `distribute_lists`, `offset_lists`, `timers`, `maximum_paths`, `auto_summary`,
+`no_validate_update_source`, `bfd`, `name`, `poison_reverse` and `no_split_horizon`; the
+interface commands are in `routing_interfaces[]` (`name`, `rip`, `ripng`).
+
+## EIGRP
+
+[eigrp.md](eigrp.md) explains every command, its default and what can go wrong.
+
+```text
+interface eth0
+ bandwidth 100000                            ! kbit/s, only for the metric
+ delay 10                                    ! tens of microseconds, only for the metric
+ ip hello-interval eigrp 100 5
+ ip hold-time eigrp 100 15
+ ip authentication mode eigrp 100 md5
+ ip authentication key-chain eigrp 100 EIGRPKEY
+ ip summary-address eigrp 100 10.8.0.0 255.248.0.0
+ no ip split-horizon eigrp 100
+ no ip next-hop-self eigrp 100
+ ipv6 eigrp 100                              ! IPv6 has no network statement
+!
+router eigrp 100                             ! classic mode
+ eigrp router-id 192.0.2.1
+ network 10.0.0.0
+ network 172.16.5.0 0.0.0.255
+ passive-interface default
+ no passive-interface eth0
+ neighbor 10.0.0.2 eth0
+ redistribute static metric 100000 10 255 1 1500 route-map RM   ! bandwidth delay reliability load MTU
+ default-metric 10000 100 255 1 1500
+ distance eigrp 90 170
+ distribute-list 10 in eth0
+ distribute-list prefix PL out
+ offset-list 10 in 2560 eth0
+ variance 2
+ maximum-paths 4
+ metric maximum-hops 100
+ metric weights 0 1 0 1 0 0
+ timers active-time 3                        ! or: timers active-time disabled
+ eigrp stub connected summary
+ auto-summary
+ bfd all-interfaces
+ !
+ address-family ipv4 vrf red autonomous-system 200
+  network 10.0.0.0
+!
+ipv6 router eigrp 100
+ redistribute connected
+!
+router eigrp OFFICE                          ! named mode, with wide metrics
+ address-family ipv6 unicast autonomous-system 300
+  af-interface default
+   hello-interval 5
+   hold-time 15
+  exit-af-interface
+  af-interface eth1
+   authentication mode hmac-sha-256 s3cret
+   passive-interface
+   shutdown
+   bfd
+   next-hop-self
+   split-horizon
+   summary-address 2001:db8::/32
+  exit-af-interface
+  topology base
+   redistribute static
+  exit-af-topology
+  metric rib-scale 128
+ exit-address-family
+```
+
+JSON: `eigrp[]` with `name`, `ipv6`, `shutdown` and `address_families[]` (`ipv6`, `vrf`, `as`,
+`router_id`, `networks`, `passive_interface_default`, `passive_interfaces`,
+`no_passive_interfaces`, `neighbors`, `interfaces`, `redistribute`, `redistribute_options`,
+`default_metric`, `distance_internal`, `distance_external`, `distribute_lists`, `offset_lists`,
+`variance`, `maximum_paths`, `maximum_hops`, `metric_weights`, `rib_scale`, `active_time`,
+`stub`, `auto_summary`, `bfd`); classic interface commands are in `routing_interfaces[].eigrp`
+with `bandwidth` and `delay` beside it.
 
 ## Babel
 
@@ -3199,6 +3394,7 @@ and shown in the form above.
 | `mtu-ignore [disable]` | As `ip ospf mtu-ignore` |
 | `authentication key-id N hash-algo ALG key SECRET` | RFC 7166 trailer, as for [`ipv6 ospf`](#ospfv3-authentication) |
 | `authentication key-chain NAME` | The same with a [key chain](#key-chains-and-ospf-hmac-sha-authentication): keys can be rolled over. It needs key ids 1-65535 and an `hmac-sha-` algorithm |
+| `prefix-attributes n-flag-clear` | The interface's SIDs are for an anycast address ([segment routing](#segment-routing)) |
 | `authentication null` | None, whatever a wider scope says |
 
 **Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
@@ -3206,7 +3402,8 @@ and shown in the form above.
 reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
 arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`,
 `area A authentication key-chain NAME` (of the area's interfaces without a line of their own),
-`log-adjacency-changes`, `prefix-suppression`.
+`log-adjacency-changes`, `prefix-suppression`, [`segment-routing`](#segment-routing),
+`extended-lsa only`.
 In address families only: `redistribute`, `default-information originate`, `distance`,
 `maximum-paths`, `default-metric`, `distribute-list`, `summary-prefix`, `discard-route`,
 `area A range|filter-list|virtual-link|sham-link`, `area A nssa range`, `domain-id`,
@@ -3364,6 +3561,13 @@ interface eth3
  isis hello-padding disable
  isis prefix-suppression
 ```
+
+Hellos are padded to the interface's MTU (to 1497 bytes at most), so that an adjacency shows
+that long packets pass in both directions. A new MTU is used within about two seconds,
+whether it was set with `mtu` or outside of bgprouter. Change it at both ends within the hold
+time and the adjacency stays. While the ends differ, the one with the smaller MTU may not
+receive the other's hellos, and the adjacency ends until they agree. `isis hello-padding
+disable` leaves the padding out.
 
 `redistribute PROTO metric N` sets the IS-IS metric of the redistributed prefixes
 (default 10; narrow metrics are capped at 63). `route-map NAME` denies routes or changes
@@ -5022,7 +5226,7 @@ ip access-list extended WAN-IN                 ! or: access-list 100-199|2000-26
  permit udp any any range 33434 33534
  deny   tcp any any neq 22 log                 ! also: lt N, gt N
  permit icmp any any echo-reply                ! echo, unreachable, time-exceeded, ...
- permit esp any any                            ! gre, esp, ahp, ospf, pim, igmp or <0-255>
+ permit esp any any                            ! gre, esp, ahp, ospf, eigrp, pim, igmp or <0-255>
 ipv6 access-list WAN6-IN
  permit icmp any any packet-too-big            ! nd-ns, nd-na, router-advertisement, ...
  permit tcp any 2001:db8:1::/64 eq 443

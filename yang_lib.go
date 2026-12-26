@@ -77,9 +77,9 @@ func yRevision() string {
 // The routing table is left out (ietf-routing has it), as is everything that is the
 // configuration again, asks for parameters, or can be as large as a full BGP table.
 var yStateEndpoints = []string{
-	"system", "processes", "system/resources", "system/clock", "ntp", "logging", "aaa/sessions", "keychains", "crypto/ipsec",
+	"system", "processes", "system/resources", "system/clock", "ntp", "ptp", "logging", "aaa/sessions", "keychains", "crypto/ipsec",
 	"interfaces", "neighbors", "l2", "lldp", "cdp", "udld", "port-security", "storm-control", "errdisable", "monitor",
-	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "ip-sla/twamp", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis", "babel",
+	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "ip-sla/twamp", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis", "babel", "rip", "ripng", "eigrp", "eigrp6",
 	"bfd", "pim", "evpn/es", "l2vpn", "mpls", "mpls/traffic-eng", "rsvp", "segment-routing", "dhcp/leases", "dhcp/pools", "dhcp/stats", "dhcp6/leases", "wan", "wan/uplinks", "multi-wan",
 	"ra", "pppoe", "pppoe/sessions", "ppp/sessions", "subscribers", "dns", "ddns", "dns/blocklists", "hsrp", "vrrp", "redundancy", "firewall/zones", "nat/statistics",
 	"conntrack/statistics", "conntrack/sync", "address-lists", "lan-guard", "call-home", "qos", "nbar", "sflow", "flow", "snmp", "telemetry", "pki/trustpoints",

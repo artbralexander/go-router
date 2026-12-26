@@ -97,7 +97,12 @@ val() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 once() { # NAME NODE IF GROUP: the link carries the stream, each packet once
 	# lost counts every packet the sender sent meanwhile. Too few packets and lost=0 is
 	# therefore a sender that was too slow (sent=, pause=), never a stream that paused.
-	local o; o=$(wire "$2" "$3" "$4" 5)
+	# Such a sender (a busy machine) is asked again.
+	local o i
+	for i in 1 2 3; do
+		o=$(wire "$2" "$3" "$4" 5)
+		[ "$(val "$o" packets)" -lt 80 ] && [ "$(val "$o" packets)" = "$(val "$o" sent)" ] && [ "$(val "$o" sent)" -gt 0 ] || break
+	done
 	if [ "$(val "$o" packets)" -ge 80 ] && [ "$(val "$o" dup)" = 0 ] && [ "$(val "$o" lost)" = 0 ]; then ok "$1 ($o)"; else bad "$1" "$o"; fi
 }
 evidence() { # NODE...: what the routers think, printed after a failure

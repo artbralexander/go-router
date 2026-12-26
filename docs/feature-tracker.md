@@ -56,9 +56,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
-| Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | merging |
-| EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
+| RIPv2 and RIPng ([rip.md](rip.md)); open: triggered RIP (RFC 2091), `metric transparent`, SHA authentication (RFC 4822), several RIPng processes per table | `router rip`, `ipv6 router rip` | done |
+| Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | done |
+| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); open: nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads | `router eigrp` | done |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |
@@ -72,7 +72,7 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS and OSPFv2; OSPFv3 and BGP prefix SIDs are being built on branch `sr-more` |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
 | Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
 | SR policies | `segment-routing traffic-eng` | wave 3 |
 | SRv6 | `segment-routing srv6` | wave 3 |
@@ -156,7 +156,7 @@ unchanged. The change that finishes a feature updates its row here.
 | QoS: two-rate policer, match input interface, VLAN and 802.1p, shaping of received traffic | `police cir pir`, `match cos` | done |
 | Carrier-grade NAT: port blocks, logging | `ip nat settings mode cgn` | done ([cgnat.md](cgnat.md)): pairing, port blocks, deterministic NAT, limits, log. Not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | IPv4 over IPv6 access: DS-Lite, MAP-E and MAP-T, 6rd | `nat64 map-t`, `tunnel mode ipv6ip 6rd` | done ([ipv4-over-ipv6.md](ipv4-over-ipv6.md), [6rd](tunnels.md#6rd)). Not possible with Linux: 6rd with `suffix-len`. Not done: `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
-| Precision time (PTP) | `ptp` | wave 5: exact time needs a network card with hardware time stamps |
+| Precision time (PTP, IEEE 1588-2019) | `ptp clock`, `clock-port` | done ([ptp.md](ptp.md)): ordinary and boundary clock over UDP and Ethernet, both delay mechanisms, G.8275.1, hardware and software time stamps, the system clock shared with NTP. Left out with reasons: G.8275.2 and unicast negotiation, 802.1AS, transparent clocks, authentication |
 | WCCP | `ip wccp` | no: obsolete |
 
 ## Management
@@ -319,7 +319,6 @@ of their wave:
 | Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
 | VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
-| RIPv2 and RIPng, EIGRP | rip, eigrp |
 | Fast reroute with segment routing (TI-LFA) | ti-lfa |
 | Multicast in the EVPN overlay | evpn-mcast |
 

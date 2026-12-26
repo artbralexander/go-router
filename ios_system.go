@@ -316,7 +316,7 @@ func addSystemGrammar(g map[string]*cliNode) {
 		}))
 	}
 	global.children = append(global.children,
-		kw("clock", "Configure time-of-day clock",
+		kw("clock", "Configure time-of-day clock", clockProtocolNode(), // ios_ptp.go
 			kw("timezone", "Configure time zone",
 				param("WORD", "Zone name: Europe/Berlin, or a short name with an offset (CET 1 0)", tzHours).set(func(b *iosB, t []string) error {
 					b.sysCfg().Timezone = &ClockTimezone{Name: t[2]}
@@ -586,6 +586,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 		} else {
 			w(0, "clock timezone %s", tz.Name)
 		}
+	}
+	if s.ClockProtocol != "" {
+		w(0, "clock protocol %s", s.ClockProtocol)
 	}
 	if s.DomainLookup {
 		w(0, "ip domain lookup")

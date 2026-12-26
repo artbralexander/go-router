@@ -159,7 +159,7 @@ func (a *allowList) bfd() {
 			dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
 		}
 	}
-	if dynamic || babelWantsBFD(a.c) {
+	if dynamic || ripWantsBFD(a.c) || eigrpWantsBFD(a.c) || babelWantsBFD(a.c) {
 		a.add("bfd", "%s%s", a.notWAN(), ports)
 	}
 }
@@ -181,6 +181,8 @@ func (a *allowList) protocols() {
 			}
 		}
 	}
+	a.rip()                                     // rip_status.go
+	a.eigrp()                                   // eigrp_status.go
 	c.eachSham(func(_ string, l OSPFShamConf) { // ospf_sham.go: packets come over the VPN
 		if m, ok := fromPeer(l.Destination); ok {
 			a.add("ospf sham link", "%smeta l4proto 89", m)
@@ -321,6 +323,7 @@ func (a *allowList) protocols() {
 	}
 	a.slaResponderAllow()
 	a.twampAllow()
+	a.ptp() // ptp_config.go
 	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
 		for _, in := range a.boundMatches(c.TFTPServer.bind()) {
 			a.add("tftp server", "%sudp dport 69", in)

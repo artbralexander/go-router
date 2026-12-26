@@ -5,11 +5,18 @@ package main
 //
 // Version 2 is asked for only when BGP uses ASPA ("bgp rpki aspa ..."); otherwise the
 // session starts with version 1, as it always did. A cache that does not speak the
-// version asked for either says so (Error Report 4, with its own version) or just closes
-// the connection: both step down, at once, and the next connection starts from the top
-// again. Records become visible to BGP only at End of Data.
+// version asked for either says so (Error Report 4, with its own version, or an answer in
+// it), which steps down at once, or it just closes the connection. A cache that restarts
+// does that too, so a close is believed only as far as rtrVersions says. Every connection
+// starts from the top again. Records become visible to BGP only at End of Data.
+//
+// A connection starts with a Reset Query (RFC 8210, section 8.1): after a Serial Query a
+// cache that restarted would report another Session ID, and then its data must be flushed
+// at once (section 5.1). This way the old data is in use, until it expires, while the new
+// data arrives.
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -97,14 +104,89 @@ func rtrFatal(err error) bool {
 	return false
 }
 
-// errRTRStepDown: the cache did not accept this version; connect again with a lower one.
+// errRTRStepDown: the cache did not accept this version, but perhaps a lower one.
 type errRTRStepDown struct {
-	to  byte
-	err error
+	to    byte
+	guess bool // it only closed the connection, or was silent
+	err   error
 }
 
 func (e *errRTRStepDown) Error() string { return e.err.Error() }
 func (e *errRTRStepDown) Unwrap() error { return e.err }
+
+// errRTRProbe ends a connection whose version was a guess: it is time to ask from the top.
+var errRTRProbe = errors.New("asking for a newer RTR version again")
+
+const (
+	rtrProbeAfter  = 10 * time.Minute // when the first guess is checked
+	rtrSilentLimit = 10 * time.Minute // when a cache that closes every connection counts as replaced
+)
+
+// rtrVersions decides which version the next connection asks for. A closed connection is
+// what caches older than the protocol's version negotiation do, and also what a cache does
+// that is starting. So a guess never goes below a version the cache has served, unless it
+// has closed everything for a long time and none of its data is left; from a cache not known
+// yet it takes two closes in a row; and the version it leads to is checked once, later.
+type rtrVersions struct {
+	max, ask byte
+	worked   int           // the version of the last synchronization, -1 before
+	closes   int           // in a row, at version ask
+	silent   time.Time     // since when it has closed every connection
+	guessed  bool          // ask is lower than max only because of closes
+	checked  bool          // a guess was checked, with the same result
+	after    time.Duration // rtrProbeAfter
+}
+
+func newRTRVersions(max byte, worked int) *rtrVersions {
+	return &rtrVersions{max: max, ask: max, worked: min(worked, int(max)), after: rtrProbeAfter}
+}
+
+// probe is how long a session may last before the version is checked, 0 for ever.
+func (v *rtrVersions) probe() time.Duration {
+	if v.guessed && !v.checked {
+		return v.after
+	}
+	return 0
+}
+
+// synced notes that the cache serves version ask. lost: it served a higher one before.
+func (v *rtrVersions) synced() (lost bool) {
+	lost = v.worked > int(v.ask)
+	v.worked, v.closes, v.silent = int(v.ask), 0, time.Time{}
+	return lost
+}
+
+// ended takes the end of a connection and reports whether the next one, with a lower version
+// or as a probe, may follow at once. data: records of the cache are still in use.
+func (v *rtrVersions) ended(err error, data bool, now time.Time) (again bool) {
+	if errors.Is(err, errRTRProbe) {
+		v.ask, v.guessed, v.checked, v.closes = v.max, false, true, 0
+		return true
+	}
+	var down *errRTRStepDown
+	if !errors.As(err, &down) {
+		v.ask, v.guessed, v.closes, v.silent = v.max, false, 0, time.Time{}
+		return false
+	}
+	if !down.guess {
+		v.ask, v.guessed, v.closes, v.silent = down.to, false, 0, time.Time{}
+		return true
+	}
+	if v.silent.IsZero() {
+		v.silent = now
+	}
+	v.closes++
+	switch {
+	case v.worked >= 0 && int(down.to) >= v.worked: // the version it served before
+	case v.worked >= 0 && (data || now.Sub(v.silent) < rtrSilentLimit):
+		v.ask, v.guessed, v.closes = v.max, false, 0
+		return false
+	case v.worked < 0 && v.closes < 2:
+		return false // once more
+	}
+	v.ask, v.guessed, v.closes = down.to, true, 0
+	return true
+}
 
 // parseRTRError decodes an Error Report PDU.
 func parseRTRError(p []byte) (*rtrReported, error) {
@@ -291,8 +373,9 @@ func (s *rtrState) query(c net.Conn, ver byte, reset bool) error {
 	}
 }
 
-// rtrSession runs one connection to a cache, asking for version ver.
-func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState, ver byte) (err error) {
+// rtrSession runs one connection to a cache, asking for the version v says.
+func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState, v *rtrVersions) (err error) {
+	ver := v.ask
 	d := net.Dialer{Deadline: s.deadline(10 * time.Second)}
 	c, e := d.DialContext(ctx, "tcp", addr)
 	if e != nil {
@@ -315,33 +398,43 @@ func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState, ver byte
 			}
 		}
 	}()
+	cr := newRTRConn(c)
+	var probe time.Time
+	if d := v.probe(); d > 0 {
+		probe = time.Now().Add(d)
+	}
 	for open := false; ; open = true {
-		c.SetDeadline(s.deadline(3 * time.Minute))
-		cr := &countConn{Conn: c}
-		if e := s.query(cr, ver, s.table == nil || s.ver != ver); e != nil {
+		c.SetDeadline(s.deadline(rtrQueryTimeout))
+		cr.n, cr.wait = 0, func() time.Time { return s.deadline(rtrQueryTimeout) }
+		if e := s.query(cr, ver, !open || s.table == nil || s.ver != ver); e != nil {
 			var rep *rtrReported
 			var mine *rtrError
 			switch reported := errors.As(e, &rep); {
 			case open || ver == 0 || ctx.Err() != nil:
 			case reported && rep.code == rtrBadVersion && rep.ver < ver:
-				return &errRTRStepDown{rep.ver, e}
+				return &errRTRStepDown{rep.ver, false, e}
 			case errors.As(e, &mine) && mine.code == rtrUnexpectedVer && mine.pdu[0] < ver:
-				return &errRTRStepDown{mine.pdu[0], e} // it answered in the version it speaks
-			case !reported && cr.n == 0 && (s.table == nil || s.ver < ver):
-				// closed or silent: an older cache; not one that spoke this version before
-				return &errRTRStepDown{ver - 1, e}
+				return &errRTRStepDown{mine.pdu[0], false, e} // it answered in the version it speaks
+			case !reported && cr.n == 0: // closed or silent
+				return &errRTRStepDown{ver - 1, true, e}
 			}
 			return e
 		}
+		if v.synced() {
+			b.log.Warn("RPKI cache serves an older RTR version than before", "cache", addr, "version", ver, "aspa", len(s.aspa))
+		}
 		b.rpkiSynced(addr, s, nil) // bgp_rpki_multi.go
 		b.log.Info("RPKI cache synchronized", "cache", addr, "version", ver, "serial", s.serial, "records", s.count, "aspa", len(s.aspa))
-		c.SetReadDeadline(s.deadline(s.refresh))
 		// Wait for a serial notification or the regular refresh timer.
-		var h [1]byte
-		n, e := c.Read(h[:])
-		if n > 0 {
+		until := s.deadline(s.refresh)
+		if !probe.IsZero() && probe.Before(until) {
+			until = probe
+		}
+		cr.wait = nil
+		c.SetReadDeadline(until)
+		if _, e := cr.r.Peek(1); e == nil {
 			c.SetReadDeadline(s.deadline(10 * time.Second))
-			p, e := readRTR(io.MultiReader(strings.NewReader(string(h[:])), c))
+			p, e := readRTR(cr)
 			switch {
 			case e != nil:
 				return e
@@ -358,19 +451,39 @@ func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState, ver byte
 			}
 		} else if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
 			return e
+		} else if !probe.IsZero() && !time.Now().Before(probe) {
+			return errRTRProbe
 		}
 	}
 }
 
-// countConn counts the bytes received.
-type countConn struct {
+const rtrQueryTimeout = 3 * time.Minute // without a byte of an answer
+
+// rtrConn is a connection to a cache, read through a buffer: a table has hundreds of
+// thousands of records of 20 octets.
+type rtrConn struct {
 	net.Conn
-	n int
+	r    *bufio.Reader
+	n    int              // octets read
+	wait func() time.Time // the read deadline, moved while data arrives; nil: as it is
 }
 
-func (c *countConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	c.n += n
+func newRTRConn(c net.Conn) *rtrConn {
+	cr := &rtrConn{Conn: c}
+	cr.r = bufio.NewReaderSize(rtrRaw{cr}, 1<<16)
+	return cr
+}
+
+func (c *rtrConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+type rtrRaw struct{ c *rtrConn }
+
+func (r rtrRaw) Read(p []byte) (int, error) {
+	if r.c.wait != nil {
+		r.c.Conn.SetReadDeadline(r.c.wait())
+	}
+	n, err := r.c.Conn.Read(p)
+	r.c.n += n
 	return n, err
 }
 
@@ -384,20 +497,13 @@ const (
 type rtrBackoff struct{ lost time.Duration } // the wait after the next lost connection
 
 // next returns the wait after a connection that was held for some time and ended. synced: it
-// brought records; answered: the cache is there and does not serve us; desync: the data was
-// dropped as corrupt. When that is the first answer, the cache only does not know our session
-// any more, and the next query does not ask about it.
-func (w *rtrBackoff) next(held, retry time.Duration, synced, answered, desync bool) time.Duration {
+// brought records; refused: the cache is there and will not serve us.
+func (w *rtrBackoff) next(held, retry time.Duration, synced, refused bool) time.Duration {
 	// It worked in between, unless it ends right after each answer: then the waits still grow.
 	if held > rtrReconnectMax || synced && held > w.lost {
 		w.lost = rtrReconnectMin
 	}
-	switch {
-	case desync && !synced:
-		return min(retry, rtrReconnectMin) // whatever the wait had grown to: the cache is back
-	case answered && !desync:
-		// The Retry Interval of the cache, often ten minutes, is for queries it did not answer
-		// well. A cache that only restarts is back in seconds.
+	if refused {
 		return retry
 	}
 	d := min(retry, max(w.lost, rtrReconnectMin))
@@ -405,19 +511,23 @@ func (w *rtrBackoff) next(held, retry time.Duration, synced, answered, desync bo
 	return d
 }
 
-// rtrAnswered tells a cache that answered, with an error report or with something wrong,
-// from one that cannot be reached or went away.
-func rtrAnswered(err error) bool {
+// rtrRefused tells the errors after which the cache's Retry Interval counts, often ten
+// minutes. A cache that restarts is back in seconds: it closes the connection, says so, has
+// no data yet, or finds that our session is not its own.
+func rtrRefused(err error) bool {
 	var rep *rtrReported
 	var mine *rtrError
-	return errors.As(err, &rep) || errors.As(err, &mine)
-}
-
-// rtrIsCorrupt tells the error "corrupt data", of either side.
-func rtrIsCorrupt(err error) bool {
-	var rep *rtrReported
-	var mine *rtrError
-	return errors.As(err, &rep) && rep.code == rtrCorrupt || errors.As(err, &mine) && mine.code == rtrCorrupt
+	switch {
+	case errors.As(err, &mine):
+		return mine.code != rtrCorrupt
+	case errors.As(err, &rep):
+		switch rep.code {
+		case rtrCorrupt, rtrNoData, rtrRestart, rtrShutdown:
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // runRTR keeps a session to one cache. s holds data an earlier session of the same cache
@@ -426,33 +536,30 @@ func (b *BGP) runRTR(ctx context.Context, addr string, s rtrState, maxVer byte) 
 	if s.retry == 0 {
 		s.retry = 30 * time.Second
 	}
-	ver := maxVer
+	worked := -1
+	if s.table != nil {
+		worked = int(s.ver)
+	}
+	v := newRTRVersions(maxVer, worked)
 	var back rtrBackoff
 	for ctx.Err() == nil {
-		start, before := time.Now(), s.expires
-		err := b.rtrSession(ctx, addr, &s, ver)
+		start, before, asked := time.Now(), s.expires, v.ask
+		err := b.rtrSession(ctx, addr, &s, v)
 		held, synced := time.Since(start), s.expires != before
 		if ctx.Err() != nil {
 			return
 		}
-		var down *errRTRStepDown
-		if errors.As(err, &down) {
-			b.log.Info("RPKI cache does not accept this RTR version, trying a lower one", "cache", addr, "version", ver, "next", down.to, "reason", err)
-			ver = down.to
+		if v.ended(err, s.table != nil, time.Now()) {
+			b.log.Info("RPKI cache: trying another RTR version", "cache", addr, "version", asked, "next", v.ask, "reason", err)
 			continue
 		}
-		ver = maxVer
 		b.log.Warn("RPKI cache unavailable", "cache", addr, "error", err)
-		desync := false
 		if rtrFatal(err) && s.table != nil {
-			// A cache that restarted has a new session ID and answers a query of the old session
-			// with "corrupt data" (RFC 8210, 5.1). The next query asks for everything.
-			desync = rtrIsCorrupt(err)
 			b.log.Warn("RPKI data dropped after a fatal protocol error", "cache", addr)
 			s = rtrState{retry: s.retry}
 		}
 		b.rpkiSynced(addr, &s, err)
-		wait := back.next(held, s.retry, synced, rtrAnswered(err), desync)
+		wait := back.next(held, s.retry, synced, rtrRefused(err))
 		select {
 		case <-ctx.Done():
 			return

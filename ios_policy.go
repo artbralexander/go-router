@@ -405,9 +405,17 @@ func routeMapGrammar() *cliNode {
 					if _, err := strconv.ParseUint(v, 10, 32); err != nil || len(t[2])-len(v) > 1 {
 						return fmt.Errorf("bad metric %q", t[2])
 					}
-					e.Set.Metric = t[2]
+					e.Set.Metric, e.Set.EIGRPMetric = t[2], nil
 					return nil
-				}))),
+				})).key(2).with(eigrpMetricNode(func(mtu *cliNode) *cliNode { // for EIGRP: BANDWIDTH DELAY RELIABILITY LOAD MTU
+					return mtu.set(rm(func(e *RouteMapEntry, t []string) error {
+						e.Set.Metric, e.Set.EIGRPMetric = "", eigrpMetricOf(t[2:])
+						if e.Set.EIGRPMetric.Bandwidth < 1 {
+							return fmt.Errorf("bad bandwidth %q", t[2])
+						}
+						return nil
+					})).key(2)
+				}).children...)),
 			kw("weight", "BGP weight for routing table",
 				param("<0-4294967295>", "Weight value").set(lastWord(func(e *RouteMapEntry, v string) { e.Set.Weight = u32p(v) }))),
 			kw("origin", "BGP origin code", origins(func(e *RouteMapEntry, o string) { e.Set.Origin = o })...),
@@ -726,6 +734,9 @@ func routeMapLines(e RouteMapEntry) []string {
 	}
 	if s.Metric != "" {
 		add("set metric %s", s.Metric)
+	}
+	if s.EIGRPMetric != nil {
+		add("set metric %s", s.EIGRPMetric.words())
 	}
 	if s.AIGP != "" {
 		add("set aigp-metric %s", s.AIGP)

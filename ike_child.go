@@ -1142,7 +1142,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 func (sa *ikeSA) heir(initiator bool, spiI, spiR ikeSPI, suite ikeSuite, ni, nr, shared []byte) *ikeSA {
 	n := &ikeSA{e: sa.e, conn: sa.conn, initiator: initiator, spiI: spiI, spiR: spiR, suite: suite, ni: ni, nr: nr,
 		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag, mobike: sa.mobike,
-		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt}
+		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt, authed: sa.authed}
 	seed := ikePRF(sa.suite.PRF, sa.keys.D, shared, ni, nr)
 	clear(shared)
 	if !n.derive(seed) {

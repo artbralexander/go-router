@@ -18,8 +18,8 @@ type lsOSPF6DB struct {
 func (o *OSPF6) linkState() lsDB {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	d := &lsOSPF6DB{rid: o.rid, v4: o.v4, lsas: make([]lsa6, 0, len(o.lsdb))}
-	for _, l := range o.lsdb {
+	d := &lsOSPF6DB{rid: o.rid, v4: o.v4, lsas: make([]lsa6, 0, len(o.view()))}
+	for _, l := range o.view() {
 		if l.Age() < ospf6MaxLSAAge && len(l.raw) >= 20 {
 			d.lsas = append(d.lsas, *l) // an installed LSA never changes its bytes
 		}
