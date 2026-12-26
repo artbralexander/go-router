@@ -282,6 +282,7 @@ type ikeSA struct {
 	successor  *ikeSA    // made by the peer's rekey while our own is outstanding
 	unusedAt   time.Time // lost against our own rekey: when to delete it ourselves
 	gkm        *gkmSA    // groups the peer is a member of (gkm_ks.go)
+	authed     bool      // the peer has proved who it is, on this SA or on the one that it replaces
 	minNonce   []byte    // lower nonce of the exchange that made this SA
 }
 
@@ -972,6 +973,8 @@ func (e *ikeEngine) Input(p ikePacket) {
 			}
 		}
 		return
+	} else if !sa.serves(m.Exchange) {
+		return // no answer, and not counted: if it only came too early, it comes again
 	}
 	plain, err := sa.in.open(m.Sealed.AAD, m.Sealed.Body)
 	if errors.Is(err, errIKEAuthTag) {
@@ -1056,9 +1059,19 @@ func (sa *ikeSA) reassemble(m *ikeMessage, part []byte) ([]byte, uint8) {
 	return out, f.inner
 }
 
-// serve answers an authenticated request.
+// serves says whether a request of the peer is looked at. Before the peer has authenticated,
+// anybody on the way can be the other end of the SA: all he may do is the authentication, and
+// nothing if it is we who wait for his answer. A new exchange needs no entry here.
+func (sa *ikeSA) serves(exchange uint8) bool {
+	return sa.authed || sa.state == saAuthWait && exchange == sa.conn.conf.authExchange() && sa.parked == nil
+}
+
+// serve answers a request that serves lets pass.
 func (sa *ikeSA) serve(p ikePacket, m *ikeMessage, ps []ikePayload, err error, now time.Time) {
 	exchange := m.Exchange
+	if !sa.serves(exchange) {
+		return
+	}
 	reply := func(out []ikePayload) {
 		if sa.out == nil {
 			return
@@ -1091,11 +1104,7 @@ func (sa *ikeSA) serve(p ikePacket, m *ikeMessage, ps []ikePayload, err error, n
 		return
 	}
 	switch {
-	case sa.state == saAuthWait:
-		if exchange != sa.conn.conf.authExchange() || sa.parked != nil {
-			sa.nextIn-- // ignored: IKE_AUTH must come first, and its answer
-			return
-		}
+	case !sa.authed:
 		sa.authRequest(ps, ns, reply, now)
 	case exchange == ikeInfo:
 		if sa.mobike {
@@ -1118,6 +1127,9 @@ func (sa *ikeSA) serve(p ikePacket, m *ikeMessage, ps []ikePayload, err error, n
 func (e *ikeEngine) findConn(p ikePacket) *ikeConn {
 	var tmpl *ikeConn
 	for _, c := range e.conns {
+		if c.conf.GKM.Member != "" {
+			continue // it asks its key servers, and nobody asks it
+		}
 		if c.tmpl != nil || c.conf.Disabled || c.conf.VRF != p.VRF || !c.local.IsValid() || p.Local.Addr().IsValid() && p.Local.Addr() != c.local {
 			continue
 		}
@@ -1787,7 +1799,7 @@ func (sa *ikeSA) established() {
 	c := sa.conn
 	c.peer = sa.peerID
 	sa.wipePSK()
-	sa.state = saUp
+	sa.state, sa.authed = saUp, true
 	sa.created = sa.e.env.Now()
 	sa.hear(sa.created)
 	sa.schedule(sa.created)

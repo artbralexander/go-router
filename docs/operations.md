@@ -1382,13 +1382,20 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 
 ## Segment routing lab
 
-Three parts, all in the private daemon. The first and the last have the topology in `lab/sr/vm/test.sh`: two
+Four parts, all in the private daemon. The first and the last have the topology in `lab/sr/vm/test.sh`: two
 bgprouter and two FRR 10 routers in a square, a VRF at each end, once with IS-IS and once
 with OSPFv2.
 
 - `bash lab/sr/verify.sh` (`bash lab/test.sh interop:sr`), in a container: the control plane,
   and the traffic below too when the kernel has MPLS (Docker Desktop's has not).
   Each side reads the other's blocks, prefix SIDs and adjacency SIDs.
+- `bash lab/ospf6sr/verify.sh [freertr|holo]` (`bash lab/test.sh interop:ospf6sr`), in containers:
+  OSPFv3 between four bgprouters and another implementation in their middle, freeRtr beside
+  the LSAs of RFC 5340 and Holo with extended LSAs only, there for IPv6 and IPv4: blocks,
+  prefix and adjacency SIDs, an external prefix, traffic with the labels on the wire (with
+  MPLS in the kernel), a link failure, a new index. freeRtr sends OSPFv2's sub-TLV numbers in
+  OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
+  of the RFC less independently than Holo does.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1802,7 +1809,8 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | A traffic engineering tunnel is up and carries no traffic | It needs `autoroute announce` or a static route. A route behind the tail that carries labels needs a targeted LDP session ([mpls-te.md](mpls-te.md#what-takes-a-tunnel)). Interface counters of `TunnelN` are always 0. |
 | `... has no effect on a traffic engineering tunnel` (`proto=te`) | An access group, service policy or `tcp adjust-mss` on `TunnelN`: no packet passes that device. Configure it on the physical interfaces. |
 | Segment routing is configured and `show segment-routing mpls state` says `WAITING` | Something holds labels of the global or local block; the command and the log (`proto=sr`) name it. Choose another `global-block`, set `mpls label range` outside it, or restart the router: segment routing takes its block first at boot. |
-| A prefix has no SID although its router is configured for one | `show isis segment-routing` or `show ip ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| A prefix has no SID although its router is configured for one | `show isis segment-routing`, `show ip ospf segment-routing` or `show ipv6 ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
 | `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
 | Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |

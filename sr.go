@@ -426,8 +426,9 @@ func (s *SR) finish() {
 	if grExiting.Load() {
 		if ps := s.params.Load(); ps != nil {
 			for l, e := range s.lfib {
-				if l >= ps.Global.Lo && l <= ps.Global.Hi && slices.ContainsFunc(slices.Collect(maps.Values(s.views)), func(v *srView) bool {
-					return grKeepsProto(v.Proto) && (v.Prefixes[e.FEC] != nil || e.Algo != 0 && v.Flex[e.Algo][e.FEC] != nil)
+				if l >= ps.Global.Lo && l <= ps.Global.Hi && slices.ContainsFunc(slices.Collect(maps.Keys(s.views)), func(name string) bool {
+					v := s.views[name]
+					return grKeepsProto(name) && (v.Prefixes[e.FEC] != nil || e.Algo != 0 && v.Flex[e.Algo][e.FEC] != nil)
 				}) {
 					keep[l] = e
 				}
