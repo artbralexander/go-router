@@ -986,8 +986,11 @@ func l2vpnCleanupStale() {
 			if err := nl.request(syscall.RTM_DELLINK, 0, ifInfoMsg(ifc.Index, 0, 0)); err == nil {
 				slog.Info("l2vpn: removed a device left by an earlier run", "interface", ifc.Name)
 			}
-			continue
 		}
+	}
+	// Only then the programs: one on a port may be what keeps a forwarder that died from
+	// forwarding (evpn_lease.go), as long as the bridge is there.
+	for _, ifc := range ifs {
 		if id, flags, err := xdpAttached(ifc.Index); err == nil && id != 0 {
 			if name, err := bpfProgNameByID(id); err == nil && name == pwDecName {
 				if xdpSet(ifc.Index, -1, flags) == nil {

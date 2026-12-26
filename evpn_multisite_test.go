@@ -64,8 +64,9 @@ type msRouter struct {
 	owed         []nlri
 	fence        bool
 	lease        time.Time
-	fixed        []string // static MACs of its access port
-	slow         bool     // the pseudowire manager has not made its first pass
+	fixed        []string             // static MACs of its access port
+	late         map[string]time.Time // pseudowires that come up later than BGP
+	slow         bool                 // the pseudowire manager has not made its first pass
 
 	fdb    map[string]msEntry
 	vxfdb  map[string]netip.Addr
@@ -297,9 +298,12 @@ func (n *msRouter) ports() (out []string) {
 // pwUp: a pseudowire forwards when neither end has blocked it.
 func (n *msRouter) pwUp(peer string) bool {
 	o := n.net.nodes[peer]
-	return n.lingers() && o.lingers() && !n.cut && !o.cut && slices.Contains(n.mode.pws, peer) && slices.Contains(o.mode.pws, n.name) &&
+	return n.lingers() && o.lingers() && !n.cut && !o.cut && !n.isLate(peer) && !o.isLate(n.name) && slices.Contains(n.mode.pws, peer) && slices.Contains(o.mode.pws, n.name) &&
 		n.gates.view()[msBD].why(o.a) == "" && o.gates.view()[msBD].why(n.a) == ""
 }
+
+// isLate: the signalling of a pseudowire takes its time after a start.
+func (n *msRouter) isLate(peer string) bool { return n.net.clock.Before(n.late[peer]) }
 
 // eachOut calls f for every router that a frame reaches through a port; mac "" is a flooded
 // one.
@@ -583,10 +587,10 @@ func (n *msRouter) manage() {
 		return
 	}
 	v := n.gates.view()
-	ready := map[int]int{}
+	ready := map[int]map[netip.Addr]bool{msBD: {}}
 	for _, p := range n.mode.pws {
-		if o := n.net.nodes[p]; o.alive && !v[msBD].pes[o.a] {
-			ready[msBD]++
+		if o := n.net.nodes[p]; !v[msBD].pes[o.a] {
+			ready[msBD][o.a] = o.alive && !n.isLate(p) && !o.isLate(n.name)
 		}
 		if !n.pwUp(p) { // the port goes down and the bridge forgets
 			for _, e := range []struct {
@@ -1093,6 +1097,55 @@ func TestMultisiteDaemonGone(t *testing.T) {
 
 // A gateway that stands still while it listens has not listened: when it goes on, the other
 // one may have the role, and the message that says so is still to be read.
+// A gateway that comes back has its routes before all its pseudowires are up. The other one
+// goes on until then, but does not wait for ever.
+func TestMultisiteWaitsForPseudowires(t *testing.T) {
+	for _, late := range []time.Duration{13 * time.Second, time.Hour} {
+		w := newMSNet(t, 3, msModes("vpls"))
+		w.place()
+		steps := func(d time.Duration) {
+			for range d / (500 * time.Millisecond) {
+				w.announce()
+				w.pass(500 * time.Millisecond)
+			}
+		}
+		steps(20 * time.Second)
+		w.wantOpen("start", gA)
+		w.kill(gA)
+		steps(8 * time.Second)
+		w.wantOpen("the daemon was killed", gB)
+		g := w.nodes[gA]
+		var far string // a PE
+		for _, p := range g.mode.pws {
+			if p != gB {
+				far = p
+			}
+		}
+		g.late = map[string]time.Time{far: w.clock.Add(late)}
+		if late < time.Hour {
+			g.late[gB] = w.clock.Add(time.Hour) // the way to the other gateway does not matter
+		}
+		w.boot(gA)
+		steps(8 * time.Second)
+		w.wantOpen("a pseudowire is missing", gB)
+		if why := g.x.vnis[mhVNI].gw.why; !strings.Contains(why, "PE "+far+" cannot be reached yet") {
+			t.Error(why)
+		}
+		if late < time.Hour {
+			w.pass(4 * time.Second)
+			w.check("a pseudowire is missing")
+			steps(4 * time.Second)
+			w.wantOpen("all are up", gA)
+			w.pass(4 * time.Second)
+			w.check("all are up")
+		} else {
+			steps(gwWhole - 6*time.Second)
+			w.wantOpen("it does not come", gA)
+		}
+		w.close()
+	}
+}
+
 func TestMultisitePauseWhileStarting(t *testing.T) {
 	w := newMSNet(t, 4, msModes("mpls"))
 	defer w.close()
@@ -1602,6 +1655,10 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 				switch {
 				case !g.alive:
 					w.note("%s starts", g.name)
+					g.late = map[string]time.Time{}
+					for _, p := range g.mode.pws {
+						g.late[p] = w.clock.Add(time.Duration(w.rnd.Intn(8000)) * time.Millisecond)
+					}
 					w.boot(g.name)
 				case !g.frozen.IsZero():
 					w.note("%s goes on", g.name)

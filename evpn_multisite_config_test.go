@@ -141,7 +141,7 @@ func TestMultisiteGates(t *testing.T) {
 	g := newBDGates()
 	kicks, wakes := 0, 0
 	g.watch(func() { wakes++ })
-	if !g.confirmed(10) || g.canForward(10) {
+	if !g.confirmed(10) || len(g.peers(10)) > 0 {
 		t.Fatal("without a manager nothing forwards")
 	}
 	g.attach(func() { kicks++ })
@@ -156,8 +156,8 @@ func TestMultisiteGates(t *testing.T) {
 		t.Fatal("confirmed by a pass that did not know")
 	}
 	wakes = 0
-	g.done(g.view(), map[int]int{10: 1})
-	if !g.confirmed(10) || !g.canForward(10) || wakes != 1 {
+	g.done(g.view(), map[int]map[netip.Addr]bool{10: {ip("10.0.3.1"): true}})
+	if !g.confirmed(10) || !g.peers(10)[ip("10.0.3.1")] || wakes != 1 {
 		t.Fatalf("not confirmed, or not told (%d)", wakes)
 	}
 	pe := ip("10.0.2.1")

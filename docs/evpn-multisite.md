@@ -107,6 +107,10 @@ the other side is a VPLS, an ordinary VTEP that blocks its pseudowires (LDP stat
   routes (End-of-RIB) and 3 seconds more, on standby. It says meanwhile that it starts, so that of two
   that start together only the one that will be elected goes on. The same 3 seconds apply to a VNI or an instance
   that is added later.
+  While another gateway forwards, it also waits until every PE of the bridge domain can be reached: a pseudowire
+  can come up half a minute after the BGP routes, when LDP is refused at first and tries again. It does so
+  for a minute at most, because a PE may be down; nothing is lost meanwhile.
+  `show evpn multisite` names the PE meanwhile (`PE 10.255.0.4 cannot be reached yet`).
 - **Handover.** The gateway that gives the role up stops first and then says so; the other one
   starts when it has heard it. When a gateway fails, the other one starts when BGP
   has withdrawn its routes and nothing was heard of it on the sides (below) for a second. Use

@@ -55,6 +55,7 @@ const (
 	gwProbeHold  = time.Second
 	gwLostAfter  = 3 * time.Second // a side without VTEPs or PEs counts as lost
 	gwBackAfter  = 10 * time.Second
+	gwWhole      = time.Minute // after a start, for paths to all PEs, while another gateway forwards
 	gwStill      = time.Second // without a beat, which comes four times a second: the daemon stood still
 	gwBlockMin   = 10 * time.Second
 	gwBlockMax   = 300 * time.Second
@@ -522,7 +523,7 @@ func (s *evpnMS) lapse(now time.Time, old *leaseEnd, warn bool) {
 	}
 	s.doubt = mhDoubt{1, now, now, now.Add(doubtMax)}
 	for _, g := range s.e.gateways() {
-		g.lapsed = true
+		g.lapsed, g.born = true, now
 		if g.open {
 			g.why = "this router stood still"
 			s.set(g, false, now)
@@ -805,8 +806,15 @@ func (s *evpnMS) isGateway(m *EVPN, pe netip.Addr) bool {
 
 // mplsAlive: there is a PE, not a gateway, behind a working path or pseudowire.
 func (g *evpnGW) mplsAlive() bool {
-	if g.plan.PWs && g.x.gates.canForward(g.plan.BD) || g.plan.EVI == 0 && !g.plan.PWs {
+	if g.plan.EVI == 0 && !g.plan.PWs {
 		return true
+	}
+	if g.plan.PWs {
+		for pe, up := range g.x.gates.peers(g.plan.BD) {
+			if up && !g.x.ms.peers[pe] {
+				return true
+			}
+		}
 	}
 	if g.mv != nil {
 		for pe, t := range g.mv.mpls.tx {
@@ -816,6 +824,26 @@ func (g *evpnGW) mplsAlive() bool {
 		}
 	}
 	return false
+}
+
+// missing is a PE that cannot be reached yet: its path or pseudowire comes later than others.
+func (g *evpnGW) missing() (first netip.Addr) {
+	add := func(pe netip.Addr, up, gateway bool) {
+		if !up && !gateway && (!first.IsValid() || pe.Less(first)) {
+			first = pe
+		}
+	}
+	if g.plan.PWs {
+		for pe, up := range g.x.gates.peers(g.plan.BD) {
+			add(pe, up, g.x.ms.peers[pe])
+		}
+	}
+	if g.mv != nil {
+		for pe, t := range g.mv.mpls.tx {
+			add(pe, t.up, g.x.ms.isGateway(g.m, pe))
+		}
+	}
+	return first
 }
 
 // elect says whether this gateway should forward for a bridge domain, and whether it could.
@@ -867,6 +895,12 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 	g.fwds = map[netip.Addr]bool{}
 	for _, a := range others {
 		g.fwds[a] = true
+	}
+	// one that forwards goes on until this one is as good
+	if lost == "" && !g.open && len(others) > 0 && !soon(g.born.Add(gwWhole)) {
+		if pe := g.missing(); pe.IsValid() {
+			lost = fmt.Sprintf("PE %s cannot be reached yet", pe)
+		}
 	}
 	mine := dfCandidate{Addr: me, AC: true, NoAC: lost != ""}
 	all, start = append(all, mine), append(start, mine)

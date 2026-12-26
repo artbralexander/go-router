@@ -611,7 +611,7 @@ func (l *L2VPN) sync() {
 		remote[n] = x
 	}
 	l.remoteMu.Unlock()
-	gates, ready := l.gates.view(), map[int]int{}
+	gates, ready := l.gates.view(), map[int]map[netip.Addr]bool{}
 	defer func() {
 		for id := range gates {
 			for _, p := range l.pws {
@@ -748,8 +748,11 @@ func (l *L2VPN) sync() {
 		}
 		if p.Kind == "vfi" && p.Bridge != 0 {
 			why := gates[p.Bridge].why(p.Peer)
-			if p.lost.IsZero() && (p.Up || why != "" && p.RemoteLabel != 0 && p.outIdx != 0) {
-				ready[p.Bridge]++
+			if !gates[p.Bridge].pes[p.Peer] {
+				if ready[p.Bridge] == nil {
+					ready[p.Bridge] = map[netip.Addr]bool{}
+				}
+				ready[p.Bridge][p.Peer] = p.lost.IsZero() && (p.Up || why != "" && p.RemoteLabel != 0 && p.outIdx != 0)
 			}
 			if why != "" {
 				p.Up, p.Reason = false, why
