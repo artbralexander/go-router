@@ -13,6 +13,7 @@ between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
 | VPNv4 and VPNv6 over SRv6, with other vendors' routers | RFC 9252 |
 | IS-IS announces locators, End and End.X SIDs | RFC 9352 |
 | Locators of [flexible algorithms](#flexible-algorithms) in IS-IS | RFC 9350, 9352 |
+| [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): bridge domains, segments, routing, point-to-point services (End.DT2U, End.DT2M, End.DX2, and uDT2U, uDT2M, uDX2) | RFC 9252, 9819 |
 | A closed border of the SR domain | RFC 8754 section 5.1 |
 
 Nothing of it is on by default. [What is missing](#what-is-missing) is at the end.
@@ -77,7 +78,7 @@ router bgp 65000
 | `segment-routing srv6 locator NAME` (address family of a VRF) | The VRF's routes are sent with a SID of this locator. One SID (End.DT46) serves both families when both name the same locator |
 | `segment-routing srv6 alloc mode per-vrf` | One SID per VRF: the only mode, and the default |
 | `segment-routing srv6 locator NAME` (`router isis`) | IS-IS announces the locator, its End SID, and an End.X SID per adjacency |
-| `neighbor X encapsulation-type srv6` (VPNv4, VPNv6) | VPN routes are exchanged with this neighbor with SIDs. Changing it resets the session |
+| `neighbor X encapsulation-type srv6` (VPNv4, VPNv6, L2VPN EVPN) | VPN routes are exchanged with this neighbor with SIDs. Changing it resets the session |
 
 The syntax is that of IOS XE, and of IOS XR where IOS XE has none. `encapsulation-type
 srv6` stands in the configuration of every neighbor, reflectors and routers of the same AS
@@ -202,7 +203,8 @@ twice, and there is no switch to open it:
    drops packets that arrive on an interface outside the domain and go to a known SID, on
    this router or beyond, those that would leave the domain, and those out of a VRF. Known
    are the router's own locators (the whole block when `block-len` or a micro-SID format
-   names it), all locators IS-IS learned, of whatever algorithm and reachable or not, and the locators of imported VPN routes.
+   names it), all locators IS-IS learned, of whatever algorithm and reachable or not, and the locators
+   of imported VPN and EVPN routes.
 
 If nftables refuses the table, no SID is installed: the router fails closed. The table is
 set up before the first SID and removed after the last.
@@ -347,7 +349,7 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 
 | Missing | Why |
 |---|---|
-| OSPFv3 (RFC 9513), EVPN over SRv6 | not written yet; use IS-IS |
+| OSPFv3 (RFC 9513) | not written yet; use IS-IS |
 | Global IPv4 and IPv6 unicast over SRv6 | The kernel's End.DT4 needs a VRF device: it cannot deliver into the default table. Put the Internet table in a VRF |
 | `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |
 | Flavors PSP, USP, USD | not announced, received ones are fine |
@@ -368,5 +370,6 @@ L3VPN in both directions, the packets on the wire, MTU, ECMP, routing headers an
 lists, changes at run time and restarts, and tries to get into a VRF from outside, from
 another VRF and across a transit router. `bash lab/srv6/vm.sh flex.sh` has two VRFs between
 the same routers, one on the shortest path and one on the path with the lowest delay, a
-border router between two levels, failures and the border. `bash lab/vpp/verify.sh srv6`
+border router between two levels, failures and the border. `bash lab/srv6/vm.sh evpn.sh` runs EVPN
+between three PEs. `bash lab/vpp/verify.sh srv6`
 runs SRv6 on a router with VPP. See [operations.md](operations.md#srv6-lab).

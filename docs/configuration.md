@@ -4429,14 +4429,15 @@ JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`,
 `df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
 
-## EVPN over MPLS
+## EVPN over MPLS and SRv6
 
 ```
 l2vpn evpn
  router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
 !
 l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
- encapsulation mpls                     ! the default and the only one
+ encapsulation mpls                     ! the default; or srv6, then with a locator:
+ segment-routing srv6 locator MAIN      ! SIDs of this instance ("encapsulation srv6" only)
  rd ASN:NN                              ! default PE-address:instance
  route-target import|export|both ASN:NN ! default ASN:instance
  control-word                           ! off by default
@@ -4465,10 +4466,12 @@ l2vpn evpn ethernet-segment 2
 ```
 
 The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
-to every PE (LDP or BGP labels), or a direct link.
+to every PE (LDP or BGP labels), or a direct link. With `encapsulation srv6` they need
+`neighbor X encapsulation-type srv6` in that family, and the router [SRv6](#segment-routing-over-ipv6-srv6);
+see [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6). All instances of a router have the same encapsulation.
 
 JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
-`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`encapsulation`, `srv6_locator`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
 `interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
 `advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
 [evpn-mpls.md](evpn-mpls.md).

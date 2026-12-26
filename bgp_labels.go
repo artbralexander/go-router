@@ -335,7 +335,7 @@ func (b *BGP) shownOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []b
 		if n.Fam == famIPv4 || n.Fam == famIPv6 {
 			return nil
 		}
-		return best.extra
+		return evpnOutExtra(a, best)
 	}
 	if l, ok := srv6OutLabel(a, best); ok && isVPN(n.Fam) { // srv6_bgp.go
 		return l

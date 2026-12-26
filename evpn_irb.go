@@ -199,7 +199,7 @@ func (i *evpnIRB) stop() {
 		i.forget(v)
 	}
 	for n := range i.svi {
-		i.e.bgp.RemoveLocal(n)
+		i.e.retract(n)
 		delete(i.svi, n)
 	}
 	i.started = false
@@ -232,13 +232,13 @@ func (i *evpnIRB) advertiseSVIs() {
 			s := fmt.Sprint(at.ExtCommunities)
 			if want[n] = s; i.svi[n] != s {
 				i.svi[n] = s
-				e.bgp.SetLocal(n, at, extra)
+				e.announce(n, at, extra)
 			}
 		}
 	}
 	for n := range i.svi {
 		if _, ok := want[n]; !ok {
-			e.bgp.RemoveLocal(n)
+			e.retract(n)
 			delete(i.svi, n)
 		}
 	}

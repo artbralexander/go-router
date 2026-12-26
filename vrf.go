@@ -412,7 +412,10 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		var sid netip.Addr
 		if want && evpn {
 			if v.cfg.VNI == 0 {
-				want = m.wantsMPLS(v, best, prefix, field, host)
+				s, srv6 := m.srv6ImportEVPN(n, best, field, prefix.Addr().Is6()) // srv6_vrf.go
+				if want = m.wantsMPLS(v, best, prefix, field, host, srv6); want && srv6 {
+					sid, want = s, s.IsValid()
+				}
 			} else if v.byGateway(gw, vni) {
 				want = rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT)
 			} else if want = vni != 0 && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
@@ -464,6 +467,9 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		}
 		if evpn && v.cfg.VNI == 0 {
 			info.VNI, info.Labels, info.Ifindex = 0, []uint32{fieldLabel(field)}, 0
+			if sid.IsValid() {
+				info.Labels = nil
+			}
 		}
 		if wgIndex != 0 {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil

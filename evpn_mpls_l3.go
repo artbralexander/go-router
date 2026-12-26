@@ -62,6 +62,8 @@ func planIRBMPLS(c *Config) irbPlan {
 				p.Idle = append(p.Idle, irbIdle{Interface: v.Bridge, VNI: x.ID, Why: "routing over MPLS: vrf " + v.VRF + " has a vni and routes over VXLAN"})
 			case !vp.vpn:
 				p.Idle = append(p.Idle, irbIdle{Interface: v.Bridge, VNI: x.ID, Why: "routing over MPLS: vrf " + v.VRF + " has no rd"})
+			case ev.SRv6 && !c.VRFs[j].srv6Any():
+				p.Idle = append(p.Idle, irbIdle{Interface: v.Bridge, VNI: x.ID, Why: "routing over SRv6: vrf " + v.VRF + " has no locator (segment-routing srv6 locator in its address family of router bgp)"})
 			default:
 				v.L3Label, v.L3RT = vp.label, vp.exportRT
 			}
@@ -118,14 +120,15 @@ func (m *VRFs) exportType5(v *VRF, n nlri, a *pathAttrs) {
 	a = a.clone()
 	a.NextHop, a.LinkLocal = netip.Addr{}, netip.Addr{} // not the CE's: exportAttrs sets ours
 	setRouteTargets(a, v.p.exportRT)
+	m.srv6Export(v, n.Fam, a) // to neighbors with "encapsulation-type srv6"
 	v.type5s[n] = true
 	m.global.SetLocal(t5, a, extra)
 }
 
 // wantsMPLS decides whether a VRF without an L3VNI takes a type 5 route, or the address of
 // a type 2 route.
-func (m *VRFs) wantsMPLS(v *VRF, best *bgpPath, p netip.Prefix, field uint32, host *hostImport) bool {
-	if !v.p.vpn || fieldLabel(field) < mplsLabelMin || !mplsEncap(best.Attrs.ExtCommunities) || !rtMatch(best.Attrs.ExtCommunities, v.p.importRT) {
+func (m *VRFs) wantsMPLS(v *VRF, best *bgpPath, p netip.Prefix, field uint32, host *hostImport, srv6 bool) bool {
+	if !v.p.vpn || !srv6 && fieldLabel(field) < mplsLabelMin || !mplsEncap(best.Attrs.ExtCommunities) || !rtMatch(best.Attrs.ExtCommunities, v.p.importRT) {
 		return false
 	}
 	if host == nil {

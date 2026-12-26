@@ -883,13 +883,13 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
-| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
-| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn summary` | EVPN over MPLS or SRv6 ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels or SIDs, number of PEs and MACs, and why an instance is idle |
 | `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
 | `show l2vpn evpn evi <1-65535>` | One instance |
-| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label or SID, next hop and transport labels, or why it cannot be reached |
 | `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
-| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels or SIDs |
 | `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN

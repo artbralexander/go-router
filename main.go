@@ -118,6 +118,7 @@ type Router struct {
 	// who follows its state (srv6Changed)
 	srv6VRFs atomic.Pointer[VRFs]
 	srv6ISIS atomic.Pointer[ISIS]
+	srv6EVPN atomic.Pointer[evSRv6]
 	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
 	raIfaces atomic.Pointer[[]string]
 	cfgPath  string

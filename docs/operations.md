@@ -1509,7 +1509,10 @@ measured loss, the attempts to get into a VRF
 from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
 `bash lab/srv6/vm.sh flex.sh`) has five bgprouters with
 [locators of a flexible algorithm](srv6.md#flexible-algorithms): which way the packets of each VRF
-take, two IS-IS levels, failures, and the border. Then `TestSRv6Kernel` runs as root in the
+take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
+[EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) between three PEs: it counts broadcasts at every host of an
+instance with a server on two PEs, routes between subnets, joins two ports, sends frames to the SIDs
+from inside and outside the domain, and changes a locator. Then `TestSRv6Kernel` runs as root in the
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).
@@ -1874,6 +1877,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
 | VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
 | A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
+| An EVPN instance over SRv6 is up, but a PE is missing or gets no frames | `show l2vpn evpn evi N detail`: no PE at all means that `encapsulation-type srv6` is missing for the neighbor in `address-family l2vpn evpn`, or the route targets differ; a reason beside the PE is about the way to its SID. If only large frames are lost, the core MTU is below 1554. Spanning tree and CDP frames never cross. See [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6) |
 | Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |

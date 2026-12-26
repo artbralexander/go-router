@@ -38,8 +38,22 @@ type srv6Service struct {
 
 func (s srv6Service) valid() bool { return s.SID.IsValid() }
 
+// net is the part of the domain the SID lies in: its locator, if the sender says how long
+// that is, or the SID alone.
+func (s srv6Service) net() netip.Prefix {
+	bits := 128
+	if s.Block+s.Node >= 32 {
+		bits = min(s.Block+s.Node, 128)
+	}
+	p, _ := s.SID.Prefix(bits)
+	return p
+}
+
 // encodeSRv6L3 is the Prefix-SID attribute with one SRv6 L3 Service TLV.
-func encodeSRv6L3(s srv6Service) []byte {
+func encodeSRv6L3(s srv6Service) []byte { return encodeSRv6(psidL3Service, s) }
+
+// encodeSRv6 is a service TLV of either type.
+func encodeSRv6(typ byte, s srv6Service) []byte {
 	info := append([]byte{0}, s.SID.AsSlice()...)
 	info = append(info, 0)
 	info = binary.BigEndian.AppendUint16(info, s.Behavior)
@@ -49,7 +63,7 @@ func encodeSRv6L3(s srv6Service) []byte {
 	}
 	sub := append([]byte{0, psidSubSID}, binary.BigEndian.AppendUint16(nil, uint16(len(info)))...)
 	sub = append(sub, info...)
-	return append(append([]byte{psidL3Service}, binary.BigEndian.AppendUint16(nil, uint16(len(sub)))...), sub...)
+	return append(append([]byte{typ}, binary.BigEndian.AppendUint16(nil, uint16(len(sub)))...), sub...)
 }
 
 // prefixSIDTLVs splits the attribute. Types this router does not know are fine.
@@ -140,12 +154,17 @@ func checkPrefixSID(v []byte) (service bool, err error) {
 
 // srv6L3 is the L3 service of a route's attributes. has says that there is one, which
 // may be unusable (s not valid): such a route must not be taken for an MPLS one.
-func (a *pathAttrs) srv6L3() (s srv6Service, has bool) {
+func (a *pathAttrs) srv6L3() (s srv6Service, has bool) { return a.srv6Service(psidL3Service) }
+
+// srv6L2 is the same for the L2 service (EVPN).
+func (a *pathAttrs) srv6L2() (s srv6Service, has bool) { return a.srv6Service(psidL2Service) }
+
+func (a *pathAttrs) srv6Service(want byte) (s srv6Service, has bool) {
 	if a == nil || len(a.PrefixSID) == 0 {
 		return s, false
 	}
 	_ = prefixSIDTLVs(a.PrefixSID, func(typ byte, _, val []byte) {
-		if typ == psidL3Service && !has { // only the first one counts
+		if typ == want && !has { // only the first one counts
 			has = true
 			if x, ok, err := decodeSRv6Service(val); ok && err == nil {
 				s = x
@@ -207,6 +226,18 @@ func (s srv6Service) restore(label uint32) netip.Addr {
 	return sidPutBits(s.SID, s.TransOff, s.TransLen, label>>(20-s.TransLen))
 }
 
+// restoreField is restore for a label field of an EVPN route, all 24 bits of which can
+// carry a part of the SID (RFC 9252 section 4).
+func (s srv6Service) restoreField(field uint32) netip.Addr {
+	switch {
+	case s.TransLen == 0:
+		return s.SID
+	case s.TransLen > 24:
+		return netip.Addr{}
+	}
+	return sidPutBits(s.SID, s.TransOff, s.TransLen, field&0xffffff>>(24-s.TransLen))
+}
+
 // sidFor reports whether a behavior delivers packets of the family to a VRF or a customer.
 func sidFor(behavior uint16, v6 bool) bool {
 	switch behavior {
@@ -225,15 +256,9 @@ func sidFor(behavior uint16, v6 bool) bool {
 // srv6RouteSID is the SID packets to a received VPN route go to. has is false for a route
 // without an SRv6 service; an error says why one with it cannot be used.
 func srv6RouteSID(best *bgpPath, v6 bool) (sid netip.Addr, has bool, err error) {
-	s, has := best.Attrs.srv6L3()
-	if !has {
-		return netip.Addr{}, false, nil
-	}
-	if !s.valid() {
-		return netip.Addr{}, true, fmt.Errorf("no usable SID in the route")
-	}
-	if !sidFor(s.Behavior, v6) {
-		return netip.Addr{}, true, fmt.Errorf("the SID's behavior is %s", sidBehaviorName(s.Behavior))
+	s, has, err := best.Attrs.srv6L3For(v6)
+	if !has || err != nil {
+		return netip.Addr{}, has, err
 	}
 	ls := labelsFromField(best.extra)
 	if s.TransLen > 0 && len(ls) != 1 {
@@ -249,22 +274,51 @@ func srv6RouteSID(best *bgpPath, v6 bool) (sid netip.Addr, has bool, err error) 
 	return sid, true, nil
 }
 
+// srv6L3For is srv6L3 with the reason why packets of a family cannot be sent there.
+func (a *pathAttrs) srv6L3For(v6 bool) (s srv6Service, has bool, err error) {
+	if s, has = a.srv6L3(); !has {
+		return s, false, nil
+	}
+	if !s.valid() {
+		return s, true, fmt.Errorf("no usable SID in the route")
+	}
+	if !sidFor(s.Behavior, v6) {
+		return s, true, fmt.Errorf("the SID's behavior is %s", sidBehaviorName(s.Behavior))
+	}
+	return s, true, nil
+}
+
+// srv6FieldSID is srv6RouteSID for an EVPN route, with the label field of its L3 service.
+func srv6FieldSID(a *pathAttrs, field uint32, v6 bool) (sid netip.Addr, has bool, err error) {
+	s, has, err := a.srv6L3For(v6)
+	if !has || err != nil {
+		return netip.Addr{}, has, err
+	}
+	if sid = s.restoreField(field); !sidAddr(sid) {
+		return netip.Addr{}, true, fmt.Errorf("%s cannot be a SID", sid)
+	}
+	return sid, true, nil
+}
+
 // sidAddr: an address that can be a SID at all.
 func sidAddr(a netip.Addr) bool { return a.Is6() && !a.Is4In6() && a.IsGlobalUnicast() }
 
 // ---------------------------------------------------------------- sessions
 
 // srv6VPN reports whether VPN routes of the family are exchanged with their SIDs.
-func (n *NeighborConfig) srv6VPN(f afiSafi) bool { return isVPN(f) && n.afOptions(f).SRv6 }
+func (n *NeighborConfig) srv6VPN(f afiSafi) bool {
+	return (isVPN(f) || f == famEVPN) && n.afOptions(f).SRv6
+}
 
 // srv6Accept refuses VPN routes with SIDs from neighbors in other ASes that are not
 // configured for them: such a route would steer packets of this domain to any address.
 func srv6Accept(s *session, n nlri, a *pathAttrs) bool {
-	if !isVPN(n.Fam) || a == nil || len(a.PrefixSID) == 0 || s.peer.ibgp || s.peer.confed || s.peer.cfg.srv6VPN(n.Fam) {
+	if !isVPN(n.Fam) && n.Fam != famEVPN || a == nil || len(a.PrefixSID) == 0 || s.peer.ibgp || s.peer.confed || s.peer.cfg.srv6VPN(n.Fam) {
 		return true
 	}
-	_, has := a.srv6L3()
-	return !has
+	_, l3 := a.srv6L3()
+	_, l2 := a.srv6L2()
+	return !l3 && !l2
 }
 
 // srv6Out prepares the attributes a route is advertised with to s; false means that it
@@ -275,7 +329,14 @@ func (b *BGP) srv6Out(s *session, best *bgpPath, a *pathAttrs) bool {
 	}
 	fam := best.NLRI.Fam
 	svc, has := best.Attrs.srv6L3()
-	if !isVPN(fam) || !has {
+	_, l2 := best.Attrs.srv6L2()
+	if fam == famEVPN && l2 && best.src == nil {
+		return s.peer.cfg.srv6VPN(fam) // nothing else tells how to reach the instance
+	}
+	if fam == famEVPN {
+		has = has || l2
+	}
+	if !isVPN(fam) && fam != famEVPN || !has {
 		if nextHopChanged(a, best) {
 			a.stripSRv6()
 		}
@@ -301,7 +362,9 @@ func (b *BGP) srv6Out(s *session, best *bgpPath, a *pathAttrs) bool {
 	if !nh.IsValid() {
 		nh = svc.SID
 	}
-	svc, _ = svc.transpose()
+	if fam != famEVPN {
+		svc, _ = svc.transpose()
+	}
 	a.NextHop, a.LinkLocal, a.PrefixSID = nh, netip.Addr{}, encodeSRv6L3(svc)
 	return true
 }
@@ -321,6 +384,24 @@ func srv6OutLabel(a *pathAttrs, best *bgpPath) (label []byte, ok bool) {
 	svc, _ := best.Attrs.srv6L3()
 	_, v := svc.transpose()
 	return mplsLabelField(v, true), true
+}
+
+// evpnOutExtra is the part of an EVPN route after its key as it is advertised: a type 5
+// route of a VRF has the VRF's label, or its SID and no label (RFC 9252 section 6.5).
+func evpnOutExtra(a *pathAttrs, best *bgpPath) []byte {
+	if best.src != nil || a == nil || best.NLRI.Fam != famEVPN || len(best.NLRI.EVPN) == 0 || best.NLRI.EVPN[0] != evpnIPPrefix {
+		return best.extra
+	}
+	if _, sent := a.srv6L3(); !sent {
+		return best.extra
+	}
+	r, err := evpnFromKey(best.NLRI.EVPN, best.extra)
+	if err != nil {
+		return best.extra
+	}
+	r.Labels = []uint32{evImplicitNull}
+	_, extra := r.nlri()
+	return extra
 }
 
 // offersExtNextHopVPN is offersExtNextHop for VPNv4.

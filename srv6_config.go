@@ -211,6 +211,11 @@ func (c *Config) srv6Source() netip.Addr {
 	return netip.Addr{}
 }
 
+// srv6Any: the VRF has a SID for some address family.
+func (v *VRFConfig) srv6Any() bool {
+	return v.BGP != nil && (v.BGP.SRv6["ipv4"].Locator != "" || v.BGP.SRv6["ipv6"].Locator != "")
+}
+
 // validateSRv6 checks what can never work. References to locators that do not exist are
 // no error: the lines may come in any order, and "show segment-routing srv6" says so.
 func validateSRv6(c *Config) error {
@@ -414,8 +419,8 @@ func addSRv6Grammar(g map[string]*cliNode) {
 	for _, p := range childNamed(g[modeBGPAF], "neighbor").children {
 		mergeNodes(p, []*cliNode{kw("encapsulation-type", "How packets to the neighbor's VPN routes travel",
 			kw("srv6", "In IPv6, to the SIDs of the routes (RFC 9252)").set(func(b *iosB, t []string) error {
-				if b.bgpAF != "ipv4-vpn" && b.bgpAF != "ipv6-vpn" {
-					return fmt.Errorf("encapsulation-type belongs to address-family vpnv4 and vpnv6")
+				if b.bgpAF != "ipv4-vpn" && b.bgpAF != "ipv6-vpn" && b.bgpAF != "evpn" {
+					return fmt.Errorf("encapsulation-type belongs to address-family vpnv4, vpnv6 and l2vpn evpn")
 				}
 				b.neighbor(t[1]).setAFOptions(b.bgpAF, func(o *NeighborAFOptions) { o.SRv6 = true })
 				return nil
