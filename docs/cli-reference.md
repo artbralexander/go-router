@@ -1105,7 +1105,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host, and its dynamic outside translation |
 | `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
-| `clear ip nbar protocol-discovery`, `clear ip nbar protocol-discovery interface IF` | Start the traffic counts per application again |
+| `clear ip nbar protocol-discovery`, `clear ip nbar protocol-discovery interface WORD` | Start the traffic counts per application again |
 | `clear ip nat port-mapping *`, `clear ip nat port-mapping host ADDRESS`, `clear ip nat port-mapping tcp <1-65535>`, `clear ip nat port-mapping udp <1-65535>`, `clear ip nat port-mapping vrf WORD` | Close ports that inside hosts opened, with their connections |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
@@ -1152,7 +1152,7 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
 | `show ip nbar protocol-discovery` | Traffic of each application on the interfaces with `ip nbar protocol-discovery`, the most traffic first ([nbar.md](nbar.md)) |
-| `show ip nbar protocol-discovery interface IF`, `show ip nbar protocol-discovery interface IF top-n <1-255>` | One interface |
+| `show ip nbar protocol-discovery interface WORD`, `show ip nbar protocol-discovery interface WORD top-n <1-255>` | One interface |
 | `show ip nbar protocol-discovery top-n <1-255>` | Only the applications with the most traffic |
 | `show ip nbar protocol-id`, `show ip nbar protocol-id WORD` | Applications that `match protocol` knows, with their numbers |
 | `show ip nbar statistics` | Application recognition: whether it runs and for whom, lines that cannot match, connections recognised and unknown, limits hit |
@@ -1540,8 +1540,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
 | `/api/nbar` | `show ip nbar`: `active`, `error`, `used_by`, `interfaces` (each with `applications`: packets, bytes and rates in and out), `counters`, `problems` |
 | `/api/nbar/applications` | `show ip nbar protocol-id`: `name`, `id`, `description`, `custom` |
-| `POST /api/nbar/clear[?interface=IF]` | `clear ip nbar protocol-discovery` |
-| `POST /api/nbar/names` | `monitor ip nbar`: a stream of JSON lines with `time`, `client`, `server`, `protocol`, `application`, `name`; body `host`, `seconds`. Local API socket only |
+| `/api/nbar/clear` | `POST`: `clear ip nbar protocol-discovery` (query `interface`) |
+| `/api/nbar/names` | `POST`: `monitor ip nbar`: a stream of JSON lines with `time`, `client`, `server`, `protocol`, `application`, `name`; body `host`, `seconds`. Local API socket only |
 | `/api/restconf` | `show restconf`: `enabled`, `https`, `listen`, `yang_modules`, `open_streams`. RESTCONF itself is under `/restconf` ([restconf.md](restconf.md)) |
 | `/api/gnmi` | `show gnxi state`: `enabled`, servers with ports, `listeners`, `connections`, `methods` with counters, `subscribers` (paths without keys) |
 | `/api/netconf` | `show netconf-yang`: `enabled`, `ssh_port`, `ssh_server`, `candidate_datastore`, `candidate_modified`, `sessions`, `locks`, `counters`, `capabilities` |

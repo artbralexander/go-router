@@ -161,6 +161,11 @@ func (k *nbarFake) learn(flush bool, del []nbarLearnKey, add map[nbarLearnKey]in
 	return nil
 }
 
+// nbarParse reads a configuration that lacks the router ID.
+func nbarParse(text string) (*Config, error) {
+	return parseIOS("router-id 192.0.2.1\n" + strings.TrimPrefix(text, "router-id 192.0.2.1\n"))
+}
+
 type nbarRig struct {
 	t   testing.TB
 	g   *nbarEngine
@@ -182,7 +187,7 @@ interface eth1
 
 func newNBARRig(t testing.TB, text string) *nbarRig {
 	t.Helper()
-	c, err := parseIOS(text)
+	c, err := nbarParse(text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,7 +603,7 @@ func TestNBARLearns(t *testing.T) {
 		t.Errorf("after a refusal: %v", r.k.maps)
 	}
 	// without policy routing nothing is remembered
-	c, _ := parseIOS("interface eth1\n ip nbar protocol-discovery\n")
+	c, _ := nbarParse("interface eth1\n ip nbar protocol-discovery\n")
 	r.g.configure(c)
 	if len(r.g.seen) != 0 {
 		t.Error("remembered without policy routing")
@@ -671,7 +676,7 @@ route-map apps permit 10
 `
 
 func TestNBARConfig(t *testing.T) {
-	c, err := parseIOS(nbarText)
+	c, err := nbarParse(nbarText)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +686,7 @@ func TestNBARConfig(t *testing.T) {
 			t.Errorf("render lacks %q\n%s", l, out)
 		}
 	}
-	c2, err := parseIOS(out)
+	c2, err := nbarParse(out)
 	if err != nil || renderIOS(c2) != out {
 		t.Fatalf("round trip: %v", err)
 	}
@@ -695,7 +700,7 @@ func TestNBARConfig(t *testing.T) {
 		"ip nbar custom x composite server-name 192.0.2.1\n", "ip nbar custom x tcp range 9 8\n", "ip nbar custom x tcp range 1 60000\n",
 		"route-map a permit 10\n match protocol nosuchapp\n!\ninterface eth1\n ip policy route-map a\n",
 	} {
-		if _, err := parseIOS(bad); err == nil {
+		if _, err := nbarParse(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -703,7 +708,7 @@ func TestNBARConfig(t *testing.T) {
 
 // What "match protocol" could say before is unchanged and needs no recognition.
 func TestNBAROldConfigurations(t *testing.T) {
-	c, err := parseIOS("class-map match-any v\n match protocol ipv6\n match protocol ip\n!\npolicy-map p\n class v\n  set dscp ef\n!\ninterface eth1\n service-policy output p\n!\n" +
+	c, err := nbarParse("class-map match-any v\n match protocol ipv6\n match protocol ip\n!\npolicy-map p\n class v\n  set dscp ef\n!\ninterface eth1\n service-policy output p\n!\n" +
 		"class-map type inspect match-any web\n match protocol http\n match protocol tcp\n")
 	if err != nil {
 		t.Fatal(err)
@@ -717,7 +722,7 @@ func TestNBAROldConfigurations(t *testing.T) {
 }
 
 func TestNBARScripts(t *testing.T) {
-	c, err := parseIOS(nbarText)
+	c, err := nbarParse(nbarText)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,10 +752,9 @@ func TestNBARScripts(t *testing.T) {
 }
 
 func TestNBARFlowtable(t *testing.T) {
-	base := "firewall\n input-policy accept\n!\nfirewall acceleration flowtable\n"
-	c, err := parseIOS(nbarText)
+	c, err := nbarParse(nbarText)
 	if err != nil {
-		t.Skip(err, base)
+		t.Fatal(err)
 	}
 	no := nbarNoOffload(c)
 	if no["eth1"] == "" || no["eth2"] == "" || len(no) != 2 {
@@ -764,7 +768,7 @@ func TestNBARFlowtable(t *testing.T) {
 }
 
 func TestNBARProblems(t *testing.T) {
-	c, err := parseIOS(nbarText + "ip local policy route-map apps\ncontrol-plane\n service-policy input lan-in\n")
+	c, err := nbarParse(nbarText + "ip local policy route-map apps\ncontrol-plane\n service-policy input lan-in\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +781,7 @@ func TestNBARProblems(t *testing.T) {
 
 func nbarTestRuntime(t *testing.T, text string) (*nbarRuntime, *Config, *[]string, map[string][2]uint64) {
 	t.Helper()
-	c, err := parseIOS(text)
+	c, err := nbarParse(text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +818,7 @@ func TestNBARStatistics(t *testing.T) {
 	cs["over_host"] = [2]uint64{4, 400}
 	n.count()
 	// another application changes the table, whose counters start again
-	c2, _ := parseIOS(nbarText + "ip nbar custom third tcp 99\n")
+	c2, _ := nbarParse(nbarText + "ip nbar custom third tcp 99\n")
 	if err := n.apply(c2); err != nil || len(*loaded) != 2 {
 		t.Fatal(err, len(*loaded))
 	}
@@ -840,7 +844,7 @@ func TestNBARStatistics(t *testing.T) {
 }
 
 func TestNBARRate(t *testing.T) {
-	c, _ := parseIOS("interface eth1\n ip nbar protocol-discovery\n")
+	c, _ := nbarParse("interface eth1\n ip nbar protocol-discovery\n")
 	var s nbarStats
 	s.loaded(c)
 	name, now, sum := nbarCounter("in", 0, 1), time.Unix(1_700_000_000, 0), uint64(0)
