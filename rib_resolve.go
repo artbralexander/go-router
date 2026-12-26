@@ -372,6 +372,20 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	}
 	for _, h := range hops {
 		rs := m.resolvePath(r, h)
+		if ps := m.steered(p, h); rs.ok && len(ps) > 0 && (first || vni == 0) { // srte_rib.go
+			direct, onlink, first = false, true, false
+			mixed = mixed || len(ps) > 1
+			total := 0.0
+			for _, x := range ps {
+				total += float64(max(x.Weight, 1))
+			}
+			for _, x := range ps {
+				weighted = weighted || x.Weight > 0
+				share := float64(max(h.Weight, 1)) * float64(max(x.Weight, 1)) / total
+				add(PathNH{Addr: x.Addr, Ifindex: x.Ifindex, Labels: slices.Concat(x.Labels, h.Labels), Weight: h.Weight}, share)
+			}
+			continue
+		}
 		switch {
 		case !rs.ok:
 		case rs.direct:

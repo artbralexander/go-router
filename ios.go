@@ -102,6 +102,8 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
+	srtest iosSRTE // current segment list and policy (srte_config.go)
+
 	pwClass   string // current "pseudowire-class"
 	l2vfi     string // current "l2vpn vfi context"
 	l2tpClass string // current "l2tp-class" (ios_l2tp.go)

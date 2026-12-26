@@ -1016,7 +1016,7 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 	var alts []*bgpPath
 	for _, m := range multi {
 		if q := b.pathRoute(p, m); q != nil {
-			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels})
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels, Color: q.Color})
 			alts = append(alts, m)
 		}
 	}
@@ -1044,7 +1044,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		} else if v.VNI != 0 {
 			r.Encap, r.VNI, r.Ifindex, r.Onlink = "vxlan", v.VNI, v.Ifindex, true
 		} else {
-			r.Encap, r.Labels = "mpls", v.Labels
+			r.Encap, r.Labels, r.Color = "mpls", v.Labels, routeColor(best.Attrs.ExtCommunities)
 		}
 		r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities) // ospf_pe.go
 		return r
@@ -1056,7 +1056,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best.src.peer.ibgp {
 		dist = b.distance(true)
 	}
-	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED, Color: routeColor(best.Attrs.ExtCommunities)}
 	if best.labeled() {
 		r.lu = true
 		label := readLabel(best.extra) >> 4

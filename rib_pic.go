@@ -158,7 +158,7 @@ func (m *MainRIB) livePaths(r *Route) *Route {
 		return r
 	}
 	cp := *r
-	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.from, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].from, live[1:]
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Color, cp.from, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].Color, live[0].from, live[1:]
 	return &cp
 }
 

@@ -323,6 +323,10 @@ func (n *isisSRNode) read(t tlv, mt uint16) {
 						l.Labels = append(l.Labels, a.Label)
 					}
 				}
+				// the neighbor's address (RFC 5305 section 3.3, RFC 6119 section 4.3)
+				if a, ok := netip.AddrFromSlice(x.v); ok && (x.t == 8 && a.Is4() || x.t == 13 && a.Is6()) && !l.Remote.IsValid() {
+					l.Remote = a
+				}
 			}
 			n.links = append(n.links, l)
 			v = v[11+int(v[10]):]

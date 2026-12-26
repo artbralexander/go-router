@@ -55,7 +55,8 @@ type SR struct {
 	adjKeep time.Duration
 	started time.Time
 
-	refusals srRefusals // sr_late.go
+	refusals srRefusals  // sr_late.go
+	pol      srteManager // policies (srte.go)
 }
 
 type srStrays struct {
@@ -274,12 +275,18 @@ func (s *SR) publish(proto string, v *srView, adjs map[srAdjKey]bool) {
 	s.kick()
 }
 
-// recompute runs srCompute on what is known now. Caller holds mu.
-func (s *SR) recompute() {
+// sortedViews lists the views, the preferred protocol first. Caller holds mu.
+func (s *SR) sortedViews() []*srView {
 	vs := slices.Collect(maps.Values(s.views))
 	slices.SortFunc(vs, func(a, b *srView) int {
 		return cmp.Or(cmp.Compare(a.Distance, b.Distance), cmp.Compare(a.Proto, b.Proto))
 	})
+	return vs
+}
+
+// recompute runs srCompute on what is known now. Caller holds mu.
+func (s *SR) recompute() {
+	vs := s.sortedViews()
 	var ldp func(netip.Prefix, netip.Addr) (uint32, bool)
 	if l := s.ldp.Load(); l != nil {
 		ldp = l.label // an atomic snapshot: no lock
@@ -376,8 +383,12 @@ func (s *SR) Run(ctx context.Context) error {
 			}
 		}
 		active := ps != nil && len(s.views) > 0 && !s.noPush.Load()
+		table, steer := s.runPolicies(res.repaired(repaired, ldp)) // srte.go
+		free := s.pol.free
+		s.pol.free = nil
 		s.mu.Unlock()
-		s.syncLFIB(res.repaired(repaired, ldp))
+		s.syncLFIB(table)
+		s.freeBindings(free)
 
 		want := prefer
 		if ps != nil {
@@ -391,6 +402,9 @@ func (s *SR) Run(ctx context.Context) error {
 				s.mrib.SetSRLabeler(nil, prefer)
 			}
 			told = nil
+		}
+		if told != nil && steer && res.sameLabels(told) {
+			s.mrib.Relabel()
 		}
 		if told == nil || !res.sameLabels(told) {
 			told = res
@@ -438,8 +452,12 @@ func (s *SR) finish() {
 	for l := range keep {
 		delete(s.lfib, l) // stays in the kernel; the next process writes or sweeps it
 	}
+	s.pol.state.Store(nil)
+	free := slices.Collect(maps.Values(s.pol.ids))
+	s.pol.ids, s.pol.dynamic, s.pol.up, s.pol.since = nil, nil, nil, nil
 	s.mu.Unlock()
 	s.syncLFIB(nil)
+	s.freeBindings(free)
 	s.dpw.flush() // the labels are free for others when Run returns
 	s.mrib.SetSRLabeler(nil, [2]bool{})
 	if !grExiting.Load() {
