@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math/rand"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -398,7 +399,11 @@ func TestMcastSelective(t *testing.T) {
 func TestMcastRandom(t *testing.T) {
 	sets := []func() mcSet{func() mcSet { return mcSet{} }, func() mcSet { return mcSet{} }, anySource,
 		func() mcSet { return from("198.51.100.1") }, func() mcSet { return from("198.51.100.1", "198.51.100.2") }, func() mcSet { return allBut("198.51.100.2") }}
-	for seed := int64(1); seed <= 60; seed++ {
+	seeds := int64(20)
+	if os.Getenv("LAB_FULL") != "" {
+		seeds = 200
+	}
+	for seed := int64(1); seed <= seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			r := newMcRig(t, seed)
