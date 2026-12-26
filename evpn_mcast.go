@@ -185,6 +185,9 @@ type mcState struct {
 	Quiet   [2]bool                // no VTEP needs to see the reports and queries of the family
 	Joined  map[string][]mcKey     // of the segments' ports, the groups they get, whoever heard the report
 	All     []string               // ports that get every group
+	// Segs is for a VNI without the feature: the ports of Ethernet segments. The kernel's own
+	// snooping must not keep groups from them, because another VTEP may have heard the report.
+	Segs []string
 }
 
 // mcastDataplane carries out what the engine wants. Apply may take long; it runs outside
@@ -311,6 +314,7 @@ type evpnMcast struct {
 	plan   mcPlan
 	vnis   map[uint32]*mcVNI
 	segs   map[uint32]map[string]mcSeg
+	offs   map[uint32]mcOff // VNIs without the feature: what was set there
 	writer lateWriter[uint32]
 	out    []mcOut // to send when the lock is free
 	lease  time.Time
@@ -319,6 +323,11 @@ type evpnMcast struct {
 
 	// toRouter gives a report to the multicast routing of this router
 	toRouter func(bridge string, v6 bool, payload []byte)
+}
+
+type mcOff struct {
+	segs  string
+	retry time.Time
 }
 
 type mcOut struct {
@@ -330,7 +339,7 @@ type mcOut struct {
 
 func newEVPNMcast(e *EVPN) *evpnMcast {
 	x := &evpnMcast{e: e, log: slog.With("proto", "evpn"), wake: make(chan struct{}, 1), imet: make(chan struct{}, 1),
-		plan: mcPlan{}, vnis: map[uint32]*mcVNI{}, segs: map[uint32]map[string]mcSeg{}, learn: mcLearn}
+		plan: mcPlan{}, vnis: map[uint32]*mcVNI{}, segs: map[uint32]map[string]mcSeg{}, offs: map[uint32]mcOff{}, learn: mcLearn}
 	x.dp, _ = e.dp.(mcastDataplane)
 	x.writer.after = func(vni uint32, _ bool, err error) {
 		x.mu.Lock()
@@ -1006,6 +1015,11 @@ func (x *evpnMcast) sync(now time.Time) {
 			v.plan, v.dirty = p, true
 		}
 	}
+	for vni := range x.e.vnis {
+		if x.vnis[vni] == nil && x.e.mpls == nil && x.dp != nil {
+			x.without(vni, now)
+		}
+	}
 	for vni, v := range x.vnis {
 		if _, ok := x.plan[vni]; !ok && v.off.IsZero() {
 			// The IMET route goes back to "send me everything" first, and only then do the
@@ -1027,6 +1041,20 @@ func (x *evpnMcast) sync(now time.Time) {
 			v.segs, v.dirty = s, true
 		}
 	}
+}
+
+// without sees to a VNI that does not have the feature: what an earlier run left goes, and the
+// ports of segments get every group.
+func (x *evpnMcast) without(vni uint32, now time.Time) {
+	ports := slices.Sorted(maps.Keys(x.segs[vni]))
+	sig := fmt.Sprint(ports, x.segs[vni]) // also when a port returns, perhaps as another device
+	if o, ok := x.offs[vni]; ok && o.segs == sig && (o.retry.IsZero() || now.Before(o.retry)) {
+		return
+	}
+	x.offs[vni] = mcOff{segs: sig}
+	ev := x.e.vnis[vni]
+	st := mcState{mcDev: mcDev{vni, ev.bridge, ev.vxlan, slices.Clone(ev.ports)}, Segs: ports}
+	x.result(vni, x.writer.do(vni, true, func() error { return x.dp.McApply(st) }))
 }
 
 func (x *evpnMcast) portTimers(v *mcVNI, p *mcPort, now time.Time) (changed bool) {
@@ -1404,7 +1432,11 @@ func (x *evpnMcast) result(vni uint32, err error) {
 	v := x.vnis[vni]
 	if v == nil {
 		if err != nil {
-			x.log.Warn("multicast proxy: cleaning up failed", "vni", vni, "err", err)
+			x.log.Warn("multicast in a vni without the proxy: the ports cannot be set, will retry", "vni", vni, "err", err)
+			if o, ok := x.offs[vni]; ok {
+				o.retry = x.e.now().Add(mcRetry)
+				x.offs[vni] = o
+			}
 		}
 		return
 	}
@@ -1425,8 +1457,8 @@ func (x *evpnMcast) drop(v *mcVNI) {
 		go v.stop() // it waits for the listeners, which may wait for mu
 	}
 	delete(x.vnis, v.VNI)
-	d := v.mcDev
-	x.result(v.VNI, x.writer.do(v.VNI, true, func() error { return x.dp.McApply(mcState{mcDev: d}) }))
+	delete(x.offs, v.VNI)
+	x.without(v.VNI, x.e.now())
 	x.log.Info("multicast proxy stopped", "vni", v.VNI)
 }
 
@@ -1575,15 +1607,6 @@ func (x *evpnMcast) loop(ctx context.Context) {
 	if x.dp == nil {
 		return
 	}
-	// what an earlier run left in VNIs without the feature
-	x.mu.Lock()
-	for _, v := range x.e.vnis {
-		if _, on := x.plan[v.vni]; !on {
-			d := mcDev{v.vni, v.bridge, v.vxlan, slices.Clone(v.ports)}
-			x.result(v.vni, x.writer.do(v.vni, true, func() error { return x.dp.McApply(mcState{mcDev: d}) }))
-		}
-	}
-	x.mu.Unlock()
 	t := time.NewTimer(0)
 	defer t.Stop()
 	for {

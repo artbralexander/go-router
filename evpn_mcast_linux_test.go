@@ -238,4 +238,13 @@ func TestEVPNMcastKernel(t *testing.T) {
 		t.Errorf("settings are left: %s", out)
 	}
 	expect("off", s1, a, "2 3 4 s")
+	// without the feature, but with a segment: its port gets every group
+	router := func() string { return run("bridge -d link show dev mcs0") }
+	for _, segs := range [][]string{{"mcs0"}, nil} {
+		must(d2.(*linuxEVPNDataplane).McApply(mcState{mcDev: base.mcDev, Segs: segs}))
+		want := map[bool]string{true: "mcast_router 2", false: "mcast_router 1"}[segs != nil]
+		if out := router(); !strings.Contains(out, want) {
+			t.Errorf("segments %v: no %q in %s", segs, want, out)
+		}
+	}
 }

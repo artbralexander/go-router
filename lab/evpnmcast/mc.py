@@ -9,7 +9,7 @@
 
 recv, hear and wire print "ready", and on SIGTERM what they counted:
   recv, hear: got=N dup=N lost=N gap=MS (the longest time without a packet) first=MS (from
-  the start to the first one)
+  the start to the first one) at=TIME (when the longest gap began)
 """
 import collections, select, signal, socket, struct, sys, time
 

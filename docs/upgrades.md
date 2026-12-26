@@ -524,6 +524,16 @@ configuration changes.
 - Received type 2 routes with an IP address are still used for the MAC only, unless the VNI
   has one of the new lines of [evpn-irb.md](evpn-irb.md).
 
+### Multicast on Ethernet segments
+
+**Changed after 0.3.0**, for VTEPs with an Ethernet segment. Nothing in the configuration changes.
+
+- The kernel snoops IGMP and MLD in the bridge of a VNI as soon as something asks for groups there,
+  such as PIM on `br<VNI>` or a router behind a port. A segment's host reports its groups to one VTEP
+  only, so the other one, perhaps the designated forwarder, kept the groups from the segment. Ports
+  of segments now get every group, unless the VNI has the new
+  [selective multicast](evpn-multicast.md).
+
 ### OSPF, OSPFv3 and IS-IS details
 
 **Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details

@@ -563,6 +563,39 @@ func TestMcastLimitsAndErrors(t *testing.T) {
 	}
 }
 
+// Without the feature, the ports of segments are the only thing that is set.
+func TestMcastOffSegments(t *testing.T) {
+	r := newMcRig(t, 6)
+	r.addHosts()
+	for a := range r.nodes {
+		r.nodes[a].e.mcast.plan = mcPlan{}
+	}
+	r.run(3 * time.Second)
+	for a, want := range map[string][]string{"10.0.0.1": {"po1"}, "10.0.0.3": nil} {
+		if st, ok := r.dps[a].st[mhVNI]; !ok || st.On || !slices.Equal(st.Segs, want) {
+			t.Errorf("%s: %+v", a, st)
+		}
+	}
+	d := r.dps["10.0.0.1"]
+	delete(d.st, mhVNI)
+	r.run(30 * time.Second)
+	if _, ok := d.st[mhVNI]; ok {
+		t.Error("set again without a change")
+	}
+	r.link("10.0.0.1", "po1", false)
+	r.link("10.0.0.1", "po1", true)
+	r.run(10 * time.Second)
+	d.fail = errNotLinuxTest
+	r.link("10.0.0.1", "po1", false)
+	r.run(2 * time.Second)
+	d.fail = nil
+	delete(d.st, mhVNI)
+	r.run(12 * time.Second)
+	if _, ok := d.st[mhVNI]; !ok {
+		t.Error("not tried again")
+	}
+}
+
 // A daemon that stood still floods until it knows the present.
 func TestMcastLease(t *testing.T) {
 	r := newMcRig(t, 6)

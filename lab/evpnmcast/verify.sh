@@ -93,6 +93,7 @@ fin() { # NAME...: end them, their results are in the files
   for n; do IFS='|' read -r h what p <<<"${job[$n]}"; x "$h" pkill -TERM -f "mc.py $what"; wait "$p" 2>/dev/null; unset "job[$n]"; done
 }
 val() { sed -n "s/.*\b$2=\([-0-9]*\).*/\1/p" "$tmp/$1"; }
+enough() { local n m=$1; shift; for n; do [ "$(val "$n" got)" -ge "$m" ] || return 1; done; } # N NAME...
 short() { local n m=$1; shift; for n; do [ "$(val "$n" gap)" -gt 0 ] && [ "$(val "$n" gap)" -lt "$m" ] || return 1; done; } # MS NAME...: the longest gap, of those that got something
 send() { x "$1" python3 /mc.py send "$(dev "$1")" "$2" "$3" "$4" "$5"; } # HOST GROUP PORT PPS SECONDS
 wires() { # start counting toward every VTEP; wires_end prints "va vb vc vd" of a GROUP
@@ -181,6 +182,7 @@ section fail "The link and the VTEP that heard the report fail" && {
   sh_ srv 'ip link set s-a down'; sleep 7; sh_ srv 'ip link set s-a up'; wait $p; fin srv
   measure "longest gap, link of the designated forwarder down and up" "$(val srv gap)" ms
   check "never longer than the change of the forwarder" short 3000 srv
+  check "to the end" enough 3300 srv
   same "nothing twice" 0 "$(val srv dup)"
   wait_for 60 "the segment is whole again" has va 'po1 .*yes' show l2vpn evpn multicast detail
   recv srv srv $G 5001; sleep 3
@@ -189,6 +191,7 @@ section fail "The link and the VTEP that heard the report fail" && {
   sh_ va 'rm /hold'; sh_ srv 'ip link set s-a up'; wait $p; fin srv
   measure "longest gap, designated forwarder dead" "$(val srv gap)" ms
   check "the other VTEP takes over" short 4000 srv
+  check "to the end" enough 4100 srv
   same "nothing twice" 0 "$(val srv dup)"
   wait_for 90 "selective again" all_selective
 }
@@ -204,6 +207,7 @@ section dead "A daemon that is killed, and one that stands still" && {
   sh_ va 'rm /hold; date -u +"        started %T" >&2'; wait $p; fin old srv; cat "$tmp/old"
   measure "longest gap at a receiver, sender's VTEP killed and started" "$(val old gap)" ms
   check "it loses nothing to speak of" short 1000 old
+  check "to the end" enough 3800 old
   same "the multihomed host gets nothing twice" 0 "$(val srv dup)"
   wait_for 90 "selective again" all_selective
 
@@ -232,6 +236,8 @@ section change "Turned off and on, and restarted, with receivers" && {
       esac
       wait $p; fin a b
       measure "$v, $how: longest gap at hc and at srv" "$(val a gap)/$(val b gap)" ms
+      # a gap at the end is not seen as one
+      check "$v, $how: the packets arrive to the end" enough 2800 a b
       # a restart takes the VTEP's own links down on purpose
       [[ $how = restart* ]] || { check "$v, $how: no gap" short 500 a b; }
       same "$v, $how: nothing twice" "0 0" "$(val a dup) $(val b dup)"

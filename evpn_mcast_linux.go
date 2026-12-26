@@ -34,6 +34,7 @@ type linuxMcast struct {
 	progs  int
 	prog   int
 	vnis   map[uint32]*linuxMcVNI
+	segs   map[string]bool // ports of segments in VNIs without the feature, set to get every group
 
 	smu   sync.Mutex
 	socks map[string]*mcSock
@@ -58,7 +59,7 @@ type mcSock struct {
 var errNoVXLANMDB = errors.New("the kernel has no multicast entries for VXLAN devices (Linux 6.4 has them): every group is flooded")
 
 func (d *linuxEVPNDataplane) mcast() *linuxMcast {
-	d.mcOnce.Do(func() { d.mc = &linuxMcast{vnis: map[uint32]*linuxMcVNI{}, socks: map[string]*mcSock{}} })
+	d.mcOnce.Do(func() { d.mc = &linuxMcast{vnis: map[uint32]*linuxMcVNI{}, segs: map[string]bool{}, socks: map[string]*mcSock{}} })
 	return d.mc
 }
 
@@ -163,10 +164,21 @@ func (d *linuxEVPNDataplane) McApply(st mcState) error {
 	v := m.vnis[st.VNI]
 	if !st.On {
 		// nothing is touched where this feature never was
-		if v == nil && (err2 != nil || !l2tcHasAt(m.nl, vx, tcEgressParent, mcProgName)) {
-			return nil
+		var errs []error
+		if v != nil || err2 == nil && l2tcHasAt(m.nl, vx, tcEgressParent, mcProgName) {
+			errs = append(errs, m.clean(st, v))
 		}
-		return m.clean(st, v)
+		for _, p := range st.Ports {
+			switch had := m.segs[p]; {
+			case slices.Contains(st.Segs, p):
+				m.segs[p] = true
+				errs = append(errs, m.portRouter(p, brMcRouterPermanent))
+			case had:
+				delete(m.segs, p)
+				errs = append(errs, m.portRouter(p, brMcRouterAuto))
+			}
+		}
+		return errors.Join(errs...)
 	}
 	if err := errors.Join(err, err2); err != nil {
 		delete(m.vnis, st.VNI) // made again: from the start
@@ -461,9 +473,14 @@ func (m *linuxMcast) portRouter(port string, how byte) error {
 }
 
 func (m *linuxMcast) snooping(v *linuxMcVNI, st mcState) error {
-	all := map[string]bool{}
-	if st.Snoop {
-		all[st.VXLAN] = true
+	// While the hosts' groups are not all known, every port gets everything. Snooping cannot
+	// just be off then: the bridge would hear no reports for the time after.
+	all := map[string]bool{st.VXLAN: true}
+	if !st.Snoop {
+		for _, p := range st.Ports {
+			all[p] = true
+		}
+	} else {
 		for _, p := range st.All {
 			all[p] = true
 		}
