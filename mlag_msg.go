@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -147,6 +148,18 @@ type vpcMsg struct {
 	Again bool   `json:"again,omitempty"`
 	Ping  uint32 `json:"ping,omitempty"`
 	Pong  uint32 `json:"pong,omitempty"`
+	// Params are values to compare (mlag_check.go). They come before the full state, in
+	// parts, and count from that on.
+	Params     []vpcParam `json:"params,omitempty"`
+	NoGraceful bool       `json:"no_graceful,omitempty"`
+
+	STP *vpcSTPMsg `json:"stp,omitempty"` // mlag_stp.go
+	// Snoops says with the full state that the sender passes on IGMP and MLD (mlag_mcast.go)
+	Snoops bool          `json:"snoops,omitempty"`
+	Snoop  []vpcSnoopMsg `json:"snoop,omitempty"`
+	// Gateway are the addresses the sender routes for (mlag_gw.go), all of them
+	Gateway *vpcGatewayMsg `json:"gateway,omitempty"`
+	Track   *bool          `json:"track_down,omitempty"` // the sender's track object is down
 }
 
 func parseVPCMsg(b []byte) (m vpcMsg, err error) {
@@ -162,6 +175,9 @@ func parseVPCMsg(b []byte) (m vpcMsg, err error) {
 		default:
 			return m, fmt.Errorf("vpc %d has the unknown state %q", l.ID, l.State)
 		}
+	}
+	if err := cmp.Or(m.STP.check(), checkVPCParams(m.Params), checkVPCSnoop(m.Snoop), m.Gateway.check()); err != nil {
+		return m, err
 	}
 	if len(m.Legs) > vpcMaxLeg || len(m.MACs) > vpcBatch {
 		return m, errors.New("too many entries")

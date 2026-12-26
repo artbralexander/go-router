@@ -56,6 +56,12 @@ type VPCDomain struct {
 	NoAutoRecovery bool   `json:"no_auto_recovery,omitempty"`
 	ExcludeSVIs    string `json:"dual_active_exclude,omitempty"` // VLAN list
 	ControlVLAN    int    `json:"control_vlan,omitempty"`        // default 4094
+	PeerSwitch     bool   `json:"peer_switch,omitempty"`         // one spanning tree bridge ID for both
+	// NoGraceful: both routers close the vPCs whose settings differ, not only the secondary.
+	NoGraceful bool `json:"no_graceful_consistency,omitempty"`
+	// PeerGateway: packets for the other router's MAC addresses are routed here (mlag_gw.go).
+	PeerGateway bool `json:"peer_gateway,omitempty"`
+	Track       int  `json:"track,omitempty"` // while it is down the vPCs are the other router's
 }
 
 // VPCKeepalive is the second path between the routers, beside the peer link.
@@ -130,6 +136,9 @@ func (c *Config) validateVPC() error {
 	if d.ReloadDelay != 0 && (d.ReloadDelay < 60 || d.ReloadDelay > 3600) {
 		return fmt.Errorf("vpc domain %d: auto-recovery reload-delay must be 60-3600 seconds", d.ID)
 	}
+	if d.Track != 0 && !slices.ContainsFunc(c.Tracks, func(t TrackConfig) bool { return t.ID == d.Track }) {
+		return fmt.Errorf("vpc domain %d: track %d is not configured", d.ID, d.Track)
+	}
 	if d.ExcludeSVIs != "" {
 		if _, err := parseVLANList(d.ExcludeSVIs); err != nil {
 			return fmt.Errorf("vpc domain %d: %w", d.ID, err)
@@ -193,25 +202,34 @@ type vpcLeg struct {
 
 // vpcPlan is what the engine runs. Comparable parts decide what an update touches.
 type vpcPlan struct {
-	Domain    int
-	PeerLink  string
-	LinkPorts []string // ... and its member links, if it is a port-channel
-	VLAN      int
-	Down      []string   // interfaces the configuration shuts down: never brought up by vPC
-	Src, Dst  netip.Addr // keepalive path
-	VRF       string
-	Interval  time.Duration
-	Timeout   time.Duration
-	Key       string
-	Priority  int
-	SystemMAC string
-	Restore   time.Duration
-	Recover   time.Duration // of a running router whose peer went away; 0: never
-	Reload    time.Duration // likewise, after a start without a peer
-	Aging     time.Duration // of the MAC table
-	Legs      []vpcLeg
-	SVIs      []string // shut on the secondary while the peer link is down
-	Suspend   []string // orphan ports shut then too
+	Domain      int
+	PeerLink    string
+	LinkPorts   []string // ... and its member links, if it is a port-channel
+	VLAN        int
+	Down        []string   // interfaces the configuration shuts down: never brought up by vPC
+	Src, Dst    netip.Addr // keepalive path
+	VRF         string
+	Interval    time.Duration
+	Timeout     time.Duration
+	Key         string
+	Priority    int
+	SystemMAC   string
+	Restore     time.Duration
+	Recover     time.Duration // of a running router whose peer went away; 0: never
+	Reload      time.Duration // likewise, after a start without a peer
+	Aging       time.Duration // of the MAC table
+	Legs        []vpcLeg
+	STP         string // the spanning tree mode, "" without one
+	PeerSwitch  bool
+	NoGraceful  bool
+	Snoop       bool // IGMP and MLD snooping is on
+	Track       int
+	PeerGateway bool
+	GwPorts     []vpcGwPort
+	SVIs        []string   // shut on the secondary while the peer link is down
+	Suspend     []string   // orphan ports shut then too
+	Check       []vpcParam // to compare with the other router's
+	Missing     []string   // VLANs of vPCs that the peer link does not carry
 }
 
 // planVPC returns the plan, or why the domain does nothing.
@@ -239,8 +257,8 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 		return p, "the keepalive's VRF " + d.Keepalive.VRF + " is not defined"
 	case link == nil:
 		return p, "no interface is the \"vpc peer-link\""
-	case c.L2.STP != nil:
-		return p, "a spanning tree is configured, which vPC does not support yet"
+	case c.L2.STP != nil && !c.L2.engineSTP():
+		return p, "the spanning tree is the kernel's (mode stp), which knows nothing of the other router: use mode rstp, rapid-pvst or mst"
 	case link.Mode != "trunk":
 		return p, "the peer link " + link.Name + " is not a trunk (switchport mode trunk)"
 	}
@@ -254,6 +272,13 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 	p.Dst, _ = netip.ParseAddr(k.Destination)
 	p.Src, _ = netip.ParseAddr(k.Source)
 	p.VRF = k.VRF
+	if c.L2.STP != nil {
+		p.STP, p.PeerSwitch = c.L2.STP.Mode, d.PeerSwitch
+	}
+	p.NoGraceful, p.Snoop, p.Track, p.PeerGateway = d.NoGraceful, !c.L2.NoSnooping, d.Track, d.PeerGateway
+	if d.PeerGateway {
+		p.GwPorts = vpcGwPorts(c, link.Name)
+	}
 	p.Interval = time.Duration(orInt(k.Interval, vpcDefInterval)) * time.Millisecond
 	p.Timeout = time.Duration(orInt(k.Timeout, vpcDefTimeout)) * time.Second
 	if !d.NoAutoRecovery {
@@ -328,6 +353,7 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 		}
 	}
 	slices.Sort(p.Down)
+	p.Check, p.Missing = vpcParams(c, p), vpcMissing(c, p)
 	return p, ""
 }
 
@@ -469,6 +495,19 @@ func addVPCGrammar(g map[string]*cliNode) {
 					}
 				}))),
 		).negatable().set(func(b *iosB, t []string) error { b.c.VPC.NoAutoRecovery = t[0] == "no"; return nil }),
+		kw("peer-switch", "Both routers are one bridge for the spanning tree, and both send its BPDUs").set(func(b *iosB, _ []string) error {
+			b.c.VPC.PeerSwitch = true
+			return nil
+		}),
+		kw("peer-gateway", "Route what is sent to the other router's MAC addresses, instead of passing it on").set(func(b *iosB, _ []string) error {
+			b.c.VPC.PeerGateway = true
+			return nil
+		}),
+		kw("track", "Leave the vPCs to the other router while a track object is down",
+			param("<1-1000>", "Track object number").set(num(func(d *VPCDomain, n int) { d.Track = n }))),
+		kw("graceful", "What happens to vPCs whose settings differ on the two routers",
+			kw("consistency-check", "Only the secondary closes them (default); without it both do").
+				negatable().set(func(b *iosB, t []string) error { b.c.VPC.NoGraceful = t[0] == "no"; return nil })),
 		kw("dual-active", "While the peer link is down and the other router alive",
 			kw("exclude", "What the secondary does not shut down",
 				kw("interface-vlan", "VLAN interfaces",
@@ -549,6 +588,12 @@ func renderVPC(c *Config, w func(depth int, f string, a ...any), sep func()) {
 	if d.SystemPriority != 0 {
 		w(1, "system-priority %d", d.SystemPriority)
 	}
+	if d.PeerGateway {
+		w(1, "peer-gateway")
+	}
+	if d.Track != 0 {
+		w(1, "track %d", d.Track)
+	}
 	if d.DelayRestore != nil {
 		w(1, "delay restore %d", *d.DelayRestore)
 	}
@@ -556,6 +601,12 @@ func renderVPC(c *Config, w func(depth int, f string, a ...any), sep func()) {
 		w(1, "no auto-recovery")
 	} else if d.ReloadDelay != 0 {
 		w(1, "auto-recovery reload-delay %d", d.ReloadDelay)
+	}
+	if d.PeerSwitch {
+		w(1, "peer-switch")
+	}
+	if d.NoGraceful {
+		w(1, "no graceful consistency-check")
 	}
 	if d.ExcludeSVIs != "" {
 		w(1, "dual-active exclude interface-vlan %s", d.ExcludeSVIs)

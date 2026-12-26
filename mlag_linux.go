@@ -4,12 +4,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -28,6 +31,10 @@ type linuxVPC struct {
 	hold   map[string]bool // members of static port-channels that are kept down
 	wrote  map[vpcMACKey]time.Time
 	swept  bool
+
+	replayMu sync.Mutex
+	replays  *sockFD
+	replayTo map[string]int // legs whose classifier is on, by index
 }
 
 // vpcAt is what is on a port, as this run put it there.
@@ -39,6 +46,7 @@ type vpcAt struct {
 	gate    int
 	cut     bool
 	ports   bool // the LACP port numbers' program
+	replay  bool
 	checked time.Time
 }
 
@@ -47,7 +55,7 @@ func openVPCKernel(p vpcPlan) (vpcKernel, [6]byte, error) {
 	if mac == [6]byte{} {
 		return nil, mac, fmt.Errorf("the peer link %s does not exist", p.PeerLink)
 	}
-	k := &linuxVPC{mac: mac, space: vpcPortSpace(net.HardwareAddr(mac[:]).String()), at: map[string]*vpcAt{}, hold: map[string]bool{}, wrote: map[vpcMACKey]time.Time{}}
+	k := &linuxVPC{mac: mac, space: vpcPortSpace(net.HardwareAddr(mac[:]).String()), at: map[string]*vpcAt{}, hold: map[string]bool{}, wrote: map[vpcMACKey]time.Time{}, replayTo: map[string]int{}}
 	var err error
 	if k.be, err = openTCBackend(); err != nil {
 		return nil, mac, err
@@ -64,6 +72,11 @@ func openVPCKernel(p vpcPlan) (vpcKernel, [6]byte, error) {
 
 func (k *linuxVPC) Close() {
 	k.be.Close()
+	k.replayMu.Lock()
+	if k.replays != nil {
+		k.replays.Close()
+	}
+	k.replayMu.Unlock()
 	for _, s := range []*nlSock{k.nl, k.fdb} {
 		if s != nil {
 			s.Close()
@@ -84,7 +97,7 @@ func (k *linuxVPC) Setup(p vpcPlan) error {
 		}
 		k.loaded = want
 		for port, a := range k.at { // the new ones take the place of the old ones
-			a.marked, a.ports, a.idx = false, false, 0
+			a.marked, a.ports, a.replay, a.idx = false, false, false, 0
 			if !a.leg {
 				delete(k.at, port)
 			}
@@ -103,7 +116,7 @@ func (k *linuxVPC) Setup(p vpcPlan) error {
 		}
 		for i := range vpcPrograms(0, 0, 0) {
 			switch i {
-			case vpcProgBlock, vpcProgPass:
+			case vpcProgBlock, vpcProgPass, vpcProgReplay:
 				k.be.Sweep(i, legs)
 			case vpcProgLinkIn, vpcProgLinkOut:
 				k.be.Sweep(i, map[string]bool{p.PeerLink: true})
@@ -112,15 +125,10 @@ func (k *linuxVPC) Setup(p vpcPlan) error {
 			}
 		}
 	}
-	// addresses behind the other router come from it, not from what passes here; and until
-	// the routers tell each other about multicast receivers, both ends get all of it
+	// addresses behind the other router come from it, not from what passes here; and it gets
+	// all multicast, for the receivers on its own ports
 	setBrport(p.PeerLink, "learning", "0")
 	setBrport(p.PeerLink, "multicast_router", "2")
-	for _, l := range p.Legs {
-		if l.Reason == "" {
-			setBrport(l.Port, "multicast_router", "2")
-		}
-	}
 	return k.controlVLAN(p, idx)
 }
 
@@ -191,6 +199,7 @@ func (k *linuxVPC) port(name string, leg bool) *vpcAt {
 	if leg {
 		n.pass = on(vpcProgPass)
 		n.marked = n.pass || on(vpcProgBlock)
+		n.replay = a != nil && a.idx == idx && a.replay && on(vpcProgReplay)
 	} else {
 		n.gate = vpcGateOpen
 		if on(vpcProgGateIn) && on(vpcProgGateOut) {
@@ -241,7 +250,19 @@ func (k *linuxVPC) setGate(m string, gate int) error {
 
 func (k *linuxVPC) setPass(port string, pass bool) error {
 	a := k.port(port, true)
-	if a == nil || a.marked && a.pass == pass {
+	if a == nil {
+		return nil
+	}
+	if !a.replay {
+		if err := k.be.Attach(vpcProgReplay, port); err != nil {
+			return fmt.Errorf("%s: %w", port, err)
+		}
+		a.replay = true
+		k.replayMu.Lock()
+		k.replayTo[port] = a.idx
+		k.replayMu.Unlock()
+	}
+	if a.marked && a.pass == pass {
 		return nil
 	}
 	on, off := vpcProgBlock, vpcProgPass
@@ -393,6 +414,9 @@ func (k *linuxVPC) clean(port string) {
 		}
 		setBrport(port, "multicast_router", "1")
 	}
+	k.replayMu.Lock()
+	delete(k.replayTo, port)
+	k.replayMu.Unlock()
 	delete(k.at, port)
 }
 
@@ -432,6 +456,49 @@ func (k *linuxVPC) Observe(p vpcPlan, ver uint64) vpcObs {
 		o.Legs[l.ID] = x
 	}
 	return o
+}
+
+// ---------------------------------------------------------------- multicast
+
+func (k *linuxVPC) Listen(port string, fn func(tagged bool, tci uint16, frame []byte)) (io.Closer, error) {
+	return listenFrames(port, vpcSnoopFilter, false, fn)
+}
+
+// Replay gives a frame to the bridge as if the port had received it: the classifier
+// bgpr_vpc_replay turns it around.
+func (k *linuxVPC) Replay(r vpcReplay) error {
+	idx, err := ifIndex(r.Port)
+	if err != nil {
+		return err
+	}
+	k.replayMu.Lock()
+	defer k.replayMu.Unlock()
+	if k.replayTo[r.Port] != idx {
+		return fmt.Errorf("%s: no classifier for frames that are played back", r.Port) // it would leave
+	}
+	if k.replays == nil {
+		fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("packet socket: %w", err)
+		}
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_MARK, vpcReplayMark); err != nil {
+			syscall.Close(fd)
+			return fmt.Errorf("SO_MARK: %w", err)
+		}
+		if k.replays, err = newSockFD(fd); err != nil {
+			return err
+		}
+	}
+	f := r.Frame
+	if r.VLAN != 0 {
+		f = slices.Concat(f[:12], []byte{0x81, 0, byte(r.VLAN >> 8), byte(r.VLAN)}, f[12:])
+	}
+	return k.replays.sendto(f, &syscall.SockaddrLinklayer{Protocol: binary.NativeEndian.Uint16(f[12:14]), Ifindex: idx, Halen: 6, Addr: [8]byte{f[0], f[1], f[2], f[3], f[4], f[5]}})
+}
+
+// Flood gives a port all multicast, or only what its receivers ask for.
+func (k *linuxVPC) Flood(port string, on bool) {
+	setBrport(port, "multicast_router", map[bool]string{true: "2", false: "1"}[on])
 }
 
 func (k *linuxVPC) Shut(name string, down bool) error {
@@ -528,11 +595,10 @@ func (k *linuxVPC) Heard(p vpcPlan, now time.Time) ([]vpcHeard, map[vpcMACKey]vp
 		out = append(out, h)
 	}
 	// this router's own addresses in the VLANs
-	ifs, _ := net.Interfaces()
-	for _, i := range ifs {
-		if m := sviRE.FindStringSubmatch(i.Name); m != nil && len(i.HardwareAddr) == 6 && i.Flags&net.FlagUp != 0 {
-			out = append(out, vpcHeard{vpcMACKey{[6]byte(i.HardwareAddr), atoi(m[1])}, "", now})
-		}
+	macs, _, _ := vpcOwnMACs()
+	for _, g := range macs { // the virtual ones too
+		hw, _ := net.ParseMAC(g.MAC)
+		out = append(out, vpcHeard{vpcMACKey{[6]byte(hw), g.VLAN}, "", now})
 	}
 	for key := range k.wrote {
 		if _, ok := have[key]; !ok {
@@ -569,4 +635,29 @@ func (k *linuxVPC) Remove(p vpcPlan) {
 	if strings.HasPrefix(netFile(vpcDev, "ifalias"), vpcAlias) {
 		_ = exec.Command("ip", "link", "del", "dev", vpcDev).Run()
 	}
+}
+
+// addrsByIndex are the addresses of all interfaces, by index.
+func addrsByIndex() map[int][]netip.Addr {
+	out := map[int][]netip.Addr{}
+	data, err := syscall.NetlinkRIB(syscall.RTM_GETADDR, syscall.AF_UNSPEC)
+	if err != nil {
+		return out
+	}
+	msgs, _ := syscall.ParseNetlinkMessage(data)
+	for _, m := range msgs {
+		if m.Header.Type != syscall.RTM_NEWADDR || len(m.Data) < syscall.SizeofIfAddrmsg {
+			continue
+		}
+		at := parseAttrs(m.Data[syscall.SizeofIfAddrmsg:])
+		b := at[syscall.IFA_LOCAL]
+		if b == nil {
+			b = at[syscall.IFA_ADDRESS]
+		}
+		if a, ok := netip.AddrFromSlice(b); ok {
+			i := int(binary.NativeEndian.Uint32(m.Data[4:]))
+			out[i] = append(out[i], a)
+		}
+	}
+	return out
 }

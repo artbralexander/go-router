@@ -31,6 +31,10 @@ import (
 	"time"
 )
 
+// vpcSTPWait is how long the primary's spanning tree still counts on a peer link that is
+// lost, so that the secondary can close its legs first.
+const vpcSTPWait = 500 * time.Millisecond
+
 const (
 	// what a leg tells the other router
 	vpcClosed = "closed"
@@ -211,6 +215,25 @@ type vpcCore struct {
 	legs      map[int]*vpcLegState
 	reason    string // why the domain is not up
 
+	stpLink bool // the peer link as the spanning tree is to see it (stpView)
+	stpLost time.Time
+	stpGen  uint64
+	stpHold string // why the spanning tree keeps the legs closed
+
+	// the consistency check (mlag_check.go)
+	params         []vpcParam // on their way
+	peerParams     []vpcParam
+	peerNoGraceful bool
+	judged         bool
+	compared       []VPCParam
+	differs        map[int]string // by vPC, 0: the domain
+	noSwitch       string         // why peer-switch has no effect
+	peerSnoops     bool           // it passes on IGMP and MLD
+	gateway        *vpcGatewayMsg // the other router's, as last told
+	trackDown      bool
+	trackAt        time.Time // since when
+	peerTrack      bool      // its track object is down
+
 	local  map[vpcMACKey]vpcLocal
 	remote map[vpcMACKey]vpcRemote
 	event  []VPCEvent
@@ -272,6 +295,7 @@ func (c *vpcCore) configure(p vpcPlan, now time.Time) {
 	defer c.mu.Unlock()
 	c.plan = p
 	c.ver++
+	c.judge(now)
 	again := false
 	seen := map[int]bool{}
 	for _, l := range p.Legs {
@@ -501,7 +525,7 @@ func (c *vpcCore) disconnected(now time.Time, why string) {
 }
 
 func (c *vpcCore) dropSession() {
-	c.session, c.synced, c.sentFull, c.out = false, false, false, nil
+	c.session, c.synced, c.sentFull, c.out, c.params = false, false, false, nil, nil
 	for _, l := range c.legs {
 		l.acked, l.owe, l.pinged = false, 0, 0
 	}
@@ -524,7 +548,11 @@ func (c *vpcCore) messages() []vpcMsg {
 }
 
 func (c *vpcCore) sendFull(now time.Time) {
-	m := vpcMsg{Full: true, LACP: c.plan.SystemMAC}
+	for part := range slices.Chunk(c.plan.Check, vpcParamBatch) {
+		c.out = append(c.out, vpcMsg{Params: part})
+	}
+	track := c.trackDown
+	m := vpcMsg{Full: true, LACP: c.plan.SystemMAC, NoGraceful: c.plan.NoGraceful, Snoops: c.plan.Snoop, Track: &track}
 	for _, id := range slices.Sorted(maps.Keys(c.legs)) {
 		l := c.legs[id]
 		m.Legs = append(m.Legs, vpcLegMsg{id, l.seq, l.said})
@@ -554,11 +582,22 @@ func (c *vpcCore) message(m vpcMsg, now time.Time) {
 		c.out = append(c.out, vpcMsg{Pong: m.Ping})
 	}
 	c.pong = max(c.pong, m.Pong)
+	if m.Track != nil {
+		c.peerTrack = *m.Track
+	}
+	if m.Gateway != nil {
+		c.gateway = m.Gateway
+	}
 	if m.Again {
 		c.sendFull(now)
 	}
+	if len(c.params)+len(m.Params) <= vpcMaxParams {
+		c.params = append(c.params, m.Params...)
+	}
 	if m.Full {
-		c.peerLACP = m.LACP
+		c.peerLACP, c.peerNoGraceful, c.peerSnoops = m.LACP, m.NoGraceful, m.Snoops
+		c.peerParams, c.params = c.params, nil
+		c.judge(now)
 		there := map[int]bool{}
 		for _, x := range m.Legs {
 			there[x.ID] = true
@@ -870,6 +909,10 @@ func (c *vpcCore) stepLeg(l *vpcLegState, now time.Time) {
 		hold = "the peer link is lost and the primary is alive"
 	case len(l.Members) == 0:
 		hold = "it is shut down"
+	case c.stpHold != "" && c.plan.STP != "":
+		hold = c.stpHold
+	default:
+		hold = cmp.Or(c.disagrees(l), c.offTrack(l, now))
 	}
 	free := c.free(now)
 	may := free && c.obs.Cut && c.cut || c.synced
@@ -1056,6 +1099,91 @@ func (c *vpcCore) wants() vpcWants {
 		w.Shut = slices.Concat(c.plan.SVIs, c.plan.Suspend)
 	}
 	return w
+}
+
+// ---------------------------------------------------------------- spanning tree
+
+// sendSTP queues a message of the spanning tree (mlag_stp.go).
+func (c *vpcCore) sendSTP(m *vpcSTPMsg) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.synced {
+		return false
+	}
+	c.out = append(c.out, vpcMsg{STP: m})
+	return true
+}
+
+func (c *vpcCore) holdSTP(why string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stpHold = why
+}
+
+// stpView is what the spanning tree needs to know. When the peer link fails, both engines
+// learn of it only after the secondary has closed its legs, or this router stands alone:
+// a port that opened before would be a loop through them.
+func (c *vpcCore) stpView(now time.Time) vpcSTPView {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if real := c.obs.Link && !c.obs.Cut && !c.cut && !c.broken; real {
+		if !c.stpLost.IsZero() {
+			c.stpGen++
+		}
+		c.stpLink, c.stpLost = true, time.Time{}
+	} else if c.stpLink {
+		if c.stpLost.IsZero() {
+			c.stpLost = now
+		}
+		if c.dual || c.alone || c.free(now) && now.Sub(c.stpLost) > vpcSTPWait {
+			c.stpLink = false
+		}
+	}
+	v := vpcSTPView{Run: c.role == vpcRolePrimary, Follow: c.role == vpcRoleSecondary, LinkUp: c.stpLink, LinkGen: c.stpGen, Own: c.dual || c.noSwitch != "",
+		Open: map[string]bool{}, PeerOpen: map[string]bool{}}
+	if c.synced {
+		v.Session = c.sessions
+	}
+	for _, l := range c.legs {
+		if l.Reason != "" {
+			continue
+		}
+		if l.phase == phaseOpen {
+			v.Open[l.Port] = true
+		}
+		if l.peer != "" && l.peer != vpcClosed && !c.alone && (c.synced || !c.free(now)) {
+			v.PeerOpen[l.Port] = true
+		}
+	}
+	return v
+}
+
+// ---------------------------------------------------------------- IGMP and MLD
+
+// snoopView is what the exchange of multicast receivers needs to know (mlag_mcast.go).
+func (c *vpcCore) snoopView() vpcSnoopView {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := vpcSnoopView{Legs: map[int]vpcSnoopLeg{}}
+	if c.synced && c.plan.Snoop && c.peerSnoops {
+		v.Session = c.sessions
+	}
+	for id, l := range c.legs {
+		if l.Reason == "" {
+			v.Legs[id] = vpcSnoopLeg{l.Port, l.Members, l.phase == phaseOpen}
+		}
+	}
+	return v
+}
+
+func (c *vpcCore) sendSnoop(ms []vpcSnoopMsg) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.synced && c.peerSnoops {
+		for part := range slices.Chunk(ms, vpcSnoopBatch) {
+			c.out = append(c.out, vpcMsg{Snoop: part})
+		}
+	}
 }
 
 // ---------------------------------------------------------------- MAC addresses

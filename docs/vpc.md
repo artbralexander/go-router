@@ -11,6 +11,11 @@ until `vpc domain` is configured.
 
 - [Setting it up](#setting-it-up)
 - [Commands](#commands)
+- [Spanning tree](#spanning-tree)
+- [Settings that must be alike](#settings-that-must-be-alike)
+- [Multicast](#multicast)
+- [Gateways](#gateways)
+- [Uplinks (`track`)](#uplinks-track)
 - [What happens when something fails](#what-happens-when-something-fails)
 - [Looking at it](#looking-at-it)
 - [Differences from NX-OS](#differences-from-nx-os)
@@ -61,7 +66,8 @@ vpc domain 7
   the peer link, or both fail together: the management network, or a cable of its own.
 - `vpc N` goes on a port-channel. The number, not that of the port-channel, says which two
   belong together; the port-channels may have different numbers.
-- Configure VLANs, port modes and timers alike on both routers. They do not compare them yet.
+- Configure VLANs, port modes, the spanning tree and MTUs alike on both routers. They compare them:
+  see [Settings that must be alike](#settings-that-must-be-alike).
 - Keep the vPCs' cables unplugged, or the port-channels shut down, until `show vpc` says
   `State: up` on both routers. A domain that is *idle* leaves its port-channels as they would be
   without it, and two ordinary port-channels to one device are not a bundle.
@@ -79,6 +85,10 @@ In `vpc domain N` (1 to 1000, the same on both routers):
 | `system-priority N` | `lacp system-priority` | Likewise its priority |
 | `delay restore S` | 30 | After a start and after the peer link returned: the vPCs stay down this long, so that routing converges first |
 | `auto-recovery [reload-delay S]`, `no auto-recovery` | on, 240 | Carry on alone when the other router is gone. `reload-delay`: how long a router that starts waits for one it has not met. Without auto-recovery such vPCs stay down until somebody intervenes |
+| `peer-switch` | off | Both routers are one bridge for the spanning tree: see [Spanning tree](#spanning-tree). Type it on both |
+| `graceful consistency-check`, `no graceful consistency-check` | on | Where settings that must be alike differ, only the secondary closes the vPCs. Without it both do |
+| `peer-gateway` | off | Route what devices send to the other router's MAC addresses: see [Gateways](#gateways). Type it on both |
+| `track N` | none | Leave the vPCs to the other router while [track object](policy-routing.md) N is down: see [Uplinks](#uplinks-track) |
 | `dual-active exclude interface-vlan LIST` | none | VLAN interfaces the secondary keeps up when the peer link is lost |
 | `peer-link control-vlan N` | 4094 | The VLAN the routers talk in, on the peer link only |
 
@@ -97,9 +107,99 @@ is a VLAN like any other, and configurations that use it load as before.
 
 **What is missing never stops the router.** The domain is then *idle* and `show vpc` says why:
 no `key`, no `peer-keepalive`, its VRF is not defined, no peer link, the peer link is not a trunk,
-a spanning tree is configured, or MACsec is on the peer link. A vPC is idle on its own when its port-channel is no switch port, is
+the spanning tree is the kernel's (`spanning-tree mode stp`), or MACsec is on the peer link. A vPC is idle on its own when its port-channel is no switch port, is
 an EVPN Ethernet segment, or has port security, 802.1X or MACsec; it is then an ordinary port-channel. One
 with `mode on` is held down: without LACP the device could not tell that a link is closed.
+
+## Spanning tree
+
+With `spanning-tree mode rstp`, `rapid-pvst` or `mst` on both routers:
+
+- **The peer link never blocks.** Of two paths between the routers it is always the better one, whatever costs and
+  priorities say, and another port blocks. `portfast`, guards and BPDU filters on it have no effect.
+- **The primary runs the spanning tree of the vPCs**, for both routers. It takes the BPDUs that the secondary receives on
+  its half of a vPC, decides, and tells the secondary the state of each vPC in each tree. A port that must
+  block does so on both routers before the primary counts on it. All other ports are each router's own.
+- When the roles change, the new primary goes on with the states the vPCs have. No port blocks for it.
+- When the peer link is lost, the trees change only after the secondary has closed its vPCs.
+
+A device behind a vPC sees one bridge: the primary. If the primary fails, the secondary sends BPDUs with its own bridge ID
+from then on. Where one of the routers is the root bridge that is a new root, and other switches may
+stop forwarding for a moment. **`peer-switch`** avoids that: both routers use the domain's `system-mac` as their bridge
+address, and both send BPDUs on the vPCs. Configure it when the pair is to be the root, with the **same
+`spanning-tree` priorities on both routers**; it has no effect, and `show vpc` says so, until both have it and
+the priorities are equal. A secondary that is suspended uses its own address, so that the network does not see one bridge in two places.
+
+`spanning-tree mode stp` is the kernel's own, which knows nothing of the other router: the domain is idle with it.
+The other modes need the bridge in the initial network namespace and `/sbin/bridge-stp`, as they do without vPC
+([layer2.md](layer2.md#spanning-tree)). Where the kernel refuses, the vPCs stay closed, and `show vpc` gives the reason.
+Without a spanning tree, the network behind the vPCs must have no loops of its own.
+
+## Settings that must be alike
+
+The routers send each other the settings that matter, and `show vpc consistency-parameters global`, `vpc N` and
+`interface port-channel N` show both sides.
+
+| Type | Settings | Where they differ |
+|---|---|---|
+| 1, of the domain | spanning tree mode, VLANs without one, MST region (name, revision, instances), defaults of loop guard, BPDU guard and BPDU filter | The secondary closes all its vPCs |
+| 1, of a vPC | access or trunk, access VLAN, native VLAN, MTU, `portfast`, guards, BPDU guard and filter | The secondary closes this vPC, but only while the primary's is up: one link is better than none |
+| 2 | `system-mac`, `system-priority`, VLANs, allowed VLANs, VLAN interfaces, MAC aging time, IGMP snooping, `peer-switch`, `peer-gateway` and spanning tree priorities | Only shown |
+
+So change one router after the other: the devices use the primary in between. With `no graceful consistency-check` on
+either router, both close the vPCs. A router that is alone compares nothing.
+
+`show vpc` also warns of VLANs that a vPC has and the peer link does not carry.
+
+## Multicast
+
+A device behind a vPC sends each IGMP or MLD report on one of its links, so only one router hears it. Each router therefore
+passes on what it hears on its vPCs: reports, leaves, queries and PIM hellos. The other one plays the message back
+into its bridge as if it had arrived on its own half. So both know the receivers and the multicast routers, and a vPC gets
+only the groups it asked for.
+
+- For four and a half minutes after the routers met, and whenever they have no session, **every vPC gets all multicast**: until every
+  receiver has reported once, one may be unknown. `show vpc` says which it is.
+- The peer link always carries all multicast, for the receivers behind the other router's own ports.
+- Without a querier in a VLAN receivers do not repeat their reports, and snooping forgets them after 260 s, as
+  on any switch. Use `ip igmp snooping querier` on both routers, or a multicast router.
+- Of one vPC, 200 messages a second are passed on, after a burst of 2000. If there are more, that vPC gets all multicast for a while.
+- A daemon that stays dead for more than four minutes hears no reports. What arrives at that router for receivers
+  whose reports went to the other one is then lost, until the daemon is back.
+
+## Gateways
+
+Give both routers an address in each VLAN and let the hosts use a virtual one of [VRRP](vrrp.md) or [HSRP](hsrp.md). A device
+sends each flow on one of its links, whatever router the packet is for: without more, half of the packets reach the router that is not
+the gateway, and it passes them on over the peer link.
+
+**`peer-gateway`**, typed on both routers, avoids that: each routes packets for the other's MAC addresses as if they were its own. That
+covers the virtual address too, so both routers route for the hosts, whichever holds it, and devices that answer to the MAC address a packet
+came from instead of asking by ARP. Both routers must then know the routes to everywhere, for example from OSPF
+between them in a VLAN that only the peer link carries.
+
+- Packets **to** the other router itself (its addresses in the VLANs, the virtual ones it holds, IPv6 link-local ones) still go to it, as do ARP and
+  everything that is not IP. So routing protocols between a device and either router work.
+- A VLAN takes part when this router's interface in it is up.
+- When the other router fails, its addresses are routed here for as long as this one runs: hosts keep them for a while.
+- It works on all switch ports except the peer link, private VLAN ports and ports with 802.1X.
+
+## Uplinks (`track`)
+
+A router that has lost its uplinks is a bad place to send packets to. `track N` in the domain watches a [track object](policy-routing.md): an interface, a route, an
+`ip sla` operation, or a list of them.
+
+```
+track 1 interface eth5 line-protocol
+!
+vpc domain 7
+ track 1
+```
+
+One second after the object went down, the router closes each vPC that the other router has open, whatever its role, and says so
+in `show vpc`. When the object is up again they open. The vPCs stay open where closing would help nobody: when the other router's object is down
+too, when its half of the vPC is closed, and when there is no session with it. The VLAN interfaces stay up: VRRP and HSRP
+have a `track` of their own. An `ip sla` object without a first result counts as up here.
 
 ## What happens when something fails
 
@@ -145,8 +245,12 @@ Role                        : primary
 Peer-link                   : po10 alive, last heard 0.4 s ago
 Peer-keepalive              : alive, last heard 0.6 s ago
 Session                     : up
+Spanning tree               : rapid-pvst, peer-switch
 LACP system MAC             : 02:76:70:63:00:07
 MAC addresses               : 12 heard here, 9 from the other router
+Multicast                   : to the receivers both routers know (IGMP and MLD snooping)
+Peer-gateway                : routes for 3 MAC addresses of the other router
+Track                       : 1 up, other router's up
 
 vPC  Port  State  Peer  Members  Reason
 ---  ----  -----  ----  -------  ------
@@ -155,7 +259,7 @@ vPC  Port  State  Peer  Members  Reason
 ```
 
 `show vpc N` shows one vPC, `show vpc role` the roles, `show vpc peer-keepalive` the two paths,
-`show vpc orphan-ports` the ports that lead to one router only, and `show vpc history` the last events with
+`show vpc consistency-parameters {global | vpc N | interface port-channel N}` the settings of both routers, `show vpc orphan-ports` the ports that lead to one router only, and `show vpc history` the last events with
 their time. `show vpc brief` is the same as `show vpc`. API: `/api/vpc`.
 
 The device must show one LACP partner on all links. On Linux: the same `system mac address` in
@@ -170,7 +274,11 @@ Troubleshooting is in [operations.md](operations.md#multichassis-port-channels).
 - **The system MAC is another one**: locally administered (`02:76:70:63:`, then the domain number), where NX-OS
   uses a block of Cisco's (`00:23:04:ee:be:xx`). Set `system-mac` to replace a pair of switches without the
   device noticing a new partner.
-- **No `peer-switch`**, and no spanning tree with vPC at all yet (see below).
+- `peer-switch` has an effect only once both routers have it, with equal priorities.
+- A difference of type 1 in one vPC closes the secondary's half only while the primary's is up.
+- More is compared than the `show` output of a given NX-OS release lists, or less; the names are this router's.
+- `peer-gateway` covers virtual MAC addresses only while it is configured: NX-OS always routes for those of HSRP and VRRP.
+- `track` closes the vPCs of either role, but none that the other router does not carry, and leaves VLAN interfaces alone.
 - The primary's daemon may die without the secondary closing its vPCs: the kernel keeps forwarding.
 - `auto-recovery` is on by default, and covers a router that lost its peer while running too.
 - A leg opens only after the other router has confirmed that it blocks: NX-OS relies on its hardware.
@@ -178,14 +286,6 @@ Troubleshooting is in [operations.md](operations.md#multichassis-port-channels).
 
 ## What it does not do yet
 
-- **Spanning tree.** With `spanning-tree mode` configured the domain is idle. Without one, the network behind
-  the vPCs must have no loops of its own.
-- **Comparing the configurations** of the two routers. Only different `system-mac`s are reported.
-- **IGMP and MLD snooping state is not exchanged.** Both routers therefore flood multicast on the peer
-  link and on the vPCs.
-- **One gateway address on both routers with routing through either**: use [VRRP](vrrp.md) or [HSRP](hsrp.md)
-  on the VLAN interfaces. The virtual router's packets that arrive at the backup cross the peer link.
-  `peer-gateway` and object tracking (`track`) are missing.
 - **VPP.** On `dataplane vpp` the kernel forwards the ports of vPCs and of the peer link (`show dataplane`
   gives the reason `port-channel member`, or `vpc` for a peer link that is a single port).
 
@@ -230,6 +330,22 @@ legs' states, acknowledgements and MAC addresses. The firewall and control plane
 **MAC addresses.** The bridge does not learn on the peer link. Each router tells the other what it hears itself; an address behind a vPC
 is put on the own leg of it, or on the peer link while that leg is closed, and one behind an orphan port on the peer link.
 Entries are marked `extern_learn` and leave when the other router stops hearing the address.
+
+**Spanning tree** ([mlag_stp.go](../mlag_stp.go)). Each router runs its own engine. The legs are ports of the primary's engine
+only, and are there as long as one of the two halves is open; the secondary carries out the states it is told and forwards
+BPDUs. Before the engine promises a bridge behind a leg that a port blocks, it waits for the other router's confirmation (`Busy`). The peer link is a port
+of both engines with cost 0, and one rule replaces the comparison there: it is the root port of the router with the worse root, so exactly one end has its root port on it. Port
+numbers of legs are `1024 + N` on both routers; with `peer-switch` the numbers of the other ports get the bit 2048 on one of them, or two ports of
+one bridge would have the same number. `TestVPCSpanningTreeRandom` runs random networks of two routers and other switches through failures and looks for loops,
+and for places that cannot be reached.
+
+**Multicast** ([mlag_mcast.go](../mlag_mcast.go)). A packet socket on each member link hears the messages. To play one back, the router sends it on the leg with
+a mark that only the classifier `bgpr_vpc_replay` knows, which turns it around, to the leg's ingress. What was heard within the last 270 s is
+kept and played again when a leg opens, because the bridge forgets a port's receivers when it goes down.
+
+**`peer-gateway`** ([mlag_gw.go](../mlag_gw.go)). The routers tell each other the MAC and IP addresses of their VLAN interfaces and the virtual ones they hold.
+The classifier `bgpr_vpc_gw`, on the ingress of the ports behind all other classifiers, replaces the destination address by this router's own of the VLAN. After a
+restart of the daemon the old one works on until the other router has spoken.
 
 **Nothing that keeps the pair together waits for the kernel**: hellos are sent by a goroutine of their own, which
 `TestVPCStuckKernel` checks with a kernel that never answers.

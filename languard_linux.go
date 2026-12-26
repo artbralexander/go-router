@@ -200,6 +200,12 @@ func (k *guardKernel) Close() {
 type guardSock struct{ s *sockFD }
 
 func (k *guardKernel) Listen(port string, own bool, fn func(tagged bool, tci uint16, frame []byte)) (io.Closer, error) {
+	return listenFrames(port, guardFilterProg, own, fn)
+}
+
+// listenFrames passes the frames a port receives (own: sends) and the filter accepts to fn
+// until closed.
+func listenFrames(port string, rows [][4]uint32, own bool, fn func(tagged bool, tci uint16, frame []byte)) (io.Closer, error) {
 	ifc, err := net.InterfaceByName(port)
 	if err != nil {
 		return nil, err
@@ -208,8 +214,8 @@ func (k *guardKernel) Listen(port string, own bool, fn func(tagged bool, tci uin
 	if err != nil {
 		return nil, fmt.Errorf("packet socket: %w", err)
 	}
-	filter := make([]syscall.SockFilter, len(guardFilterProg))
-	for i, x := range guardFilterProg {
+	filter := make([]syscall.SockFilter, len(rows))
+	for i, x := range rows {
 		filter[i] = syscall.SockFilter{Code: uint16(x[0]), Jt: uint8(x[1]), Jf: uint8(x[2]), K: x[3]}
 	}
 	prog := syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}

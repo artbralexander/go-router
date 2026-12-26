@@ -42,7 +42,10 @@ type vsRouter struct {
 	inbox   []vsMsg // session
 	leaving time.Time
 	mac     byte
-	off     map[int]bool // the port-channel is shut down in the configuration
+	off     map[int]bool   // the port-channel is shut down in the configuration
+	params  map[int]string // a setting that must be alike
+	strict  bool
+	lost    bool // its track object is down
 }
 
 type vsMsg struct {
@@ -94,7 +97,7 @@ func newVSWorld(t testing.TB, seed uint64) *vsWorld {
 	w.a = &vsRouter{name: "A", w: w, mac: 1}
 	w.b = &vsRouter{name: "B", w: w, mac: 2}
 	for _, r := range []*vsRouter{w.a, w.b} {
-		r.off = map[int]bool{}
+		r.off, r.params = map[int]bool{}, map[int]string{}
 		for id := 1; id <= 2; id++ {
 			w.legs[r.key(id)] = true
 		}
@@ -125,11 +128,16 @@ func (r *vsRouter) start() {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r.c = newVPCCore(r.plan(), r.node, [6]byte{2, 0, 0, 0, 0, r.mac}, w.now, log)
 	r.c.adopt(r.observe(0), w.now)
+	r.c.setTrack(r.lost, w.now)
 	w.note("%s starts", r.name)
 }
 
 func (r *vsRouter) plan() vpcPlan {
 	p := vsPlan(100 + int(r.mac))
+	p.NoGraceful = r.strict
+	for id := 0; id <= 2; id++ {
+		p.Check = append(p.Check, vpcParam{"setting", 1, id, "is " + r.params[id]})
+	}
 	for i := range p.Legs {
 		if l := &p.Legs[i]; r.off[l.ID] {
 			l.Members, l.Off = nil, l.Members
@@ -147,6 +155,26 @@ func (r *vsRouter) shut(id int, off bool) {
 	r.off[id] = off
 	r.w.note("%s vpc %d shutdown %v", r.name, id, off)
 	r.c.configure(r.plan(), r.w.now)
+}
+
+// set changes a setting that must be alike on both routers.
+func (r *vsRouter) set(id int, v string) {
+	if !r.on || !r.run || r.frozen || r.params[id] == v {
+		return
+	}
+	r.params[id] = v
+	r.w.note("%s setting of vpc %d is %q", r.name, id, v)
+	r.c.configure(r.plan(), r.w.now)
+}
+
+// track is a change of the track object of the domain.
+func (r *vsRouter) track(down bool) {
+	if !r.on || !r.run || r.frozen || r.lost == down {
+		return
+	}
+	r.lost = down
+	r.w.note("%s track down %v", r.name, down)
+	r.c.setTrack(down, r.w.now)
 }
 
 func (r *vsRouter) kill() {
@@ -439,6 +467,10 @@ func TestVPCRandomFailures(t *testing.T) {
 			}
 			r.shut(1, false)
 			r.shut(2, false)
+			for i := 0; i <= 2; i++ {
+				r.set(i, "")
+			}
+			r.track(false)
 		}
 		w.note("everything repaired")
 		w.run(60 * time.Second)
@@ -454,7 +486,7 @@ func TestVPCRandomFailures(t *testing.T) {
 func (w *vsWorld) event() {
 	r := []*vsRouter{w.a, w.b}[w.r.IntN(2)]
 	id := 1 + w.r.IntN(2)
-	switch w.r.IntN(13) {
+	switch w.r.IntN(15) {
 	case 0, 1:
 		w.link = !w.link
 		w.note("peer link %v", w.link)
@@ -490,6 +522,10 @@ func (w *vsWorld) event() {
 		w.note("%s kernel stuck %v", r.name, r.busy)
 	case 12:
 		r.shut(id, !r.off[id])
+	case 13:
+		r.set(w.r.IntN(3), []string{"", "new"}[w.r.IntN(2)])
+	case 14:
+		r.track(!r.lost)
 	case 11:
 		if w.r.IntN(2) == 0 {
 			w.dead = !w.dead

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Frames and flows for the EVPN multihoming lab, counted one by one.
 
-  probe.py send IFACE DSTMAC TAG COUNT PPS
+  probe.py send IFACE DSTMAC TAG COUNT PPS [DSTIP]
       COUNT Ethernet frames (IPv4/UDP inside, a new source port each, so that a bond
       and VXLAN spread them) with a tag and a number
   probe.py count IFACE[,IFACE...] TAG...
@@ -39,7 +39,7 @@ def pace(n, pps, step):
         step(i)
 
 
-def send(iface, dst, tag, count, pps):
+def send(iface, dst, tag, count, pps, to="192.0.2.255"):
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
     s.bind((iface, 0))
     src = s.getsockname()[4]
@@ -48,7 +48,7 @@ def send(iface, dst, tag, count, pps):
         pay = MAGIC + tag.encode().ljust(8) + struct.pack("!I", i) + bytes(40)
         udp = struct.pack("!HHHH", 20000 + i % 20000, 9999, 8 + len(pay), 0) + pay
         ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
-                         socket.inet_aton("192.0.2.1"), socket.inet_aton("192.0.2.255"))
+                         socket.inet_aton("192.0.2.1"), socket.inet_aton(to))
         c = sum(struct.unpack("!10H", ip))
         c = (c & 0xFFFF) + (c >> 16)
         ip = ip[:10] + struct.pack("!H", ~(c + (c >> 16)) & 0xFFFF) + ip[12:]
@@ -151,7 +151,7 @@ def sink(port):
 a = sys.argv[1:]
 signal.signal(signal.SIGTERM, stopped)
 if a[0] == "send":
-    send(a[1], a[2], a[3], int(a[4]), float(a[5]))
+    send(a[1], a[2], a[3], int(a[4]), float(a[5]), *a[6:])
 elif a[0] == "count":
     count(a[1], a[2:])
 elif a[0] == "flows":

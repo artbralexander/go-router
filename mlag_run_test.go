@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -70,13 +71,18 @@ func TestVPCIOS(t *testing.T) {
  auto-recovery reload-delay 300
  dual-active exclude interface-vlan 20
  peer-link control-vlan 4000
+ peer-switch
+ peer-gateway
+ track 5
+ no graceful consistency-check
 `, 1)
+	all += "\ntrack 5 interface eth9 line-protocol\n"
 	all = strings.Replace(all, "source 203.0.113.1", "source 203.0.113.1 interval 500 timeout 4", 1)
 	c = mustIOS(t, all)
 	iosAgain(t, c)
 	p, idle := planVPC(c)
 	if idle != "" || p.VLAN != 4000 || p.Priority != 100 || p.SystemMAC != "02:00:00:00:07:77" || p.Restore != 0 || p.Reload != 300*time.Second ||
-		p.Interval != 500*time.Millisecond || p.Timeout != 4*time.Second || !slices.Equal(p.SVIs, []string{"vlan10"}) || !slices.Equal(p.Suspend, []string{"eth4"}) {
+		p.Interval != 500*time.Millisecond || p.Timeout != 4*time.Second || !slices.Equal(p.SVIs, []string{"vlan10"}) || !slices.Equal(p.Suspend, []string{"eth4"}) || !p.PeerGateway || p.Track != 5 {
 		t.Errorf("%q %+v", idle, p)
 	}
 	c = mustIOS(t, strings.Replace(vpcTestConfig, " key vpcsecret1\n", " key vpcsecret1\n no auto-recovery\n", 1))
@@ -98,6 +104,7 @@ func TestVPCIOS(t *testing.T) {
 		{"interface po1\n switchport mode trunk\n vpc 1\ninterface po2\n switchport mode trunk\n vpc 1\n", "is on po1 already"},
 		{"interface po1\n switchport mode trunk\n vpc peer-link\ninterface po2\n switchport mode trunk\n vpc peer-link\n", "is po1 already"},
 		{"vpc domain 1\n key short\n", "8-128"},
+		{"vpc domain 1\n track 5\n", "track 5 is not configured"},
 		{"vpc domain 1\n peer-keepalive destination 192.0.2.1 source 192.0.2.1\n", "two different addresses"},
 	} {
 		if _, err := parseIOS(swHead + x[0]); err == nil || !strings.Contains(err.Error(), x[1]) {
@@ -115,7 +122,7 @@ func TestVPCIdle(t *testing.T) {
 		{"source 203.0.113.1", "source 203.0.113.1 vrf mgmt", "mgmt is not defined"},
 		{" vpc peer-link\n", "", "peer-link"},
 		{"interface po10\n switchport mode trunk\n", "interface po10\n switchport access vlan 10\n", "not a trunk"},
-		{"vlan 20\n", "vlan 20\n!\nspanning-tree mode rstp\n", "spanning tree"},
+		{"vlan 20\n", "vlan 20\n!\nspanning-tree mode stp\n", "spanning tree"},
 	} {
 		text := strings.Replace(vpcTestConfig, x.old, x.new, 1)
 		if text == vpcTestConfig {
@@ -340,8 +347,14 @@ func (k vpcStuck) Heard(vpcPlan, time.Time) ([]vpcHeard, map[vpcMACKey]vpcEntry,
 func (k vpcStuck) Place(vpcMACKey, string) error   { return nil }
 func (k vpcStuck) Unplace(vpcMACKey, string) error { return nil }
 func (k vpcStuck) Shut(string, bool) error         { return nil }
-func (k vpcStuck) Remove(vpcPlan)                  {}
-func (k vpcStuck) Close()                          {}
+func (k vpcStuck) Listen(string, func(bool, uint16, []byte)) (io.Closer, error) {
+	<-k.until
+	return nil, errors.New("stuck")
+}
+func (k vpcStuck) Replay(vpcReplay) error { <-k.until; return nil }
+func (k vpcStuck) Flood(string, bool)     { <-k.until }
+func (k vpcStuck) Remove(vpcPlan)         {}
+func (k vpcStuck) Close()                 {}
 
 // vpcCount counts what is sent, and never receives.
 type vpcCount struct {
@@ -393,18 +406,23 @@ func TestVPCShow(t *testing.T) {
 	st := VPCStatus{Domain: 7, State: "up", Role: "primary", Priority: 100, SystemMAC: "02:76:70:63:00:07", PeerRole: "secondary", PeerPriority: 200, Session: true,
 		PeerLink: VPCPath{Interface: "po10", Up: true, Heard: &heard, Interval: 1000, Timeout: 5000}, Keepalive: VPCPath{Source: "203.0.113.1", Destination: "203.0.113.2", Error: "network is unreachable"},
 		Legs: []VPCLeg{{ID: 1, Interface: "po1", Members: []string{"eth2", "eth3"}, State: "down", Reason: "waits for the other router, whose daemon does not answer", Peer: "up"},
-			{ID: 2, Interface: "po2", State: "up", Peer: "up"}}, Orphans: []string{"eth4", "eth5"}, Shut: []string{"eth4"}, Warnings: []string{"something is odd"}}
+			{ID: 2, Interface: "po2", State: "up", Peer: "up"}}, Orphans: []string{"eth4", "eth5"}, Shut: []string{"eth4"}, Warnings: []string{"something is odd"}, STP: "rstp", Compared: true, PeerGateway: new(int), Track: &VPCTrack{ID: 5, Peer: true},
+		Consistency: []VPCParam{{"spanning-tree mode", 1, 0, "rstp", "mst", false}, {"native VLAN", 1, 1, "1", "99", false}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(st) }))
 	defer srv.Close()
 	out := &strings.Builder{}
 	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
 	for cmd, want := range map[string][]string{
-		"show vpc":                {"vPC domain", "primary", "po10 alive, last heard 0.3 s ago", "network is unreachable", "% something is odd", "eth2,eth3", "daemon does not answer"},
-		"show vpc brief":          {"po2"},
-		"show vpc 1":              {"po1"},
-		"show vpc role":           {"secondary", "200"},
-		"show vpc peer-keepalive": {"203.0.113.2", "timeout 5000 ms"},
-		"show vpc orphan-ports":   {"eth4  shut while the peer link is lost", "eth5"},
+		"show vpc":                                      {"vPC domain", "primary", "po10 alive, last heard 0.3 s ago", "network is unreachable", "% something is odd", "eth2,eth3", "daemon does not answer", "it needs peer-gateway too", "5 down, other router's up"},
+		"show vpc brief":                                {"po2"},
+		"show vpc 1":                                    {"po1"},
+		"show vpc consistency-parameters global":        {"spanning-tree mode", "rstp", "mst", "differs", "Type 1: where it differs both routers close"},
+		"show vpc consistency-parameters vpc 1":         {"native VLAN", "1", "99"},
+		"show vpc consistency-parameters vpc 2":         {"has no vpc 2"},
+		"show vpc consistency-parameters interface po1": {"native VLAN"},
+		"show vpc role":                                 {"secondary", "200"},
+		"show vpc peer-keepalive":                       {"203.0.113.2", "timeout 5000 ms"},
+		"show vpc orphan-ports":                         {"eth4  shut while the peer link is lost", "eth5"},
 	} {
 		wantLines(t, cliRun(t, c, out, cmd), want...)
 	}
@@ -426,7 +444,8 @@ func vpcFuzz(b []byte) {
 }
 
 func vpcSeeds() [][]byte {
-	m, _ := json.Marshal(vpcMsg{Full: true, LACP: "02:76:70:63:00:07", Legs: []vpcLegMsg{{1, 1, "open"}}, Acks: []vpcAck{{1, 1}}, MACs: []vpcMACMsg{{MAC: "02:00:00:00:00:09", VLAN: 10, Leg: 1}}, Ping: 1})
+	m, _ := json.Marshal(vpcMsg{Full: true, LACP: "02:76:70:63:00:07", Legs: []vpcLegMsg{{1, 1, "open"}}, Acks: []vpcAck{{1, 1}}, MACs: []vpcMACMsg{{MAC: "02:00:00:00:00:09", VLAN: 10, Leg: 1}}, Ping: 1,
+		Params: []vpcParam{{"MTU", 1, 1, "1500"}}, STP: &vpcSTPMsg{Full: true, Seq: 1, States: []vpcTreeState{{1, 0, 3}}, BPDUs: []vpcBPDU{{Leg: 1, Data: []byte{0, 0, 2, 2}}}, Flush: []vpcTreeRef{{1, 0}}, Heard: []int{1}}})
 	return [][]byte{vpcHello{Domain: 7, Node: 9}.encode([]byte("key")), m}
 }
 

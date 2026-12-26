@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -45,6 +46,10 @@ type vpcKernel interface {
 	Place(k vpcMACKey, port string) error
 	Unplace(k vpcMACKey, port string) error
 	Shut(name string, down bool) error
+	// Listen, Replay and Flood are for mlag_mcast.go, and called by its worker
+	Listen(port string, fn func(tagged bool, tci uint16, frame []byte)) (io.Closer, error)
+	Replay(r vpcReplay) error
+	Flood(port string, on bool)
 	// Remove takes everything back; the legs' links are down then
 	Remove(p vpcPlan)
 	Close()
@@ -59,6 +64,7 @@ type vpcSocket struct {
 
 type vpcRuntime struct {
 	core *vpcCore
+	mc   *vpcSnoop
 	k    vpcKernel
 	log  *slog.Logger
 
@@ -73,8 +79,11 @@ type vpcRuntime struct {
 
 	key    atomic.Pointer[[]byte]
 	socks  [2]atomic.Pointer[vpcSocket]
-	poked  [3]chan struct{} // hellos, fast worker, slow worker
-	epoch  atomic.Uint64    // of the transport: another one ends the session
+	poked  [5]chan struct{} // hellos, fast worker, slow worker, multicast, gateways
+	own    func() *vpcGatewayMsg
+	openTC func() (tcBackend, error)
+	track  func(id int) bool // whether a track object is down
+	epoch  atomic.Uint64     // of the transport: another one ends the session
 	stopIt context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -83,6 +92,8 @@ const (
 	vpcPokeHello = iota
 	vpcPokeFast
 	vpcPokeSlow
+	vpcPokeSnoop
+	vpcPokeGateway
 )
 
 // vpcRT is the running domain; nil without one.
@@ -96,7 +107,7 @@ func (x *vpcRuntime) poke(i int) {
 }
 
 func newVPCRuntime(p vpcPlan, k vpcKernel, node uint64, mac [6]byte, log *slog.Logger) *vpcRuntime {
-	x := &vpcRuntime{core: newVPCCore(p, node, mac, time.Now(), log), k: k, log: log, plan: p}
+	x := &vpcRuntime{own: vpcOwnGateways, openTC: openTCBackend, core: newVPCCore(p, node, mac, time.Now(), log), mc: newVPCSnoop(), k: k, log: log, plan: p}
 	for i := range x.poked {
 		x.poked[i] = make(chan struct{}, 1)
 	}
@@ -126,6 +137,8 @@ func (x *vpcRuntime) start() {
 	run(x.dial)
 	run(x.listen)
 	run(x.probe)
+	run(x.snoop)
+	run(x.gateways)
 }
 
 func (x *vpcRuntime) planNow() vpcPlan {
@@ -177,6 +190,7 @@ func (x *vpcRuntime) fast(ctx context.Context) {
 			said = why
 			x.openSockets(p)
 		}
+		x.core.setTrack(p.Track != 0 && x.track != nil && x.track(p.Track), now)
 		for range 5 { // a step often leads to the next one
 			w := x.core.wants()
 			poll = vpcPoll
@@ -188,6 +202,13 @@ func (x *vpcRuntime) fast(ctx context.Context) {
 				x.log.Warn("vpc: the kernel refused a change", "err", err)
 			}
 			x.core.observed(x.k.Observe(p, w.Ver), time.Now())
+			if hold := ""; p.STP != "" {
+				if stpRefused.Load() {
+					hold = "the kernel keeps its own spanning tree, which knows nothing of the other router"
+				}
+				x.core.holdSTP(hold)
+				vpcTreesRT.Load().update(x.core.stpView(time.Now()))
+			}
 			x.poke(vpcPokeHello)
 			if x.core.version() == w.Ver {
 				break
@@ -262,6 +283,75 @@ func (x *vpcRuntime) shutPorts(want, off []string) {
 		if !slices.Contains(want, n) && !slices.Contains(off, n) {
 			if err := x.k.Shut(n, false); err != nil {
 				x.log.Warn("vpc: interface not brought up", "interface", n, "err", err)
+			}
+		}
+	}
+}
+
+// snoop is the worker of mlag_mcast.go.
+func (x *vpcRuntime) snoop(ctx context.Context) {
+	type sock struct {
+		idx, leg int
+		c        io.Closer
+	}
+	socks := map[string]sock{}
+	defer func() {
+		for _, s := range socks {
+			s.c.Close()
+		}
+	}()
+	var warned time.Time
+	warn := func(what string, err error) {
+		if now := time.Now(); now.Sub(warned) > time.Minute {
+			warned = now
+			x.log.Warn("vpc: "+what, "err", err)
+		}
+	}
+	for x.pause(ctx, vpcPokeSnoop, 200*time.Millisecond) {
+		v := x.core.snoopView()
+		legOf := map[string]int{}
+		for id, l := range v.Legs {
+			for _, m := range l.Members {
+				legOf[m] = id
+			}
+		}
+		for port, s := range socks {
+			if legOf[port] != s.leg || sysfsIfindex(port) != s.idx {
+				s.c.Close()
+				delete(socks, port)
+			}
+		}
+		for port, id := range legOf {
+			if _, ok := socks[port]; ok {
+				continue
+			}
+			c, err := x.k.Listen(port, func(tagged bool, tci uint16, f []byte) {
+				if !tagged {
+					tci = 0
+				}
+				x.mc.heard(id, int(tci&0xfff), f, time.Now())
+				x.poke(vpcPokeSnoop)
+			})
+			if err != nil {
+				if sysfsIfindex(port) != 0 {
+					x.mc.missed(id, time.Now())
+					warn("IGMP and MLD cannot be heard on "+port, err)
+				}
+				continue
+			}
+			socks[port] = sock{sysfsIfindex(port), id, c}
+		}
+		for port, flood := range x.mc.step(v, time.Now()) {
+			x.k.Flood(port, flood)
+		}
+		out, in := x.mc.take()
+		if len(out) > 0 {
+			x.core.sendSnoop(out)
+		}
+		for _, r := range in {
+			if err := x.k.Replay(r); err != nil {
+				warn("an IGMP or MLD message was not played back", err)
+				break
 			}
 		}
 	}
@@ -628,6 +718,11 @@ func (x *vpcRuntime) talk(ctx context.Context, conn net.Conn, epoch uint64) {
 				return
 			}
 			x.core.message(m, time.Now())
+			vpcTreesRT.Load().message(m.STP)
+			if len(m.Snoop) > 0 {
+				x.mc.told(m.Snoop, time.Now())
+				x.poke(vpcPokeSnoop)
+			}
 			x.poke(vpcPokeFast)
 		}
 		if err := sc.Err(); err != nil {
@@ -738,6 +833,7 @@ func (x *vpcRuntime) remove() {
 	x.halt()
 	x.shutPorts(nil, x.planNow().Down)
 	x.k.Remove(x.planNow())
+	x.vpcGwRemove()
 	x.k.Close()
 }
 
@@ -814,6 +910,7 @@ func (r *Router) vpcUnit() *unit {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
 			x := newVPCRuntime(p, k, binary.BigEndian.Uint64(b[:])|1, mac, slog.Default().With("proto", "l2"))
+			x.track = r.tracker().Down
 			if err := k.Setup(p); err != nil {
 				x.setup = err.Error()
 			}
@@ -859,6 +956,13 @@ func (a *allowList) vpc() {
 
 // ---------------------------------------------------------------- status
 
+// VPCTrack is the state of the domain's track object.
+type VPCTrack struct {
+	ID   int  `json:"id"`
+	Up   bool `json:"up"`
+	Peer bool `json:"peer_up"`
+}
+
 // VPCStatus is /api/vpc.
 type VPCStatus struct {
 	Domain       int        `json:"domain"`
@@ -884,6 +988,14 @@ type VPCStatus struct {
 	Orphans      []string   `json:"orphan_ports,omitempty"`
 	Local        int        `json:"local_macs"`
 	Remote       int        `json:"remote_macs"`
+	Snooping     bool       `json:"snooping"`
+	STP          string     `json:"spanning_tree,omitempty"` // mode
+	PeerSwitch   bool       `json:"peer_switch"`             // both show one bridge ID now
+	PeerGateway  *int       `json:"peer_gateway,omitempty"`  // addresses of the other router this one routes for
+	Track        *VPCTrack  `json:"track,omitempty"`
+	Graceful     bool       `json:"graceful_consistency"`
+	Compared     bool       `json:"compared"` // the other router has sent its values
+	Consistency  []VPCParam `json:"consistency,omitempty"`
 	Events       []VPCEvent `json:"events,omitempty"`
 }
 
@@ -900,6 +1012,7 @@ type VPCPath struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// VPCLeg is a vPC.
 type VPCLeg struct {
 	ID        int       `json:"id"`
 	Interface string    `json:"interface"`
@@ -909,6 +1022,7 @@ type VPCLeg struct {
 	Peer      string    `json:"peer"`      // up, down, unknown
 	FromLink  bool      `json:"from_link"` // frames from the peer link may leave by it
 	Since     time.Time `json:"since"`
+	Flood     bool      `json:"all_multicast"` // it gets all multicast, not only what its receivers ask for
 }
 
 func vpcStatus(c *Config) *VPCStatus {
@@ -935,6 +1049,9 @@ func vpcStatus(c *Config) *VPCStatus {
 	x.mu.Unlock()
 	st.PeerLink.Interface, st.PeerLink.Destination = p.PeerLink, link
 	x.core.fill(st, time.Now())
+	for i := range st.Legs {
+		st.Legs[i].Flood = st.Legs[i].State != "idle" && x.mc.floods(st.Legs[i].ID)
+	}
 	for i, pt := range []*VPCPath{&st.PeerLink, &st.Keepalive} {
 		if sockErr[i] != "" {
 			pt.Error = sockErr[i]
@@ -979,6 +1096,30 @@ func (c *vpcCore) fill(st *VPCStatus, now time.Time) {
 	st.Session, st.Cut, st.Suspended = c.synced, c.cut, c.dual
 	st.Local, st.Remote = len(c.local), len(c.remote)
 	st.Events = slices.Clone(c.event)
+	if c.plan.PeerGateway {
+		n := 0
+		if c.gateway != nil {
+			n = len(c.gateway.Own)
+		}
+		st.PeerGateway = &n
+	}
+	if c.plan.Track != 0 {
+		st.Track = &VPCTrack{c.plan.Track, !c.trackDown, !c.peerTrack}
+	}
+	st.STP, st.PeerSwitch = c.plan.STP, c.plan.PeerSwitch && !c.dual && c.noSwitch == ""
+	st.Snooping = c.plan.Snoop
+	st.Graceful = !c.plan.NoGraceful && !c.peerNoGraceful
+	st.Compared, st.Consistency = c.judged, slices.Clone(c.compared)
+	st.Warnings = append(st.Warnings, c.plan.Missing...)
+	if c.noSwitch != "" {
+		st.Warnings = append(st.Warnings, "peer-switch has no effect: "+c.noSwitch)
+	}
+	for _, p := range c.compared {
+		if !p.OK && p.Type == 1 {
+			st.Warnings = append(st.Warnings, "the routers are not configured alike: see show vpc consistency-parameters")
+			break
+		}
+	}
 	if c.synced && c.peerLACP != c.plan.SystemMAC {
 		st.Warnings = append(st.Warnings, "the routers have different system-macs ("+c.plan.SystemMAC+", "+c.peerLACP+"): a device uses the links to one of them only")
 	}

@@ -13,6 +13,7 @@ import (
 //
 //	leg, egress      bgpr_vpc_block  drops what came in by the peer link
 //	                 bgpr_vpc_pass   the other router's leg is down: lets it pass
+//	                 bgpr_vpc_replay a frame the router plays back (mlag_mcast.go) goes in there
 //	member links     bgpr_vpc_gate   a closed leg: drops everything, LACP too
 //	                 bgpr_vpc_join   only LACP passes: the bundle forms, no frame is taken
 //	                 bgpr_vpc_lacp   gives this router's LACP ports numbers of their own
@@ -33,6 +34,7 @@ const (
 	vpcProgLinkOut
 	vpcProgPortIn
 	vpcProgPortOut
+	vpcProgReplay
 
 	vpcPrioPort = 2
 	vpcPrioGate = 3
@@ -78,6 +80,23 @@ func vpcPrograms(peerLink, vlan int, space byte) []tcProg {
 		a.jK(bpfJEQ, r2, int32(htons16(ethLACP)), "pass")
 		return verdicts(a)
 	}
+	replay := func([]int) *bpfAsm { // no frame that is forwarded gets here with that mark
+		a := newBPFAsm()
+		a.ldx(bpfW, r2, r1, skbMark)
+		a.jK(bpfJNE, r2, vpcReplayMark, "pass")
+		a.ldx(bpfW, r2, r1, skbIngressIfindex)
+		a.jK(bpfJNE, r2, 0, "pass")
+		a.movK(r2, 0)
+		a.stx(bpfW, r1, skbMark, r2)
+		a.ldx(bpfW, r1, r1, skbIfindex)
+		a.movK(r2, bpfFIngress)
+		a.call(fnRedirect)
+		a.exit()
+		a.label("pass")
+		a.movK(r0, tcActUnspec)
+		a.exit()
+		return a
+	}
 	link := func([]int) *bpfAsm {
 		a := newBPFAsm()
 		a.ldx(bpfW, r2, r1, skbVlanPresent)
@@ -99,6 +118,7 @@ func vpcPrograms(peerLink, vlan int, space byte) []tcProg {
 		// what the partner says about our port is changed back, or the kernel would not know it
 		vpcProgPortIn:  {"bgpr_vpc_lacp", false, vpcPrioPort, func([]int) *bpfAsm { return lacpPortProgram(lacpPeerPort, space, 0) }},
 		vpcProgPortOut: {"bgpr_vpc_lacp", true, vpcPrioPort, func([]int) *bpfAsm { return lacpPortProgram(lacpActorPort, 0, space) }},
+		vpcProgReplay:  {"bgpr_vpc_replay", true, vpcPrioGate, replay},
 	}
 }
 

@@ -674,11 +674,24 @@ cables, the peer link, the keepalive path, a router or a daemon fail and return;
 the other daemon is dead or frozen; and a wrong key. Sections: `links`, `peerlink`, `router`, `daemon`,
 `config`. `KEEP=1` leaves it up, `BIN=` uses another static binary.
 
+`bash lab/mlag/vm.sh` (`bash lab/test.sh rstp:vpc`) is the part with a spanning tree, which user space can run
+only in the first network namespace: three virtual machines, two with a vPC domain and one with a bundle to both
+and a cable to each beside it. In the modes `rstp`, `mst` and `rapid-pvst` it counts every broadcast at every host, and what
+pings lose, while cables, the peer link, a daemon and a router fail and return, with `peer-switch` too, and looks at
+routers with different modes. `MODES=mst` runs one.
+
 | What you see | Meaning and what to do |
 |---|---|
-| `show vpc`: *State: idle* | The reason is behind it: something is missing (`key`, `peer-keepalive`, the peer link or its trunk mode) or a spanning tree is configured. The port-channels are ordinary ones then |
+| `show vpc`: *State: idle* | The reason is behind it: something is missing (`key`, `peer-keepalive`, the peer link or its trunk mode) or `spanning-tree mode stp` is configured. The port-channels are ordinary ones then |
 | *has another "key"* in `show vpc peer-keepalive`, `vpc: hello refused` (WARN) | The keys differ. Type `key` again on one router |
 | *waiting for the other router* | It was not heard since the start. After `auto-recovery reload-delay` (240 s) this router carries on alone, unless `no auto-recovery` |
+| *... differs (A, the other router: B)* as the reason of a vPC, *the routers are not configured alike* | A setting that must be alike is not: `show vpc consistency-parameters`. The secondary keeps such vPCs closed until both have the same value |
+| Half of the packets to the gateway cross the peer link | `peer-gateway` on both routers; `show vpc` counts the addresses it routes for |
+| A vPC is down: *track is down, and the other router carries it* | `show track`: the object that `track N` of the domain names |
+| *peer-switch has no effect* | Both routers need it, with the same spanning tree priorities |
+| *the peer link does not carry VLANs ... of vpc N* | Allow them on the peer link: frames that have to take it are lost |
+| *the kernel keeps its own spanning tree, which knows nothing of the other router* | The spanning tree could not run in user space, so the vPCs stay closed: see [layer2.md](layer2.md#spanning-tree). Repair that, or remove the spanning tree |
+| *Multicast: all of it goes to every vPC* | Normal for four and a half minutes after the routers met. If it stays: there is no session |
 | *delay restore, N s left* | Normal after a start or a return of the peer link |
 | *the other router's daemon does not answer, but its kernel does: nothing changes until it is back* | That router forwards without its daemon. Look at it: `rc-service bgprouter status` and its log. A leg of this router that fails and returns stays closed meanwhile |
 | *closed for frames until both routers agree again* under *Peer-link* | After a time alone. It ends with the session. If it does not: *Session* says why there is none |

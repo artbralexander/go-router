@@ -455,3 +455,5 @@ func openPTPSocks(ptpPortPlan, bool, bool) (ptpConn, error) { return nil, errNot
 func ptpHWInfo(string) (string, string)                     { return "", errNotLinux.Error() }
 func ptpHWOn(string, bool) (func(), error)                  { return nil, errNotLinux }
 func openPHC(string) (ptpPHC, error)                        { return nil, errNotLinux }
+
+func addrsByIndex() map[int][]netip.Addr { return nil }

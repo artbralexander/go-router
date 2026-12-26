@@ -5913,7 +5913,7 @@ Multichassis port-channels, described in [vpc.md](vpc.md). Off by default:
 
 | Command | JSON |
 |---|---|
-| `vpc domain N` with `peer-keepalive destination A source B [vrf V] [interval MS] [timeout S]`, `key WORD`, `role priority N`, `system-mac H.H.H`, `system-priority N`, `delay restore S`, `[no] auto-recovery [reload-delay S]`, `dual-active exclude interface-vlan LIST`, `peer-link control-vlan N` | `vpc` |
+| `vpc domain N` with `peer-keepalive destination A source B [vrf V] [interval MS] [timeout S]`, `key WORD`, `role priority N`, `system-mac H.H.H`, `system-priority N`, `delay restore S`, `[no] auto-recovery [reload-delay S]`, `peer-switch`, `peer-gateway`, `track N`, `[no] graceful consistency-check`, `dual-active exclude interface-vlan LIST`, `peer-link control-vlan N` | `vpc` |
 | on port-channels: `vpc N`; on the trunk between the routers: `vpc peer-link`; on switch ports: `vpc orphan-port suspend` | `l2.ports[].vpc`, `vpc_peer_link`, `vpc_orphan_suspend` |
 
 ```

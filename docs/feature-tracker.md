@@ -121,7 +121,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Private VLANs | `private-vlan` | done: [switching.md](switching.md#private-vlans). Not isolated and promiscuous trunk ports |
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
-| Multichassis port-channel without EVPN | `vpc domain`, `vpc N`, `vpc peer-link` | first part done: [vpc.md](vpc.md). Open: spanning tree with vPC, `peer-switch`, `show vpc consistency-parameters`, IGMP and MLD snooping state between the routers, `peer-gateway`, `track` |
+| Multichassis port-channel without EVPN | `vpc domain`, `vpc N`, `vpc peer-link` | done, with spanning tree, `peer-switch`, `peer-gateway`, `track`, `show vpc consistency-parameters` and shared IGMP and MLD snooping: [vpc.md](vpc.md). |
 | Ethernet CFM, link OAM, ERPS | `ethernet cfm` | wave 4 |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
 

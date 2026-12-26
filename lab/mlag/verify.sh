@@ -14,7 +14,7 @@
 # bond show as duplicates, a loop as thousands.
 #
 # Run from the repo root in your private Docker daemon, after the lab image is built:
-#   bash lab/mlag/verify.sh [--section links,peerlink,router,daemon,config] [--list]
+#   bash lab/mlag/verify.sh [--section links,peerlink,router,daemon,config,mcast,gateway] [--list]
 # KEEP=1 leaves it up; BIN=/path/to/bgprouter runs that static binary instead of the image's.
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")" || exit 1
@@ -92,7 +92,7 @@ router_() { # NAME: a daemon that ends takes the container along, unless the lab
 host_() { docker run -d --name "vpc-$1" --hostname "$1" --network none --privileged -v "$probe:/probe.py:ro" --entrypoint sh $IMG -c "exec sleep infinity" >/dev/null; }
 down() { local n; for n in $nodes wire; do docker rm -f -v "vpc-$n" >/dev/null 2>&1; done; }
 leg() { [ "$1" = va ] && echo a || echo b; }
-addr() { case $1 in srv) echo 198.51.100.10 ;; up) echo 198.51.100.20 ;; sa) echo 198.51.100.11 ;; sb) echo 198.51.100.12 ;; esac; }
+addr() { case $1 in srv) echo 198.51.100.10 ;; up) echo 198.51.100.20 ;; sa) echo ${ORPHANS:-198.51.100}.11 ;; sb) echo ${ORPHANS:-198.51.100}.12 ;; esac; }
 # plug ROUTER [both]: its cables, those between the routers too with "both"
 plug() {
   local r=$1 l h; l=$(leg "$r")
@@ -141,13 +141,13 @@ finish() { # count|sink PID...
 }
 ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
 # bum NAME FROM DSTMAC [HOSTS]: 300 flooded frames; each of HOSTS (default: all others) gets
-# each one exactly once, everyone else none
+# each one exactly once, everyone else none. GROUP=IP: to this multicast group
 bum() {
   local name=$1 from=$2 dst=$3 to=${4:-srv up sa sb} h c out= bad= counters=() tag=T$((RANDOM % 1000))
   new_tmp
   for h in srv up sa sb; do : > "$tmp/$h"; x $h python3 /probe.py count "$(wire_of $h)" $tag > "$tmp/$h" 2>&1 & counters+=($!); done
   ready "$tmp"/*
-  x "$from" python3 /probe.py send "$(dev_of "$from")" "$dst" $tag 300 200
+  x "$from" python3 /probe.py send "$(dev_of "$from")" "$dst" $tag 300 200 ${GROUP:-}
   finish count "${counters[@]}"
   for h in srv up sa sb; do
     c=$(grep "^$tag" "$tmp/$h"); out="$out $h: ${c#* };"
@@ -378,6 +378,99 @@ section config "changes and a wrong key" && {
   clean() { local s; s=$(sh_ vb 'ip link; for p in po1 po2 po10 eth1 eth2; do for d in ingress egress; do tc filter show dev $p $d; done; done') && ! grep vpc <<<"$s"; }
   wait_for 20 "no vpc domain: no classifier and no device is left" clean
   check "no errors in the logs" errors
+  [ -n "$KEEP" ] || down
+}
+# known N: srv's group is on vPC 1 of the router, as the bridge sees it
+known() { sh_ "$1" 'bridge mdb show dev sw0' | tee /dev/stderr | grep -q "port po1 grp 239.1.1.1 .*vid 10"; }
+unknown() { ! known "$1"; }
+section mcast "both routers know the receivers of a group" && {
+  up
+  for r in va vb; do conf_ $r <<< 'ip igmp snooping querier'; done
+  check "every vPC gets everything at first" reason va "all of it goes to every vPC"
+  docker exec -d vpc-srv python3 -c 'import socket,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.setsockopt(0,35,socket.inet_aton("239.1.1.1")+socket.inet_aton("198.51.100.10"))
+time.sleep(100000)'
+  for r in va vb; do wait_for 15 "$r knows the receiver, whichever of them heard it" known $r; done
+  # everybody has reported once by then
+  for r in va vb; do wait_for 330 "$r stops sending everything to the vPCs" reason $r "to the receivers both routers know"; done
+  GROUP=239.1.1.1
+  for h in up sa sb; do bum "the group from $h: srv alone gets it" $h 01:00:5e:01:01:01 srv; done
+  GROUP=
+  bum "broadcast still gets everywhere" sa $BC
+  link_ srv s-a down; sleep 3; link_ srv s-a up
+  healthy "va's leg to srv went and returned"
+  wait_for 10 "va knows the receiver again, without a new report" known va
+  GROUP=239.1.1.1
+  for h in up sa sb; do bum "after it, the group from $h" $h 01:00:5e:01:01:01 srv; done
+  GROUP=
+  x srv pkill -f 239.1.1.1
+  for r in va vb; do wait_for 20 "srv leaves, and $r knows" unknown $r; done
+  check "no errors in the logs" errors
+  [ -n "$KEEP" ] || down
+}
+
+# crossed: how many packets vb sends to va over the peer link while srv sends 4000 to sb, all
+# of them to va's MAC address. Its bond gives about half of them to vb
+crossed() {
+  local n; n=$(x vb cat /sys/class/net/po10/statistics/tx_packets)
+  new_tmp; : > "$tmp/s"; x sb python3 /probe.py sink 9111 > "$tmp/s" 2>&1 & local s=$!
+  ready "$tmp/s"
+  x srv python3 /probe.py flows "$(addr sb)" 9111 16 50 5
+  sleep 1; x sb pkill -TERM -f "probe.py sink"; wait $s
+  crossed=$(($(x vb cat /sys/class/net/po10/statistics/tx_packets) - n))
+  measure "to va's MAC address: packets vb gave to va" "$crossed" "of 4000"
+  cat "$tmp/s"; grep -q "received=4000 lost=0 dup=0" "$tmp/s"
+}
+detour() { crossed && [ "$crossed" -gt 500 ]; }
+direct() { crossed && [ "$crossed" -lt 200 ]; }
+section gateway "peer-gateway and track" && {
+  up
+  ORPHANS=203.0.113
+  i=1; for r in va vb; do
+    conf_ $r <<< "vlan 20
+interface eth4
+switchport access vlan 20
+interface vlan20
+ip address 203.0.113.$i 255.255.255.0"
+    i=$((i + 1)); done
+  for h in sa sb; do sh_ $h "ip addr flush dev eth0; ip addr add $(addr $h)/24 dev eth0; ip route add default via 203.0.113.$([ $h = sa ] && echo 1 || echo 2)"; done
+  # srv knows va's address for good, like a device that answers to the address a packet came from
+  mac=$(x va cat /sys/class/net/vlan10/address)
+  sh_ srv "ip route add 203.0.113.0/24 via 198.51.100.1; ip neigh replace 198.51.100.1 lladdr $mac dev bond0 nud permanent"
+  wait_for 20 "srv reaches sb by va" x srv ping -c1 -W1 "$(addr sb)"
+  check "without peer-gateway vb passes packets for va on" detour
+  for r in va vb; do conf_ $r <<< $'vpc domain 7\npeer-gateway'; done
+  wait_for 10 "vb knows va's addresses" reason vb "Peer-gateway +: routes for [1-9]"
+  check "with it vb routes them itself" direct
+  for a in 198.51.100.1 198.51.100.2; do check "srv reaches the router's own address $a, ten times" x srv ping -c10 -i0.2 -W1 $a; done
+  gw() { sh_ "$1" 'for p in eth4 po1 po2 po10; do tc filter show dev $p ingress | grep -q bgpr_vpc_gw && echo $p; done' | xargs; }
+  on_ports() { [ "$(gw "$1" | tee /dev/stderr)" = "${2:-}" ]; }
+  check "the classifier is on every port but the peer link" on_ports vb "eth4 po1 po2"
+  pairs="srv:up:9101 up:srv:9102 srv:sb:9103"
+  event "vb's daemon is killed, started again after 3 s" 100 15 kill_for vb 3
+  check "it still routes for va" direct
+  event "va loses its power: vb routes what is sent to va's address" 1500 15 power_off va
+  router_ va; plug va both
+  healthy "va is back"
+  conf_ vb <<< $'vpc domain 7\nno peer-gateway'
+  wait_for 10 "no peer-gateway: the classifier is gone" on_ports vb ""
+
+  echo "-- track"
+  pairs=$bonds
+  for r in va vb; do sh_ $r 'ip link add eth5 type dummy; ip link set eth5 up'
+    conf_ $r <<< $'track 1 interface eth5 line-protocol\nvpc domain 7\ntrack 1'; done
+  wait_for 10 "both objects are up" reason va "Track +: 1 up, other router's up"
+  event "vb's uplink fails" 1000 10 link_ vb eth5 down
+  check "vb leaves the vPCs to va, and says why" reason vb "^1 +po1 +down .*track is down, and the other router carries it"
+  event "va's fails too: vb takes them back" 300 20 link_ va eth5 down
+  healthy "both uplinks are down"
+  event "va's returns" 1000 10 link_ va eth5 up
+  check "vb left them again" reason vb "^2 +po2 +down .*track is down"
+  event "vb's returns" 300 20 link_ vb eth5 up
+  healthy "both uplinks are up"
+  check "no errors in the logs" errors
+  ORPHANS=; pairs=$all
   [ -n "$KEEP" ] || down
 }
 lab_end
