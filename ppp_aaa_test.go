@@ -1084,11 +1084,16 @@ func TestPPPLineCloses(t *testing.T) {
 	r.k.mu.Lock()
 	r.k.stuck = true
 	r.k.mu.Unlock()
-	began := time.Now()
-	r.line["vtemplate2"].conn.close()
-	if d := time.Since(began); d > 5*time.Second {
-		t.Error(d)
-	}
+	closed := make(chan struct{})
+	go func() { r.line["vtemplate2"].conn.close(); close(closed) }()
+	eventually(t, 5*time.Second, "the line to close without the session", func() bool {
+		select {
+		case <-closed:
+			return true
+		default:
+			return false
+		}
+	})
 	r.x.close()
 	if len(r.x.sess) != 0 {
 		t.Error(r.x.sess)
