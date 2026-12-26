@@ -37,6 +37,7 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
 	c.OSPF2IfaceOpts = OSPF2IfaceOpts{} // ospf2_opts.go
 	c.FRRIface = FRRIface{}             // read by SPF
+	c.FlexAlgoIface = FlexAlgoIface{}   // flexalgo_config.go
 	return marshal(c)
 }
 
@@ -106,6 +107,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.dirty, o.spfDirty = true, true
 	o.syncFast() // ospf_ifopts.go
 	o.srAttach() // sr_ospf.go
+	o.teAttach() // te_ospf.go
 	o.updateRedist()
 	o.timers()
 }
@@ -118,6 +120,7 @@ func (o *OSPF) shutdown() {
 	}
 	o.grShutdown()      // ospf_gr.go
 	o.sr.detach("ospf") // sr.go
+	o.te.detach("ospf") // te.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -229,6 +232,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
 	c.HelloPadding, c.PrefixSuppress, c.NoNodeSID, c.Metric6, c.FRR = nil, false, false, 0, nil
+	c.FlexAlgoIface = FlexAlgoIface{} // flexalgo_config.go
 	return marshal(c)
 }
 
@@ -287,6 +291,7 @@ func (s *ISIS) reconfigure(cfg *ISISConfig) {
 	}
 	s.lastWatch = time.Time{}
 	s.srAttach() // sr_isis.go
+	s.teAttach() // te_isis.go
 	s.markDirty()
 	s.markSPF()
 	s.updateRedist()
@@ -300,6 +305,7 @@ func (s *ISIS) shutdown() {
 	}
 	s.mu.Unlock()
 	s.sr.detach("isis") // sr.go
+	s.te.detach("isis") // te.go
 	s.mrib.Flush("isis")
 }
 
@@ -319,6 +325,7 @@ func igpUnit[C any, P interface {
 	reconfigure(*C)
 	shutdown()
 	setPolicy(*routePolicy)
+	linkFollower
 }](r *Router, name string, field *P, conf func(*Config) *C, reason func(old, new *C) string,
 	create func(*Config) (P, error), attachBFD func(P, *BFD), maps func(*C) []string) *unit {
 	u := &unit{name: name, class: classProtocol,
@@ -345,6 +352,7 @@ func igpUnit[C any, P interface {
 			attachBFD(p, r.bfd)
 			p.setPolicy(c.policy)
 			setTagAS(p, c, conf(c))
+			p.followLinks(r.linkIsUp) // igp_linkdown.go
 			*field = p
 			r.onStop(name, func() {
 				p.shutdown()
@@ -377,6 +385,8 @@ func (r *Router) ospfUnit() *unit {
 			if err == nil {
 				o.sr = r.sr // segment routing (sr_ospf.go)
 				o.srAttach()
+				o.te = r.te // traffic engineering (te_ospf.go)
+				o.teAttach()
 			}
 			return o, err
 		},
@@ -409,6 +419,8 @@ func (r *Router) isisUnit() *unit {
 			if err == nil {
 				s.sr = r.sr // segment routing (sr_isis.go)
 				s.srAttach()
+				s.te = r.te // traffic engineering (te_isis.go)
+				s.teAttach()
 			}
 			return s, err
 		},

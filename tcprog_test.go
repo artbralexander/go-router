@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"sort"
@@ -112,6 +113,10 @@ func (f *fakePorts) Put(m int, key, val []byte) error {
 	if len(key) != int(d.key) || len(val) != int(d.value) {
 		return fmt.Errorf("map %s: key %d, value %d octets", d.name, len(key), len(val))
 	}
+	if arr := f.vm.maps[f.base+m].arr; arr != nil {
+		copy(arr[binary.NativeEndian.Uint32(key)], val)
+		return nil
+	}
 	if h[string(key)] == nil && len(h) >= int(d.entries) {
 		return fmt.Errorf("map %s is full", d.name)
 	}
@@ -130,6 +135,9 @@ func (f *fakePorts) Del(m int, key []byte) error {
 }
 func (f *fakePorts) Dump(m int) ([]guardKV, error) {
 	var out []guardKV
+	for i, v := range f.vm.maps[f.base+m].arr {
+		out = append(out, guardKV{binary.NativeEndian.AppendUint32(nil, uint32(i)), bytes.Clone(v)})
+	}
 	for k, v := range f.vm.maps[f.base+m].hash {
 		out = append(out, guardKV{[]byte(k), bytes.Clone(v)})
 	}
@@ -162,6 +170,7 @@ type tcFrame struct {
 	b       []byte
 	vlan    int // tag, -1 for none
 	tcIndex uint32
+	prio    uint32
 	iif     string // egress: the port it came in on
 }
 
@@ -184,7 +193,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 	slices.SortFunc(ps, func(a, b *tcLoaded) int { return int(a.prio) - int(b.prio) })
 	var sent []tcSent
 	for _, p := range ps {
-		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, vlanPresent: fr.vlan >= 0}
+		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, prio: fr.prio, vlanPresent: fr.vlan >= 0}
 		if egress {
 			in.iif = f.ifs[fr.iif]
 		}
@@ -195,7 +204,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		if err != nil {
 			f.t.Fatalf("%s on %s: %v", p.name, port, err)
 		}
-		fr.b, fr.tcIndex, fr.vlan = res.frame, res.tcIndex, -1
+		fr.b, fr.tcIndex, fr.prio, fr.vlan = res.frame, res.tcIndex, res.prio, -1
 		if res.vlanPresent {
 			fr.vlan = int(res.vlanTCI)
 		}
@@ -213,7 +222,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		}
 		switch int32(res.verdict) {
 		case tcActUnspec:
-		case tcActShot:
+		case tcActShot, tcActStolen:
 			return fr, false, sent
 		default:
 			f.t.Fatalf("%s on %s: verdict %d keeps the next classifiers from running", p.name, port, int32(res.verdict))

@@ -192,3 +192,144 @@ func TestRIPRoutesOutliveStuckKernel(t *testing.T) {
 		t.Fatal("nobody asked the stuck kernel")
 	}
 }
+
+// A lost link takes the interface, its neighbors and routes down at once, also while the kernel
+// does not answer, whose last answer still has the link; the returned link is used at once.
+func TestDVLinkEvents(t *testing.T) {
+	t.Parallel()
+	for _, proto := range []string{"rip", "eigrp"} {
+		t.Run(proto, func(t *testing.T) {
+			t.Parallel()
+			k := newStall(t)
+			s1, s2 := dvStuckPair(k)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			links := &testLinks{}
+			var ribs []*MainRIB
+			var f linkFollower
+			runs := func() bool { return true }
+			alert := func() bool { return true }
+			for n, s := range []*dvStuck{s2, s1} { // r1, whose link goes, is the last
+				m := newMainRIB(nil)
+				ribs = append(ribs, m)
+				if proto == "rip" {
+					r := newRIP("", &ripRun{Conf: RIPConfig{Version: 2, Networks: []string{"10.0.0.0/8"}, Timers: &RIPTimers{Update: 1, Invalid: 60, Holddown: 0, Flush: 90}}, Ifaces: map[string]ripIfRun{}}, m)
+					r.scan, r.open = s.scan, func(d *dvIface, _ bool) (ripConn, error) { return ripPipe{s.open(d)}, nil }
+					f = r
+					runs = func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.ifs["eth0"] != nil }
+					go func() { _ = r.Run(ctx) }()
+				} else {
+					run := classicRun()
+					run.RID, run.Default = netip.AddrFrom4([4]byte{1, 1, 1, byte(n + 1)}), EIGRPIface{Hello: 1, Hold: 60}
+					r := newEIGRP("", run, m)
+					r.scan, r.speed = s.scan, func(string) int { return 1000 }
+					r.open = func(d *dvIface, _ bool) (eigrpConn, error) { return eigrpPipe{s.open(d)}, nil }
+					f = r
+					runs = func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.ifs["eth0"] != nil }
+					alert = func() bool { ifs, _ := r.adjStates(); return contains(ifs, "eth0") }
+					go func() { _ = r.Run(ctx) }()
+				}
+				if n == 1 {
+					f.followLinks(links.up)
+				}
+			}
+			has := func() bool { _, ok := ribs[0].Lookup(ip("10.0.99.5")); return ok }
+			eventually(t, 30*time.Second, "the route at the neighbor", func() bool { return has() && runs() })
+			f.linkEvent(77, "eth7", false)
+			if !runs() {
+				t.Fatal("the link of another interface took one down")
+			}
+			k.stick()
+			links.set(1, false)
+			f.linkEvent(1, "eth0", false)
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				if runs() || !alert() {
+					t.Fatalf("while the kernel is stuck: eth0 runs %v, is watched by the alerts %v", runs(), alert())
+				}
+			}
+			k.release()
+			time.Sleep(2500 * time.Millisecond) // a look at the interfaces: the scan has eth0 as up, the link does not
+			if runs() || !alert() {
+				t.Fatalf("without link: eth0 runs %v, is watched by the alerts %v", runs(), alert())
+			}
+			links.set(1, true)
+			f.linkEvent(1, "eth0", true)
+			eventually(t, 10*time.Second, "eth0 after the link returned", runs)
+		})
+	}
+}
+
+// RIP, EIGRP and Babel take each other's routes; EIGRP needs a metric for them, as on IOS.
+func TestDVRedistributeEachOther(t *testing.T) {
+	t.Parallel()
+	cfg, err := parseIOS(`router-id 192.0.2.1
+router rip
+ network 10.0.0.0
+ redistribute babel metric 3
+ redistribute eigrp metric 4
+!
+ipv6 router rip HOME
+ redistribute babel metric 3
+ redistribute eigrp6 metric 4
+!
+router eigrp 100
+ network 10.0.0.0
+ redistribute babel metric 100000 10 255 1 1500
+ redistribute rip metric 100000 10 255 1 1500
+!
+interface Ethernet1
+ babel enable
+!
+router babel
+ redistribute rip metric 10
+ redistribute ripng metric 11
+ redistribute eigrp metric 12
+ redistribute eigrp6 metric 13
+!
+router ospf 1
+ redistribute rip
+ redistribute eigrp
+ redistribute babel
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMainRIB(nil)
+	m.Set(&Route{Prefix: pfx("192.0.2.0/24"), Proto: "babel", Ifindex: 9, Distance: 130})
+	m.Set(&Route{Prefix: pfx("198.51.100.0/24"), Proto: "rip", Ifindex: 9, Distance: 120})
+	m.Set(&Route{Prefix: pfx("203.0.113.0/24"), Proto: "eigrp", Ifindex: 9, Distance: 90})
+	m.Set(&Route{Prefix: pfx("2001:db8:1::/48"), Proto: "babel", Ifindex: 9, Distance: 130})
+	m.Set(&Route{Prefix: pfx("2001:db8:2::/48"), Proto: "ripng", Ifindex: 9, Distance: 120})
+	m.Set(&Route{Prefix: pfx("2001:db8:3::/48"), Proto: "eigrp6", Ifindex: 9, Distance: 90})
+	none := func() []dvIface { return []dvIface{} }
+	for _, ng := range []bool{false, true} {
+		r := newRIP("", ripRunOf(cfg, "", ng), m)
+		r.scan, r.sync, r.started = none, true, true
+		r.updateLocal()
+		want := map[string]uint32{"192.0.2.0/24": 3, "203.0.113.0/24": 4}
+		if ng {
+			want = map[string]uint32{"2001:db8:1::/48": 3, "2001:db8:3::/48": 4}
+		}
+		for p, metric := range want {
+			if e := r.table[pfx(p)]; e == nil || e.metric != metric {
+				t.Errorf("RIP (ng %v) %s: %+v, want metric %d", ng, p, e, metric)
+			}
+		}
+	}
+	e := newEIGRP("", eigrpRunOf(cfg, "", false), m)
+	e.scan, e.sync, e.started = none, true, true
+	e.updateLocal()
+	for _, p := range []string{"192.0.2.0/24", "198.51.100.0/24"} {
+		if h := e.local[pfx(p)]; h == nil || !h.rt.Ext {
+			t.Errorf("EIGRP %s: %+v", p, h)
+		}
+	}
+	b := newBabel("", babelRunOf(cfg, ""), m)
+	b.sync, b.started = true, true
+	b.updateLocal()
+	for p, metric := range map[string]int{"198.51.100.0/24": 10, "2001:db8:2::/48": 11, "203.0.113.0/24": 12, "2001:db8:3::/48": 13} {
+		if x := b.table[pfx(p)]; x == nil || x.local == nil || int(x.local.Metric) != metric {
+			t.Errorf("Babel %s: %+v", p, x)
+		}
+	}
+}

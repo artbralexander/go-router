@@ -204,6 +204,58 @@ func TestFQDNWaitsForTheForwarder(t *testing.T) {
 	}
 }
 
+// The forwarder starts, or its records change, while a lookup is running: the result that is
+// noted afterwards is from before, and must not put the next lookup off.
+func TestFQDNRecheckDuringLookup(t *testing.T) {
+	oldList := nftListSets
+	t.Cleanup(func() { nftListSets = oldList })
+	nftListSets = func() ([]string, error) { return nil, nil }
+	c := aclConfig(t, "router-id 192.0.2.1\nip dns server\nobject-group network WEB\n fqdn v4 web.lab\n")
+	answer := func(q []byte, last byte) []byte {
+		m, _ := parseDNSMsg(q)
+		return fqdnTestAnswer(t, q, rcodeOK, dnsRR{Name: m.QName, Type: dnsTypeA, Class: 1, TTL: 3600, Data: []byte{10, 1, 0, last}})
+	}
+	for name, before := range map[string]func(q []byte) ([]byte, error){
+		"no forwarder yet": func([]byte) ([]byte, error) { return nil, errFQDNNoForwarder },
+		"the old records":  func(q []byte) ([]byte, error) { return answer(q, 2), nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(fqdnCache.reset)
+			f := &fqdnResolver{wake: make(chan struct{}, 1)}
+			asked := 0 // by the resolver's goroutine only
+			f.exchange = func(_ context.Context, q []byte) ([]byte, error) {
+				// a lookup is two queries, A and AAAA: both of the first are from before
+				if asked++; asked > 2 {
+					return answer(q, 3), nil
+				}
+				b, err := before(q)
+				if asked == 2 { // the result is certain, but not noted yet
+					fqdnRecheck()
+				}
+				return b, err
+			}
+			f.configure(c)
+			fqdnRes.Lock()
+			fqdnRes.r = f
+			fqdnRes.Unlock()
+			defer func() { fqdnRes.Lock(); fqdnRes.r = nil; fqdnRes.Unlock() }()
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { f.run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+			// well below fqdnRetry, after which the lookup would be repeated anyway
+			for end := time.Now().Add(fqdnRetry / 2); fmt.Sprint(fqdnCache.addrs("web.lab", false)) != "[10.1.0.3]"; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("web.lab is still %v", fqdnCache.addrs("web.lab", false))
+				}
+			}
+			if due, _ := fqdnCache.due([]string{"web.lab"}, time.Now()); len(due) != 0 {
+				t.Error("the name stays due after an answer that nothing has overtaken")
+			}
+		})
+	}
+}
+
 func TestFQDNResolverPushes(t *testing.T) {
 	defer func(d time.Duration) { fqdnMinRefresh = d }(fqdnMinRefresh) // after the resolver has stopped
 	fqdnMinRefresh = 300 * time.Millisecond

@@ -467,7 +467,8 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		fixed = append(fixed, s.mtTLV(lv)) // isis_mt.go
 	}
-	fixed = append(fixed, s.capabilityTLVs()...) // sr_isis.go
+	fixed = append(fixed, s.capabilityTLVs(lv)...) // sr_isis.go
+	fixed = append(fixed, s.teRouterTLV(lv.n)...)  // te_isis.go
 
 	var wideIS, narrowIS [][]byte
 	addIS := func(n [7]byte, m uint32, subs [][]byte) {
@@ -480,12 +481,12 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 		}
 		if c.lan {
 			if cl := c.ls[lv.n]; cl.lanID != ([7]byte{}) {
-				addIS(cl.lanID, s.circMetric(c), s.adjSubTLVs(c, c.upAdjs(lv.n), 0))
+				addIS(cl.lanID, s.circMetric(c), s.adjSubTLVs(lv.n, c, c.upAdjs(lv.n), 0))
 			}
 			continue
 		}
 		for _, a := range c.upAdjs(lv.n) {
-			addIS(nodeOf(a.sys, 0), s.circMetric(c), s.adjSubTLVs(c, []*isisAdj{a}, 0))
+			addIS(nodeOf(a.sys, 0), s.circMetric(c), s.adjSubTLVs(lv.n, c, []*isisAdj{a}, 0))
 		}
 	}
 	if s.style != "narrow" {
@@ -535,7 +536,8 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
 	}
-	items = append(items, s.srBindingTLVs()...) // sr_isis.go
+	items = append(items, s.srBindingTLVs()...)  // sr_isis.go
+	items = append(items, s.flexSRLGTLVs(lv)...) // flexalgo_isis.go
 	return fixed, items
 }
 

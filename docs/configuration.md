@@ -1274,6 +1274,10 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
+ip sla 16
+ twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 17
+ twamp-light 192.0.2.10 862 reflector-mode stateful num-packets 50 interval 20   ! TWAMP Light or STAMP; or stateless
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
 ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
@@ -1284,6 +1288,25 @@ ip sla responder vrf blue                       ! only there; repeatable, or "de
 ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
 ip sla responder tcp-connect port 5001 vrf blue
 ```
+
+Being measured with [TWAMP and STAMP](policy-routing.md#twamp-and-stamp):
+
+```
+ip sla server twamp                             ! control protocol; does nothing without the next block
+ port 862                                       ! TCP, default 862
+ timer inactivity 900                           ! seconds, 1-6000, default 900
+ access-group CLIENTS                           ! default: everybody may connect
+ vrf blue                                       ! only there; repeatable, or "default"
+ip sla responder twamp                          ! reflects the test packets of the server's clients
+ timeout 900                                    ! seconds, 1-604800, default 900
+ip sla responder twamp-light test-session 1 local-ip 192.0.2.1 local-port 862 remote-ip 198.51.100.7
+ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 remote-ip 198.51.100.7 remote-port 6000 vrf blue
+```
+
+`no` removes each block or line; `no ip sla responder` leaves the TWAMP lines alone. JSON: `twamp` with `server` (`port`, `inactivity_timer_seconds`,
+`access_group`, `vrf`, `vrfs`), `responder` (`timeout_seconds`) and the list `light` (`id`, `local_ip`,
+`local_port`, `remote_ip`, `remote_port`, `vrf`); the operations are types `twamp` and `twamp-light` of
+`ip_sla`, with `stateless`.
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
@@ -1550,7 +1573,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1605,11 +1628,11 @@ another AS is refused at once, and the session stays in global configuration mod
 
 ```
 coresw(config)#router bgp 6500
-% BGP is already running; AS is 203873
+% BGP is already running; AS is 65550
 coresw(config)#
 ```
 
-To change the AS, remove the instance first with `no router bgp 203873` (in the same session
+To change the AS, remove the instance first with `no router bgp 65550` (in the same session
 or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
 `router bgp` blocks with different AS numbers is refused with the same message. To present
 another AS to some neighbors, use `neighbor X local-as N` instead:
@@ -1914,7 +1937,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|eigrp|eigrp6|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|eigrp|eigrp6|babel|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -1945,9 +1968,18 @@ vrf definition NAME
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
+ address-family ipv4 | ipv6        ! multicast VPN (mvpn.md), all off by default
+  mdt auto-discovery ingress-replication
+  mdt default ingress-replication
+  mdt overlay use-bgp [spt-only]   ! source trees only, with or without the word
+  mdt limit joins N                ! 1-10000 (1000) flows across the core, each direction
+  mdt limit sources N              ! 1-10000 (1000) active sources, each direction
+ exit-address-family
 ```
 
-[vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
+[vrf-vpn.md](vrf-vpn.md) explains how VRFs work, [mvpn.md](mvpn.md) multicast between the sites
+of a VPN. The three `mdt` lines, `ip multicast-routing vrf NAME` and `address-family ipv4 mvpn` in
+`router bgp` belong together; `show mvpn` says what is missing.
 
 Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
 `ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
@@ -2053,6 +2085,90 @@ that is already in use is reported by `show segment-routing mpls state` and segm
 waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### Flexible algorithms
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4 algorithm 128               ! SIDs of the algorithm; 128-255
+   192.0.2.1/32 index 801 range 1
+  exit-address-family
+!
+router isis                                       ! or router ospf N
+ affinity-map RED bit-position 0
+ flex-algo 128                                    ! take part
+  advertise-definition                            ! and say what the algorithm is
+  metric-type delay                               ! or te (OSPF: te-metric); default: IGP
+  priority 200                                    ! default 128, the highest wins
+  prefix-metric                                   ! own metric between areas and levels
+  affinity
+   exclude-any                                    ! or include-any, include-all
+    name RED
+  srlg exclude-any 100
+!
+interface Ethernet1
+ isis affinity flex-algo                          ! or ip ospf affinity flex-algo
+  name RED
+ isis te-metric flex-algo 10                      ! or ip ospf te-metric flex-algo 10
+ srlg gid 100
+!
+performance-measurement                           ! link delays, typed by hand
+ interface Ethernet1
+  delay-measurement
+   advertise-delay 1500                           ! microseconds
+```
+
+A block that is not complete is not used, and `show isis flex-algo` or
+`show ip ospf flex-algo` says why. In JSON: `flex_algo` and `affinity_map` under `isis` and
+`ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
+`performance_measurement`, `srlg`, and `flex_algo` in the address families of
+`segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
+### MPLS traffic engineering
+
+```
+mpls traffic-eng tunnels                          ! off by default
+mpls traffic-eng reoptimize timers frequency 3600 ! seconds, the default; 0 never
+ip rsvp signalling hello                          ! find lost neighbors (4 hellos)
+ip rsvp signalling refresh interval 30000         ! ms, the default
+ip rsvp signalling refresh misses 4               ! the default
+ip rsvp signalling refresh reduction              ! RFC 2961
+ip explicit-path name south
+ index 10 next-address 10.0.2.3                   ! index is optional; also: next-address strict
+ index 20 next-address loose 192.0.2.9
+ index 30 exclude-address 10.0.7.1
+interface GigabitEthernet0/0
+ mpls traffic-eng tunnels                         ! tunnels may use the link
+ mpls traffic-eng administrative-weight 20        ! default: the IGP's metric
+ mpls traffic-eng attribute-flags 0x1
+ mpls traffic-eng backup-path Tunnel9             ! link protection
+ ip rsvp bandwidth 100000 50000                   ! kb/s in all [and per reservation]; default 75 %
+interface Tunnel1
+ ip unnumbered Loopback0
+ tunnel mode mpls traffic-eng
+ tunnel destination 192.0.2.4
+ tunnel mpls traffic-eng path-option 10 explicit name south lockdown
+ tunnel mpls traffic-eng path-option 20 dynamic
+ tunnel mpls traffic-eng bandwidth 20000
+ tunnel mpls traffic-eng priority 5 4             ! setup and hold, default 7 7
+ tunnel mpls traffic-eng affinity 0x1 mask 0xFF   ! default 0x0 mask 0xFFFF
+ tunnel mpls traffic-eng path-selection metric igp ! default: te
+ tunnel mpls traffic-eng autoroute announce
+ tunnel mpls traffic-eng autoroute metric relative -5 ! or: metric absolute 10
+ tunnel mpls traffic-eng record-route
+ tunnel mpls traffic-eng fast-reroute
+router ospf 1
+ mpls traffic-eng area 0
+ mpls traffic-eng router-id Loopback0             ! default: the OSPF router ID
+router isis
+ mpls traffic-eng level-2                         ! or level-1
+ mpls traffic-eng router-id Loopback0
+```
+
+Changes apply without resetting an adjacency; a tunnel moves without loss. In JSON:
+`mpls_traffic_eng`, at the top level, in a tunnel's `gre`, and under `ospf` and `isis`. [mpls-te.md](mpls-te.md)
+explains the commands, their limits and how to check a tunnel.
 
 ### LDP label allocation
 
@@ -2809,8 +2925,8 @@ ipv6 router ospf 1
   change after a quiet period runs SPF START ms later; the next run comes at least HOLD
   ms after the previous one, and each further run while changes keep arriving doubles
   that wait up to MAX. After twice MAX without a run the back-off starts over. HOLD must
-  not exceed MAX. Without the command SPF runs on the engine's one-second timer, as
-  before. Small values converge faster; larger ones protect the CPU during churn (a
+  not exceed MAX. Without the command SPF runs on the engine's one-second timer, and
+  at once when [a link goes down or returns](routing.md#a-link-that-goes-down). Small values converge faster; larger ones protect the CPU during churn (a
   flapping link far away). `show ip ospf` shows the timers, the hold now in force and
   how often SPF ran.
 - **`timers throttle lsa START HOLD MAX`** (milliseconds) does the same for each LSA the
@@ -2898,7 +3014,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | ospfv3 N | isis | rip | ripng | eigrp | eigrp6 ! the VRF's instance's routes
+  redistribute ospf | ospf6 | ospfv3 N | isis | rip | ripng | eigrp | eigrp6 | babel ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -3075,6 +3191,46 @@ JSON: `eigrp[]` with `name`, `ipv6`, `shutdown` and `address_families[]` (`ipv6`
 `variance`, `maximum_paths`, `maximum_hops`, `metric_weights`, `rib_scale`, `active_time`,
 `stub`, `auto_summary`, `bfd`); classic interface commands are in `routing_interfaces[].eigrp`
 with `bandwidth` and `delay` beside it.
+
+## Babel
+
+[babel.md](babel.md) explains every command, its default and what can go wrong.
+
+```text
+router babel                                 ! optional; "router babel vrf red" for a VRF
+ router-id 02:00:00:00:00:00:00:01           ! default: a new one at every start
+ passive-interface default
+ no passive-interface eth0
+ redistribute static metric 10 route-map RM
+ redistribute connected
+ default-information originate always metric 5 route-map RM
+ default-metric 128
+ distance 120
+ distribute-list prefix PL in
+ distribute-list prefix PL out eth0
+ bfd all-interfaces
+!
+interface eth0
+ babel enable                                ! starts the instance of the interface's table
+ babel link-type tunnel                      ! wired, wireless or tunnel
+ babel cost 200
+ babel hello-interval 2                      ! seconds; or: babel hello-interval msec 250
+ babel update-interval 20
+ no babel split-horizon
+ babel rtt-cost 100 min 5 max 50             ! milliseconds
+ babel authentication mode blake2s-128       ! or hmac-sha-256, the default
+ babel authentication key-chain KC
+ babel authentication accept-unauthenticated ! while the neighbors change over
+ babel bfd                                   ! or: babel bfd disable
+```
+
+JSON: `babel` at the top level and in `vrfs[]`, with `router_id`,
+`passive_interface_default`, `passive_interfaces`, `no_passive_interfaces`, `redistribute`,
+`redistribute_options`, `default_information`, `default_metric`, `distance`,
+`distribute_lists` (`prefix_list`, `out`, `interface`) and `bfd`; the interface commands are
+in `babel_interfaces[]` (`name`, `enable`, `link_type`, `cost`, `hello_interval_ms`,
+`update_interval`, `split_horizon`, `rtt_cost`, `authentication_mode`,
+`authentication_key_chain`, `authentication_accept_unauthenticated`, `bfd`).
 
 ## OSPFv3
 
@@ -4198,7 +4354,7 @@ the anchor and run the three-site lab.
 ```
 vrf definition RED
  rd 10.255.0.2:100                    ! one RD per site, type 1 (A.B.C.D:NN) or ASN:NN
- route-target both 203873:100
+ route-target both 65550:100
  wireguard-overlay
   listen-port 51901                   ! UDP port of wg-RED, unique on the router
   tunnel-address unnumbered Loopback0 ! or: tunnel-address 100.64.1.2/24
@@ -4234,7 +4390,7 @@ wireguard mesh
  next-certificate CERT-B2
  rotation-delay 300                  ! seconds, default 300
  site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
- anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
+ anchor 203.0.113.115 port 51820 key BASE64-PUBLIC-KEY
  trust root-key BASE64-ED25519-KEY
  trust revoke serial 17
 ```
@@ -5545,7 +5701,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf`, `ip sla responder vrf` and `vrf` in `ip sla server twamp` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an
@@ -5741,6 +5897,29 @@ interface eth2
  authentication port-control auto
  mab
  dot1x pae authenticator
+```
+
+Subscriber sessions ([subscribers.md](subscribers.md)): `policy-map type control NAME` with
+`class type control always event session-start` and in it
+`N authorize [aaa [list LIST] [password WORD]] identifier mac-address|remote-id|circuit-id|source-ip-address`;
+on interfaces `service-policy type control NAME` and `ip subscriber l2-connected|routed`, with
+`initiator dhcp` and `initiator unclassified mac-address|ip-address`. The interface is
+closed at once for every host that the servers do not admit, and for the router's own services
+on it:
+
+```
+aaa new-model
+aaa authorization network AUTHOR group radius
+aaa accounting network default start-stop group radius
+policy-map type control CUSTOMERS
+ class type control always event session-start
+  10 authorize aaa list AUTHOR password lanpass identifier mac-address
+interface eth1
+ ip address 10.20.0.1 255.255.255.0
+ service-policy type control CUSTOMERS
+ ip subscriber l2-connected
+  initiator dhcp
+  initiator unclassified mac-address
 ```
 
 MACsec ([macsec.md](macsec.md)): `key chain NAME macsec` with `key HEX` and in it

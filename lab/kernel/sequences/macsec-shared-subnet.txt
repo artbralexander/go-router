@@ -1,0 +1,4 @@
+# A MACsec port shares its subnet with another interface: the smaller MTU of its route was
+# missing when the other interface had its address first.
+cfg: interface lan1 / macsec
+cfg: interface up0 / ip address 10.2.0.1 255.255.255.0 secondary

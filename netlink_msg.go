@@ -73,6 +73,8 @@ func routeProto(p string) uint8 {
 		return 186
 	case "isis":
 		return 187
+	case "babel":
+		return 42 // RTPROT_BABEL
 	case "ospf", "ospf6", ospf6IPv4: // as FRR: one number for both versions
 		return 188
 	case "rip":
@@ -129,6 +131,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 	if table != rtTableMain {
 		body = rtattr(body, rtaTable, nlU32(table))
 	}
+	if typ == rtmNewRoute && behindLocal(r.Prefix, table) {
+		body = rtattr(body, rtaPriority, nlU32(1))
+	}
 	if r.Type != "" {
 		return body // a discard route has no next hop; the delete must name the type too
 	}
@@ -160,6 +165,16 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		}
 	}
 	return body
+}
+
+// behindLocal: an IPv4 host route in a VRF's table gets a metric, so that it comes after
+// the route that makes the address the router's own. That one is in the same table, with
+// metric 0. While another route for the address is found first, the kernel does not take
+// the address for its own, and leaves out the subnet and broadcast routes of an interface
+// that gets it, silently and for good. (In the main table there is a table before it, and
+// IPv6 has metrics that do this.) A deletion without a metric matches any.
+func behindLocal(p netip.Prefix, table uint32) bool {
+	return p.IsSingleIP() && p.Addr().Is4() && table != rtTableMain
 }
 
 // routeType is the rtm_type of a static route's Type.

@@ -57,6 +57,9 @@ type BGP struct {
 	onEVPNMPLS func(n nlri, best *bgpPath)
 	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
 	onVPLS func(n nlri, best *bgpPath)
+	// onMVPN is the same for the routes of multicast VPNs and for unicast VPN routes, which
+	// tell behind which PE a source is (mvpn.go).
+	onMVPN func(n nlri, best *bgpPath)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
 	pol   *routePolicy
 	netRM map[netip.Prefix]string
@@ -785,6 +788,7 @@ func (p *Peer) resolveCollision(s *session) error {
 			if s.offSource {
 				return errCollision
 			}
+			o.collided = true
 			go o.abort(notif(6, 7))
 			continue
 		}
@@ -801,6 +805,9 @@ func (p *Peer) resolveCollision(s *session) error {
 			if s.outbound != keepOutbound {
 				return errCollision
 			}
+			// closed in the background, so the neighbor's KEEPALIVE may come first: were it
+			// to bring o up, o would end with routes that graceful restart keeps
+			o.collided = true
 			go o.abort(notif(6, 7))
 		}
 	}
@@ -834,6 +841,7 @@ type session struct {
 	offSource      bool       // the neighbor called another address than its update-source
 	replaced       atomic.Bool
 	gone           bool       // its routes are withdrawn; guarded by peer.mu
+	collided       bool       // lost a connection collision: must not come up any more; guarded by peer.mu
 	local4         netip.Addr // our IPv4 address on the interface toward the peer
 	local6         netip.Addr // our global IPv6 address on that interface
 	local6LL       netip.Addr // our link-local IPv6 address on that interface
@@ -856,6 +864,8 @@ type session struct {
 	endNotif       atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
 	writeMu sync.Mutex
+	sent    sentStamp // the last message that was written (evpn_lease.go)
+	heard   evHeard   // evpn_lease.go
 	qmu     sync.Mutex
 	queue   [][]byte
 	qbytes  int  // bytes in queue; guarded by qmu
@@ -912,12 +922,32 @@ func (s *session) close() {
 func (s *session) write(b []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	at := time.Now()
+	_ = s.conn.SetWriteDeadline(at.Add(30 * time.Second))
 	_, err := s.conn.Write(b)
 	if err == nil {
+		s.sent.set(at)
+		pokeLease()
 		s.peer.msgOut.Add(1)
 	}
 	return err
+}
+
+// bgpDrain is how long the reader may take for what a neighbor sent before it closed.
+const bgpDrain = 30 * time.Second
+
+// writeFailed ends a session whose connection takes no more. A neighbor that closed it may
+// have sent a NOTIFICATION before, which decides whether its routes are kept (grRetain): the
+// reader gets what has arrived, and then the connection's end by itself. The delay is only
+// for a reader that is busy with a big table. A neighbor that is there and does not read
+// would go on sending, so that ends at once.
+func (s *session) writeFailed(err error) {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		s.close()
+		return
+	}
+	time.AfterFunc(bgpDrain, s.close)
 }
 
 // abort sends a NOTIFICATION and tears the connection down.
@@ -1127,7 +1157,7 @@ func (s *session) run() error {
 
 	p := s.peer
 	p.mu.Lock()
-	if p.est != nil {
+	if p.est != nil || s.collided {
 		p.mu.Unlock()
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return errCollision
@@ -1166,6 +1196,7 @@ func (s *session) run() error {
 		if err != nil {
 			return s.fail(err)
 		}
+		s.heard.any.Store(true)
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:
@@ -1194,11 +1225,7 @@ func (s *session) run() error {
 func (s *session) writer() {
 	var tick <-chan time.Time
 	if s.hold > 0 {
-		ka := s.hold / 3
-		if k := time.Duration(s.peer.cfg.Keepalive) * time.Second; k > 0 && k < s.hold {
-			ka = k
-		}
-		t := time.NewTicker(ka)
+		t := time.NewTicker(s.keepaliveEvery())
 		defer t.Stop()
 		tick = t.C
 	}
@@ -1208,14 +1235,14 @@ func (s *session) writer() {
 			return
 		case <-tick:
 			if err := s.write(encodeKeepalive()); err != nil {
-				s.close()
+				s.writeFailed(err)
 				return
 			}
 		case <-s.qsig:
 			q, at := s.takeQueue() // bgp_slowpeer.go
 			for i, m := range q {
 				if err := s.write(m); err != nil {
-					s.close()
+					s.writeFailed(err)
 					return
 				}
 				s.written(q, at, i)

@@ -12,7 +12,8 @@ import "time"
 //	ingress  4      MACsec                         egress  4      MACsec: encrypted, leaves
 //	         5      port access control                    5      port access control
 //	         6      GETVPN
-//	         0x0500 mirror                                 7      EVPN multihoming
+//	         9      subscriber sessions                    7      EVPN multihoming
+//	         0x0500 mirror                                 9      subscriber sessions
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs
 //	         0x0700 CDP and UDLD frames                    0xf000 mirror

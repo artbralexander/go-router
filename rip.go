@@ -366,6 +366,40 @@ func (r *RIP) watchIfaces() {
 	}
 }
 
+func (r *RIP) followLinks(up func(index int) bool) {
+	r.mu.Lock()
+	r.scan = dvLinked(r.scan, up)
+	r.mu.Unlock()
+}
+
+// linkEvent handles a report about the link of interface index, called name. A lost link takes
+// the interface down at once, although it may be back by now: its routes go in the next update.
+func (r *RIP) linkEvent(index int, name string, up bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hit := up && r.ifs[name] == nil
+	if !up {
+		for _, n := range slices.Sorted(maps.Keys(r.ifs)) {
+			if i := r.ifs[n]; i.Index == index && !i.Loop {
+				r.log.Info("interface lost its link", "if", n)
+				r.closeIf(i, false)
+				hit = true
+			}
+		}
+	}
+	if !hit || !r.started {
+		return
+	}
+	r.kernel.gen++
+	if up {
+		r.watchIfaces()
+	} else {
+		r.lastScan = time.Time{}
+		r.updateLocal()
+	}
+	r.trigger()
+}
+
 // interfaces lists the interfaces; ok is false while the kernel has told nothing.
 func (r *RIP) interfaces() ([]dvIface, bool) {
 	if r.sync {

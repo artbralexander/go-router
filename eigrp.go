@@ -73,6 +73,7 @@ type EIGRP struct {
 	m       eMetric
 	d       *dual
 	ifs     map[string]*eIf
+	down    []string     // interfaces it would run on if they had a link, at the last look
 	links   map[int]eVec // every interface of the table, for redistributed routes
 	nbrs    map[ePeer]*eNbr
 	handles int
@@ -227,6 +228,7 @@ func (r *EIGRP) watchIfaces() {
 		r.lastScan = time.Time{}
 		return
 	}
+	r.down = nil
 	for _, d := range l {
 		speed, known := r.speedOf(d.Name)
 		if !known { // no answer yet is not an answer: neighbors would be told a wrong metric
@@ -237,6 +239,9 @@ func (r *EIGRP) watchIfaces() {
 		links[d.Index] = link
 		conf, passive, ok := r.cfg.iface(&d)
 		if !ok || !d.Up {
+			if ok && !passive {
+				r.down = append(r.down, d.Name)
+			}
 			continue
 		}
 		seen[d.Name] = true
@@ -302,6 +307,44 @@ func (r *EIGRP) watchIfaces() {
 	if changed && r.started {
 		r.updateLocal()
 	}
+}
+
+func (r *EIGRP) followLinks(up func(index int) bool) {
+	r.mu.Lock()
+	r.scan = dvLinked(r.scan, up)
+	r.mu.Unlock()
+}
+
+// linkEvent handles a report about the link of interface index, called name. A lost link takes
+// the interface and its neighbors down at once, although it may be back by now: DUAL goes to
+// the feasible successors without waiting for the hold time.
+func (r *EIGRP) linkEvent(index int, name string, up bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hit := up && r.ifs[name] == nil
+	if !up {
+		for _, n := range slices.Sorted(maps.Keys(r.ifs)) {
+			if i := r.ifs[n]; i.Index == index && !i.Loop {
+				r.log.Info("interface lost its link", "if", n)
+				if !i.passive {
+					r.down = append(r.down, n)
+				}
+				r.closeIf(i, "the interface lost its link")
+				hit = true
+			}
+		}
+	}
+	if !hit || !r.started {
+		return
+	}
+	r.kernel.gen++
+	if up {
+		r.watchIfaces()
+	} else {
+		r.lastScan = time.Time{}
+		r.updateLocal()
+	}
+	r.wake()
 }
 
 // interfaces lists the interfaces; ok is false while the kernel has told nothing.

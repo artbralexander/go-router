@@ -85,7 +85,7 @@ type FwdLookup struct {
 
 var rtnTypes = map[byte]string{1: "unicast", 2: "local", 3: "broadcast", 4: "anycast", 5: "multicast", 6: "blackhole", 7: "unreachable", 8: "prohibit", 9: "throw", 10: "nat", 11: "xresolve"}
 
-var rtProtos = map[byte]string{1: "redirect", 2: "kernel", 3: "boot", 4: "static", 186: "bgp", 187: "isis", 188: "ospf", 189: "rip", 190: "ripng", 192: "eigrp", 193: "ldp"}
+var rtProtos = map[byte]string{1: "redirect", 2: "kernel", 3: "boot", 4: "static", 42: "babel", 186: "bgp", 187: "isis", 188: "ospf", 189: "rip", 190: "ripng", 192: "eigrp", 193: "ldp"}
 
 // parseRouteGet fills l from an RTM_NEWROUTE reply.
 func parseRouteGet(b []byte, l *FwdLookup, ifName func(int) string) error {

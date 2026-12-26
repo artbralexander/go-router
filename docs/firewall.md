@@ -98,7 +98,8 @@ ip access-list extended TO-PARTNERS
   traffic that was allowed.
 - With `ip dns server`, only the router's own forwarder is asked, never the servers in
   `/etc/resolv.conf`. Every name is looked up again when the forwarder starts and when its
-  configuration changes, so a new `ip host` applies at once.
+  configuration changes, so a new `ip host` applies at once. A lookup that is running at that
+  moment is repeated.
 - Each answer replaces the name's addresses. A name whose servers hand out a rotating
   subset of a large pool matches only the subset of the last answer.
 - After each round of lookups the resolver rewrites the group's sets (`og4_NAME`,
@@ -266,7 +267,7 @@ entries) leaves the list in use as it is, for as long as it takes. The list is t
 the log has one warning per kind of failure, and `show address-list NAME` shows the reason. Lists with
 fewer than 20 entries may shrink freely, but not to nothing.
 `address-list refresh NAME force` accepts the server's list after you have checked that it is
-meant to be that small.
+meant to be that small. `refresh` during a running fetch makes one more fetch follow it.
 
 After a failure the router asks again after 10 seconds, then 20, 40 and so on up to an hour (or
 `refresh`, if shorter), each wait cut by a random part, and later if the server says

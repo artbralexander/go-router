@@ -85,6 +85,10 @@ func (s *cfgSession) negateCascade(canon []string) {
 		})
 	case len(canon) >= 3 && canon[0] == "router" && canon[1] == "ospfv3":
 		inInterfaces(func(t string) bool { return tokensHavePrefix(t, []string{"ospfv3", canon[2]}) }) // ios_ospfv3.go
+	case canon[0] == "router" && canon[1] == "babel":
+		s.negateIGPInterfaces("router babel", canon, func(t string) bool {
+			return strings.HasPrefix(t, "babel ") || strings.HasPrefix(t, "no babel ")
+		})
 	case canon[0] == "router" && canon[1] == "isis":
 		s.negateIGPInterfaces("router isis", canon, func(t string) bool {
 			return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "ipv6 router isis") || strings.HasPrefix(t, "isis ")

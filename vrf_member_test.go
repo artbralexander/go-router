@@ -290,3 +290,29 @@ func TestParseIfInet6(t *testing.T) {
 		t.Error("a device without a MAC address got one")
 	}
 }
+
+func TestAnycastAtRisk(t *testing.T) {
+	const text = `20010db8000100000000000000000001 0a 40 00 80     lan0
+20010db8000100000000000000000002 0a 40 00 c0     lan0
+20010db8000100000000000000000003 0a 40 00 c8     lan0
+20010db8000200000000000000000001 0a 40 00 c0     lan0
+20010db8000100000000000000000004 0b 40 00 c0     lan1
+20010db8000100000000000000000005 0a 80 00 c0     lan0
+`
+	for _, c := range []struct {
+		dev, p string
+		want   bool
+	}{
+		{"lan0", "2001:db8:1::2/64", true},
+		{"lan0", "2001:db8:1::1/64", false}, // was counted long ago
+		{"lan0", "2001:db8:1::3/64", false}, // a duplicate: waiting does not help
+		{"lan0", "2001:db8:2::1/64", false}, // the only one of its subnet
+		{"lan1", "2001:db8:1::4/64", false}, // the others are on another port
+		{"lan0", "2001:db8:1::5/128", false},
+		{"lan0", "10.1.0.1/24", false},
+	} {
+		if got := anycastAtRisk(text, c.dev, netip.MustParsePrefix(c.p)); got != c.want {
+			t.Errorf("%s on %s: %v, want %v", c.p, c.dev, got, c.want)
+		}
+	}
+}

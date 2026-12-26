@@ -196,6 +196,23 @@ func testPlan(entries int) *mplsAccelPlan {
 	return &mplsAccelPlan{Ifaces: []mplsIfPlan{{Iface: "eth1", Backend: "ebpf-xdp", XDPMode: "auto"}}, Entries: entries, VRFPop: true, PropagateTTL: true}
 }
 
+// What a crashed process left goes, except the labels written again since.
+func TestMPLSFwdSweep(t *testing.T) {
+	f, log, _, dp := newFwdRig(t)
+	f.adopt([]uint32{100, 101, 102, 103})
+	if err := dp.Replace(101, []lfibPath{lpath("10.1.1.2", 2, 200)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = dp.Delete(102)
+	log.ops = nil
+	if n := f.sweep(); n != 2 || !reflect.DeepEqual(log.ops, []string{"kernel del 100", "kernel del 103"}) {
+		t.Errorf("swept %d: %v", n, log.ops)
+	}
+	if n := f.sweep(); n != 0 {
+		t.Errorf("a second sweep deleted %d", n)
+	}
+}
+
 func TestMPLSFwdOrdering(t *testing.T) {
 	f, log, made, dp := newFwdRig(t)
 	f.configure(mplsBackendXDP, testPlan(1024))

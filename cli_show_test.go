@@ -685,29 +685,29 @@ func TestCLIShowBGPRIBFailureOnlyForLearnedUnicast(t *testing.T) {
 	pfx := netip.MustParsePrefix
 	j("/api/rib", []RIBEntry{
 		{Route: Route{Prefix: pfx("0.0.0.0/0"), Proto: "static", Distance: 1}, Selected: true, FIB: true},
-		{Route: Route{Prefix: pfx("10.100.5.0/24"), Proto: "connected"}, Selected: true, FIB: true},
+		{Route: Route{Prefix: pfx("10.200.5.0/24"), Proto: "connected"}, Selected: true, FIB: true},
 		{Route: Route{Prefix: pfx("192.168.2.1/32"), Proto: "ospf", Distance: 110}, Selected: true, FIB: true},
 	})
 	j("/api/bgp/rib", []BGPRouteStatus{
-		{Family: "ipv4-vpn", RD: "203873:200", Prefix: "0.0.0.0/0", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "i", Weight: 32768},
-		{Family: "ipv4-vpn", RD: "203873:200", Prefix: "10.100.5.0/24", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "?", Weight: 32768},
-		{Family: "ipv4-vpn", RD: "65011:100", Prefix: "10.100.5.0/24", Best: true, Internal: true, NextHop: "10.100.255.254", From: "10.100.255.254", Origin: "?", LocalPref: "100"},
-		{Family: "ipv4-unicast", Prefix: "10.100.5.0/24", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "?", Weight: 32768},
+		{Family: "ipv4-vpn", RD: "65550:200", Prefix: "0.0.0.0/0", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "i", Weight: 32768},
+		{Family: "ipv4-vpn", RD: "65550:200", Prefix: "10.200.5.0/24", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "?", Weight: 32768},
+		{Family: "ipv4-vpn", RD: "65011:100", Prefix: "10.200.5.0/24", Best: true, Internal: true, NextHop: "10.200.255.254", From: "10.200.255.254", Origin: "?", LocalPref: "100"},
+		{Family: "ipv4-unicast", Prefix: "10.200.5.0/24", Best: true, NextHop: "0.0.0.0", From: "local", Origin: "?", Weight: 32768},
 		{Family: "ipv4-unicast", Prefix: "192.168.2.1/32", Best: true, NextHop: "10.91.1.3", From: "10.91.1.3", ASPath: "65002", Origin: "?"},
 	})
-	j("/api/system", map[string]any{"RouterID": "10.64.0.1", "ASN": 203873})
+	j("/api/system", map[string]any{"RouterID": "10.64.0.1", "ASN": 65550})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	out := &strings.Builder{}
 	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1", clock: func() time.Time { return testNow }}
 
 	got := cliRun(t, c, out, "show bgp vpnv4 unicast all")
-	wantLines(t, got, " *>   0.0.0.0/0", " *>   10.100.5.0/24", " *>i  10.100.5.0/24", "Displayed 3 routes and 3 total paths")
+	wantLines(t, got, " *>   0.0.0.0/0", " *>   10.200.5.0/24", " *>i  10.200.5.0/24", "Displayed 3 routes and 3 total paths")
 	for _, l := range strings.Split(got, "\n") {
 		if strings.HasPrefix(l, " r") {
 			t.Errorf("VPN paths marked RIB-failure:\n%s", got)
 		}
 	}
 	got = cliRun(t, c, out, "show ip bgp")
-	wantLines(t, got, "*>  10.100.5.0/24", "r>  192.168.2.1/32") // originated: valid; learned, OSPF won: r
+	wantLines(t, got, "*>  10.200.5.0/24", "r>  192.168.2.1/32") // originated: valid; learned, OSPF won: r
 }

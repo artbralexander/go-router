@@ -328,6 +328,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / neighbor PG1 remote-as .* // .* / neighbor PG1 interface remote-as `, "one remote AS per neighbor"},
 	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
 	{` / standby (\d+ )?authentication .* // .* / standby (\d+ )?authentication `, "one authentication per group"},
+	{` / standby timers .* // .* / standby timers `, "one line of timers per group"},
 	{` / ip ospf (authentication|message-digest)\S* .* // .* / ip ospf (authentication|message-digest)`, "one type of authentication"},
 	{` / authentication priority .* // .* / authentication priority `, "one order of the methods"},
 	{` / ip(v6)? verify unicast .* // .* / ip(v6)? verify unicast `, "one mode"},

@@ -701,3 +701,20 @@ func (c *cliCtx) eigrpProtocols(cfg *Config) bool {
 	}
 	return any
 }
+
+// adjStates is for the alerts and the history (callhome_collect.go).
+func (r *EIGRP) adjStates() (ifaces []string, out []igpAdj) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ifaces = slices.Clone(r.down)
+	for _, n := range slices.Sorted(maps.Keys(r.ifs)) {
+		if !r.ifs[n].passive {
+			ifaces = append(ifaces, n)
+		}
+	}
+	for _, n := range r.sortedNbrs() {
+		a := n.Addr.String()
+		out = append(out, igpAdj{a, a, n.If, map[bool]string{true: "Up", false: "Pending"}[n.up], n.up})
+	}
+	return
+}

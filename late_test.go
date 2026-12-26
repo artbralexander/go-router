@@ -215,6 +215,42 @@ func TestLateWriter(t *testing.T) {
 	}
 }
 
+// What is urgent goes first, but not for ever, and never past an earlier order about the same thing.
+func TestLateWriterUrgent(t *testing.T) {
+	k := newStall(t)
+	var w lateWriter[int]
+	var did []int // only the writer's goroutine appends
+	order := func(key int, urgent bool, what int) {
+		_ = w.order(key, true, urgent, func() error { k.wait(); did = append(did, what); return nil })
+	}
+	k.stick()
+	order(0, false, 0) // under way
+	for i := 1; i <= 100; i++ {
+		order(i, false, i)
+	}
+	order(100, true, 1000) // has its place already
+	for i := 201; i <= 200+2*lateAhead; i++ {
+		order(i, true, i)
+	}
+	k.release()
+	w.flush()
+	var want []int
+	want = append(want, 0)
+	for i := 0; i < lateAhead; i++ {
+		want = append(want, 201+i)
+	}
+	want = append(want, 1)
+	for i := lateAhead; i < 2*lateAhead; i++ {
+		want = append(want, 201+i)
+	}
+	for i := 2; i < 100; i++ {
+		want = append(want, i)
+	}
+	if want = append(want, 1000); !slices.Equal(did, want) {
+		t.Errorf("carried out %v\nwant        %v", did, want)
+	}
+}
+
 // stuckTC cannot tell what is attached to a port.
 type stuckTC struct {
 	tcBackend
@@ -244,7 +280,7 @@ func TestLateWriterChurn(t *testing.T) {
 		mu.Lock()
 		given[key] = id
 		mu.Unlock()
-		_ = w.do(key, sets, func() error {
+		_ = w.order(key, sets, rng.Intn(3) == 0, func() error {
 			k.wait()
 			mu.Lock()
 			defer mu.Unlock()

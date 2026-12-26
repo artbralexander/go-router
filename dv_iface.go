@@ -88,10 +88,22 @@ func dvScan(vrf string) []dvIface {
 	return out
 }
 
+// dvLinked is scan with the state of the links that the link monitor knows (igp_linkdown.go).
+func dvLinked(scan func() []dvIface, up func(index int) bool) func() []dvIface {
+	return func() []dvIface {
+		l := slices.Clone(scan()) // nil stays nil: no answer
+		for n := range l {
+			l[n].Up = l[n].Up && (l[n].Loop || up(l[n].Index))
+		}
+		return l
+	}
+}
+
 // dvKernel is how the distance vector protocols look at the interfaces and open sockets: in the
 // loop that sends the hellos, which must not wait for the kernel (late.go). C is a connection.
 type dvKernel[C io.Closer] struct {
-	scans late[struct{}, []dvIface]
+	scans late[int, []dvIface]
+	gen   int // of the links: an answer from before one changed is about the old link
 	opens late[dvPort, dvOpened[C]]
 }
 
@@ -107,7 +119,8 @@ type dvOpened[C any] struct {
 
 // list is what scan says, or said last. ok is false while the kernel never answered.
 func (k *dvKernel[C]) list(scan func() []dvIface) (l []dvIface, ok bool) {
-	l, ok = k.scans.ask(struct{}{}, scan)
+	l, ok = k.scans.ask(k.gen, scan)
+	k.scans.forget(func(g int) bool { return g == k.gen }, func([]dvIface) {})
 	return l, ok && l != nil
 }
 

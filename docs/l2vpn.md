@@ -119,6 +119,13 @@ subinterface, or a BDI in a bridge domain, works as the peer.
 - A device named `pw-etherN` that the router did not make (no alias) is never touched:
   the unit fails with an error that names it.
 
+## Attachment circuits that disappear and come back
+
+A port or subinterface of an `xconnect` or a bridge domain can be deleted and made again, by
+its driver, a hypervisor or a container runtime. Within three seconds the router attaches the
+pseudowire or the bridge domain to the new device; the log says `the attachment circuit is a
+new device`.
+
 ## L2TPv3 pseudowires
 
 With `encapsulation l2tpv3` a pseudowire runs over plain IPv4 instead of MPLS (RFC 3931,
@@ -147,6 +154,10 @@ primary IPv4 address is the source, and the address the peer must name in its `x
 When the interface is in a VRF, the pseudowire runs in that VRF.
 
 ### Signalled sessions
+
+A router that stops closes its control connections (StopCCN) and waits up to 2.5 s for the
+peers to confirm it, long enough to send a lost message again; a peer that does not get it
+notices with its keepalive.
 
 Between two addresses there is one control connection, which carries one session per
 pseudowire. Either side opens it; when both do at once, the tie breakers decide. The two
@@ -207,6 +218,8 @@ With `sequencing` in the class the L2-specific sublayer is used, and Linux needs
 `l2spec_type default` and `seq`. A manual pseudowire is up while its circuit is; `l2tp
 hello CLASS` keeps a control connection to the peer as a keepalive, when the peer has
 one too.
+It stays up when the route to the peer goes, but needs that route to come up: until there is
+one, the router tries again every few seconds.
 
 ### Security
 

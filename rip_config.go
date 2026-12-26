@@ -757,3 +757,17 @@ type dvIGP struct {
 	rip, ripng    *RIP
 	eigrp, eigrp6 *EIGRP
 }
+
+func (d dvIGP) linkFollowers() (out []linkFollower) {
+	for _, p := range []*RIP{d.rip, d.ripng} {
+		if p != nil {
+			out = append(out, p)
+		}
+	}
+	for _, p := range []*EIGRP{d.eigrp, d.eigrp6} {
+		if p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
