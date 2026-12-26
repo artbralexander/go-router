@@ -118,7 +118,7 @@ for f in $FAMS; do
   fi
 done
 if [ $PEER = holo ]; then
-  wait_for 5 "no LSA of RFC 5340 is left, on either side" "! cli pe1 'show ospfv3 database detail' | grep -E 'LS Type: (Router|Network|Intra-Area-Prefix|Link)'"
+  wait_for 5 "no LSA of RFC 5340 is left, on either side" "! cli pe1 'show ospfv3 database detail' | grep -E 'LS Type: (Router|Network|Intra-Area-Prefix|Link)$'"
 fi
 if [ -d /proc/sys/net/mpls ]; then
   for f in $FAMS; do
