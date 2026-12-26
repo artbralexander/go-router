@@ -819,6 +819,8 @@ Saved configurations load as before. What is different at the keyboard:
 - `l2vpn evpn` is not shown when there are only EVPN instances and Ethernet segments, which
   have blocks of their own. An empty `l2vpn evpn` block no longer stays when the last one is
   removed.
+- `no vrf forwarding` removes the interface's `ip pim` and `ip igmp` lines when multicast routing
+  runs in that VRF and not in the default table. They used to turn it on in the default table.
 
 ### Tables of VRFs without `table N`
 

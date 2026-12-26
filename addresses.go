@@ -30,6 +30,42 @@ func (s *cfgSession) dropAddresses(lines []*cfgLine, action, vrf string) []*cfgL
 	return lines
 }
 
+// dropMulticast removes the "ip pim" and "ip igmp" lines of an interface that leaves the
+// VRF from. They turn multicast routing on where the interface is, so in a table without
+// an instance of its own they would start it in the default table, which nobody asked for.
+// A file with such lines means what it always did.
+func (s *cfgSession) dropMulticast(lines []*cfgLine, from, to string) []*cfgLine {
+	if from == "" || from == to || !multicastOn(s.tree, from) || multicastOn(s.tree, "") || to != "" && multicastOn(s.tree, to) {
+		return lines
+	}
+	n := len(lines)
+	if lines = slices.DeleteFunc(lines, isMulticastLine); len(lines) < n {
+		name := strings.TrimPrefix(s.stack[len(s.stack)-1].text, "interface ")
+		s.c.out.Write([]byte("% Interface " + displayName(name, s.c.cisco) + " ip pim and ip igmp lines removed due to disabling VRF " +
+			from + ": multicast routing is off in the default table\n"))
+	}
+	return lines
+}
+
+func isMulticastLine(l *cfgLine) bool {
+	return strings.HasPrefix(l.text, "ip pim ") || strings.HasPrefix(l.text, "ip igmp ")
+}
+
+// multicastOn reports whether the global lines turn IPv4 multicast routing on in a VRF, or
+// in the default table for "".
+func multicastOn(tree []*cfgLine, vrf string) bool {
+	return slices.ContainsFunc(tree, func(l *cfgLine) bool {
+		f := strings.Fields(l.text)
+		if len(f) < 2 || f[0] != "ip" || f[1] != "multicast-routing" && f[1] != "pim" {
+			return false
+		}
+		if len(f) > 3 && f[2] == "vrf" {
+			return f[3] == vrf
+		}
+		return vrf == ""
+	})
+}
+
 // vrfDefined reports whether the candidate configuration has the VRF.
 func (s *cfgSession) vrfDefined(name string) bool {
 	return slices.ContainsFunc(s.tree, func(l *cfgLine) bool { return l.text == "vrf definition "+name })

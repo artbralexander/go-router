@@ -1988,7 +1988,13 @@ Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interf
 % Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
 ```
 
-Enter the addresses again after it. Entering the VRF the interface is already in changes
+Enter the addresses again after it.
+
+The `ip pim` and `ip igmp` lines go too, with a message, when the interface leaves a VRF that has
+`ip multicast-routing vrf NAME` for the default table, or for a VRF without that line, while
+multicast routing is off in the default table: they would turn it on there. Where it is on, they stay.
+
+Entering the VRF the interface is already in changes
 nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
 A configuration file or API upload is taken as written, with both the VRF and the
 addresses.

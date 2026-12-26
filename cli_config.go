@@ -754,6 +754,14 @@ func (s *cfgSession) set(line string) {
 		fmt.Fprintf(s.c.out, "%% VRF %s not configured\n", canon[2])
 		return
 	}
+	oldVRF := ""
+	if moving {
+		for _, l := range *list {
+			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok {
+				oldVRF = name
+			}
+		}
+	}
 	k := keyOf(n, canon, root)
 	var keep []*cfgLine
 	for i, l := range *list {
@@ -780,7 +788,7 @@ func (s *cfgSession) set(line string) {
 		keep = append(keep, l)
 	}
 	if moving && !slices.ContainsFunc(*list, func(l *cfgLine) bool { return l.text == text }) {
-		keep = s.dropAddresses(keep, "enabling", canon[2])
+		keep = s.dropMulticast(s.dropAddresses(keep, "enabling", canon[2]), oldVRF, canon[2])
 	}
 	*list = append(keep, &cfgLine{text: text})
 }
@@ -907,7 +915,7 @@ func (s *cfgSession) negate(line string) {
 		keep = append(keep, l)
 	}
 	if leftVRF != "" {
-		keep = s.dropAddresses(keep, "disabling", leftVRF)
+		keep = s.dropMulticast(s.dropAddresses(keep, "disabling", leftVRF), leftVRF, "")
 	}
 	*list = keep
 	removed += s.negateLDPLabel(canon)     // ldp_label.go

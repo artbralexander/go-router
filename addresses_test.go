@@ -51,3 +51,32 @@ func TestCLIVRFForwardingRemovesAddresses(t *testing.T) {
 		t.Fatal(run)
 	}
 }
+
+// The "ip pim" of an interface that leaves its VRF does not turn multicast routing on in
+// the default table; where it runs already, the line stays.
+func TestCLIVRFChangeKeepsMulticastOff(t *testing.T) {
+	const base = "router-id 1.1.1.1\nvrf definition red\nvrf definition blue\nip multicast-routing vrf red\n%sinterface eth0\n vrf forwarding red\n ip pim sparse-mode\n ip igmp version 2\n"
+	const pim, on = " ip pim sparse-mode\n", "ip multicast-routing\n"
+	for _, x := range []struct {
+		global, cmd string
+		keeps, on   bool
+	}{
+		{"", "no vrf forwarding", false, false},
+		{"", "vrf forwarding blue", false, false},
+		{"ip multicast-routing vrf blue\n", "vrf forwarding blue", true, false},
+		{on, "no vrf forwarding", true, true},
+	} {
+		g := newModelRig(t, "", "eth0")
+		g.mustApply(t, append(strings.Split(strings.TrimSpace(strings.Replace(base, "%s", x.global, 1)), "\n"), "end")...)
+		out := g.session(t, "interface eth0", x.cmd, "end")
+		run := g.state().running
+		if strings.Contains(run, pim) != x.keeps || strings.Contains(run, on) != x.on || strings.Contains(out, "lines removed due to") == x.keeps {
+			t.Errorf("%q %s:\n%s\n%s", x.global, x.cmd, out, run)
+		}
+	}
+	// a file is taken as before
+	c, err := parseIOS("router-id 1.1.1.1\ninterface eth0\n ip pim sparse-mode\n")
+	if err != nil || c.PIM == nil {
+		t.Errorf("a file with ip pim and no ip multicast-routing: %v", err)
+	}
+}
