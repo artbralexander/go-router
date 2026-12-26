@@ -82,7 +82,7 @@ var yStateEndpoints = []string{
 	"tunnels", "nhrp", "wireguard", "static", "pbr", "track", "ip-sla", "ip-sla/twamp", "vrfs", "bgp/neighbors", "bgp/rpki", "ospf", "ospf6", "isis", "babel",
 	"bfd", "pim", "evpn/es", "l2vpn", "mpls", "mpls/traffic-eng", "rsvp", "segment-routing", "dhcp/leases", "dhcp/pools", "dhcp/stats", "dhcp6/leases", "wan", "wan/uplinks", "multi-wan",
 	"ra", "pppoe", "pppoe/sessions", "ppp/sessions", "subscribers", "dns", "ddns", "dns/blocklists", "hsrp", "vrrp", "redundancy", "firewall/zones", "nat/statistics",
-	"conntrack/statistics", "conntrack/sync", "address-lists", "lan-guard", "call-home", "qos", "sflow", "flow", "snmp", "telemetry", "pki/trustpoints",
+	"conntrack/statistics", "conntrack/sync", "address-lists", "lan-guard", "call-home", "qos", "nbar", "sflow", "flow", "snmp", "telemetry", "pki/trustpoints",
 	"spanning-tree", "private-vlan", "evpn", "evpn/irb", "nat/cgn", "dhcp6/local-pools", "vrf-leak",
 }
 

@@ -411,6 +411,7 @@ func cliTree() *cliNode {
 				prefixList(false),
 				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 				natShowNode(),
+				nbarShowNode(), // nbar_unit.go
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -578,6 +579,7 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
+				nbarClearNode(), // nbar_unit.go
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
 				lispClearCacheNode("ipv4"),

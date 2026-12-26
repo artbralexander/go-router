@@ -120,7 +120,7 @@ var csRules = map[string]string{
 	"object-group": "object-groups", "address-list": "object-groups",
 	"firewall": "firewall", "zone": "firewall", "zone-pair": "firewall", "parameter-map": "firewall",
 	"class-map type": "firewall", "policy-map type": "firewall", "policy-map type control": "aaa", "ip conntrack": "firewall", "ipv6 conntrack": "firewall",
-	"ip nat": "nat", "nat": "nat", "nat64": "nat", "nat66": "nat",
+	"ip nat": "nat", "ip nbar": "qos", "nat": "nat", "nat64": "nat", "nat66": "nat",
 	"class-map": "qos", "policy-map": "qos", "control-plane": "qos",
 	"route-map": "policy", "ip prefix-list": "policy", "ipv6 prefix-list": "policy", "bgp": "policy",
 	"ip local policy": "policy", "ipv6 local policy": "policy", "ip policy": "policy",
@@ -163,7 +163,7 @@ var csRules = map[string]string{
 // csIfPolicyLines are the interface lines of the section "interface-policy".
 var csIfPolicyLines = []string{"ip access-group", "ipv6 traffic-filter", "mac access-group", "ip nat", "nat66", "nat64",
 	"zone-member", "firewall", "service-policy", "ip policy", "ipv6 policy", "ip verify", "ipv6 verify", "ip helper-address",
-	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns"}
+	"ip tcp adjust-mss", "ipv6 tcp adjust-mss", "ip dns", "ip nbar"}
 
 // csKept are lines inside a synchronised block that stay each router's own.
 var csKept = map[string][]string{

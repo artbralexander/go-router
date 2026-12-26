@@ -394,7 +394,14 @@ func (natOutNone) attach()                                        {}
 func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
-func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
+func (f *udpForwarder) Run(ctx context.Context) error                  { return errNotLinux } // udp_forward.go
+func runNBARLog(context.Context, func([]byte, *CTEntry), func()) error { return errNotLinux } // nbar_linux.go
+type nbarKern struct{ nbarMaps }
+
+func (*nbarKern) setApp(nbarConn, int) (bool, error) { return false, errNotLinux }
+func (*nbarKern) forget(func(int) bool) error        { return errNotLinux }
+func (*nbarKern) close()                             {}
+
 func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }
 
 func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
