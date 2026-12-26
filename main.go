@@ -647,7 +647,7 @@ func (r *Router) apiHandler() http.Handler {
 		if m == nil {
 			return
 		}
-		ifname := ifaceNamer()
+		ifname := ifaceNamer(m)
 		var out []routeView
 		for _, rt := range m.Selected() {
 			nameAlt(&rt)
@@ -660,7 +660,7 @@ func (r *Router) apiHandler() http.Handler {
 		if m == nil {
 			return
 		}
-		ifname := ifaceNamer()
+		ifname := ifaceNamer(m)
 		all := m.All()
 		for i := range all {
 			nameAlt(&all[i].Route)
@@ -1149,14 +1149,19 @@ func nameAlt(rt *Route) {
 	}
 }
 
-func ifaceNamer() func(Route) string {
+// ifaceNamer gives the interface of a route of m; one without an interface leaves through
+// that of its next hop's subnet.
+func ifaceNamer(m *MainRIB) func(Route) string {
 	names := map[int]string{}
 	if ifs, err := net.Interfaces(); err == nil {
 		for _, i := range ifs {
 			names[i.Index] = i.Name
 		}
 	}
-	conn := connectedPrefixes(nil)
+	m.mu.Lock()
+	keep := m.connected
+	m.mu.Unlock()
+	conn := connectedPrefixes(keep)
 	return func(rt Route) string {
 		idx := rt.Ifindex
 		if idx == 0 && rt.NextHop.IsValid() {

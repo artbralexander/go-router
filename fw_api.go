@@ -127,7 +127,7 @@ func (r *Router) fwAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 		if k.Out == "" && q(req, "out") == "" && m != nil {
 			// no output interface given: the route to the destination says, unless it is the router
 			if rt, ok := m.Lookup(k.Dst); ok && !isLocalAddr(c, k.Dst) {
-				k.Out = ifaceNamer()(rt)
+				k.Out = ifaceNamer(m)(rt)
 				note = fmt.Sprintf("output interface %s from the route to %s (%s)", k.Out, k.Dst, rt.Prefix)
 			}
 		}
@@ -157,7 +157,7 @@ func (r *Router) fwAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 		if !ok {
 			return "", false, false
 		}
-		return ifaceNamer()(rt), rt.Prefix.Bits() == 0, true
+		return ifaceNamer(m)(rt), rt.Prefix.Bits() == 0, true
 	}
 }
 
