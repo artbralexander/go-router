@@ -75,6 +75,19 @@ func fqdnTestAnswer(t *testing.T, q []byte, rcode int, rrs ...dnsRR) []byte {
 	return m.pack(4096)
 }
 
+// set records an answer for both families.
+func (s *fqdnStore) set(name string, addrs []netip.Addr, ttl uint32, now time.Time) {
+	for _, v6 := range []bool{false, true} {
+		var as []netip.Addr
+		for _, a := range addrs {
+			if a.Is6() == v6 {
+				as = append(as, a)
+			}
+		}
+		s.answer(fqdnQuestion{name, v6}, as, ttl, now)
+	}
+}
+
 func TestFQDNLookup(t *testing.T) {
 	name := mustNameWire("api.example.com.")
 	target := mustNameWire("edge.example.com.")
@@ -85,16 +98,20 @@ func TestFQDNLookup(t *testing.T) {
 			dnsRR{Name: target, Type: dnsTypeA, Class: 1, TTL: 120, Data: []byte{192, 0, 2, 2}},
 			dnsRR{Name: target, Type: dnsTypeAAAA, Class: 1, TTL: 30, Data: netip.MustParseAddr("2001:db8::1").AsSlice()}), nil
 	}
-	addrs, ttl, err := fqdnLookup(context.Background(), "api.example.com", ex)
-	if err != nil || ttl != 30 || fmt.Sprint(addrs) != "[192.0.2.1 192.0.2.2 2001:db8::1]" {
+	addrs, ttl, err := fqdnLookup(context.Background(), fqdnQuestion{"api.example.com", false}, ex)
+	if err != nil || ttl != 60 || fmt.Sprint(addrs) != "[192.0.2.1 192.0.2.2]" {
+		t.Fatalf("%v ttl %d: %v", addrs, ttl, err)
+	}
+	addrs, ttl, err = fqdnLookup(context.Background(), fqdnQuestion{"api.example.com", true}, ex)
+	if err != nil || ttl != 30 || fmt.Sprint(addrs) != "[2001:db8::1]" {
 		t.Fatalf("%v ttl %d: %v", addrs, ttl, err)
 	}
 	nx := func(_ context.Context, q []byte) ([]byte, error) { return fqdnTestAnswer(t, q, rcodeNXDomain), nil }
-	if addrs, _, err := fqdnLookup(context.Background(), "gone.example.com", nx); err != nil || len(addrs) != 0 {
+	if addrs, _, err := fqdnLookup(context.Background(), fqdnQuestion{"gone.example.com", false}, nx); err != nil || len(addrs) != 0 {
 		t.Errorf("NXDOMAIN: %v %v", addrs, err)
 	}
 	sf := func(_ context.Context, q []byte) ([]byte, error) { return fqdnTestAnswer(t, q, rcodeServFail), nil }
-	if _, _, err := fqdnLookup(context.Background(), "x.example.com", sf); err == nil {
+	if _, _, err := fqdnLookup(context.Background(), fqdnQuestion{"x.example.com", true}, sf); err == nil {
 		t.Error("SERVFAIL is not an answer")
 	}
 	wrongID := func(_ context.Context, q []byte) ([]byte, error) {
@@ -102,7 +119,7 @@ func TestFQDNLookup(t *testing.T) {
 		b[0] ^= 0xff
 		return b, nil
 	}
-	if _, _, err := fqdnLookup(context.Background(), "x.example.com", wrongID); err == nil {
+	if _, _, err := fqdnLookup(context.Background(), fqdnQuestion{"x.example.com", true}, wrongID); err == nil {
 		t.Error("an answer to another query was taken")
 	}
 }
@@ -224,14 +241,11 @@ func TestFQDNRecheckDuringLookup(t *testing.T) {
 			f := &fqdnResolver{wake: make(chan struct{}, 1)}
 			asked := 0 // by the resolver's goroutine only
 			f.exchange = func(_ context.Context, q []byte) ([]byte, error) {
-				// a lookup is two queries, A and AAAA: both of the first are from before
-				if asked++; asked > 2 {
+				if asked++; asked > 1 {
 					return answer(q, 3), nil
 				}
-				b, err := before(q)
-				if asked == 2 { // the result is certain, but not noted yet
-					fqdnRecheck()
-				}
+				b, err := before(q) // the question for A: the result is certain, but not noted yet
+				fqdnRecheck()
 				return b, err
 			}
 			f.configure(c)
@@ -253,6 +267,102 @@ func TestFQDNRecheckDuringLookup(t *testing.T) {
 				t.Error("the name stays due after an answer that nothing has overtaken")
 			}
 		})
+	}
+}
+
+// Each family has its own state: a failure keeps the addresses of that family and nothing
+// else, "no such record" removes them, and a family the servers always fail for is asked
+// less and less.
+func TestFQDNFamiliesApart(t *testing.T) {
+	s := &fqdnStore{m: map[string]*fqdnEntry{}}
+	now := time.Now()
+	const n = "api.example.com"
+	names, a, aaaa := []string{n}, fqdnQuestion{n, false}, fqdnQuestion{n, true}
+	rcode := map[uint16]int{}
+	ask := func(q fqdnQuestion) {
+		t.Helper()
+		addrs, ttl, err := fqdnLookup(context.Background(), q, func(_ context.Context, b []byte) ([]byte, error) {
+			m, _ := parseDNSMsg(b)
+			if rc := rcode[m.QType]; rc != rcodeOK {
+				return fqdnTestAnswer(t, b, rc), nil
+			}
+			return fqdnTestAnswer(t, b, rcodeOK, dnsRR{Name: m.QName, Type: dnsTypeA, Class: 1, TTL: 300, Data: []byte{192, 0, 2, 1}},
+				dnsRR{Name: m.QName, Type: dnsTypeAAAA, Class: 1, TTL: 300, Data: netip.MustParseAddr("2001:db8::1").AsSlice()}), nil
+		})
+		if err != nil {
+			s.fail(q, err, now)
+		} else {
+			s.answer(q, addrs, ttl, now)
+		}
+	}
+	has := func(want string) {
+		t.Helper()
+		if got := fmt.Sprint(s.addrs(n, false), s.addrs(n, true)); got != want {
+			t.Fatalf("%s, want %s", got, want)
+		}
+	}
+	ask(a)
+	ask(aaaa)
+	has("[192.0.2.1] [2001:db8::1]")
+	rcode[dnsTypeA] = rcodeServFail // A fails, AAAA has an answer
+	ask(a)
+	ask(aaaa)
+	has("[192.0.2.1] [2001:db8::1]")
+	rcode[dnsTypeA], rcode[dnsTypeAAAA] = rcodeOK, rcodeNXDomain
+	ask(a)
+	ask(aaaa)
+	has("[192.0.2.1] []")
+	if _, _, next, err := s.m[n].view(); err != "" || next.Sub(now) > fqdnRetry {
+		t.Errorf("%q, next in %s", err, next.Sub(now))
+	}
+
+	// a day of a server that always fails for AAAA
+	rcode[dnsTypeAAAA] = rcodeServFail
+	count := func(d time.Duration) (nA, nAAAA int) {
+		t.Helper()
+		for end := now.Add(d); now.Before(end); {
+			due, next := s.due(names, now)
+			for _, q := range due {
+				if ask(q); q.v6 {
+					nAAAA++
+				} else {
+					nA++
+				}
+			}
+			if len(due) == 0 {
+				if !next.After(now) {
+					t.Fatal("nothing due, but no time to wait")
+				}
+				now = next
+			}
+		}
+		return
+	}
+	nA, nAAAA := count(24 * time.Hour)
+	if nA < 280 || nA > 290 || nAAAA < 24 || nAAAA > 35 {
+		t.Errorf("%d questions for A, %d for AAAA in a day", nA, nAAAA)
+	}
+	if _, _, _, err := s.m[n].view(); err != "AAAA: server answered SERVFAIL" {
+		t.Errorf("%q", err)
+	}
+	// new servers: asked at once, and the wait starts from the beginning
+	s.recheck()
+	ask(aaaa)
+	if w := s.m[n].fam[1].Next.Sub(now); w != fqdnRetry {
+		t.Errorf("after a recheck: %s", w)
+	}
+	rcode[dnsTypeAAAA] = rcodeOK
+	ask(aaaa)
+	has("[192.0.2.1] [2001:db8::1]")
+
+	// an outage: both fail, both keep their addresses and are asked every 30 seconds
+	rcode[dnsTypeA], rcode[dnsTypeAAAA] = rcodeServFail, rcodeServFail
+	count(10 * time.Hour)
+	has("[192.0.2.1] [2001:db8::1]")
+	for i, f := range s.m[n].fam {
+		if f.retry != fqdnRetry {
+			t.Errorf("family %d: retry after %s", i, f.retry)
+		}
 	}
 }
 
