@@ -842,7 +842,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
 | `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped, how long the ports would stay open if the daemon stood still and why (`lease_ms`, `lease_reason` in `/api/evpn/es`) |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
-| `show evpn multisite` | Bridge domains that join a VNI to MPLS ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs and PEs, MTU of both sides, warnings |
+| `show evpn multisite` | Bridge domains that join a VNI to MPLS ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
 | `show evpn multisite mac` | Their MAC addresses, the side each is on, mobility number, sticky and duplicate addresses |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |

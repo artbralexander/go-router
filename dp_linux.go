@@ -135,6 +135,9 @@ func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 	if err := d.setMasterUp(v.brIdx, 0); err != nil {
 		return fmt.Errorf("bridge up: %w", err)
 	}
+	if err := d.unfence(v.vxIdx); err != nil { // it was in a bridge domain
+		return err
+	}
 	if err := d.setMasterUp(v.vxIdx, v.brIdx); err != nil {
 		return fmt.Errorf("enslave %s: %w", v.vxlan, err)
 	}

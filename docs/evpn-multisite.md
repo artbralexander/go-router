@@ -67,12 +67,17 @@ needs a `stitching` route target.
   not count again.
 - **Static addresses.** A [static MAC](evpn.md#static-mac-addresses) wins over a learned one, whichever
   side it is on, and does not move. The gateway passes it on with the sticky mark, so the routers of the
-  other side obey it too. If both sides have the address as static, only one
-  router has it, the same for everybody: every router compares the route it hears, and that of the
-  other side has the gateway's address. So one that is configured later gives way, unless its own address is
-  lower than the gateway's; the gateway compares the numbers and then the addresses of the two routers;
-  the log says `a static mac is
-  configured at two vteps`. A gateway can have static addresses itself: `mac-address static` in the `vni`
+  other side obey it too.
+
+  The same static address on both sides is a wrong configuration. One router has it, the same for
+  everybody, and it does not alternate, but **which one depends on the order in which they were
+  configured**: normally the first keeps it, because a working address is not moved for the sake of a
+  rule. (Each router compares its own with the route it hears, and that of the other side has the gateway's
+  address: a later one wins only if its own address is lower than the gateway's.) To see the owner:
+  `show evpn multisite mac` on the forwarding gateway; `show l2vpn evpn mac evi N` on the standby gateway
+  and on PEs. The router that gives way logs `a static mac is configured at two vteps`. Remove one of the two lines.
+
+  A gateway can have static addresses itself: `mac-address static` in the `vni`
   block, with an interface of the bridge domain. Nothing that another router has learned removes that
   entry; only a static one that wins does.
 - **Duplicates.** An address that keeps changing sides exists twice or there is a loop. After more moves
@@ -122,11 +127,36 @@ sides every 300 ms (to `01:80:c2:00:00:0e`, EtherType `0x88b5`; no host receives
 - Of two that forward, the one with the higher VTEP address stops when it receives the
   other's frames, logs an error and stays blocked for 10 seconds, longer each time, up to 300.
 
-**When the router process crashes**, the kernel keeps what it had until the process is back (about a second). No
-VTEP or PE sends to that gateway any more, so nothing loops, but flooded frames of hosts on its *own* interfaces can
-arrive twice for that time.
+### A gateway without its daemon
 
-**What remains:** until the first frame arrives, both can forward, for about 300 ms. If the
+When the daemon of a gateway crashes, or stands still, its kernel goes on forwarding while the other gateway takes over.
+The VXLAN device of such a bridge domain therefore passes frames only while the daemon lives, as the
+ports of a [designated forwarder](evpn-multihoming.md) do. The programs on the device (`bgpr_evpn_fence`, tc) need
+nothing from the daemon to close:
+
+| What happens | The device closes | Who forwards |
+|---|---|---|
+| The process ends (crash, `kill -9`) | within milliseconds, before another gateway starts | The other gateway, after it has heard nothing on the sides for a second |
+| The process stands still (stopped, starved) for less than the neighbors' timers | not at all | This one: nobody else does |
+| It stands still for longer | just before the first neighbor (BGP hold time, BFD, IGP) may give this router up | Nobody, until the neighbors' timers end; then the other gateway |
+
+`show evpn multisite` says how long that would be, and which timer it comes from:
+
+```
+If this daemon stood still, this router would stop joining the sides in 2.8s (BGP hold time of 10.255.0.10)
+```
+
+What is left is a router with one side: its own hosts still reach the PEs and pseudowires. When the daemon
+goes on after such a pause, it logs `evpn multisite: this router stood still`, leaves its bridge domains, and
+takes part in the election again as after a start.
+
+A gateway *without* `evpn multisite border-gateway` has no such program: nobody takes over, so its kernel goes on
+joining the sides until the daemon is back.
+
+### What remains
+
+Back to gateways that do not hear each other: until the first frame arrives, both can forward, for about 300 ms.
+If the
 frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
 VTEP or PE), the loop is not noticed. A BGP session directly between
 the gateways, besides those to the route reflectors, makes this case unlikely.
@@ -216,7 +246,7 @@ Files: [evpn_multisite_config.go](../evpn_multisite_config.go) (model, plan, gra
 frame), [evpn_multisite.go](../evpn_multisite.go) (role, election, routes),
 [evpn_multisite_mac.go](../evpn_multisite_mac.go) (where addresses are),
 [evpn_multisite_gate.go](../evpn_multisite_gate.go) (pseudowires),
-[evpn_multisite_linux.go](../evpn_multisite_linux.go), [evpn_multisite_show.go](../evpn_multisite_show.go).
+[evpn_multisite_linux.go](../evpn_multisite_linux.go) (`Fence` is the program without the daemon; the time it runs for is [evpn_lease.go](../evpn_lease.go)'s), [evpn_multisite_show.go](../evpn_multisite_show.go).
 `evpn_multisite_test.go` runs whole networks with a model of the bridges and checks in random
 sequences that no frame arrives twice (`LAB_FULL=1` for more, `MS_SEED=N` for one).
 
@@ -226,4 +256,5 @@ sequences that no frame arrives twice (`LAB_FULL=1` for more, `MS_SEED=N` for on
 VM whose kernel has MPLS. FRR is the VTEP, the P router, both route reflectors and an LDP neighbor of the
 VPLS; bgprouter are two gateways, a PE and a PE that has only the VPLS. It counts flooded frames at
 every host, moves a machine between the sides and measures flows while a gateway, its links or the routes between
-the gateways fail. FRR has no dataplane for pseudowires on Linux, so frames over the VPLS are between bgprouters.
+the gateways fail. It kills the daemon of a gateway, and stops it for a while, with the links up and broadcasts
+running all the time. FRR has no dataplane for pseudowires on Linux, so frames over the VPLS are between bgprouters.

@@ -59,6 +59,31 @@ flows() {
   if echo "$r" | grep -q 'flows=8 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
   else bad "$1: no flow silent for more than $2 ms, none twice"; fi
 }
+# storm NAME LIMIT-MS SECONDS A B B-IP COMMAND: flows from A to B, and broadcasts of both hosts
+# without a pause while COMMAND runs. None arrives twice, none comes back, and no more are lost
+# than in twice the limit (the role goes and comes back)
+storm() {
+  n=$((200 * ($3 + 4))) sbad= most=$(($2 / 5 * 2)) sa=$4 sb=$5 sname=$1
+  ns $sa python3 $here/probe.py count eth0 SA SB >/tmp/st-a 2>&1 & c1=$!
+  ns $sb python3 $here/probe.py count eth0 SA SB >/tmp/st-b 2>&1 & c2=$!
+  for f in a b; do for i in $(seq 50); do grep -q ready /tmp/st-$f && break; sleep 0.2; done; done
+  ns $sa python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SA $n 200 & b1=$!
+  ns $sb python3 $here/probe.py send eth0 ff:ff:ff:ff:ff:ff SB $n 200 & b2=$!
+  flows "$1" $2 $3 $4 $5 $6 "$7"
+  wait $b1 $b2; sleep 1; pkill -TERM -f "probe.py count .* SA SB"; wait $c1 $c2
+  for x in "a SA" "b SB"; do
+    grep -q "^${x#* } got=0 dup=0" /tmp/st-${x% *} || sbad="$sbad came back: $(grep "^${x#* } " /tmp/st-${x% *});"
+  done
+  for x in "a SB" "b SA"; do
+    r=$(grep "^${x#* } " /tmp/st-${x% *}); g=$(echo "$r" | sed -n 's/.*got=\([0-9]*\) .*/\1/p')
+    echo "    $sname: broadcasts ${x#* }: $((n - ${g:-0})) of $n lost,${r##*dup=} twice"
+    { echo "$r" | grep -q 'dup=0$' && [ $((n - ${g:-0})) -le $most ]; } || sbad="$sbad $r;"
+  done
+  if [ -z "$sbad" ]; then ok "$sname: broadcasts: none twice, none back, at most $most lost"
+  else bad "$sname: broadcasts: none twice, none back, at most $most lost"; echo "    $sbad"; fi
+}
+# signal GW NAME: to its daemon
+signal() { kill -$2 $(cat /tmp/$1.pid); }
 pings() { # NAME HOSTS NET: every pair
   for x in $2; do for y in $2; do
     [ $x = $y ] || wait_for 40 "$1: $x -> $y" "ns $x ping -c2 -i0.3 -W1 $(ns $y ip -4 -o addr show dev eth0 | sed 's/.*inet \([0-9.]*\).*/\1/')"
@@ -172,6 +197,24 @@ ns gw1 ip link set eth1 up
 wait_for 90 "the link is back: gw1 has the role again" "role gw1 10 forwards && role gw2 10 standby"
 pings "after the failures" "$d10"
 bums "after the failures"
+
+echo "== a gateway without its daemon: the links and the kernel's bridges stay"
+# bridge domain 10 has an instance over MPLS and gw1 joins it, 11 has a VPLS and gw2 joins it
+for x in "gw1 gw2 10 hx h1 192.168.10.3" "gw2 gw1 11 hy h4 192.168.11.4"; do
+  set -- $x; g=$1 o=$2 bd=$3 hosts="$4 $5 $6"
+  has $g 'If this daemon stood still.*BGP hold time' show evpn multisite && ok "$g says how long it would forward" || bad "$g says how long it would forward"
+  storm "bridge domain $bd, $g is killed" 3000 10 $hosts "signal $g KILL"
+  wait_for 1 "bridge domain $bd: $o joins the sides, the bridges of $g are there" "role $o $bd forwards && ns $g ip link show l2bd$bd up | grep -q UP && ns $g ip link show vxlan$((9990 + 11 * bd)) | grep -q LOWER_UP"
+  storm "bridge domain $bd, $g comes back" 3000 45 $hosts "start $g"
+  wait_for 60 "bridge domain $bd: $g has the role again" "role $g $bd forwards && role $o $bd standby"
+  storm "bridge domain $bd, $g stands still for a second" 200 8 $hosts "signal $g STOP; sleep 1; signal $g CONT"
+  wait_for 1 "bridge domain $bd: $g has kept the role" "role $g $bd forwards"
+  storm "bridge domain $bd, $g stands still for 12 s" 4500 50 $hosts "signal $g STOP; sleep 12; signal $g CONT"
+  wait_for 1 "$g noticed" "grep -q 'evpn multisite: this router stood still' /var/log/$g.log"
+  wait_for 60 "bridge domain $bd: $g has the role once more" "role $g $bd forwards && role $o $bd standby"
+done
+pings "after that" "$d10"
+bums "after that"
 
 echo "== the gateways do not hear of each other, the data plane is whole"
 # both route reflectors keep the roles (type 1 and 4) of one gateway from the other

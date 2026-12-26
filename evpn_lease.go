@@ -32,6 +32,9 @@ import (
 // A gate that ran out is not opened just because the daemon runs again. Others may have
 // taken over, and the routes here are from before: the segments go through doubt first.
 //
+// The gateways between VXLAN and MPLS (evpn_multisite.go) are forwarders of the same kind,
+// for whole bridge domains, and go through the same gate.
+//
 // A planned stop needs neither: it takes the segments' links down first (leaveSegments).
 
 const (
@@ -304,7 +307,7 @@ func (m *evpnMH) lease(done <-chan struct{}) {
 
 // renew moves the end of the gate and returns when to do it again.
 func (m *evpnMH) renew(now time.Time) time.Duration {
-	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() {
+	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() && !m.e.ms.leased.Load() {
 		m.leaseEnd.Store(nil)
 		return time.Second
 	}
@@ -324,7 +327,7 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 	m.leaseEnd.Store(&end)
 	if err := m.dp.SetLease(end.t); err != nil {
 		if !m.leaseBad {
-			m.e.log.Error("ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding", "err", err)
+			m.e.log.Error("evpn: the time until which this router may forward for segments and as a gateway cannot be set, so it stops", "err", err)
 		}
 		m.leaseBad = true
 	} else {
@@ -335,8 +338,9 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 
 // lapsed: the daemon stood still for longer than the neighbors wait. Caller holds EVPN.mu.
 func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
-	if m.lapseAt != old.t {
-		m.lapseAt = old.t
+	warn := m.lapseAt != old.t
+	m.lapseAt = old.t
+	if warn && len(m.segs) > 0 {
 		m.e.log.Warn("ethernet segments: this router stood still, its ports stopped forwarding for them", "expected", old.why,
 			"late", now.Sub(old.t).Round(time.Millisecond))
 	}
@@ -351,6 +355,7 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 			m.still = s.doubt
 		}
 	}
+	m.e.ms.lapse(now, old, warn)
 }
 
 // mhDoubt is a time in which this router does not know what the other VTEPs do: they may have

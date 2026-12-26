@@ -1644,6 +1644,7 @@ Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
 | `Role: standby` on every gateway | `Elected gateway` must be the same on all. `taking over from X, which still forwards`: X has not said yet that it stopped; look there |
 | `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
 | `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
+| `role of this gateway` changes, `this router stood still` in the log | The daemon did not run for longer than the BGP hold time or BFD allows: an overloaded or paused machine. The gateway left its bridge domains, and comes back like after a start. Longer timers (`neighbor X timers`) tolerate longer pauses |
 | Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
 | Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
 | An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is, on both sides, as long as `mac duplication limit` says (180 seconds by default). `clear evpn dup-addr` ends that at once |

@@ -27,7 +27,8 @@ import (
 )
 
 func init() {
-	// tests cannot listen on port 80; the responder takes a free port instead
+	// tests cannot listen on port 80; the responder takes a free port instead (on Linux
+	// acme_port_linux_test.go then takes one that nobody else can get)
 	if l, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
 		acmeHTTPPort = l.Addr().(*net.TCPAddr).Port
 		l.Close()
