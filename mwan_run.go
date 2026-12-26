@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -103,7 +104,8 @@ type mwanManager struct {
 	hist    map[string]*mwanHist
 	script  string
 	routes  map[mwanRouteKey]mwanRouteVal
-	passes  int // evaluations, for the periodic rewrite of the tables
+	lost    atomic.Bool // the kernel may have dropped routes: write them again
+	passes  int         // evaluations, for the periodic rewrite of the tables
 	def     [2]*Route
 	cancels []func()
 	err     string
@@ -338,7 +340,7 @@ func (m *mwanManager) evaluate() {
 	// goes down or loses its address without telling, so they are written again
 	// when the link returns, and now and then in any case.
 	m.passes++
-	force := m.passes%mwanRewrite == 0
+	force := m.lost.Swap(false) || m.passes%mwanRewrite == 0
 	want := map[mwanRouteKey]mwanRouteVal{}
 	for _, u := range ups {
 		if u.Ifindex == 0 || !u.LinkUp {

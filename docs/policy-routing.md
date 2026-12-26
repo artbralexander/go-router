@@ -604,7 +604,8 @@ clauses: the configuration is rejected and names the clause.
 | Policy tables | 1000001-1000255 (1000000 + the mark): one default route, through the next hop or out of the interface. `set vrf` and `set table` look up the existing table. |
 
 The script depends on the configuration only. Next hops, tracks and interfaces are checked
-every 2 seconds and at once when a track object changes; only the rules and routes change,
+every 2 seconds and at once when a track object, an interface or an address changes (the
+kernel drops the routes of an interface that goes down, however briefly); only the rules and routes change,
 so the counters keep counting.
 
 **VRFs.** A policy on an interface in a VRF matches what arrives there (the interface name

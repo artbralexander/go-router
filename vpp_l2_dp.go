@@ -606,6 +606,8 @@ func (s *splitL2DP) MACs(bridge int) ([]L2VPNMAC, error) {
 	return out, nil
 }
 
+func (s *splitL2DP) ACIndex(name string) int { return s.k.ACIndex(name) }
+
 func (s *splitL2DP) ACUp(name string) bool { return s.k.ACUp(name) } // a VPP port's mirror
 
 func (s *splitL2DP) Close() {

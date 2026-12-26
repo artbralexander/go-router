@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -799,6 +800,7 @@ type pbrManager struct {
 	loaded    string
 	noFib     string // why the script without the fib expression is loaded
 	routes    map[pbrTableKey]pbrRoute
+	lost      atomic.Bool // the kernel may have dropped routes: write them again
 	resolved  []pbrResolved
 	err       error
 	subs      []func()
@@ -908,10 +910,14 @@ func (p *pbrManager) sync() {
 			errs = append(errs, err.Error())
 		}
 	}
+	again := p.lost.Swap(false)
 	for k, rt := range wantRoutes {
-		if cur, ok := p.routes[k]; !ok || cur != rt {
+		if cur, ok := p.routes[k]; !ok || cur != rt || again {
 			if err := p.be.SetRoute(rt); err != nil {
 				note(err)
+				if again {
+					p.lost.Store(true)
+				}
 				continue
 			}
 			p.routes[k] = rt

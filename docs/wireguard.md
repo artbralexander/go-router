@@ -72,6 +72,11 @@ In `wireguard peer NAME`:
 | `persistent-keepalive <1-65535>` | Send a packet this often, so a NAT or firewall keeps the path open. 25 is usual | off |
 | `preshared-key NAME` | An extra symmetric key from the key store, the same on both ends | none |
 
+Changes reach a running tunnel without ending its sessions. After `no endpoint`, a peer
+that has completed a handshake keeps the address it was last heard from, as any peer
+without an endpoint does; one that never answered is no longer called. A listen port can
+move from one interface to another in one change.
+
 ## Underlay in a VRF
 
 When the Internet uplink is in a VRF, for example a PPPoE session in `vrf definition

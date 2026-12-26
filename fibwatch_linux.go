@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"syscall"
+	"time"
 )
 
 // rtnetlink multicast groups (RTMGRP_*).
@@ -79,13 +80,14 @@ func readKernelEvents(ctx context.Context, out chan<- kernelEvent) error {
 			}
 			return fmt.Errorf("fib monitor: %w", err)
 		}
+		at := time.Now()
 		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
 		if err != nil {
 			continue
 		}
 		for _, m := range msgs {
 			if ev, ok := parseKernelEvent(m.Header.Type, m.Data); ok {
-				ev.port = m.Header.Pid
+				ev.port, ev.at = m.Header.Pid, at
 				if !send(ev) {
 					return nil
 				}

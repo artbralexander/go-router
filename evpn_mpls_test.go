@@ -27,6 +27,7 @@ type evFake struct {
 	failures int
 	xcs      map[string]string
 	acDown   map[string]bool
+	acIdx    int
 }
 
 func newEVFake() *evFake {
@@ -136,6 +137,7 @@ func (d *evFake) SetXconnect(ac, pw string) error {
 }
 func (d *evFake) DelXconnect(ac string) error { delete(d.xcs, ac); return nil }
 func (d *evFake) ACUp(ac string) bool         { return !d.acDown[ac] }
+func (d *evFake) ACIndex(string) int          { return d.acIdx }
 func (d *evFake) Close()                      { d.closed = true }
 
 func hwText(m []byte) string {

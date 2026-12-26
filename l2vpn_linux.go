@@ -729,6 +729,7 @@ func (d *linuxL2DP) SetXconnect(ac, pw string) error {
 	if old := d.xcs[ac]; old != nil && (old.ac != acIdx || old.inner != inner) {
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(old.ac)), nil)
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(old.inner)), nil)
+		old.promiscuous = old.promiscuous && old.ac == acIdx // a port made again is not
 	}
 	st := d.xcs[ac]
 	if st == nil {
@@ -892,6 +893,11 @@ func l2fdb(nl *nlSock, br int) ([]l2fdbEntry, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+func (d *linuxL2DP) ACIndex(ifname string) int {
+	i, _ := ifIndex(ifname)
+	return i
 }
 
 func (d *linuxL2DP) ACUp(ifname string) bool {

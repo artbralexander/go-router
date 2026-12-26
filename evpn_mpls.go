@@ -42,6 +42,7 @@ type evDataplane interface {
 	SetXconnect(ac, pw string) error
 	DelXconnect(ac string) error
 	ACUp(name string) bool
+	ACIndex(name string) int
 	// SetMAC puts a MAC behind the instance's unicast port, to a next hop or group.
 	SetMAC(evi uint32, mac []byte, id uint32) error
 	DelMAC(evi uint32, mac []byte) error
