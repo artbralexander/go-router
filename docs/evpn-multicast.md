@@ -48,6 +48,7 @@ neighbor discovery work as before. Only IGMP and MLD messages themselves are han
 | Turned off | The routes are withdrawn at once; what this VTEP's hosts receive stays for 5 seconds, until the others flood to it again |
 | A host joins | It gets the group as soon as its route has reached the sender's VTEP |
 | A host leaves | The port is asked whether somebody else wants the group, twice in two seconds. On a segment, all its VTEPs wait for the same moment, `leave-sync-delay` later |
+| Hosts exclude a source (IGMPv3) that was wanted before | It may go on for the membership time of 260 seconds, as with any IGMPv3 router |
 | A host disappears without a leave | The group ends after 260 seconds |
 | A link of a segment, or a VTEP of it, fails | The VTEPs that remain know the segment's groups already. They ask the hosts again and keep the groups meanwhile |
 | The list of receivers of a group changes | The group may be flooded for a moment |
@@ -122,7 +123,7 @@ VNI 10100, bridge br10100: selective
 - More than 128 sources for one group on one port: the port gets the group from all sources.
 - VNIs only. [EVPN over MPLS](evpn-mpls.md) floods multicast to every PE.
 - The lab tests bgprouter VTEPs with each other and beside an FRR VTEP that does not have the
-  feature; Wireshark decodes the routes. It has not been tested against another implementation of RFC 9251:
+  feature; Wireshark decodes types 6 and 7 (its reader of type 8 lacks the fields before the flags). It has not been tested against another implementation of RFC 9251:
   neither FRR nor freeRtr has these routes.
 
 ## How it works
@@ -141,6 +142,19 @@ VNI 10100, bridge br10100: selective
 - **The selective decisions are a tail call** through a program array that only the daemon holds,
   and are valid until a time that it keeps moving. When it dies, the kernel empties the array and
   the call falls through to flooding; when it stands still, the time runs out.
+
+## Measured
+
+In the lab, with 200 packets a second (VM, no other load on the links):
+
+| Event | Longest gap at a receiver |
+|---|---|
+| Feature turned off or on at the sender's or the receiver's VTEP | 20 to 45 ms |
+| Link of the designated forwarder down | 0.2 s |
+| Designated forwarder killed | 0.4 s |
+| Sender's VTEP killed and started | 0.1 s |
+| Receiver joins while the sender's VTEP stands still | 9.5 s (the 10 seconds above) |
+| VTEP restarted in order | 0.7 s at the receiver's VTEP, 2.9 s at the sender's: EVPN sets up its devices again, with or without this feature |
 
 ## Lab
 
