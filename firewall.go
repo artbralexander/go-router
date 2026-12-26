@@ -89,6 +89,8 @@ type FirewallConfig struct {
 	// qosIfs are the interfaces a service policy keeps out of the flowtable, and why, set
 	// by bindObjectGroups (qos_offload.go)
 	qosIfs map[string]string
+	// pbrSkips is what policy routing keeps from the flowtable (fw_ftskip.go)
+	pbrSkips []AccelSkip
 	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
 	cryptoMapIfs []string
 	// subIfs are the interfaces with subscribers whose traffic no flowtable may take, subAll
@@ -122,6 +124,7 @@ func bindObjectGroups(c *Config) error {
 		f.groups = s
 		f.natRouteMaps = natRouteMapsOf(c)
 		f.qosIfs = qosNoOffload(c)
+		f.pbrSkips = pbrSkips(c)
 		f.cryptoMapIfs, f.getvpn = nil, c.IPsec.gkmActive()
 		if c.IPsec != nil {
 			for _, b := range c.IPsec.MapBindings {
@@ -442,6 +445,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if err != nil {
 		return "", nil, err
 	}
+	pol.Accel.setSkips(c.pbrSkips, zbf.skips(), c.cgnSkips())
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
 		return "", nil, err

@@ -501,6 +501,10 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 - **Policer bucket.** nftables' byte limiter keeps one second at the CIR in its bucket on
   top of `bc`, so after an idle period a policed class can send up to `CIR x 1 s + bc` at
   once. The long-term rate is the CIR. IOS's bucket is `bc` alone.
+- **Classes of received traffic share one queue.** With an input policy that has queues
+  for several classes, the received packets all wait in the queue of `class-default`: the
+  kernel does not show redirected packets to the hook that chooses the queue. The rate of the
+  `shape` around them, `police` and `set` work as configured.
 - `set precedence` writes the whole DSCP (`csP`), not only the three precedence bits.
 - `fair-queue cake` needs `sch_cake`, which the VM image's kernel has and the Docker
   lab's WSL2 kernel does not; there the queues are not installed and `show policy-map

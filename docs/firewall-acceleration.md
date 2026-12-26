@@ -160,6 +160,29 @@ An interface is excluded from the flowtable, with the reason, when:
 | It has `ip nbar protocol-discovery`, or a service-policy with `match protocol APPLICATION` | Offloaded packets would not be counted or classified ([nbar.md](nbar.md)). Policy routing by application does not exclude an interface: a connection is then offloaded once its application is known. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
 
+Some connections stay on the normal path although both their interfaces are members, because
+a feature decides about every packet of theirs. `show firewall acceleration` lists them under
+`Not offloaded between members of the flowtable`:
+
+| Connections | Why |
+|---|---|
+| That leave through an interface with `ip policy route-map` (IPv4) or `ipv6 policy route-map` (IPv6) | Their replies arrive on that interface and must meet the policy. |
+| That come in on such an interface, when the route-map has `match length` or an access list that matches DSCP, flags or something else that differs between packets | The policy decides for each packet. Without such a match an offloaded connection keeps the way that the policy chose, until the policy, a next hop or a route changes. |
+| From the source to the destination zone of a zone-pair whose policy has `police`, `log` with `inspect` or `pass`, or a class with such an access list | The policy must see every packet. |
+| From `ip nat inside` to `ip nat outside`, translated, with [endpoint-independent mapping](cgnat.md#endpoint-independent-mapping) | Their packets keep the mapping alive. |
+
+What offloaded packets are missing in:
+
+- the hit counters of access lists, zone policies and forward rules: they count a connection's
+  packets until it is offloaded. The packets of a connection are complete in
+  `show conntrack` and in flow exports, because the flowtable counts for them;
+- the packet counter of the class in `show policy-map interface`, where a service policy
+  allows the flowtable ([qos.md](qos.md#next-to-a-flowtable)).
+
+NAT counters count connections, not packets, and are not affected. sFlow samples packets as
+they arrive, before the flowtable. The reverse path check (`ip verify unicast`) of a running
+connection still follows the routes: when a route changes, the connection leaves the flowtable.
+
 Why the remaining access-list entries are safe to offload:
 
 - An entry matches on addresses, protocol, ports and ICMP type. These are the same for

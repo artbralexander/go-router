@@ -74,6 +74,7 @@ func main() {
 	par := fs.Int("p", 4, "parallel senders")
 	gap := dflag("gap", 0, "rtt: pause between round trips")
 	mix := fs.Int("mix", 0, "rtt: bytes of every second datagram")
+	lost := fs.Int("lost", 0, "rtt: give up after this many lost packets in a row (0: never)")
 	hdr := fs.String("hdr", "dst", "IPv6 extension header: dst, hbh, rt0, rt2")
 	fs.Parse(os.Args[3:])
 	switch cmd {
@@ -188,6 +189,7 @@ func main() {
 		check(err)
 		var rtts []time.Duration
 		buf := make([]byte, 2048)
+		row := 0
 		for i := range *n {
 			time.Sleep(*gap)
 			k := *size
@@ -198,8 +200,13 @@ func main() {
 			c.Write(make([]byte, k))
 			c.SetReadDeadline(time.Now().Add(*wait))
 			if _, err := c.Read(buf); err != nil {
+				if row++; row == *lost { // a broken path: do not wait for every packet
+					fmt.Printf("gave up: %d packets in a row lost, replies %d/%d\n", row, len(rtts), i+1)
+					os.Exit(1)
+				}
 				continue
 			}
+			row = 0
 			rtts = append(rtts, time.Since(start))
 		}
 		if len(rtts) == 0 {
