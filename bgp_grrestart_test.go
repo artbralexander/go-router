@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -519,6 +520,117 @@ func TestGRFullStopStaysDown(t *testing.T) {
 		if selected(ribB, "10.10.0.0/16") != nil {
 			t.Fatal("the stopping router announced its routes again")
 		}
+	}
+}
+
+// failingWrites is a connection the neighbor has closed: writes fail, but what it sent
+// before is still there to be read.
+type failingWrites struct {
+	net.Conn
+	failed chan struct{}
+	once   sync.Once
+}
+
+func (c *failingWrites) Write([]byte) (int, error) {
+	c.once.Do(func() { close(c.failed) })
+	return 0, syscall.ECONNRESET
+}
+
+// A neighbor that stops for good sends a NOTIFICATION and closes. A write of ours that fails
+// because of that must not throw the NOTIFICATION away: its routes would be kept as stale.
+func TestBGPFailedWriteKeepsNotification(t *testing.T) {
+	t.Parallel()
+	_, base, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	ours, theirs := net.Pipe()
+	defer theirs.Close()
+	c := &failingWrites{Conn: ours, failed: make(chan struct{})}
+	s := &session{peer: base.peer, conn: c, done: make(chan struct{}), qsig: make(chan struct{}, 1)}
+	stopped := make(chan struct{})
+	go func() { s.writer(); close(stopped) }()
+	s.enqueue(encodeKeepalive())
+	<-c.failed
+	<-stopped
+	go func() { _, _ = theirs.Write(encodeNotification(notif(6, 2))) }()
+	_, _, err := s.read(10 * time.Second)
+	if rn, ok := err.(*receivedNotification); !ok || rn.n.Code != 6 || rn.n.Subcode != 2 {
+		t.Fatalf("the NOTIFICATION is lost: %v", err)
+	}
+	s.close()
+}
+
+// A neighbor that does not read any more, but still sends, is given up at once.
+func TestBGPWriteTimeoutCloses(t *testing.T) {
+	t.Parallel()
+	_, base, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	ours, theirs := net.Pipe()
+	defer theirs.Close()
+	s := &session{peer: base.peer, conn: ours, done: make(chan struct{}), qsig: make(chan struct{}, 1)}
+	s.writeFailed(os.ErrDeadlineExceeded)
+	select {
+	case <-s.done:
+	default:
+		t.Fatal("still open")
+	}
+}
+
+// Both sides connect at once, and the connection that loses is closed in the background. The
+// neighbor's KEEPALIVE that is already there must not bring it up meanwhile: its routes
+// would be kept as stale when it ends.
+func TestBGPCollisionLoserStaysDown(t *testing.T) {
+	t.Parallel()
+	b, err := newBGP(&BGPConfig{ASN: 65002, HoldTime: 9, GracefulRestart: true,
+		Neighbors: []NeighborConfig{{Address: "192.0.2.1", RemoteAS: 65001}}}, ip("2.2.2.2"), loopRIB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.log = discardLogger()
+	p := b.peerMap()[ip("192.0.2.1")]
+	mk := func(outbound bool) (*session, net.Conn) {
+		ours, theirs := net.Pipe()
+		return &session{peer: p, conn: ours, outbound: outbound, remoteID: ip("1.1.1.1"), done: make(chan struct{}), qsig: make(chan struct{}, 1),
+			adjOut: map[nlri]struct{}{}, families: map[afiSafi]bool{}}, theirs
+	}
+	loser, peer := mk(false)
+	defer peer.Close()
+	p.mu.Lock()
+	p.sessions = map[*session]struct{}{loser: {}}
+	p.mu.Unlock()
+	ended := make(chan error, 1)
+	go func() { ended <- loser.run() }()
+	must := func(want uint8) {
+		t.Helper()
+		if typ, _, err := readBGPMessage(peer); err != nil || typ != want {
+			t.Fatalf("got message type %d, %v; want %d", typ, err, want)
+		}
+	}
+	must(bgpOpen)
+	if _, err := peer.Write(encodeOpen(&bgpOpenMsg{ASN: 65001, HoldTime: 9, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4}})); err != nil {
+		t.Fatal(err)
+	}
+	must(bgpKeepalive)
+	winner, other := mk(true) // ours: this router has the higher identifier
+	defer other.Close()
+	if err := p.resolveCollision(winner); err != nil {
+		t.Fatal(err)
+	}
+	// the NOTIFICATION waits for the neighbor to read; its KEEPALIVE comes first
+	if _, err := peer.Write(encodeKeepalive()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "the NOTIFICATION", func() bool {
+		typ, _, err := readBGPMessage(peer)
+		return err != nil || typ == bgpNotification
+	})
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection that lost is still in use")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if loser.state == "Established" || p.est != nil {
+		t.Fatal("the connection that lost came up")
 	}
 }
 
