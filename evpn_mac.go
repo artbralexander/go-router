@@ -36,6 +36,7 @@ type localMAC struct {
 	Static bool
 	heard  bool // the dataplane has learned it as well: an entry of another VTEP is gone
 	portID int
+	Gone   bool // not in the table, although this router wrote it as another VTEP's (lostFDB)
 }
 
 // evpnLocal is a MAC this VTEP advertises.
@@ -134,7 +135,11 @@ func (e *EVPN) pollLocal() {
 			e.log.Warn("fdb read", "vni", v.vni, "err", err)
 			continue
 		}
+		macs, gone := e.takeGone(v, macs)
 		e.learn(v, macs)
+		for _, mac := range gone {
+			e.selectMAC(v, mac)
+		}
 		e.mh.forgetLately(v)
 		if !e.irb.started || e.irb.dp == nil || !e.irb.vni(v).Learn {
 			continue
@@ -420,6 +425,53 @@ func (e *EVPN) forgetFDB(v *evpnVNI, mac string) {
 	if had && e.mpls != nil && f.kind == fdbVTEP {
 		e.mpls.unref(evNHKey{v.vni, f.vtep, f.label})
 	}
+}
+
+// lostFDB lists the entries of other VTEPs that a bridge should have, and has not: a frame
+// of somebody else with the address moved the entry to another port, and that port went down
+// before this router looked at the table. there are the addresses the bridge has on any port.
+func lostFDB(v *evpnVNI, there map[string]bool) (out []localMAC) {
+	sides := []*evpnVNI{v}
+	if v.gw != nil && v.gw.joint() {
+		sides = []*evpnVNI{v.gw.xv, v.gw.mv}
+	}
+	for _, s := range sides {
+		for k, f := range s.fdb {
+			if (f.kind == fdbVTEP || f.kind == fdbGroup) && !there[k] {
+				if m, err := net.ParseMAC(k); err == nil {
+					out = append(out, localMAC{MAC: m, Gone: true})
+				}
+			}
+		}
+	}
+	return out
+}
+
+const evpnRewriteAgain = time.Minute // an entry the dataplane refuses is not tried every second
+
+// takeGone takes the lost entries out of a table and forgets them, so that they are written again.
+func (e *EVPN) takeGone(v *evpnVNI, macs []localMAC) (rest []localMAC, gone []string) {
+	now := e.now()
+	for k, t := range v.rewrote {
+		if now.Sub(t) >= evpnRewriteAgain {
+			delete(v.rewrote, k)
+		}
+	}
+	for _, m := range macs {
+		k := m.MAC.String()
+		if !m.Gone {
+			rest = append(rest, m)
+		} else if _, lately := v.rewrote[k]; !lately {
+			v.rewrote[k] = now
+			gone = append(gone, k)
+			e.forgetFDB(v, k)
+			if g := v.gw; g != nil && g.joint() {
+				g.x.forgetFDB(g.xv, k)
+				g.m.forgetFDB(g.mv, k)
+			}
+		}
+	}
+	return rest, gone
 }
 
 // setFDB moves the dataplane's entry of a MAC to where it should be.

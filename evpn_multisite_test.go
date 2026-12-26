@@ -112,13 +112,15 @@ type msEVD struct {
 	n *msRouter
 }
 
-func (n *msRouter) local(skip string) (out []localMAC, _ error) {
+func (n *msRouter) local(v *evpnVNI, skip string) (out []localMAC, _ error) {
 	for mac, e := range n.fdb {
 		if !e.ext && !e.fixed && n.net.clock.Sub(e.at) >= 300*time.Second {
 			delete(n.fdb, mac)
 		}
 	}
+	there := map[string]bool{}
 	for _, mac := range slices.Sorted(maps.Keys(n.fdb)) {
+		there[mac] = true
 		if e := n.fdb[mac]; e.port != skip {
 			p := e.port
 			if p != msAC && !isPWPort(p) {
@@ -127,11 +129,11 @@ func (n *msRouter) local(skip string) (out []localMAC, _ error) {
 			out = append(out, localMAC{MAC: hwaddr(mac), Port: p, Ext: e.ext})
 		}
 	}
-	return out, nil
+	return append(out, lostFDB(v, there)...), nil
 }
 
-func (d *msX) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msVX) }
-func (d *msM) LocalFDB(*evpnVNI) ([]localMAC, error) { return d.n.local(msEV) }
+func (d *msX) LocalFDB(v *evpnVNI) ([]localMAC, error) { return d.n.local(v, msVX) }
+func (d *msM) LocalFDB(v *evpnVNI) ([]localMAC, error) { return d.n.local(v, msEV) }
 func (d *msX) AddRemoteMAC(_ *evpnVNI, m net.HardwareAddr, a netip.Addr) error {
 	d.n.free(m.String())
 	d.n.vxfdb[m.String()], d.n.fdb[m.String()] = a, msEntry{port: msVX, ext: true}
@@ -1170,6 +1172,36 @@ func TestMultisiteStaticBothSides(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Somebody else's frame moves the bridge's entry of an address to another port, which goes
+// down before the router looks: the entry is written again, once a minute at most.
+func TestMultisiteLostEntry(t *testing.T) {
+	w := newMSNet(t, 9, msGateways(2))
+	defer w.close()
+	w.place()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	w.announce()
+	w.pass(4 * time.Second)
+	for i, at := range []string{gA, xB, pB} { // a gateway, a VTEP, a PE
+		mac := msHost(slices.Index(w.names, []string{xA, xA, pA}[i]) + 1)
+		n := w.nodes[at]
+		delete(n.fdb, mac)
+		w.pass(3 * time.Second)
+		if e := n.fdb[mac]; !e.ext {
+			w.fail("%s: the entry of %s is not back: %+v", at, mac, e)
+		}
+		delete(n.fdb, mac)
+		w.pass(10 * time.Second)
+		if e, ok := n.fdb[mac]; ok {
+			w.fail("%s: written again and again: %+v", at, e)
+		}
+		w.pass(60 * time.Second)
+	}
+	w.announce()
+	w.pass(4 * time.Second)
+	w.check("entries are back")
 }
 
 // A move between the sides is one move, whoever repeats the routes; a frozen address is

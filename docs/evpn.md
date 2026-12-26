@@ -84,6 +84,10 @@ as `MM:N`. A route marked *sticky* (a static MAC of another VTEP) is never overr
 **A segment that fails** takes the MACs and host routes behind it along with one message; see
 [mass withdrawal](evpn-multihoming.md#how-it-works).
 
+**Lost entries.** The router compares the bridge's table with its own every second. An entry of a
+remote MAC that has gone (another host used the address, and its port went down) is written again, at
+most once a minute; until then frames to it are flooded.
+
 **Duplicate addresses.** If a MAC moves to this VTEP more than 5 times in 180 seconds,
 two hosts use one address or there is a loop. The router logs `duplicate mac` and leaves
 the MAC where the other VTEP says it is for 180 seconds; after that it may move again.
