@@ -610,9 +610,12 @@ func TestPTPSimNoisyHoldover(t *testing.T) {
 		m, sl := s.node("master", ptpGood(10), ptpServoSW, true, pc), s.node("slave", ptpGood(128), ptpServoSW, true, pc)
 		m.clk.osc, sl.clk.osc = 5_000, -40_000
 		sl.clk.phase += 3.2e9
-		s.link(50*time.Microsecond, 300_000, m, 0, sl, 0)
+		g := s.link(50*time.Microsecond, 300_000, m, 0, sl, 0)
 		s.start()
-		s.run(8 * time.Minute)
+		for range 96 { // a packet is held up for long now and then
+			s.run(5 * time.Second)
+			g.spike = 30e6
+		}
 		s.near(fmt.Sprint("seed ", seed, ": noisy"), sl, m, 1_000_000)
 		moment := sl.tb.Disc.base
 		m.down = true

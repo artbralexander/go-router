@@ -230,7 +230,7 @@ func (d *ptpDisc) sample(off float64, at int64, now time.Time) (stepped bool) {
 
 	if d.state == ptpLocked || d.state == ptpFreqLocked {
 		change := math.Abs(off - prev)
-		if limit := max(8*d.noise, d.class.NoiseMin); d.state == ptpLocked && change > limit && d.outliers < ptpBadSamples {
+		if limit := max(8*d.noise, d.class.NoiseMin); change > limit && d.outliers < ptpBadSamples {
 			d.outliers++
 			d.Dropped++
 			d.offset = prev // it says nothing: not kept to compare with

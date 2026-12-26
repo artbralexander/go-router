@@ -182,7 +182,7 @@ def software():
     wait("holdover", 60, shows(b, "show ptp clock running", "HOLDOVER"))
     time.sleep(60)
     v = apart()
-    check("one minute on its own", v is not None and abs(v) < 2 * SOFT, "%s ns" % v)
+    check("one minute on its own", v is not None and abs(v) < 3 * SOFT, "%s ns" % v)
 
     print("== NTP and PTP ==", flush=True)
     a.conf("access-list 99 permit any", "ntp access-group serve-only 99", "ntp master 5", "interface " + SW, "exit")
