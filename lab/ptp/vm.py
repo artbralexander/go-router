@@ -207,7 +207,10 @@ def linuxptp(minor):
     out = b.sh("tail -25 /mnt/tmp/hw.log")
     for vm in (a, b):
         vm.sh("pkill -f hw.cfg")
-    print("-- linuxptp, PTP 2.%d: %s\n%s" % (minor, "it measures" if "master offset" in out else "it measures nothing", out), flush=True)
+        vm.sh("chroot /mnt hwstamp_ctl -i %s -t 0 -r 0" % HW)
+    able = "master offset" in out
+    print("-- linuxptp with the cards, PTP 2.%d: %s\n%s" % (minor, "it measures" if able else "it measures nothing", "\n".join(out.splitlines()[-4:])), flush=True)
+    return able
 
 
 if os.environ.get("PTP_PART") != "hw":
@@ -216,16 +219,22 @@ if os.environ.get("PTP_PART") != "hw":
 print("== the clock of the network card ==", flush=True)
 hw = re.search("/dev/ptp0", a.sh("ls /dev/ptp0")) is not None
 check("the machines have one", hw, a.sh("ls -l /dev/ptp*; dmesg | grep -i igb"))
-linuxptp(0)
-linuxptp(1)
+out = a.sh("PTP_CARD=%s /mnt/ptp.test -test.v -test.run TestPTPCard" % HW)
+check("its clock can be read, stepped and tuned, and it stamps what is sent", "--- PASS: TestPTPCard" in out, out)
+able = linuxptp(0) and linuxptp(1)
 a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ethernet multicast interface " + HW, *FAST)
 b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ethernet multicast interface " + HW, *FAST)
-wait("time stamps of the card", 60, shows(b, "show ptp clock running", r"hardware \(ptp0\)"))
-time.sleep(10)
-print(a.cli("show ptp clock running", "show ptp port counters") + b.cli("show ptp clock running", "show ptp port counters") + b.sh("chroot /mnt hwstamp_ctl -i %s; dmesg | tail -5" % HW), flush=True)
-wait("b's card follows", 120, shows(b, "show ptp clock running", r"^ptp0 \* +PHASE_ALIGNED"))
-wait("b's system clock follows its card", 120, shows(b, "show ptp clock running", r"^system +PHASE_ALIGNED"))
-wait("the clocks agree", 90, near(200_000))
+b.conf("clock protocol ptp")
+if able:
+    wait("time stamps of the card", 60, shows(b, "show ptp clock running", r"hardware \(ptp0\)"))
+    wait("b's card follows", 120, shows(b, "show ptp clock running", r"^ptp0 \* +PHASE_ALIGNED"))
+    wait("b's system clock follows its card", 120, shows(b, "show ptp clock running", r"^system +PHASE_ALIGNED"))
+    wait("the clocks agree", 90, near(200_000))
+else:  # the igb of the QEMU of 2026 gives no time stamps of received packets
+    print("  SKIP  following with time stamps of the card: linuxptp cannot do it with these cards either", flush=True)
+    wait("a card without time stamps of received messages is not used", 60, shows(b, "show ptp clock running", "the card gives no time stamps of received messages"))
+    wait("b follows with software time stamps", 180, shows(b, "show ptp clock running", r"^system \* +PHASE_ALIGNED"))
+    wait("the clocks agree", 90, near(SOFT))
 print(b.cli("show ptp clock running"), flush=True)
 b.conf("no ptp clock")
 wait("the card's time stamps are off again", 20, lambda: (lambda o: ("tx_type 0" in o or "TX_OFF" in o or "off" in o.lower() or "rx_filter 0" in o, o))(b.sh("chroot /mnt hwstamp_ctl -i %s 2>&1" % HW)))

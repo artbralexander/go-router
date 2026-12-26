@@ -17,7 +17,7 @@ for a in "$@"; do case $a in --keep) keep=1 ;; *) echo "usage: vm.sh [--keep]" >
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   mkdir -p "$work/in" "$work/out"
   docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
-    go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
+    sh -c 'go build -trimpath -ldflags="-s -w" -o /o/bgprouter . && go test -c -o /o/ptp.test .'
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -v "$work/in:/in:ro" -v "$work/out:/out" \
@@ -32,7 +32,7 @@ docker export "$c" > "$work/rootfs.tar"
 docker rm "$c" >/dev/null
 cp "$here/vm.py" "$work/"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
-  'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r && tar xf /work/rootfs.tar -C /r && rm -rf /r/usr/share/doc /r/usr/share/wireshark &&
+  'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r && tar xf /work/rootfs.tar -C /r && cp /work/in/ptp.test /r/ && rm -rf /r/usr/share/doc /r/usr/share/wireshark &&
    rm -f /work/data.img /work/rootfs.tar && truncate -s 1G /work/data.img && mkfs.ext4 -q -F -d /r /work/data.img'
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
 docker run --rm $kvm -e PTP_PART="${PTP_PART:-}" -v "$work:/work" alpine:3.21 \
