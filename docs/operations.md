@@ -1420,6 +1420,11 @@ protocol, `repeat=N` the last three failures N times. FRR's ospfd 10.2.1 can cra
 with an SPF delay of seconds and segment routing LSAs arrive before its first SPF, so the lab
 sets that delay after the network has converged.
 
+Measured there (traffic lost): about 2 s without TI-LFA, and the same with TI-LFA alone, because of
+the microloop; 0 to 20 ms with microloop avoidance as well. A loss of carrier at the other end
+only costs 0.05 to 0.8 s, until its link state arrives or BFD (3 x 300 ms) notices, and a failure
+that only BFD notices 0.6 to 0.9 s.
+
 ## BGP options lab
 
 `bash lab/bgpextras/verify.sh` (in the private daemon, after `docker compose build`; about
