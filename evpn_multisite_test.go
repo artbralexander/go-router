@@ -94,18 +94,19 @@ type msMsg struct {
 }
 
 type msNet struct {
-	t      testing.TB
-	rnd    *rand.Rand
-	clock  time.Time
-	nodes  map[string]*msRouter
-	names  []string
-	at     map[string]string // host -> router
-	log    []string
-	steps  int
-	loops  int
-	allow  bool              // loops are possible: count them
-	clears bool              // the reflectors clear the label of type 1 routes (FRR before 10.3)
-	pinned map[string]string // sticky addresses, and the router that says so
+	renewFirst bool // at the last pause that ended, the lease was renewed before the loop ran
+	t          testing.TB
+	rnd        *rand.Rand
+	clock      time.Time
+	nodes      map[string]*msRouter
+	names      []string
+	at         map[string]string // host -> router
+	log        []string
+	steps      int
+	loops      int
+	allow      bool              // loops are possible: count them
+	clears     bool              // the reflectors clear the label of type 1 routes (FRR before 10.3)
+	pinned     map[string]string // sticky addresses, and the router that says so
 }
 
 // ---------------------------------------------------------------- the dataplane
@@ -239,6 +240,15 @@ func (w *msNet) expire() {
 func (w *msNet) thaw(name string) {
 	n := w.nodes[name]
 	n.frozen = time.Time{}
+	if w.renewFirst = !w.renewFirst; !w.renewFirst {
+		// the loop wakes up before the one that renews the lease
+		for _, e := range n.engines() {
+			e.mu.Lock()
+			e.mh.run()
+			e.mu.Unlock()
+		}
+		w.pump(name)
+	}
 	owed, cut := n.owed, n.cut
 	n.owed, n.cut = nil, false
 	for _, x := range owed {
@@ -1089,14 +1099,16 @@ func TestMultisiteDaemonGone(t *testing.T) {
 			w.thaw(gA)
 			w.announce()
 			w.wantOpen("it goes on", gB)
+			w.run(gB)
+			if g := w.nodes[gB].x.vnis[mhVNI].gw; g.block != 0 {
+				t.Error("the gateway that went on stopped the one that forwards")
+			}
 			w.deliverAll()
 			settle("it has the role again")
 		})
 	}
 }
 
-// A gateway that stands still while it listens has not listened: when it goes on, the other
-// one may have the role, and the message that says so is still to be read.
 // A gateway that comes back has its routes before all its pseudowires are up. The other one
 // goes on until then, but does not wait for ever.
 func TestMultisiteWaitsForPseudowires(t *testing.T) {
@@ -1146,6 +1158,8 @@ func TestMultisiteWaitsForPseudowires(t *testing.T) {
 	}
 }
 
+// A gateway that stands still while it listens has not listened: when it goes on, the other
+// one may have the role, and the message that says so is still to be read.
 func TestMultisitePauseWhileStarting(t *testing.T) {
 	w := newMSNet(t, 4, msModes("mpls"))
 	defer w.close()
