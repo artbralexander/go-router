@@ -124,9 +124,9 @@ func TestPTPOnVPP(t *testing.T) {
 	c, err := parseIOS(`hostname r
 router-id 1.1.1.1
 dataplane vpp
- port eth1 af-packet
- port eth2 af-packet
- port eth3 af-packet
+ port eth1 af-packet veth1
+ port eth2 af-packet veth2
+ port eth3 af-packet veth3
 interface eth3.7
  encapsulation dot1Q 7
 ptp clock boundary domain 0
@@ -467,6 +467,9 @@ func TestPTPRunnerHardware(t *testing.T) {
 		st := s.run.status()
 		return st.State == "PHASE_ALIGNED" && len(st.Clocks) == 2 && st.Clocks[0].Name == "system" && st.Clocks[0].State == "PHASE_ALIGNED"
 	})
+	if sc.steps != 1 || s.sys.steps != 1 {
+		t.Errorf("the card was stepped %d times, the system clock %d times: the master gave out a time before it had one", sc.steps, s.sys.steps)
+	}
 	if d := ptpApart(sc, mc); d > 1e5 {
 		t.Errorf("cards %s apart", ptpDuration(d))
 	}

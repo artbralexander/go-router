@@ -796,3 +796,26 @@ func TestPTPMessages(t *testing.T) {
 		t.Error("correction")
 	}
 }
+
+// The clock of a master's card shows 1970 until it is set. That time is not given out, and a slave
+// does not take it from a master that does.
+func TestPTPSimUnsetClock(t *testing.T) {
+	s := newPTPSim(t)
+	m := s.node("m", ptpGood(10), ptpServoHW, false, ptpSimPort(ptpMasterOnly))
+	sl := s.node("sl", ptpGood(128), ptpServoHW, false, ptpSimPort(ptpSlaveOnly))
+	s.link(time.Microsecond, 5, m, 0, sl, 0)
+	m.clk.phase, m.tb.Unset = -1.7e18, true
+	s.start()
+	s.run(time.Minute)
+	if n := len(m.e.ports[0].Out); n != 0 || sl.e.parent != nil {
+		t.Errorf("the master talks: %v", m.e.ports[0].Out)
+	}
+	m.tb.Unset = false // like a master that does not care
+	s.run(time.Minute)
+	if sl.clk.steps != 0 || !strings.Contains(sl.tb.Disc.why, "not a date of today") {
+		t.Errorf("%d steps, %q", sl.clk.steps, sl.tb.Disc.why)
+	}
+	m.clk.phase = 0
+	s.run(time.Minute)
+	s.near("the master is set", sl, m, 1000)
+}

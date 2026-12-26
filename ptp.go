@@ -100,6 +100,10 @@ type ptpTimebase struct {
 	Name string // "system", or ptp0
 	UTC  bool   // it shows UTC: the system clock
 	Disc *ptpDisc
+
+	// Unset: the clock of a card that nobody has set since the router started. Its time (often
+	// 1970) must not be given out: a slave would take it for its first right time.
+	Unset bool
 }
 
 // ptpDS is one side of the data set comparison (9.3.4).
@@ -464,6 +468,9 @@ func (e *ptpEngine) master(p *ptpPort, wait time.Duration) {
 	switch p.state {
 	case ptpMaster:
 	case ptpPreMaster:
+		if p.tb != nil && p.tb.Unset {
+			p.qualify = maxTime(p.qualify, e.now.Add(time.Second))
+		}
 		if !e.now.Before(p.qualify) {
 			p.state = ptpMaster
 			p.nextAnnounce, p.nextSync = e.now, e.now
@@ -678,7 +685,7 @@ func (e *ptpEngine) synchronised(p *ptpPort, t2, t1 int64, corr float64) {
 		return // the first delay is on its way
 	}
 	d := p.tb.Disc
-	if t1 < ptpEarliest && p.tb.UTC {
+	if t1 < ptpEarliest {
 		d.restart()
 		d.why = "the master's time is not a date of today: it has not been set"
 		return

@@ -174,6 +174,8 @@ master. So the time of a router that was right once cannot be taken away by a me
   the election with another time.
 - If the master is right and the router is wrong, the operator says so: `ptp clock step`
   (privileged exec) accepts the master's time once, within the next minute.
+- A master whose time is before 2026 has not been set, and is not followed. bgprouter as a master
+  says nothing on a port until the clock of its network card has the time.
 - Single outliers are dropped.
 
 There is one exception. A clock that has only followed grandmasters of class 248 or higher,

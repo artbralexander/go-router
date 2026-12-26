@@ -355,7 +355,7 @@ func (r *ptpRun) base(dev string) (*ptpBase, error) {
 	d := newPTPDisc(c, ptpServoHW)
 	d.base = c.Rate()
 	d.setPPB = d.base
-	b := &ptpBase{ptpTimebase: &ptpTimebase{Name: dev, Disc: d}, phc: c}
+	b := &ptpBase{ptpTimebase: &ptpTimebase{Name: dev, Disc: d, Unset: true}, phc: c}
 	r.bases[dev] = b
 	return b, nil
 }
@@ -517,6 +517,11 @@ func (r *ptpRun) align(now time.Time) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer func() {
+		for _, b := range r.bases {
+			b.Unset = b.Unset && !b.Disc.settled
+		}
+	}()
 	lead := r.bases[ptpSystem].ptpTimebase
 	if e.parent != nil && e.parent.port.tb != nil {
 		lead = e.parent.port.tb
