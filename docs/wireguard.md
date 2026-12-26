@@ -96,9 +96,9 @@ ip route vrf internet 0.0.0.0 0.0.0.0 pppoe0
 !
 interface wg10
  ip address 192.168.10.2 255.255.255.0
- wireguard private-key VULTR
+ wireguard private-key HUB
  wireguard vrf internet
- wireguard peer vultr
+ wireguard peer hub
   public-key BASE64-PUBLIC-KEY
   allowed-ips 0.0.0.0/0
   endpoint 203.0.113.115 port 41820

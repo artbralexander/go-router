@@ -21,9 +21,9 @@ router bgp 4200000002
 !
 vrf definition RED
  rd 10.255.0.2:100
- route-target import 203873:100
- route-target export 203873:100
- route-target export 203873:999
+ route-target import 65550:100
+ route-target export 65550:100
+ route-target export 65550:999
  wireguard-overlay
   listen-port 51901
   tunnel-address unnumbered Loopback0
@@ -33,7 +33,7 @@ vrf definition RED
 !
 vrf definition BLUE
  rd 10.255.0.2:200
- route-target both 203873:200
+ route-target both 65550:200
  wireguard-overlay
   listen-port 51902
   tunnel-address 100.64.2.2/24
@@ -54,7 +54,7 @@ wireguard mesh
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600
  anchor 203.0.113.115 port 51820 key ` + testAnchorKey + `
- anchor 2a06:a005:128f::1 port 51820 key ` + testAnchorKey + `
+ anchor 2001:db8:128f::1 port 51820 key ` + testAnchorKey + `
  trust root-key ` + testRootKey + `
  trust revoke serial 17
 !
@@ -77,7 +77,7 @@ func TestWGMeshConfigParse(t *testing.T) {
 	if base, max, fixed := m.probe(); base != 60 || max != 3600 || fixed {
 		t.Fatalf("probe %d %d %v", base, max, fixed)
 	}
-	if len(m.Anchors) != 2 || m.Anchors[1].Address != "2a06:a005:128f::1" || m.Anchors[1].Port != 51820 {
+	if len(m.Anchors) != 2 || m.Anchors[1].Address != "2001:db8:128f::1" || m.Anchors[1].Port != 51820 {
 		t.Fatalf("anchors %+v", m.Anchors)
 	}
 	if len(m.TrustRoots) != 1 || len(m.Revoked) != 1 || m.Revoked[0] != 17 {
@@ -234,7 +234,7 @@ func TestWGMeshInactive(t *testing.T) {
 // configure terminal: the blocks can be entered, left and shown like any other.
 func TestCLIE2EWGMesh(t *testing.T) {
 	e := newE2ERig(t, "router-id 10.255.0.2\nrouter bgp 4200000002\n")
-	e.mustApply(t, "vrf definition RED", "rd 10.255.0.2:100", "route-target both 203873:100",
+	e.mustApply(t, "vrf definition RED", "rd 10.255.0.2:100", "route-target both 65550:100",
 		"wireguard-overlay", "listen-port 51901", "tunnel-address unnumbered Loopback0", "exit", "exit",
 		"wireguard mesh", "local-identity key MESH-B", "site-id 10.255.0.2",
 		"anchor 203.0.113.115 port 51820 key "+testAnchorKey, "end")

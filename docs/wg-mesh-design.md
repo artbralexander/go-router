@@ -17,7 +17,7 @@ the earlier NAT, trust and session proposals.
 | | Decision | Effect on this design |
 |---|---|---|
 | Q1 | Use the existing `nft -f -` path for the MSS clamp and the MPLS egress drop. | Section 8.1. |
-| Q2 | AS 203873 and AS 65007 are examples, not defaults. | Nothing is hard-wired: the mesh AS is the configured `router bgp` AS, or `local-as` per neighbor. |
+| Q2 | AS 65550 and AS 65007 are examples, not defaults. | Nothing is hard-wired: the mesh AS is the configured `router bgp` AS, or `local-as` per neighbor. |
 | Q3 | Use `0xFF57` while it stays unassigned. | Section 4.2. Validation rejects the assigned values 0–28. |
 | Q4 | One WireGuard key **per site**. | `key_path` is mesh-wide. All `wg-<vrf>` devices use the same key on different ports. |
 | Q5 | **BFD over the tunnel, on by default.** | Section 5.4. Per (VRF, site), between the tunnel addresses; `bfd false` turns it off. A VRF without a `wg_tunnel_address` gets one derived from `bfd_subnet` (section 10). |
@@ -77,7 +77,7 @@ Go 1.24, and one flat `main` package. Three items in the brief collide with thes
   site A                                     Internet                           site B
  ┌──────────── MPLS core (AS 65007) ─────┐                              ┌──── MPLS core ────┐
  │ PE ── P ── 3850 ASBR/PE ──(link)── go-router A ═══ wg-RED / wg-BLUE ═══ go-router B ── … │
- │            RR 10.101.200.5            │      ╲  iBGP AS 203873 (TCP-MD5/AO, GTSM)   ╱     │
+ │            RR 10.101.200.5            │      ╲  iBGP AS 65550 (TCP-MD5/AO, GTSM)   ╱     │
  └───────────────────────────────────────┘       ╲────────── go-router C ───────────╱
 ```
 
@@ -96,11 +96,11 @@ re-origination direction. Routers can still be fully meshed, or use a go-router 
 reflector as a `mesh` neighbor with `route_reflector_client` (an existing option). See
 also the RR signature option in section 9.
 
-**AS numbers.** The mesh is iBGP in AS 203873, so the default instance runs
-`router bgp 203873`. Toward the local core, the choice depends on section 8: either eBGP
+**AS numbers.** The mesh is iBGP in AS 65550, so the default instance runs
+`router bgp 65550`. Toward the local core, the choice depends on section 8: either eBGP
 to AS 65007 (Option A or B), or `local-as 65007 no-prepend replace-as` toward the RR.
 **Open question Q2:** is the go-router also the site's Internet edge that originates
-203873's public prefixes? If so, the same instance also carries the upstream eBGP
+65550's public prefixes? If so, the same instance also carries the upstream eBGP
 sessions, and the mesh endpoint routes must never be sent upstream. The roles enforce
 that.
 
@@ -357,7 +357,7 @@ arriving on `wg-RED` from site S is dropped unless its source is in AllowedIPs(R
    stays unresolved. This is logged once and shown as a reason in `show`. It happens
    when the RTs are misconfigured.
 
-The leak RT (export 203873:999 in the example) works with no extra code: whichever VRF
+The leak RT (export 65550:999 in the example) works with no extra code: whichever VRF
 imports 999 gets the routes, and its own `wg-` device carries them.
 
 ### 6.4 Later: one shared tunnel with VRF demux
@@ -389,8 +389,8 @@ restricted by role:
 - **RD and RT are kept**: the original RD and the route-target extended communities are
   copied, so they stay end to end. The VRF's export map can still add RTs.
 - **Caveat:** if two sites export the same prefix with the **same RD** (for example
-  203873:100 everywhere), they are a single path at any RR and the backup is invisible.
-  I recommend a unique RD per site (203873:100 at A, a type-1 RD siteIP:100 elsewhere).
+  65550:100 everywhere), they are a single path at any RR and the backup is invisible.
+  I recommend a unique RD per site (65550:100 at A, a type-1 RD siteIP:100 elsewhere).
   The RT stays shared. **Open question Q6.**
 
 **Loop prevention:**
@@ -595,14 +595,14 @@ round-trip tests.
     "rotation_delay": 300
   },
   "neighbors": [
-    { "address": "192.0.2.1", "remote_as": 203873, "wg_mesh": "discovery",
+    { "address": "192.0.2.1", "remote_as": 65550, "wg_mesh": "discovery",
       "families": ["ipv4"],
       "password": "…" ,               // or "tcp_ao": {"key": "…", "send_id": 1, "recv_id": 1}
       "maximum_prefix": 10000 }
   ],
   "vrfs": [
     { "name": "RED", "rd": "10.255.0.1:100",          // one RD per site (Q6)
-      "import_rt": ["203873:100"], "export_rt": ["203873:100", "203873:999"],
+      "import_rt": ["65550:100"], "export_rt": ["65550:100", "65550:999"],
       "wg_listen_port": 51821, "wg_tunnel_address": "100.64.1.1/24",
       "mtu": 0 }                      // 0 = derive (section 8.1)
   ]
@@ -625,7 +625,7 @@ already exist.
 > Superseded by section 17 (target grammar). This section is kept for the reasoning.
 
 
-Site A (`router bgp 203873`, Internet 198.51.100.10, core link eth1):
+Site A (`router bgp 65550`, Internet 198.51.100.10, core link eth1):
 
 ```
 hostname site-a
@@ -638,9 +638,9 @@ wg-mesh
 !
 vrf definition RED
  rd 10.255.0.1:100
- route-target import 203873:100
- route-target export 203873:100
- route-target export 203873:999
+ route-target import 65550:100
+ route-target export 65550:100
+ route-target export 65550:999
  wg listen-port 51821
  wg tunnel-address 100.64.1.1/24
 !
@@ -649,14 +649,14 @@ interface GigabitEthernet0/1.100            ! eth1.100, VRF-lite to the 3850 PE
  vrf forwarding RED
  ip address 172.16.100.1 255.255.255.252
 !
-router bgp 203873
+router bgp 65550
  ! discovery: public Internet, to the anchors only, IPv4 unicast only
- neighbor 192.0.2.1 remote-as 203873
+ neighbor 192.0.2.1 remote-as 65550
  neighbor 192.0.2.1 wg-mesh discovery
  neighbor 192.0.2.1 password <secret>
  neighbor 192.0.2.1 maximum-prefix 1000
  ! VPN: between overlay loopbacks (site IDs), inside wg0
- neighbor 10.255.255.1 remote-as 203873
+ neighbor 10.255.255.1 remote-as 65550
  neighbor 10.255.255.1 update-source 10.255.0.1
  neighbor 10.255.255.1 wg-mesh vpn
  neighbor 10.255.255.1 maximum-prefix 10000
@@ -829,14 +829,14 @@ document.
 - **Q1.** MSS clamp and the MPLS egress drop: is it acceptable to use the existing
   `nft -f -` path, or do you need a hand-written nf_tables netlink encoder? The
   standard-library rule rules out `google/nftables`.
-- **Q2.** Is the go-router also the site's Internet edge for AS 203873? Should the
-  default instance be AS 203873?
+- **Q2.** Is the go-router also the site's Internet edge for AS 65550? Should the
+  default instance be AS 65550?
 - **Q3.** Should the tunnel type be registered with IANA (FCFS)? Until then, is 0xFF57
   acceptable as the default?
 - **Q4.** One WireGuard key per site, or one per VRF?
 - **Q5.** What is the failover target? Handshake-only takes about 3 minutes; BFD over the
   tunnel takes about 1 second.
-- **Q6.** One RD per VRF for all sites (203873:100), or one per site? A per-site RD is
+- **Q6.** One RD per VRF for all sites (65550:100), or one per site? A per-site RD is
   needed for visible backup paths.
 - **Q7.** Do the 3850s (IOS-XE version?) support Inter-AS Option B (`mpls bgp
   forwarding`, eBGP VPNv4)? If not, d2 becomes iBGP to the RR, which needs LDP.
@@ -1054,7 +1054,7 @@ mpls label range 16000 23999
 !
 interface Loopback0
  ip address 10.255.0.2 255.255.255.255
- ipv6 address 2a06:a005:128f::2/128
+ ipv6 address 2001:db8:128f::2/128
 interface Dialer0
  description Internet (dynamic v4, static v6)
  ip address negotiated
@@ -1065,15 +1065,15 @@ interface GigabitEthernet0/0/1
  mpls ip
 !
 vrf definition RED
- rd 203873:100
+ rd 65550:100
  address-family ipv4
-  route-target export 203873:100
-  route-target import 203873:100
-  route-target export 203873:999
+  route-target export 65550:100
+  route-target import 65550:100
+  route-target export 65550:999
  exit-address-family
  address-family ipv6
-  route-target export 203873:100
-  route-target import 203873:100
+  route-target export 65550:100
+  route-target import 65550:100
  exit-address-family
  wireguard-overlay
   listen-port 51901
@@ -1097,17 +1097,17 @@ wireguard mesh
  path-preference ipv6-direct ipv4-direct hole-punch relay
  path probe-interval 60
  anchor 203.0.113.115 port 51820 key <base64>
- anchor 2a06:a005:128f::1 port 51820 key <base64>
+ anchor 2001:db8:128f::1 port 51820 key <base64>
 !
-router bgp 203873
+router bgp 65550
  bgp router-id 10.255.0.2
  neighbor MESH-DISCOVERY peer-group
- neighbor MESH-DISCOVERY remote-as 203873
+ neighbor MESH-DISCOVERY remote-as 65550
  neighbor MESH-DISCOVERY ao MESH-AO
  neighbor 203.0.113.115 peer-group MESH-DISCOVERY
- neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
+ neighbor 2001:db8:128f::1 peer-group MESH-DISCOVERY
  neighbor MESH-VPN peer-group
- neighbor MESH-VPN remote-as 203873
+ neighbor MESH-VPN remote-as 65550
  neighbor MESH-VPN update-source Loopback0
  neighbor MESH-VPN transport overlay
  neighbor 10.255.0.1 peer-group MESH-VPN
@@ -1221,7 +1221,7 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
    re-origination). Forwarding will not work against a multihop core until LDP exists.
    **Question:** is Option A (VRF-lite) still the first boundary, with this as the
    target for later?
-2. **`rd 203873:100` at site B.** Q6 chose one RD per site. Is this example value meant
+2. **`rd 65550:100` at site B.** Q6 chose one RD per site. Is this example value meant
    to be per site (for example `10.255.0.2:100`), or should every site share the RD?
 3. **(Decided in 18.3: offline root and certificates, not anchor vouching.)** **Trusting signing keys.** The spoke configuration names only the anchors' WireGuard
    keys. Verifying other sites' signatures needs their signing keys.
@@ -1272,9 +1272,9 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
 ### 18.2 Route distinguishers
 
 - **One RD per site, type 1, built from the site ID. The RT is shared.** Examples: site
-  B `10.255.0.2:100`, site C `10.255.0.3:100`, and RT `203873:100` everywhere.
+  B `10.255.0.2:100`, site C `10.255.0.3:100`, and RT `65550:100` everywhere.
 - **`rd auto`** derives the RD as `<site-id>:<n>`. n is the assigned number of the VRF's
-  first export route target (100 for `203873:100`). n must fit the type-1 RD's 2-octet
+  first export route target (100 for `65550:100`). n must fit the type-1 RD's 2-octet
   field (0–65535), otherwise `rd auto` is a configuration error and an explicit `rd` is
   needed. `rd auto` needs `wireguard mesh site-id`.
 
@@ -1382,7 +1382,7 @@ Milestone b2 shrinks to WAN watching and the IPv6/IPv4 path choice.
 
 **Decision:** every site, and every anchor, has its own ASN (private 4-byte ASNs, for
 example 4200000001 and up). Every mesh session is eBGP. This replaces the iBGP mesh in
-AS 203873 from sections 3 and 17. 203873 stays only as the RT's administrator field.
+AS 65550 from sections 3 and 17. 65550 stays only as the RT's administrator field.
 
 ### 20.1 Discovery for dynamic addresses (unchanged in purpose)
 
@@ -1458,7 +1458,7 @@ router bgp 4200000002
  neighbor MESH-DISCOVERY ebgp-multihop 255
  neighbor MESH-DISCOVERY ao MESH-AO
  neighbor 203.0.113.115 peer-group MESH-DISCOVERY
- neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
+ neighbor 2001:db8:128f::1 peer-group MESH-DISCOVERY
  !
  neighbor MESH-VPN peer-group
  neighbor MESH-VPN remote-as external

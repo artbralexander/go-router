@@ -1628,11 +1628,11 @@ another AS is refused at once, and the session stays in global configuration mod
 
 ```
 coresw(config)#router bgp 6500
-% BGP is already running; AS is 203873
+% BGP is already running; AS is 65550
 coresw(config)#
 ```
 
-To change the AS, remove the instance first with `no router bgp 203873` (in the same session
+To change the AS, remove the instance first with `no router bgp 65550` (in the same session
 or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
 `router bgp` blocks with different AS numbers is refused with the same message. To present
 another AS to some neighbors, use `neighbor X local-as N` instead:
@@ -4086,7 +4086,7 @@ the anchor and run the three-site lab.
 ```
 vrf definition RED
  rd 10.255.0.2:100                    ! one RD per site, type 1 (A.B.C.D:NN) or ASN:NN
- route-target both 203873:100
+ route-target both 65550:100
  wireguard-overlay
   listen-port 51901                   ! UDP port of wg-RED, unique on the router
   tunnel-address unnumbered Loopback0 ! or: tunnel-address 100.64.1.2/24
