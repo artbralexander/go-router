@@ -576,9 +576,16 @@ the refusal and runs on nftables. [lab/fwaccel/vm.sh](../lab/fwaccel/vm.sh) runs
 script in the VM image under QEMU, whose kernel has the flowtable; `--bench` runs the
 benchmarks instead.
 
+`--hooks` (both scripts; `bash lab/test.sh firewall:hooks`) runs
+[lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): service policies, policy routing, zone
+policies, access lists, NAT, sFlow and connection counters are each measured with the same
+connection under plain nftables and with the flowtable. `LOST with the flowtable` means that
+the feature does not see offloaded packets: its interfaces must be excluded in
+[fwaccel.go](../fwaccel.go). Add every feature that works on each packet in a netfilter hook.
+
 ```sh
 docker build -t bgplab-gorouter . && bash lab/fwaccel/verify.sh   # in your private daemon
-bash lab/fwaccel/vm.sh [--bench]                                   # needs vm/out/bgprouter.raw
+bash lab/fwaccel/vm.sh [--bench|--hooks]                           # needs vm/out/bgprouter.raw
 ```
 
 The XDP program's kernel tests need root:

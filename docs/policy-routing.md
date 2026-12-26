@@ -616,6 +616,10 @@ priority 1000; the configuration is rejected when `rule-priority` plus two per a
 would reach it and an interface with a policy is in a VRF. `set vrf` moves packets from the
 global table into a VRF (or between VRFs).
 
+**Flowtable.** Connections that leave through an interface with a policy are not offloaded,
+because their replies must meet the policy, nor those that come in there when the policy
+matches packet lengths or DSCP ([firewall-acceleration.md](firewall-acceleration.md#flowtable)).
+
 **Limits.** At most 255 forwarding actions (entries times families and VRFs of the
 interfaces that use them). `ip local policy` matches before the router's own routing
 decision for sockets in the global table; sockets bound to a VRF device are routed by
