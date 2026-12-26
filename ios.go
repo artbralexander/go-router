@@ -1919,6 +1919,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
 	addDHCP6PDGrammar(g)                                                         // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	addVPCGrammar(g)                                                             // multichassis port-channels (mlag_config.go)
 	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
@@ -3343,6 +3344,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
+	renderVPC(c, w, sep)     // multichassis port-channels (mlag_config.go)
 	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
 	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)

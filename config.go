@@ -119,6 +119,7 @@ type Config struct {
 	MacroDescription string     `json:"macro_description,omitempty"`
 
 	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	VPC        *VPCDomain `json:"vpc,omitempty"`        // multichassis port-channels: vpc domain (mlag_config.go)
 	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
@@ -880,6 +881,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateMTU(); err != nil {
+		return nil, err
+	}
+	if err := c.validateVPC(); err != nil { // mlag_config.go
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {

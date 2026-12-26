@@ -193,6 +193,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 				Primary  string   `json:"primary"`
 				SysPrio  int      `json:"ad_actor_sys_prio"`
 				SysMAC   string   `json:"ad_actor_system"`
+				PortKey  int      `json:"ad_user_port_key"`
 				Snoop    *int     `json:"mcast_snooping"`
 				Querier  int      `json:"mcast_querier"`
 				STP      int      `json:"stp_state"`
@@ -209,7 +210,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 			BondMode: r.LinkInfo.Data.Mode, LACPRate: r.LinkInfo.Data.LACPRate, Hash: r.LinkInfo.Data.Hash,
 			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol,
 			MIIMon: r.LinkInfo.Data.MIIMon, ARPInterval: r.LinkInfo.Data.ARPInt, ARPTargets: r.LinkInfo.Data.ARPTgt,
-			MinLinks: r.LinkInfo.Data.MinLinks, Primary: r.LinkInfo.Data.Primary, SysPrio: r.LinkInfo.Data.SysPrio, SysMAC: r.LinkInfo.Data.SysMAC,
+			MinLinks: r.LinkInfo.Data.MinLinks, Primary: r.LinkInfo.Data.Primary, SysPrio: r.LinkInfo.Data.SysPrio, SysMAC: r.LinkInfo.Data.SysMAC, PortKey: r.LinkInfo.Data.PortKey,
 			SnoopOff: r.LinkInfo.Data.Snoop != nil && *r.LinkInfo.Data.Snoop == 0, Querier: r.LinkInfo.Data.Querier == 1,
 			STP: r.LinkInfo.Data.STP}
 	}
