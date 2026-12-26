@@ -649,14 +649,11 @@ func gkmIKEGroup(t testing.TB, seed int64) (*gkmSim, *gkmNode, []*gkmNode) {
 // whose five tries are all lost does end an SA, which with this much loss happens every few
 // hours: TestGKMMemberLosesIKESA has that.)
 func TestGKMIKERekey(t *testing.T) {
-	seeds := []int64{0, 1, 2, 3, 61} // 61: both ends rekey at once and the delete is lost
+	seeds := int64(4)
 	if os.Getenv("LAB_FULL") != "" {
-		seeds = nil
-		for seed := range int64(200) {
-			seeds = append(seeds, seed)
-		}
+		seeds = 200
 	}
-	for _, seed := range seeds {
+	for seed := range seeds {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			n, ks, ms := gkmIKEGroup(t, seed)
@@ -727,6 +724,45 @@ func TestGKMIKERekeyLateAnswer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The key server and a member rekey their IKE SA at once. One is done and deletes the old
+// SA, and the other hears of neither: the membership goes on with the SA of the first.
+func TestGKMSimultaneousIKERekey(t *testing.T) {
+	for i := range 8 {
+		server, late, seed := i&1 != 0, i&2 != 0, int64(i/4)
+		t.Run(fmt.Sprint("server unanswered ", server, " late ", late, " seed ", seed), func(t *testing.T) {
+			t.Parallel()
+			n, ks, ms := gkmIKEGroup(t, seed)
+			x, y := ms[0], ks // x has no answer
+			if server {
+				x, y = ks, ms[0]
+			}
+			find := func(d, peer *gkmNode) *ikeSA {
+				l := d.e.allSAs()
+				return l[slices.IndexFunc(l, func(sa *ikeSA) bool { return sa.remote.Addr() == peer.addr })]
+			}
+			a, b, start := find(x, y), find(y, x), n.now
+			n.drop = func(from, to *gkmNode, m gkmHead) bool {
+				if m.i != a.spiI {
+					return false
+				}
+				if late { // y has the request, but its answer and its delete do not get through for a while
+					return from == y && n.now.Sub(start) < 40*time.Second && (m.exchange == ikeInfo || m.answer)
+				}
+				return from == x && m.exchange == ikeCreateChild && !m.answer || from == y && m.exchange == ikeInfo
+			}
+			a.addTask(&ikeTask{kind: taskRekeyIKE})
+			b.addTask(&ikeTask{kind: taskRekeyIKE})
+			n.run(5*time.Minute, n.agree(ms, 0))
+			if r, all := ms[0].mem().stats.registrations, ks.srv().stats.registrations; r != 1 || all != 2 {
+				t.Errorf("registered %d times, the key server counts %d\n%s", r, all, n.logs())
+			}
+			if c := find(x, y); c.spiI == a.spiI || len(x.e.allSAs()) != 3-len(y.e.allSAs()) {
+				t.Errorf("not rekeyed, or SAs left: %d and %d", len(x.e.allSAs()), len(y.e.allSAs()))
+			}
+		})
 	}
 }
 
