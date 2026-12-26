@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""PTP between two virtual machines (started by lab/ptp/vm.sh).
+
+    a (eth0 192.0.2.1, eth1 198.51.100.1) === b (eth0 192.0.2.2, eth1 198.51.100.2)
+
+eth0 is QEMU's igb, with a clock of its own; eth1 is virtio, with software time stamps only.
+a has the right time. b starts an hour off. The judge is ptp4l in domain 99 over Ethernet on
+eth1, which only measures: PTP itself runs in domain 0. Software stamps of two machines on one
+host are good to some ten microseconds; every limit here leaves room for a busy host."""
+import os
+import re
+import sys
+import time
+
+import pexpect
+
+KVM = os.path.exists("/dev/kvm")
+passed = failed = 0
+
+
+def check(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+        print("  PASS ", name, detail if len(detail) < 80 else "", flush=True)
+    else:
+        failed += 1
+        print("  FAIL ", name, "\n" + detail[-3500:], flush=True)
+    return ok
+
+
+class VM:
+    def __init__(self, name, n, mode):
+        self.name = name
+        nets = []
+        for i, model in enumerate(("igb", "virtio-net-pci")):
+            port = 12340 + i
+            peer = "listen=127.0.0.1:%d" % port if mode == "listen" else "connect=127.0.0.1:%d" % port
+            nets += ["-netdev", "socket,id=n%d,%s" % (i, peer),
+                     "-device", "%s,netdev=n%d,mac=52:54:00:00:%02x:%02x" % (model, i, i, n)]
+        self.p = pexpect.spawn("qemu-system-x86_64", [
+            "-machine", "q35", "-m", "1024", "-smp", "2", "-nographic", "-serial", "mon:stdio",
+            "-drive", "file=/work/out/bgprouter.raw,format=raw,snapshot=on",
+            "-drive", "file=/work/data.img,format=raw,if=virtio,snapshot=on"] + nets +
+            (["-enable-kvm", "-cpu", "host"] if KVM else []),
+            encoding="utf-8", codec_errors="replace", timeout=300 if KVM else 900)
+        self.p.logfile_read = open("/work/%s.console" % name, "w")
+
+    def login(self):
+        self.p.expect("login:")
+        self.p.sendline("linux")
+        self.p.expect("assword:")
+        self.p.sendline("bgprouter")
+        self.p.expect("# ")
+        self.p.sendline("stty -echo cols 250; export PS1='# '; dmesg -n 1; echo REA''DY")
+        self.p.expect("READY")
+        self.p.expect("# ")
+
+    def sh(self, command, timeout=120):
+        self.p.sendline(command + "; echo E''ND=$?")
+        self.p.expect(r"END=(\d+)", timeout=timeout)
+        out = self.p.before.replace("\r", "")
+        self.p.expect("# ")
+        return out
+
+    def cli(self, *commands):
+        return self.sh("bgprouter cli " + " ".join("-c '%s'" % c for c in commands))
+
+    def conf(self, *lines):
+        return self.sh("printf '%s\\n' 'configure terminal' " + " ".join("'%s'" % x for x in lines) + " end | bgprouter cli")
+
+
+def wait(name, secs, probe):
+    end, out = time.monotonic() + secs, ""
+    start = time.monotonic()
+    while time.monotonic() < end:
+        ok, out = probe()
+        if ok:
+            return check(name, True, "(%.0f s)" % (time.monotonic() - start))
+        time.sleep(2)
+    return check(name, False, out)
+
+
+def shows(vm, command, text):
+    def probe():
+        out = vm.cli(command)
+        return re.search(text, out, re.M) is not None, out
+    return probe
+
+
+def apart():
+    """b's clock minus a's in ns, by ptp4l: the median of its last measurements."""
+    out = b.sh("grep -a 'master offset' /mnt/tmp/judge.log | tail -9")
+    v = sorted(int(x) for x in re.findall(r"master offset +(-?\d+)", out))
+    return v[len(v) // 2] if len(v) >= 5 else None
+
+
+def near(limit):
+    def probe():
+        v = apart()
+        return v is not None and abs(v) < limit, "%s ns, want at most %d\n" % (v, limit) + b.cli("show ptp clock running")
+    return probe
+
+
+a, b = VM("a", 1, "listen"), None
+time.sleep(1)
+b = VM("b", 2, "connect")
+for vm in (a, b):
+    vm.login()
+    vm.sh("mkdir -p /mnt && mount /dev/vda /mnt && for d in proc sys dev; do mount --rbind /$d /mnt/$d; done; mount -t tmpfs t /mnt/tmp; mount -t tmpfs t /mnt/run")
+print("== the machines ==\n" + a.sh("uname -r; ls /dev/ptp*; for i in eth0 eth1; do chroot /mnt ethtool -T $i | head -20; done"), flush=True)
+b.sh("date -s @$(($(date +%s) - 3600))")
+for vm, n in ((a, 1), (b, 2)):
+    out = vm.conf("interface eth0", "no ip address", "ip address 192.0.2.%d 255.255.255.0" % n, "no shutdown", "exit",
+                  "interface eth1", "ip address 198.51.100.%d 255.255.255.0" % n, "no shutdown", "exit")
+    print(out, flush=True)
+for vm, n in ((a, 1), (b, 2)):  # sessions that a step of the clock must not touch
+    vm.conf("router ospf 1", "exit", "interface eth0", "ip ospf 1 area 0", "ip ospf bfd", "exit", "router bgp %d" % (65000 + n),
+            "neighbor 192.0.2.%d remote-as %d" % (3 - n, 65003 - n), "neighbor 192.0.2.%d timers 1 3" % (3 - n), "neighbor 192.0.2.%d fall-over bfd" % (3 - n), "exit")
+judge = "[global]\ndomainNumber 99\nnetwork_transport L2\nlogSyncInterval -2\nlogMinDelayReqInterval -2\nlogAnnounceInterval -1\nsummary_interval -4\n"
+for vm, extra in ((a, "serverOnly 1"), (b, "clientOnly 1")):
+    vm.sh("printf '%s' > /mnt/tmp/judge.cfg" % (judge + extra).replace("\n", "\\n"))
+    vm.sh("chroot /mnt ptp4l -S -m -q -i eth1 -f /tmp/judge.cfg --free_running 1 </dev/null >/mnt/tmp/judge.log 2>&1 &")
+
+print("== software time stamps ==", flush=True)
+wait("a BGP session with BFD", 90, shows(b, "show bfd neighbors", r"192\.0\.2\.1 .*Up"))
+wait("... is up", 90, lambda: (lambda o: ("Established" in o, o))(b.cli("show ip bgp neighbors")))
+wait("an OSPF neighbor", 90, shows(b, "show ip ospf neighbor", "FULL"))
+down = "grep -acE 'session down|adjacency lost|neighbor down|bfd.*down' /var/log/bgprouter* /var/log/messages 2>/dev/null; bgprouter cli -c 'show logging' | grep -aiE 'session down|neighbor.*down|bfd.*down'"
+before = b.sh(down)
+FAST = ["sync interval -3", "announce interval -1", "delay-req interval -3"]
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface eth1", *FAST)
+b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ipv4 multicast interface eth1", *FAST)
+wait("the judge measures the hour", 60, lambda: ((apart() or 0) < -3590e9, str(apart()) + b.sh("tail -20 /mnt/tmp/judge.log")))
+wait("b measures it too", 60, shows(b, "show ptp clock running", r"Offset from master: -\d+h?.*"))
+check("and does not set the clock", (apart() or 0) < -3590e9, str(apart()))
+b.conf("clock protocol ptp")
+wait("with \"clock protocol ptp\" it follows", 120, shows(b, "show ptp clock running", "PHASE_ALIGNED"))
+wait("the clocks agree", 90, near(200_000))
+check("it stepped once", re.search(r"^system \* +PHASE_ALIGNED .* 1 +0\s*$", b.cli("show ptp clock running"), re.M) is not None, b.cli("show ptp clock running"))
+check("the clock's source is PTP", "PTP" in b.cli("show clock detail"), b.cli("show clock detail"))
+check("\"clock set\" is refused", re.search("PTP", b.cli("clock set 12:00:00 1 January 2026")) is not None, "")
+
+print("== a master that jumps ==", flush=True)
+a.sh("date -s @$(($(date +%s) + 600))")
+wait("b does not follow it", 60, shows(b, "show ptp clock running", "not followed"))
+v = apart()
+check("its time stays", v is not None and v < -590e9, str(v))
+b.cli("ptp clock step")
+wait("until the operator accepts it", 60, near(200_000))
+a.sh("date -s @$(($(date +%s) - 600))")
+wait("the same backwards", 60, shows(b, "show ptp clock running", "not followed"))
+b.cli("ptp clock step")
+wait("accepted", 60, near(200_000))
+after = b.sh(down)
+check("no session of BGP, BFD or OSPF ended at any of these steps", before == after, before + "\n--- after\n" + after)
+
+print("== the master goes ==", flush=True)
+a.conf("no ptp clock")
+wait("holdover", 60, shows(b, "show ptp clock running", "HOLDOVER"))
+time.sleep(60)
+v = apart()
+check("one minute on its own", v is not None and abs(v) < 1_000_000, "%s ns" % v)
+
+print("== NTP and PTP ==", flush=True)
+a.conf("ntp master 5", "interface eth1", "exit")
+b.conf("ntp server 198.51.100.1")
+wait("NTP takes over", 180, shows(b, "show ntp status", r"Clock is synchronized, .*198\.51\.100\.1"))
+wait("the clocks agree", 60, near(5_000_000))
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ipv4 multicast interface eth1", *FAST)
+wait("PTP takes the clock back", 120, shows(b, "show ptp clock running", "System clock: set by PTP"))
+wait("the clocks agree", 60, near(200_000))
+check("NTP says so", re.search("PTP", b.cli("show ntp status")) is not None, b.cli("show ntp status"))
+
+print("== the clock of the network card ==", flush=True)
+a.conf("no ptp clock", "no ntp master")
+b.conf("no ptp clock", "no ntp server 198.51.100.1")
+hw = re.search("/dev/ptp0", a.sh("ls /dev/ptp0")) is not None
+check("the machines have one", hw, a.sh("ls -l /dev/ptp*; dmesg | grep -i igb"))
+a.conf("ptp clock ordinary domain 0", "priority1 10", "clock-port M master", "transport ethernet multicast interface eth0", *FAST)
+b.conf("ptp clock ordinary domain 0", "clock-port S slave", "transport ethernet multicast interface eth0", *FAST)
+wait("time stamps of the card", 60, shows(b, "show ptp clock running", r"hardware \(ptp0\)"))
+wait("b's card follows", 120, shows(b, "show ptp clock running", r"^ptp0 \* +PHASE_ALIGNED"))
+wait("b's system clock follows its card", 120, shows(b, "show ptp clock running", r"^system +PHASE_ALIGNED"))
+wait("the clocks agree", 90, near(200_000))
+print(b.cli("show ptp clock running"), flush=True)
+b.conf("no ptp clock")
+wait("the card's time stamps are off again", 20, lambda: (lambda o: ("tx_type 0" in o or "TX_OFF" in o or "off" in o.lower() or "rx_filter 0" in o, o))(b.sh("chroot /mnt hwstamp_ctl -i eth0 2>&1")))
+for vm in (a, b):
+    out = vm.sh("grep -aE 'panic|level=ERROR' /var/log/bgprouter* /var/log/messages | tail -20")
+    check("%s: no errors in the log" % vm.name, not re.search("panic|level=ERROR", out), out)
+    vm.p.sendline("poweroff")
+print("passed: %d  failed: %d" % (passed, failed), flush=True)
+time.sleep(2)
+sys.exit(1 if failed else 0)
