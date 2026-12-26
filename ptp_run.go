@@ -397,8 +397,12 @@ func (r *ptpRun) openPort(p *ptpPortRun, now time.Time) {
 		p.err = err.Error()
 		return
 	}
-	for len(p.q) > 0 { // what was meant for the last sockets
-		<-p.q
+	for old := true; old; { // what was meant for the last sockets, whose sender may still be there
+		select {
+		case <-p.q:
+		default:
+			old = false
+		}
 	}
 	p.conn, p.err, p.sendErr = c, "", ""
 	p.missed = 0

@@ -155,8 +155,8 @@ with its next answer.
 should be, and a line is logged: an independent witness against a grandmaster that is wrong.
 
 **The NTP server** (`ntp access-group serve-only`) gives out PTP's time while PTP sets the
-clock: with stratum 1 and the reference `PTP` when the grandmaster has a real source (class
-below 248), otherwise only with `ntp master`, at that stratum. In holdover the error it
+clock: with stratum 1 and the reference `PTP` when the grandmaster has a primary source, such as
+GPS (class 6 or 7), otherwise only with `ntp master`, at that stratum. In holdover the error it
 announces grows.
 
 `clock set` is refused while PTP sets the clock.
