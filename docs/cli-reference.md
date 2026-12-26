@@ -28,7 +28,12 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show logging persistent` | The last 500 lines of the persistent log files |
 | `show startup-config` | Contents of startup configuration |
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
-| `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show clock detail` | Also the time source: NTP, PTP, another NTP client, or none |
+| `show ptp clock running`, `show ptp clock running domain <0-127>` | The [PTP](ptp.md) clock: state, who sets the system clock, ports with role, state and time stamps, peers, and the clocks that PTP reads or sets |
+| `show ptp clock dataset default`, `show ptp clock dataset current`, `show ptp clock dataset parent`, `show ptp clock dataset time-properties` | This clock; steps, offset and delay to the master; the master and grandmaster; UTC offset and leap seconds |
+| `show ptp port dataset port`, `show ptp port dataset foreign-master` | Each clock port with its settings; the masters it hears (`*`: followed) |
+| `show ptp port counters` | PTP messages by type, ignored, malformed, over the rate limit, without a time stamp |
+| `ptp clock step` | Accept the time of a master that is refused because it is over 128 ms away, once, within the next minute |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
 | `show parser view` | The [parser view](roles.md) of this session: `Current view is 'NAME'`, `root` without one |
 | `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
@@ -1523,8 +1528,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logs/clear` | POST: `clear logging` |
 | `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
-| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
-| `/api/ntp` | NTP status and associations; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
+| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `ptp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
+| `/api/ptp` | The [PTP](ptp.md) clock: state, offset, master, time properties, ports, clocks; 404 without `ptp clock` |
+| `/api/ptp/step` | POST, local socket only: `ptp clock step` |
+| `/api/ntp` | NTP status and associations; `clock_owner` is `ptp` while PTP sets the clock, `ptp_differs` when the servers have another time; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |

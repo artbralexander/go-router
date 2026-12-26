@@ -810,6 +810,20 @@ bgprouter and the operation against `twampd`; that Wireshark reads the packets a
 longer than questions; access list, VRF and port changes on the running router; and that nothing listens
 after removal.
 
+## PTP labs
+
+`bash lab/ptp/verify.sh`, or `bash lab/test.sh containers:ptp`, runs [PTP](ptp.md) against
+linuxptp's `ptp4l`: as its slave and its master over IPv4, IPv6 and Ethernet with both delay
+mechanisms, the election on a LAN, G.8275.1, unicast between two bgprouters, a VRF, Wireshark's
+reading of the messages, and that nothing is left after `no ptp clock`. All containers of a machine share its
+clock, so the lab runs without the right to set it and checks measurements only.
+
+`bash lab/ptp/vm.sh`, or `bash lab/test.sh vmkernel:ptp`, sets clocks: two virtual machines (1 GB
+each) with the VM image, one of them an hour off. `ptp4l` in another domain judges how far the two
+clocks are apart. It checks the first step, a master that jumps forward and back, `ptp clock step`, holdover,
+the handover between NTP and PTP both ways, time stamps of QEMU's `igb` card, and that BGP,
+BFD and OSPF sessions live through every step.
+
 ## Configuration management lab
 
 [lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
@@ -1788,6 +1802,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show tunnel` says `line protocol down:` for a `nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t` or `ipv6ip 6rd` interface | The reason follows: no NAT64 prefix, delegated prefix, AFTR, mapping rule or DHCP option is known yet. For 6rd see [tunnels.md](tunnels.md#6rd). [ipv4-over-ipv6.md](ipv4-over-ipv6.md#watching-it-work) has what to do for each. |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
+| PTP: the clock is not set, stays in `MEASURING`, or says that the master is too far away | `show ptp clock running` names the reason: `clock protocol ptp` is missing, NTP has another opinion, or the master jumped by more than 128 ms (`ptp clock step` accepts it once). See [ptp.md](ptp.md#troubleshooting) |
+| `clock: PTP no longer sets the system clock` (WARN) | There has been no master for the `persist` time, or PTP was removed. NTP sets the clock again. `clock: PTP sets the system clock from now on` is the opposite |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
 | The log says `offset ... is over the 1000 s limit: not followed` | The clock is far off after it was synchronised once; NTP will not jump that far on its own. Set it with `clock set`, or restart the router to let NTP step it at the first synchronisation. |
 | A syslog server receives nothing | `show logging` lists each host with sent, dropped and error counters and the last error. UDP errors are rare (no route, or no `vrf`); for TCP, `not connected` with a refusal means nothing listens there. Check `logging trap` is not stricter than the messages you expect. |

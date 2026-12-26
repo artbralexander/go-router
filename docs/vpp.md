@@ -304,6 +304,10 @@ port: VPP owns the NIC through DPDK, and the kernel's ethtool settings would not
 QinQ subinterfaces (`second-dot1q`, `dot1ad`) put their parent port in kernel mode like
 any `PORT.N`.
 
+[PTP](ptp.md#firewall-vrfs-and-vpp) needs no kernel-mode port: VPP hands its multicast groups (224.0.1.129,
+ff0e::181) and Ethernet frames (0x88F7) to Linux. They are stamped after they passed VPP, so the
+time is less exact than on a port of the kernel.
+
 The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
 router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach
 Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp-dataplane)).
