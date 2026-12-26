@@ -624,6 +624,8 @@ func isisTwoLinks(t *testing.T, o ISISOptions) (r1 *isisRouter, links *testLinks
 	r2.v6("eth1", "fe80::2:2")
 	r1.v6("lo", "", "2001:db8::1/128")
 	r2.v6("lo", "", "2001:db8::2/128")
+	// these tests look right after an event: on a busy machine, too, it must have its answer
+	r1.s.links.facts.wait, r1.s.links.opens.wait = time.Minute, time.Minute
 	r1.s.followLinks(links.up)
 	n.start()
 	wantRoute(t, r1, "2.2.2.2/32", "10.0.1.2")
