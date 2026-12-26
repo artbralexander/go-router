@@ -58,7 +58,7 @@ func (r *router6) transit() bool { return r.opts&ospf6OptR != 0 }
 // several; the flags and options are those of the lowest link state ID (RFC 5340 4.4.3.2).
 func (o *OSPF6) routers6(a *ospf6Area) map[uint32]*router6 {
 	parts := map[uint32][]*lsa6{}
-	for k, l := range o.lsdb {
+	for k, l := range o.view() {
 		if k.Type == lsa6Router && k.Scope == a.id && l.Age() != ospf6MaxLSAAge {
 			parts[k.Adv] = append(parts[k.Adv], l)
 		}

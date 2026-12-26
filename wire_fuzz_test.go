@@ -35,9 +35,10 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
 	lsNLRIs, lsBodies := lsFuzzSeeds() // bgp_ls_test.go
 	return map[string][][]byte{
-		"mvpn":           mvSeeds(),
-		"netconf frames": {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
-		"netconf hello":  {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
+		"mvpn":                    mvSeeds(),
+		"application recognition": nbarSeeds(t),
+		"netconf frames":          {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
+		"netconf hello":           {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
 		"netconf rpc": {[]byte(ncTestRPC(`<get><filter type="subtree"><interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"><interface><name>eth0</name><description/></interface></interfaces></filter></get>`)),
 			[]byte(ncTestRPC(`<edit-config><target><running/></target><config xmlns:nc="` + ncBase + `">` + ncTestIface("eth0", `<description nc:operation="replace">x</description>`) + `</config></edit-config>`))},
 		"bgp link state": lsNLRIs, "link state databases": lsBodies,
@@ -55,6 +56,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"sr isis tlvs":       {srISISSeed()}, "sr ospf ri": {encodeOSPFRI(ospfSRInfo{Algos: []uint8{0}, SRGB: []SRBlock{{16000, 23999}}, SRLB: []SRBlock{{15000, 15999}}, Defs: []flexDef{{Algo: 128, Metric: 1, ExcludeAny: flexGroup{1}, PrefixMetric: true}}})},
 		"sr ospf prefix": {encodeOSPFExtPrefix(ospfExtPrefix{RouteType: 1, Prefix: v4[0], SIDs: []srPrefixSID{{Index: 5}}, FAPM: []ospfFAPM{{Algo: 128, Metric: 7}}}), encodeOSPFExtPrefix(ospfExtPrefix{Prefix: v4[0], Range: 9, SIDs: []srPrefixSID{{Index: 5}}})},
 		"sr ospf link":   {encodeOSPFExtLink(ospfExtLink{Type: 2, ID: 1, Data: 2, SIDs: []srAdjSID{{Label: 24001}, {Label: 24002, LAN: true, NbrRID: 3}}, Attr: flexAttr{Group: flexGroup{1, 2}, SRLG: []uint32{7}, TE: 5, HasTE: true, Delay: 9, HasDelay: true}})},
+		"ospf3 extended": ext6Seeds(),
 		"ospf":           {buildOSPF(ospfHello, 1, 0, hello)}, "ospf hello": {hello},
 		"ospf lsa":          {buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(2, links)).raw},
 		"ospf router lsa":   {encodeRouterLSA(2, links)},

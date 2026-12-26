@@ -636,14 +636,6 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 			}
 		}
 	}
-	server := func(node string, pref uint8, ms []srMapping) {
-		for _, m := range ms {
-			m.Node, m.Pref = node, pref
-			if !slices.Contains(v.Mapping, m) {
-				v.Mapping = append(v.Mapping, m)
-			}
-		}
-	}
 	for sc, ms := range rd.maps {
 		if o.cfg.SR.IgnoreMap || !(reach[sc] || sc.as && o.asbrs[sc.adv] != nil) {
 			continue
@@ -652,18 +644,16 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 		if i := rd.info[sc.adv]; i != nil && i.Pref != nil {
 			pref = *i.Pref
 		}
-		server(u32ToAddr(sc.adv).String(), pref, ms)
+		v.addMapping(u32ToAddr(sc.adv).String(), pref, ms)
 	}
 	if o.cfg.SR.AdvertiseMap {
 		for _, m := range ps.Mapping {
 			if m.Prefix.Addr().Is4() {
-				server(self, srDefaultPreference, []srMapping{m})
+				v.addMapping(self, srDefaultPreference, []srMapping{m})
 			}
 		}
 	}
-	slices.SortFunc(v.Mapping, func(a, b srMapping) int {
-		return cmp.Or(cmp.Compare(a.Node, b.Node), a.Prefix.Addr().Compare(b.Prefix.Addr()), a.Prefix.Bits()-b.Prefix.Bits(), cmp.Compare(a.Index, b.Index))
-	})
+	v.sortMapping()
 	put := func(p netip.Prefix, pr *srPrefix) {
 		if len(pr.Adverts) > 0 || len(v.Mapping) > 0 {
 			v.Prefixes[p] = pr

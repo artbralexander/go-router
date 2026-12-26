@@ -156,6 +156,7 @@ An interface is excluded from the flowtable, with the reason, when:
 | It has an outbound access list (`ip access-group ... out`, `ipv6 traffic-filter ... out`) | Outbound lists run in `postrouting`, after source NAT and after the forward hook where connections are offloaded. After a change flushes the flowtable, the next packet of a connection would be offloaded first and denied by the new list only afterwards, and its later packets would skip the list. Use inbound lists on members. |
 | One of its access lists has a `log` entry | Offloaded packets would not be logged. |
 | One of its access lists has an `established` entry | Offloaded packets would not have their TCP flags checked. |
+| It has `ip nbar protocol-discovery`, or a service-policy with `match protocol APPLICATION` | Offloaded packets would not be counted or classified ([nbar.md](nbar.md)). Policy routing by application does not exclude an interface: a connection is then offloaded once its application is known. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
 
 Why the remaining access-list entries are safe to offload:

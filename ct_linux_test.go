@@ -12,7 +12,7 @@ import (
 // TestConntrackKernel lists and deletes a real conntrack entry. It needs root
 // and nft(8), for example in the lab image:
 //
-//	GOOS=linux go test -c -o ct.test . && docker run --rm --privileged -v $PWD:/t alpine:3.21 \
+//	GOOS=linux go test -c -o ct.test . && docker run --rm --privileged -v $PWD:/t alpine:3.25 \
 //	  sh -c "apk add -q nftables && /t/ct.test -test.run ConntrackKernel -test.v"
 func TestConntrackKernel(t *testing.T) {
 	if os.Geteuid() != 0 {

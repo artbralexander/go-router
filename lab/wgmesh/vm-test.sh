@@ -39,12 +39,12 @@ grep -q "client running=true" /tmp/pppoe.out && ok "PPPoE client starts" || { ba
 # a change that cannot start is refused, and the daemon carries on without it
 cfg2() { bgprouter cli -c "configure terminal" -c "$@" -c end >/tmp/fail.out 2>&1; cat /tmp/fail.out; }
 cfg2 "no interface dial0"
-mv /etc/ppp/chap-secrets /tmp/chap-secrets
+mv /dev/ppp /dev/ppp.off
 cfg2 "interface dial1" -c "source interface Gi0/0/0" -c "ppp chap hostname vmtest"
 grep -q "Configuration rejected: pppoe" /tmp/fail.out && ok "failed start reported" || bad "failed start not reported"
 bgprouter cli -c "show running-config" >/tmp/run.out 2>&1
 grep -q "router-id" /tmp/run.out && ! grep -q dial1 /tmp/run.out && ok "router still runs the previous configuration" || { bad "router after failed start"; cat /tmp/run.out; }
-mv /tmp/chap-secrets /etc/ppp/chap-secrets
+mv /dev/ppp.off /dev/ppp
 # 'mpls ip' while the router ID is on no interface: LDP waits, the router keeps running
 cfg2 "interface Gi0/0/0" -c "mpls ip"
 sleep 3

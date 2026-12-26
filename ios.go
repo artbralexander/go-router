@@ -1940,6 +1940,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
 	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
+	addNBARGrammar(g)                                                      // application recognition (nbar_config.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
@@ -2462,7 +2463,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
-	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
+	renderNBAR(w, sep, c) // application recognition (nbar_config.go)
+	renderCallHome(w, c)  // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
 	renderTelemetry(w, sep, c) // management: restconf, telemetry (ios_telemetry.go)
@@ -2578,6 +2580,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderQoSInterfaces(c.QoS, add) // QoS area (ios_qos.go)
+	renderNBARInterfaces(c, add)    // ip nbar protocol-discovery (nbar_config.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "client" {
 			for _, line := range p.clientLines() {

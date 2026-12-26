@@ -215,6 +215,15 @@ wait_for 20 "flow monitor: the cache counts host6's flow" bash -c 'bgprouter cli
 check "ipip tunnel: the router reaches the ISP's tunnel end" ping -c 2 -W 2 10.120.0.2
 check "the ISP reaches host3 before the firewall (positive control)" bash -c 'ip netns exec isp nc -z -w 2 192.168.30.10 22'
 
+echo "== Application recognition, added live =="
+cfg "interface vpp3" "ip nbar protocol-discovery" "exit" >/dev/null
+wait_for 60 "vpp3 goes to the kernel, reason application recognition" bash -c 'mode vpp3 | grep -qi "kernel.*application recognition"'
+wait_for 20 "host3 still reaches the server" bash -c 'ip netns exec host3 ping -c 1 -W 1 198.51.100.10'
+printf 'GET / HTTP/1.1\r\nHost: www.netflix.com\r\n\r\n' | nsx host3 timeout 3 nc 198.51.100.10 80 >/dev/null 2>&1
+check "a request to *.netflix.com is counted as netflix" bash -c 'cli "show ip nbar protocol-discovery interface vpp3" | grep -qE "^ netflix +[1-9]"'
+cfg "interface vpp3" "no ip nbar protocol-discovery" "exit" >/dev/null
+wait_for 60 "without it vpp3 is VPP's again" bash -c 'mode vpp3 | grep -q " VPP"'
+
 echo "== NAT and the zone firewall, added live =="
 out=$(cfg "zone security LAN" "zone security WAN" \
   "access-list 1 permit 192.168.0.0 0.0.255.255" \
