@@ -185,7 +185,8 @@ type vpcCore struct {
 	peerLACP       string
 	met            bool // the other router was heard in this run
 
-	session  bool // TLS is up
+	sessions uint64 // how many there were
+	session  bool   // TLS is up
 	sentFull bool
 	synced   bool // ... and both have the other's full state
 	out      []vpcMsg
@@ -203,7 +204,6 @@ type vpcCore struct {
 
 	local  map[vpcMACKey]vpcLocal
 	remote map[vpcMACKey]vpcRemote
-	aging  time.Duration
 	event  []VPCEvent
 }
 
@@ -213,8 +213,8 @@ type VPCEvent struct {
 	Text string    `json:"text"`
 }
 
-func newVPCCore(p vpcPlan, node uint64, mac [6]byte, aging time.Duration, now time.Time, log *slog.Logger) *vpcCore {
-	c := &vpcCore{plan: p, node: node, mac: mac, log: log, start: now, last: now, ver: 1, aging: aging,
+func newVPCCore(p vpcPlan, node uint64, mac [6]byte, now time.Time, log *slog.Logger) *vpcCore {
+	c := &vpcCore{plan: p, node: node, mac: mac, log: log, start: now, last: now, ver: 1,
 		legs: map[int]*vpcLegState{}, local: map[vpcMACKey]vpcLocal{}, remote: map[vpcMACKey]vpcRemote{}}
 	c.restoreAt = now.Add(p.Restore)
 	for _, l := range p.Legs {
@@ -1080,7 +1080,7 @@ func (c *vpcCore) heard(hs []vpcHeard, now time.Time) {
 			continue
 		}
 		// a leg that fails loses its addresses, but the server is still there
-		if l := c.legs[v.leg]; l != nil && l.phase != phaseOpen && now.Sub(v.at) < c.aging {
+		if l := c.legs[v.leg]; l != nil && l.phase != phaseOpen && now.Sub(v.at) < c.plan.Aging {
 			continue
 		}
 		delete(c.local, k)

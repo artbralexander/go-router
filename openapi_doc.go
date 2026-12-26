@@ -339,6 +339,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/private-vlan":               {Sum: "Private VLANs, their ports and SVI mappings", Out: PVLANStatus{}},
 	"GET /api/cdp":                        {Sum: "CDP neighbors and state", Out: CDPStatus{}},
 	"GET /api/udld":                       {Sum: "UDLD ports and neighbors", Out: UDLDStatus{}},
+	"GET /api/vpc":                        {Sum: "Multichassis port-channels: the domain, its paths and vPCs", Out: &VPCStatus{}},
 	"GET /api/storm-control":              {Sum: "Storm control levels and state", Out: []StormStatus{}},
 	"GET /api/errdisable":                 {Sum: "Err-disabled ports and their recovery", Out: ErrDisableStatus{}},
 	"POST /api/cdp/clear":                 {Sum: "Forget the CDP neighbors or counters", Query: "what!", Out: ""},

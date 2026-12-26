@@ -192,23 +192,23 @@ type vpcLeg struct {
 
 // vpcPlan is what the engine runs. Comparable parts decide what an update touches.
 type vpcPlan struct {
-	Domain     int
-	PeerLink   string
-	PeerMember []string // ports whose carrier is the peer link's
-	VLAN       int
-	Src, Dst   netip.Addr // keepalive path
-	VRF        string
-	Interval   time.Duration
-	Timeout    time.Duration
-	Key        string
-	Priority   int
-	SystemMAC  string
-	Restore    time.Duration
-	Recover    time.Duration // of a running router whose peer went away; 0: never
-	Reload     time.Duration // likewise, after a start without a peer
-	Legs       []vpcLeg
-	SVIs       []string // shut on the secondary while the peer link is down
-	Suspend    []string // orphan ports shut then too
+	Domain    int
+	PeerLink  string
+	VLAN      int
+	Src, Dst  netip.Addr // keepalive path
+	VRF       string
+	Interval  time.Duration
+	Timeout   time.Duration
+	Key       string
+	Priority  int
+	SystemMAC string
+	Restore   time.Duration
+	Recover   time.Duration // of a running router whose peer went away; 0: never
+	Reload    time.Duration // likewise, after a start without a peer
+	Aging     time.Duration // of the MAC table
+	Legs      []vpcLeg
+	SVIs      []string // shut on the secondary while the peer link is down
+	Suspend   []string // orphan ports shut then too
 }
 
 // planVPC returns the plan, or why the domain does nothing.
@@ -236,6 +236,8 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 		return p, "the keepalive's VRF " + d.Keepalive.VRF + " is not defined"
 	case link == nil:
 		return p, "no interface is the \"vpc peer-link\""
+	case c.L2.STP != nil:
+		return p, "a spanning tree is configured, which vPC does not support yet"
 	case link.Mode != "trunk":
 		return p, "the peer link " + link.Name + " is not a trunk (switchport mode trunk)"
 	}
@@ -248,7 +250,7 @@ func planVPC(c *Config) (p vpcPlan, idle string) {
 	if !d.NoAutoRecovery {
 		p.Recover, p.Reload = 2*p.Timeout, time.Duration(orInt(d.ReloadDelay, vpcDefReload))*time.Second
 	}
-	p.PeerLink, p.PeerMember = link.Name, []string{link.Name}
+	p.PeerLink, p.Aging = link.Name, time.Duration(orInt(c.L2.MACAging, 300))*time.Second
 	carried, _ := desiredVLANs(link)
 	for _, ic := range c.Interfaces {
 		m := sviRE.FindStringSubmatch(ic.Name)

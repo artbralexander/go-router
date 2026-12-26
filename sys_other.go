@@ -423,3 +423,5 @@ func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
 
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}
+
+func openVPCKernel(vpcPlan) (vpcKernel, [6]byte, error) { return nil, [6]byte{}, errNotLinux }

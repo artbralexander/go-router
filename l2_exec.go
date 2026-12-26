@@ -112,7 +112,7 @@ func applyL2With(cfg *Config, run l2Runner) error {
 // caller holds dot1xL2 until the commands have run.
 func planL2Held(cfg *Config, st l2State, index func(string) int) ([]l2Cmd, error) {
 	cfg = dot1xOverlay(cfg)
-	st.Held, st.Fenced = dot1xHeld(cfg, index, mhHeld(cfg)), pvlanFence.get()
+	st.Held, st.Fenced = dot1xHeld(cfg, index, vpcHeld(cfg, mhHeld(cfg))), pvlanFence.get()
 	for p := range errDisabled.held() { // errdisable.go
 		if st.Held == nil {
 			st.Held = map[string]bool{}

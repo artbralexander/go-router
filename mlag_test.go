@@ -83,7 +83,7 @@ const vsTick = 10 * time.Millisecond
 
 func vsPlan(prio int) vpcPlan {
 	return vpcPlan{Domain: 1, PeerLink: "pl", VLAN: 4094, Interval: time.Second, Timeout: 5 * time.Second, Priority: prio, SystemMAC: "02:76:70:63:00:01",
-		Restore: 10 * time.Second, Recover: 10 * time.Second, Reload: 60 * time.Second, SVIs: []string{"vlan10"}, Suspend: []string{"eth9"},
+		Restore: 10 * time.Second, Recover: 10 * time.Second, Reload: 60 * time.Second, Aging: 300 * time.Second, SVIs: []string{"vlan10"}, Suspend: []string{"eth9"},
 		Legs: []vpcLeg{{ID: 1, Port: "po1", Members: []string{"eth1"}}, {ID: 2, Port: "po2", Members: []string{"eth2"}}}}
 }
 
@@ -121,7 +121,7 @@ func (r *vsRouter) start() {
 	w.nodes++
 	r.node, r.run, r.frozen, r.stage, r.inbox = w.nodes, true, false, 0, nil
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r.c = newVPCCore(vsPlan(100+int(r.mac)), r.node, [6]byte{2, 0, 0, 0, 0, r.mac}, 300*time.Second, w.now, log)
+	r.c = newVPCCore(vsPlan(100+int(r.mac)), r.node, [6]byte{2, 0, 0, 0, 0, r.mac}, w.now, log)
 	r.c.adopt(r.observe(0), w.now)
 	w.note("%s starts", r.name)
 }
@@ -688,7 +688,7 @@ func TestVPCHelloCodec(t *testing.T) {
 func TestVPCHelloReplay(t *testing.T) {
 	now := time.Unix(1e9, 0)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	c := newVPCCore(vsPlan(1), 5, [6]byte{2, 0, 0, 0, 0, 1}, time.Minute, now, log)
+	c := newVPCCore(vsPlan(1), 5, [6]byte{2, 0, 0, 0, 0, 1}, now, log)
 	h := vpcHello{Path: vpcPathAlive, Domain: 1, Node: 6, You: 4, Seq: 1, MAC: [6]byte{2, 0, 0, 0, 0, 2}}
 	c.hello(vpcPathAlive, h, now)
 	if c.met {
