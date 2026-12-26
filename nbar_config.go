@@ -192,6 +192,15 @@ func nbarNoOffload(c *Config) map[string]string {
 	return out
 }
 
+// nbarNoQueue says that a policy's queues cannot follow its matches on applications, ""
+// when they can.
+func nbarNoQueue(q *QoSConfig, pm *QoSPolicyMap, dir string) string {
+	if dir != qosDirIn || !q.uses(pm, qosHasApp) || !q.uses(pm, qosAnyQueue) {
+		return ""
+	}
+	return "the queues of an input policy cannot tell applications: they come before connection tracking (policing and marking can)"
+}
+
 // nbarProblems are uses of applications that can never match.
 func nbarProblems(c *Config) []string {
 	var out []string
@@ -200,8 +209,8 @@ func nbarProblems(c *Config) []string {
 			out = append(out, "control-plane: match protocol with an application matches nothing: only forwarded connections are recognised")
 		}
 		for _, qi := range q.Interfaces {
-			if pm := q.policyMap(qi.Input); pm != nil && q.uses(pm, qosHasApp) && q.uses(pm, qosAnyQueue) {
-				out = append(out, fmt.Sprintf("interface %s: the queues of an input policy cannot tell applications: they come before connection tracking (policing and marking can)", qi.Name))
+			if why := nbarNoQueue(q, q.policyMap(qi.Input), qosDirIn); why != "" {
+				out = append(out, "interface "+qi.Name+": "+why)
 			}
 		}
 	}

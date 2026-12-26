@@ -68,6 +68,7 @@ type qosIfView struct {
 	Queues    string         `json:"queues,omitempty"` // htb, cake, or "" (no queuing actions)
 	Rate      uint64         `json:"rate,omitempty"`   // the root's rate, bit/s
 	Problem   string         `json:"problem,omitempty"`
+	Notes     []string       `json:"notes,omitempty"` // what of it cannot be done, or not on this kernel
 	Classes   []qosClassView `json:"classes"`
 }
 
@@ -176,9 +177,9 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 			v := qosIfView{Interface: qi.Name, Direction: d.dir, Policy: pm.Name, Classes: []qosClassView{}}
 			nodes := qosTree(q, pm)
 			var classes, qdiscs []qosTCStat
-			dir, dev := qosDirIn, qosIFBName(qi.Name)
+			dir, dev, ids := qosDirIn, qosIFBName(qi.Name), qosIFBIDs
 			if d.dir == "output" {
-				dir, dev = qosDirOut, qi.Name
+				dir, dev, ids = qosDirOut, qi.Name, qosOutIDs
 			}
 			if q.queuing(pm) {
 				v.Queues = "htb"
@@ -197,12 +198,17 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 			if v.Problem == "" {
 				v.Problem = qosNoTag(c, pm, dir, qi.Name)
 			}
+			for _, n := range []string{rt.notes[dev], nbarNoQueue(q, pm, dir)} {
+				if n != "" {
+					v.Notes = append(v.Notes, n)
+				}
+			}
 			var walk func(nodes []*qosNode, depth int)
 			walk = func(nodes []*qosNode, depth int) {
 				for _, nd := range nodes {
 					cv := qosClassViewOf(nd, depth, dir, qi.Name, counters)
 					if v.Queues == "htb" {
-						id := fmt.Sprintf("%x:%x", qosMajor, nd.Minor)
+						id := ids.of(nd)
 						qv := &qosQueueView{ClassID: id, Rate: nd.Rate, Ceil: nd.Ceil}
 						for _, s := range classes {
 							if s.Handle == id {
@@ -219,7 +225,7 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 						cv.Queue = qv
 					}
 					if v.Queues == "cake" {
-						qv := &qosQueueView{ClassID: qosHandle, Rate: nd.Rate, Ceil: nd.Ceil, Leaf: "cake"}
+						qv := &qosQueueView{ClassID: ids.handle(), Rate: nd.Rate, Ceil: nd.Ceil, Leaf: "cake"}
 						for _, s := range qdiscs {
 							if s.Root {
 								qv.SentBytes, qv.SentPkts, qv.Drops, qv.Overlimits, qv.Backlog, qv.QLen = s.Bytes, s.Pkts, s.Drops, s.Over, s.Back, s.QLen
@@ -370,6 +376,9 @@ func (c *cliCtx) showPolicyMapIf(iface string) error {
 			fmt.Fprintf(c.out, "    %% queues not in place: %s\n", v.Problem)
 		case v.Problem != "":
 			fmt.Fprintf(c.out, "    %% no effect: %s\n", v.Problem)
+		}
+		for _, n := range v.Notes {
+			fmt.Fprintf(c.out, "    %% %s\n", n)
 		}
 		if v.Rate != 0 && v.Queues != "" {
 			fmt.Fprintf(c.out, "    Queueing: %s, rate %s\n", v.Queues, qosBits(v.Rate))
