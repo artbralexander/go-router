@@ -386,6 +386,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/isis/clear":                  {Sum: "Restart IS-IS or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
 	"GET /api/ospf":                         {Sum: "OSPFv2", Query: "vrf", Out: OSPFStatus{}},
 	"GET /api/ospf6":                        {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
+	"GET /api/babel":                        {Sum: "Babel", Query: "vrf", Out: BabelStatus{}},
+	"POST /api/babel/clear":                 {Sum: "Forget the Babel neighbors", Query: "interface vrf", Out: map[string]int{}},
 	"GET /api/ospfv3":                       {Sum: "OSPFv3 instances, one per address family", Query: "process af=ipv4_or_ipv6 vrf=VRF,_*_for_all contents=1", Out: []OSPFv3Instance{}},
 	"POST /api/ospfv3/clear":                {Sum: "Restart OSPFv3, neighbors, its SPF or its redistribution", Query: "what!=process,_neighbor,_force-spf_or_redistribution neighbor interface process af vrf", Out: map[string]int{}},
 	"GET /api/fast-reroute":                 {Sum: "Repair paths OSPFv2, OSPFv3 or IS-IS computed (fast-reroute)", Query: "protocol!=ospf,_ospf6_or_isis vrf process af=ipv4_or_ipv6", Out: []FRRStatus{}},

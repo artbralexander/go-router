@@ -25,7 +25,7 @@ import (
 // configuration, in "show tech-support"); the configuration itself goes in redacted.
 var techShows = []string{"show version", "show clock", "show processes", "show ip interface brief", "show interfaces",
 	"show vrf", "show ip route", "show ipv6 route", "show ip protocols", "show bgp summary", "show ip ospf neighbor",
-	"show ipv6 ospf neighbor", "show isis neighbor", "show bfd peers", "show ip policy", "show track", "show firewall",
+	"show ipv6 ospf neighbor", "show isis neighbor", "show babel neighbors", "show babel topology", "show bfd peers", "show ip policy", "show track", "show firewall",
 	"show ip nat translations", "show control-plane host open-ports", "show debugging", "show monitor capture", "show logging"}
 
 // techKernel are the commands that show the kernel's state.

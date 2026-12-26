@@ -57,6 +57,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Feature | IOS | Status |
 |---|---|---|
 | RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
+| Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | testing |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
@@ -182,7 +183,6 @@ when the work starts. The other plans are proposals too, until then.
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | done | XL | - |
 | [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
-| [Babel](#babel) | wave 4 | M | - |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
 Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
@@ -276,18 +276,6 @@ fault detection it builds on (CFM) is in [Switching](#switching).
 - **Hardware:** exact delays need a network card with hardware time stamps. In software the
   results include the delay of the kernel.
 
-### Babel
-
-A distance-vector routing protocol that copes with lossy and wireless links, used in mesh
-networks.
-
-- **IOS XE:** none. Commands in the style of `router rip`.
-- **Standard:** RFC 8966; authentication (RFC 8967); IPv4 routes over IPv6 next hops
-  (RFC 9229).
-- **Depends on:** the RIB and redistribution only.
-- **Dataplanes:** both: routes go through the RIB, and hellos reach the router as those of
-  OSPFv3 do.
-- **Test against:** `babeld` in the FRR image that the labs use, and BIRD 2.
 
 ### Application hosting
 

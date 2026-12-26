@@ -24,6 +24,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/dot1x.md](docs/dot1x.md) | Port access control: 802.1X and MAC authentication with RADIUS, host modes, VLAN and access list from the server, CoA |
 | [docs/macsec.md](docs/macsec.md) | MACsec: encrypted Ethernet links with MACsec Key Agreement, with pre-shared keys and their rollover or keys from 802.1X logins |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
+| [docs/babel.md](docs/babel.md) | Babel: mesh and tunnel networks, link costs by loss and round-trip time, authentication |
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |

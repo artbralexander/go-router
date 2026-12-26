@@ -134,9 +134,10 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
-		"lisp": lispFuzz, // lisp_test.go
-		"mvpn": mvFuzz,   // mvpn_msg_test.go
-		"gnmi": gnmiFuzz, // gnmi_test.go
+		"lisp":  lispFuzz, // lisp_test.go
+		"mvpn":  mvFuzz,   // mvpn_msg_test.go
+		"babel": func(b []byte) { fuzzBabel(b) },
+		"gnmi":  gnmiFuzz, // gnmi_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}

@@ -18,7 +18,7 @@ package main
 //   - segments of established BGP, LDP and MSDP connections, matched by the whole
 //     connection (both addresses and both ports);
 //   - packets of known neighbors of the protocols without connections (OSPF, OSPFv3,
-//     PIM, VRRP, BFD, LDP hellos), matched by protocol or port and source address, at
+//     PIM, VRRP, BFD, Babel, LDP hellos), matched by protocol or port and source address, at
 //     most coppPeerRate per second and source;
 //   - IPv6 neighbor solicitations and advertisements from the link (hop limit 255),
 //     without which IPv6 sessions lose their next hop, at most coppNDRate per second.
@@ -272,6 +272,7 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 		}
 		return out
 	},
+	babelCoPPPeers, // babel_status.go
 }
 
 // coppTCPPorts are the ports of the routing protocols that run over TCP.

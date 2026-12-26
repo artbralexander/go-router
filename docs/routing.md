@@ -897,7 +897,7 @@ list or map permits (a route-map's sets applied to the copy shown).
 
 ### A link that goes down
 
-OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
+OSPFv2, OSPFv3, IS-IS and Babel follow the link of their interfaces, always; there is no command for
 it. When an interface loses its carrier, is shut down or is deleted
 ([igp_linkdown.go](../igp_linkdown.go)):
 
@@ -906,6 +906,7 @@ it. When an interface loses its carrier, is shut down or is deleted
   LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
   [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
   second, as with FRR.
+  Babel drops the routes through those neighbors and tells the others in the same moment.
 - **When the link returns** the interface starts over: hellos at once, and on a broadcast
   network the state `Waiting`, so that the router does not take the DR's role from another.
 - **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered

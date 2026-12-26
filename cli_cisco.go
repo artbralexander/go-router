@@ -282,6 +282,7 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 			}
 		}
 	}
+	any = c.babelProtocols(cfg) || any // babel_status.go
 	for _, in := range cfg.pimInstances() {
 		p := in.C
 		any = true

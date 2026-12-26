@@ -571,7 +571,9 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 			continue
 		}
 		for p, r := range m.selSet[proto] {
-			out[p] = *r
+			if !r.babelHeld() {
+				out[p] = *r
+			}
 		}
 		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
 			for p, r := range m.selSet[protoPPP] {

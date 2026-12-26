@@ -326,6 +326,7 @@ var overwriteRules = []struct{ match, why string }{
 	{` / area \S+ nssa .* // .* / area \S+ nssa (no-|default-)`, "the options of an NSSA add up in one line"},
 	{` / summary-address (\S+)\b.* // .* / summary-address `, "one line per prefix"},
 	{` / neighbor PG1 remote-as .* // .* / neighbor PG1 interface remote-as `, "one remote AS per neighbor"},
+	{` / standby timers .* // .* / standby timers `, "one line of timers per group"},
 	{` / ip ospf (authentication|message-digest)\S* .* // .* / ip ospf (authentication|message-digest)`, "one type of authentication"},
 	{` / ip(v6)? verify unicast .* // .* / ip(v6)? verify unicast `, "one mode"},
 	{`^interface \S+ / ip address \S+ \S+ // interface \S+ / ip address \S+ \S+$`, "one primary address"},

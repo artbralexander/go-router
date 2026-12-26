@@ -159,7 +159,7 @@ func (a *allowList) bfd() {
 			dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
 		}
 	}
-	if dynamic {
+	if dynamic || babelWantsBFD(a.c) {
 		a.add("bfd", "%s%s", a.notWAN(), ports)
 	}
 }
@@ -189,6 +189,7 @@ func (a *allowList) protocols() {
 			}
 		}
 	})
+	a.babel() // babel_status.go
 	if len(ospf) > 0 {
 		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
 	}

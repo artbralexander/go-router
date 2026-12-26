@@ -35,6 +35,8 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
+	Babel         *BabelConfig `json:"babel,omitempty"` // babel_config.go
+	BabelIfaces   []BabelIface `json:"babel_interfaces,omitempty"`
 	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
 	// instances it resolves to, found with ospf6In.
 	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
@@ -862,6 +864,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {
+		return nil, err
+	}
+	if err := c.validateBabel(); err != nil { // babel_config.go
 		return nil, err
 	}
 	if err := c.validateServices(); err != nil {

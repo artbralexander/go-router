@@ -24,6 +24,7 @@ func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+func openBabelSocket(*babelLink) (babelConn, error) { return nil, errNotLinux } // babel_linux.go
 // ppp_aaa_linux.go
 type noPPP struct{}
 
@@ -355,6 +356,8 @@ func (kernelAccess) sysctl(string, string) (string, error)       { return "", er
 func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, errNotLinux }
 
 func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
+
+func babelDropLeftovers(uint32) {} // babel_linux.go
 
 // graceful restart, restarting side (bgp_gr_linux.go)
 func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }

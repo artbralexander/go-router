@@ -819,6 +819,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
+| `show babel`, `show babel vrf NAME` | Babel instance: router-id, sequence number, interfaces, neighbors, requests (`/api/babel`, `?vrf=NAME`). See [babel.md](babel.md) |
+| `show babel interface`, `show babel vrf NAME interface` | Interfaces with `babel enable`: state and why one does not run, link type, cost, intervals, authentication, packets |
+| `show babel neighbors`, `show babel vrf NAME neighbors` | Neighbors: Hello history, cost in each direction, round-trip time, routes in use and known, BFD |
+| `show babel topology`, `show babel vrf NAME topology` | Every prefix with all its routes: metric, advertised metric, router-id, sequence number, feasibility |
+| `show ip route babel`, `show ipv6 route babel` | Routes from Babel (code `A`) |
+| `clear babel neighbors [IF]`, `clear babel vrf NAME neighbors [IF]` | Forget the neighbors and find them again (`POST /api/babel/clear`, `interface`, `vrf`) |
 
 `show ip protocols` lists every instance; a VRF's carries its VRF and its own router ID
 (`Routing Protocol is "ospf 2" (vrf red)`, `Routing Protocol is "isis CE" (vrf red)`).
