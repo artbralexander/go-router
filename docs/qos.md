@@ -210,19 +210,35 @@ An input policy with `shape`, `bandwidth`, `priority`, `fair-queue`, `random-det
 side, so the port's packets take a detour through an `ifb` device:
 
 ```
-eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as usual
+eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -> bridge, routing as usual
 ```
 
-- The queue is chosen before anything else has seen the packet: access lists see the
-  addresses on the wire, before NAT turns them back. Policing and marking of the same
-  policy happen after the queues.
+- The queue is chosen before routing and connection tracking: access lists of a class see the
+  addresses on the wire, before NAT turns them back, and `match dscp` sees the value that
+  arrived. Policing and marking of the same policy happen after the queues.
+- **All matches work except applications** (`match protocol netflix`, [nbar.md](nbar.md)):
+  an application is known to connection tracking, which comes later. In the queues of an input
+  policy such a class gets no packets; they go to the next class that matches. `police` and
+  `set` in the same class do work. `show policy-map interface` says so for the policy.
+- The class is chosen on the port's own ingress hook, as the last step there: the
+  [LAN guard](lan-guard.md), MACsec, private VLANs, NAT64, NPTv6 and the access lists of
+  [port access control](dot1x.md) and [subscribers](subscribers.md) have seen the packet before
+  it is queued. What waits in the queues has passed them.
+- The kernel needs nftables' `fwd` (module `nft_fwd_netdev`), which the VM image has. On a
+  kernel without it all received packets wait in the queue of `class-default`: the rate of a
+  `shape` around the classes, `police` and `set` still work, and `show policy-map interface`
+  gives the reason. A port with [port access control](dot1x.md) or
+  [subscriber sessions](subscribers.md) gets no queues there: its packets would pass by the
+  access lists of its hosts.
+- In `show policy-map interface` and `tc` the classes have the handle `4246:` (output: `4242:`).
 - Shaping what has already crossed the line works because senders slow down: set the
   rate a little below the line's, so that the queue builds here and not at the provider. It does
   not help against a flood that ignores losses.
 - The device is called `ifb-IF` (or `ifb-` and a number when the name is too long), is
-  hidden from `show interfaces`, and is removed with the policy. The redirect is written
-  last and removed first: when the queues cannot be built, traffic passes unshaped and
-  `show policy-map interface` gives the reason.
+  hidden from `show interfaces`, and is removed with the policy. The rule that sends packets
+  there is written last and removed first: when the queues cannot be built, traffic passes
+  unshaped and `show policy-map interface` gives the reason. Packets that wait in a queue
+  when the policy is removed are lost, others are not.
 - `ifb0` and `ifb1` in `show interfaces` are not the router's: the kernel module makes them
   when it is loaded. The VM image turns that off; elsewhere, set `options ifb numifbs=0` in
   `/etc/modprobe.d`.
@@ -363,8 +379,12 @@ Classification is done once, by nftables, in the table `inet bgprouter_qos`:
   so access lists see the private addresses), matched by `oifname`;
 - **the control plane** in a chain on `input` at `mangle`, before the firewall's;
 - **input** in a chain on `prerouting` at `mangle`, matched by `iifname`;
-- **the queue of received packets** in a table `netdev bgprouter_ifb_N` on the ifb
-  device's egress hook, with the same class rules.
+- **the queue of received packets** in a table `netdev bgprouter_ifb_N` on the port's ingress
+  hook at priority -5, with the same class rules; `fwd` then hands the packet to the ifb. Not on
+  the ifb's egress hook: the kernel runs no netfilter hook of a device for a packet that `tc`
+  redirected there. The packets come back with tc and the ingress hook behind them, so all
+  that filters on that hook has a lower priority (subscribers -160, sessions -150, port access
+  control -10), and the flowtable, at 0, comes after.
 
 `match input-interface` in an output policy is `iifname`, except for members of a VRF:
 after a VRF's routing the packet's input device is the VRF, so a chain on `forward` notes
@@ -544,6 +564,13 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
 ```
+
+`lab/qos-ingress.sh` counts received packets per class queue, IPv4 and IPv6: every kind of
+match, nested policies, a routed port, a trunk, a subinterface and a bridge port; the policy
+coming and going under traffic without loss; a port made again; and, with `FWD=no`, a kernel
+without nftables' `fwd`. In the VM image, with cake: `SCRIPT=qos-ingress.sh bash lab/qos-vm.sh`.
+The labs of port access control, subscribers, MACsec, private VLANs, NAT64, NPTv6 and EVPN over
+MPLS each have a section with input queues on their ports.
 
 `lab/qos-more.sh` has the rest: three-colour policers with a burst and a flood, the
 colours counted at the far end; `match cos`, `match vlan`, `set cos` with tagged frames
