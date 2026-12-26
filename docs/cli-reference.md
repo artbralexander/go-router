@@ -834,6 +834,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
@@ -921,6 +922,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 |---|---|
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
+| `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, problems |
+| `show segment-routing srv6 locator` | SRv6 locators of this router and their state |
+| `show segment-routing srv6 locator WORD` | One locator |
+| `show segment-routing srv6 sid` | Local SIDs: behavior, VRF or neighbor, packets, errors, and why one is not installed |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
 | `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj` ([segment routing](segment-routing.md): its two blocks as ranges, and adjacency SIDs) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
@@ -1423,6 +1428,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
+| `/api/srv6` | Segment routing over IPv6: locators, SIDs with counters, domain, border, problems |
+| `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
 | `/api/bfd` | BFD sessions and counters |

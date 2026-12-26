@@ -306,6 +306,7 @@ func (s *ISIS) shutdown() {
 	for _, c := range slices.Clone(s.circuits) {
 		s.closeCircuit(c)
 	}
+	s.srv6Drop() // srv6_isis.go
 	s.mu.Unlock()
 	s.sr.detach("isis") // sr.go
 	s.te.detach("isis") // te.go
@@ -425,6 +426,9 @@ func (r *Router) isisUnit() *unit {
 			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
 			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
 			if err == nil {
+				s.srv6 = r.srv6.Load // srv6_isis.go
+				r.srv6ISIS.Store(s)
+				r.onStop("isis", func() { r.srv6ISIS.Store(nil) })
 				s.sr = r.sr // segment routing (sr_isis.go)
 				s.srAttach()
 				s.te = r.te // traffic engineering (te_isis.go)

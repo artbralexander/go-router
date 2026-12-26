@@ -114,6 +114,7 @@ func nodeOf(s sysID, pn byte) isisNode {
 
 // isisLevel is the link-state database and results of one level.
 type isisLevel struct {
+	srv6Nets map[netip.Prefix]bool // locators of the other routers (srv6_isis.go)
 	n        int
 	lsdb     map[lspID]*isisLSP
 	seqs     map[lspID]uint32 // highest sequence number used for our own fragments
@@ -185,6 +186,7 @@ type ISIS struct {
 	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
+	srv6      func() *srv6Node // srv6_isis.go; nil in a VRF
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	asking    bool             // the kernel has not answered yet about one of them
