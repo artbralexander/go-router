@@ -781,11 +781,13 @@ func vpcHeld(c *Config, held map[string]bool) map[string]bool {
 	return out
 }
 
+// linksUp: the layer 2 planner may bring up the links of a leg that is open. Those of a
+// closed one, or of one whose device was made again, are the worker's: filter first.
 func (c *vpcCore) linksUp(l vpcLeg) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.legs[l.ID]
-	return s != nil && s.Port == l.Port && s.Reason == "" && s.phase != phaseHeld
+	return s != nil && s.Port == l.Port && s.Reason == "" && s.phase == phaseOpen
 }
 
 // vpcSpec is what the unit is for; nil without a domain that can run.

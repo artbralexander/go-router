@@ -449,6 +449,17 @@ func TestVPCShutdown(t *testing.T) {
 	if !slices.Equal(l.Members, []string{"eth3"}) || !slices.Equal(l.Off, []string{"eth2"}) || !held["eth2"] {
 		t.Errorf("a member is shut down: %+v, held %v", l, held)
 	}
+	defer vpcRT.Store(vpcRT.Load())
+	c := mustIOS(t, vpcTestConfig)
+	p, _ = planVPC(c)
+	rt := newVPCRuntime(p, vpcStuck{}, 1, [6]byte{2}, slog.New(slog.DiscardHandler))
+	vpcRT.Store(rt)
+	for ph, want := range map[vpcPhase]bool{phaseHeld: true, phaseClosed: true, phaseJoining: true, phaseOpen: false} {
+		rt.core.legs[1].phase = ph
+		if vpcHeld(c, nil)["eth2"] != want {
+			t.Errorf("phase %d: held %v", ph, !want)
+		}
+	}
 	k := &vpcShutLog{}
 	x := newVPCRuntime(vsPlan(1), k, 1, [6]byte{2}, slog.New(slog.DiscardHandler))
 	x.shutPorts([]string{"vlan10", "vlan20"}, nil)
