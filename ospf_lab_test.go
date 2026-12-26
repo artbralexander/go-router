@@ -420,10 +420,20 @@ func TestOSPFStubMismatchNoAdjacency(t *testing.T) {
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1", Areas: []OSPFAreaConf{{ID: "0.0.0.1", Type: "stub"}}},
 		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10})
 	r2 := l.router("r2", "2.2.2.2", OSPFConfig{Area: "0.0.0.1"}, labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10})
+	for _, o := range []*OSPF{r1, r2} {
+		eventually(t, 10*time.Second, "the interface is open", func() bool {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			return len(o.ifaces) == 1
+		})
+	}
 	time.Sleep(3 * time.Second)
 	for _, o := range []*OSPF{r1, r2} {
 		o.mu.Lock()
-		n := len(o.ifaces[0].nbrs)
+		n := 0
+		for _, i := range o.ifaces {
+			n += len(i.nbrs)
+		}
 		o.mu.Unlock()
 		if n != 0 {
 			t.Fatalf("a stub and a normal router formed a neighbor relationship")
