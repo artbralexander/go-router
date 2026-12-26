@@ -606,6 +606,8 @@ func (s *splitL2DP) MACs(bridge int) ([]L2VPNMAC, error) {
 	return out, nil
 }
 
+func (s *splitL2DP) ACIndex(name string) int { return s.k.ACIndex(name) }
+
 func (s *splitL2DP) ACUp(name string) bool { return s.k.ACUp(name) } // a VPP port's mirror
 
 func (s *splitL2DP) Close() {
@@ -638,6 +640,9 @@ func (s *splitL2DP) Close() {
 }
 
 // ---------------------------------------------------------------- EVPN
+
+// openEVPN asks at run time whether the dataplane can do it, so the compiler has to be told.
+var _ evOps = (*splitL2DP)(nil)
 
 var errNoEVOps = fmt.Errorf("this dataplane cannot run EVPN over MPLS")
 
@@ -706,6 +711,14 @@ func (s *splitL2DP) SetSegments(ports []evESPort) error {
 		return errNoEVOps
 	}
 	return s.kev.SetSegments(ports)
+}
+
+// SetLease: the segments' ports are the kernel's.
+func (s *splitL2DP) SetLease(until time.Time) error {
+	if s.kev == nil {
+		return errNoEVOps
+	}
+	return s.kev.SetLease(until)
 }
 
 func (s *splitL2DP) SplitDrops(port string) uint64 {

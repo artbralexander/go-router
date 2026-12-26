@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +50,32 @@ func ktReadKernel() ktRaw {
 		Routes4: js("-j", "-4", "route", "show", "table", "all"), Routes6: js("-j", "-6", "route", "show", "table", "all"),
 		Neigh: js("-j", "neigh", "show"), Proxy: js("-j", "neigh", "show", "proxy"),
 		Filters: map[string]string{}, NFT: map[string]string{}, Sysctls: map[string]string{},
-		Sockets: string(run("ss", "-H", "-n", "-l", "-t", "-u", "-w")),
+		Sockets: string(run("ss", "-H", "-n", "-l", "-t", "-u", "-w")) + string(run("ss", "-H", "-n", "-a", "-0")),
+	}
+	raw.XfrmPolicies = string(run("ip", "xfrm", "policy", "show"))
+	raw.L2TPTunnels, raw.L2TPSessions = js("-j", "l2tp", "show", "tunnel"), js("-j", "l2tp", "show", "session")
+	raw.BridgeVLANs = json.RawMessage(run("bridge", "-j", "vlan", "show"))
+	raw.FDB = json.RawMessage(run("bridge", "-j", "fdb", "show"))
+	for _, b := range []*json.RawMessage{&raw.BridgeVLANs, &raw.FDB} {
+		if !json.Valid(*b) {
+			*b = json.RawMessage("[]")
+		}
+	}
+	if wg, err := newWGKernel(); err == nil {
+		defer wg.Close()
+		raw.WireGuard = map[string]string{}
+		devs, _ := net.Interfaces()
+		for _, i := range devs {
+			d, err := wg.Device(i.Name)
+			if err != nil || d == nil || !d.HasKey && d.ListenPort == 0 {
+				continue
+			}
+			s := fmt.Sprintf("key %x port %d mark 0x%x", d.PublicKey[:4], d.ListenPort, d.FwMark)
+			for _, p := range d.Peers {
+				s += fmt.Sprintf(" peer %x endpoint %s allowed %v", p.PublicKey[:4], p.Endpoint, p.AllowedIPs)
+			}
+			raw.WireGuard[i.Name] = s
+		}
 	}
 	raw.Qdiscs = json.RawMessage("[]")
 	if b := bytes.TrimSpace(run("tc", "-j", "qdisc", "show")); json.Valid(b) && len(b) > 0 {
@@ -74,6 +101,11 @@ func ktReadKernel() ktRaw {
 	for _, root := range []string{"/proc/sys/net/ipv4", "/proc/sys/net/ipv6", "/proc/sys/net/netfilter", "/proc/sys/net/mpls"} {
 		_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 			if err != nil || fi.IsDir() || fi.Mode()&0o400 == 0 {
+				return nil
+			}
+			if p == "/proc/sys/net/ipv4/conf/all/send_redirects" {
+				// the kernel's WireGuard driver turns it off with the first device and leaves it;
+				// the value of each interface decides as before
 				return nil
 			}
 			switch filepath.Base(p) {
@@ -126,10 +158,8 @@ func ktBoot(config string) (*ktRouter, error) {
 		"ip netns add " + r.ns + " && ip netns add " + r.ns + "p",
 		"ip -n " + r.ns + " link set lo up",
 	}
-	for i, p := range ktPorts {
-		// the same MAC addresses on every machine: link-local addresses are comparable
-		setup = append(setup, fmt.Sprintf("ip -n %s link add %s address 02:00:00:00:00:%02x type veth peer name %s netns %sp && ip -n %s link set %s up && ip -n %sp link set %s up",
-			r.ns, p, i+1, p, r.ns, r.ns, p, r.ns, p))
+	for _, p := range ktPorts {
+		setup = append(setup, r.port(p))
 	}
 	for _, s := range setup {
 		if err := ktSh("%s", s); err != nil {
@@ -137,6 +167,12 @@ func ktBoot(config string) (*ktRouter, error) {
 		}
 	}
 	if err := os.WriteFile(r.dir+"/conf/startup.cfg", []byte(config), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(r.dir+"/conf/keys", 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(r.dir+"/conf/keys/HOME", []byte("bgprouter-key v1\nkind: wireguard\ndata: "+ktWGKey+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	var err error
@@ -162,6 +198,13 @@ func ktBoot(config string) (*ktRouter, error) {
 			return nil, fmt.Errorf("the router did not start:\n%s\nconfiguration:\n%s", tailLines(string(log), 15), config)
 		}
 	}
+}
+
+// port is the command that makes a port, plugged in: the same MAC addresses on every
+// machine, so that link-local addresses are comparable.
+func (r *ktRouter) port(p string) string {
+	return fmt.Sprintf("ip -n %s link add %s address 02:00:00:00:00:%02x type veth peer name %s netns %sp && ip -n %s link set %s up && ip -n %sp link set %s up",
+		r.ns, p, slices.Index(ktPorts, p)+1, p, r.ns, r.ns, p, r.ns, p)
 }
 
 func tailLines(s string, n int) string {
@@ -280,6 +323,15 @@ func (r *ktRouter) play(o ktOp, history []string) error {
 			return fmt.Errorf("replace with an earlier configuration: %w", err)
 		}
 		return nil
+	case "order":
+		if to := ktReorder(before); to != before {
+			if _, err := r.api("POST", "/api/config/replace", to); err != nil {
+				return fmt.Errorf("replace with the VRFs in another order: %w", err)
+			}
+		}
+		return nil
+	case "recreate":
+		return ktSh("ip -n %s link del %s && sleep 0.5 && %s", r.ns, o.Arg, r.port(o.Arg))
 	case "flap":
 		return ktSh("ip -n %s link set %s down; sleep 0.3; ip -n %s link set %s up; sleep 0.3", r.ns+"p", o.Arg, r.ns+"p", o.Arg)
 	}

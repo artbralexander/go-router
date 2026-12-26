@@ -301,3 +301,21 @@ func churnSIDs(s *SR, p string) {
 		time.Sleep(lateHold / 20)
 	}
 }
+
+// The RIB's repair path is one of the shortest paths' algorithm: a flexible algorithm's
+// label for the same prefix must not leave the algorithm's links.
+func TestSRRepairSparesFlexAlgo(t *testing.T) {
+	t.Parallel()
+	p := pfx("192.0.2.2/32")
+	v := srTestView()
+	v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
+	v.Flex = map[uint8]map[netip.Prefix]*srPrefix{128: {p: {Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 82, 10)}}}}
+	res := srCompute(testSRParams(), []*srView{v}, nil, 1)
+	lfib := res.repaired(map[netip.Prefix]*Route{p: {Prefix: p, Proto: v.Proto, NextHop: ip("10.0.0.3"), Ifindex: 9}}, nil)
+	if e := lfib[16002]; len(e.Paths) != 1 || e.Paths[0].NextHop != ip("10.0.0.3") {
+		t.Errorf("16002 is not on the repair path: %+v", e)
+	}
+	if e := lfib[16082]; len(e.Paths) != 1 || !e.equal(res.lfib[16082]) {
+		t.Errorf("algorithm 128's label left its paths: %+v", e)
+	}
+}

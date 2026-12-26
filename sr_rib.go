@@ -86,7 +86,8 @@ func (m *MainRIB) Repaired() map[netip.Prefix]*Route {
 }
 
 // repaired is the label table of res with the paths of the routes in now. A label whose
-// prefix belongs to another protocol in the RIB keeps its own paths.
+// prefix belongs to another protocol in the RIB keeps its own paths, and so does one of a
+// flexible algorithm: the repair path may use links that the algorithm leaves out.
 func (res *srResult) repaired(now map[netip.Prefix]*Route, ldp rlabeler) map[uint32]lfibEntry {
 	if len(now) == 0 {
 		return res.lfib
@@ -95,7 +96,7 @@ func (res *srResult) repaired(now map[netip.Prefix]*Route, ldp rlabeler) map[uin
 	for _, s := range res.sids {
 		r := now[s.Prefix]
 		e, ok := res.lfib[s.Label]
-		if r == nil || !ok || s.Local || !s.Used || r.Proto != s.Proto || e.FEC != s.Prefix {
+		if r == nil || !ok || s.Local || !s.Used || s.Algo != 0 || r.Proto != s.Proto || e.FEC != s.Prefix {
 			continue
 		}
 		e.Paths = nil

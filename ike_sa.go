@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -35,9 +36,9 @@ const (
 	ikeCookieAt       = 6                // half-open SAs from which a cookie is asked for
 	ikeTries          = 7                // transmissions of a request before the peer is dead
 	ikeDPDTries       = 5
-	ikeTempRetry      = 5 * time.Second  // after TEMPORARY_FAILURE
-	ikeOldInbound     = 5 * time.Second  // a replaced inbound SA stays this long for late packets
-	ikeRekeyedWait    = 30 * time.Second // and this long before it deletes the old SA itself
+	ikeTempRetry      = 5 * time.Second // after TEMPORARY_FAILURE
+	ikeOldInbound     = 5 * time.Second // a replaced inbound SA stays this long for late packets
+	ikeRekeyedWait    = 2 * time.Minute // a replaced IKE SA stays this long: more than the peer's tries of the request take (86 s)
 	ikeNATKeepalive   = 20 * time.Second
 	ikeUsagePoll      = 5 * time.Second
 	ikeRequestTimeout = 2 * time.Second
@@ -68,6 +69,9 @@ type ikeEnv struct {
 	Account func(vpnRecord)
 	Hosts   func([]accessRoute)
 	Log     *slog.Logger
+	// Ordered makes the engine take its connections in the order of their names, not of a
+	// map, so that a simulation with a seed can be repeated.
+	Ordered bool
 }
 
 // ikeIDMatch is one "match identity remote" line.
@@ -274,6 +278,7 @@ type ikeSA struct {
 	childNext  time.Time // no child SA: when to ask for one
 	childFails int
 	sentBefore uint64
+	replaces   *ikeSA    // the SA on which the peer asked for this one, until it uses this one: see unknown
 	successor  *ikeSA    // made by the peer's rekey while our own is outstanding
 	unusedAt   time.Time // lost against our own rekey: when to delete it ourselves
 	gkm        *gkmSA    // groups the peer is a member of (gkm_ks.go)
@@ -552,7 +557,7 @@ func (e *ikeEngine) Tick() {
 	defer e.syncMaps(now, false)
 	defer e.syncHosts()
 	e.tickGKM(now)
-	for name, c := range e.conns {
+	tick := func(name string, c *ikeConn) {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
 		}
@@ -560,6 +565,17 @@ func (e *ikeEngine) Tick() {
 		if c.tmpl != nil && e.tidy(c, now) {
 			delete(e.conns, name)
 		}
+	}
+	if e.env.Ordered {
+		for _, name := range slices.Sorted(maps.Keys(e.conns)) {
+			if c := e.conns[name]; c != nil {
+				tick(name, c)
+			}
+		}
+		return
+	}
+	for name, c := range e.conns {
+		tick(name, c)
 	}
 }
 
@@ -730,7 +746,7 @@ func (sa *ikeSA) tick(now time.Time) {
 // ESP or in IKE, ask it.
 func (sa *ikeSA) tickAlive(now time.Time) {
 	l := sa.conn.conf.Life
-	if l.DPD == 0 || sa.pending != nil || len(sa.tasks) > 0 || now.Sub(sa.heard) < l.DPD {
+	if l.DPD == 0 || !sa.unusedAt.IsZero() || sa.pending != nil || len(sa.tasks) > 0 || now.Sub(sa.heard) < l.DPD {
 		return
 	}
 	if l.OnDemand && sa.sentPackets() == sa.outAtHeard {
@@ -754,6 +770,10 @@ func (sa *ikeSA) unanswered() {
 			c.retry(sa.e, c.lastErr) // it answered with an error in the meantime
 		}
 	case saUp:
+		if sa.successor != nil { // our rekey was not answered, but the peer's was
+			sa.adopt()
+			break
+		}
 		sa.e.log(c).Warn("ipsec peer does not answer", "exchange", ikeExchangeNames[sa.pending.exchange])
 		c.lastErr, c.errAt = "the peer stopped answering", sa.e.env.Now()
 		c.next = sa.e.env.Now()
@@ -972,6 +992,12 @@ func (e *ikeEngine) Input(p ikePacket) {
 	if sa.state != saAuthWait && sa.state != saAuthSent {
 		// authenticated: a peer behind a NAT may have a new port (RFC 7296 2.23)
 		sa.hear(now)
+		if old := sa.replaces; old != nil {
+			sa.replaces = nil
+			if err == nil && old.successor == sa && old.state == saUp && !deletesIKE(ps) {
+				old.adopt() // both rekeyed, and the peer is done
+			}
+		}
 		if sa.natRemote && !sa.mobike && !m.response() && p.Remote.Port() != sa.remote.Port() && p.Local.Port() == ikeNATTPort {
 			sa.moved(p.Remote)
 		}
@@ -1848,8 +1874,7 @@ func (sa *ikeSA) infoRequest(ps []ikePayload, ns ikeNotifies, reply func([]ikePa
 func (sa *ikeSA) deletedByPeer() {
 	c := sa.conn
 	if sa.successor != nil { // the peer's rekey won; ours was not answered
-		sa.moveTo(sa.successor)
-		sa.successor = nil
+		sa.adopt()
 	}
 	up := sa.state == saUp && !sa.othersUp()
 	sa.kill(ikeWhyDeleted)

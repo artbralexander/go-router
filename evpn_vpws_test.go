@@ -107,6 +107,16 @@ func TestEVPNVPWSBasic(t *testing.T) {
 	r.sync()
 	r.wantFar("interface up", vA, "w1", vB+" w2")
 
+	// deleted and made again before anybody saw it down: another device to connect
+	r.ev[vB].acIdx = 7
+	delete(r.ev[vB].xcs, "w2")
+	r.nodes[vB].e.mpls.tick()
+	r.sync()
+	r.wantFar("interface made again", vA, "w1", vB+" w2")
+	if r.ev[vB].xcs["w2"] == "" {
+		t.Error("the new device of the interface is not connected")
+	}
+
 	b.MTU = 9000
 	r.wires(vB, none, b)
 	r.sync()

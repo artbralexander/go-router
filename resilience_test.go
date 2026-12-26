@@ -171,6 +171,7 @@ func wireParsers() map[string]func([]byte) {
 			arpAnswer(b, nil, nil)
 			ndAnswer(b, nil, nil)
 		},
+		"flex isis tlvs": flexISISFuzz, // flexalgo_test.go
 		"sr isis tlvs": func(b []byte) { // sr_isis.go
 			n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
 			s := &ISIS{cfg: &ISISConfig{}}
@@ -349,6 +350,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"ip sla control":       func(b []byte) { parseSLAControl(b) },
 		"ip sla responder":     slaRespParse,
+		"twamp":                twampFuzz,
 		"ip sla measurement":   func(b []byte) { parseSLAMeasure(b) },
 		"icmp timestamp reply": func(b []byte) { parseICMPTimestamp(b) },
 		"upgrade key":          func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
