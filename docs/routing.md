@@ -1197,7 +1197,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering routers without taking part.
   It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
-  router information, extended prefix and extended link LSAs.
+  router information, extended prefix and extended link LSAs, and with
+  [traffic engineering](mpls-te.md) on, TE LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1265,7 +1266,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
+- Not implemented: demand circuits, multi-area adjacencies.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3

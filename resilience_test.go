@@ -160,6 +160,10 @@ func wireParsers() map[string]func([]byte) {
 				ncFilter(f.Kids, tree, yangSchemaOf().mods)
 			}
 		},
+		"rsvp":                 func(b []byte) { _, _ = decodeRSVP(b) },
+		"rsvp packet":          func(b []byte) { readRSVPPacket(b) },
+		"ospf te":              func(b []byte) { _, _ = decodeOSPFTE(b) },
+		"isis te":              func(b []byte) { decodeISISTE(b) },
 		"l2tp":                 l2tpParse,                          // l2tp_msg_test.go
 		"port mapping nat-pmp": pmFuzz, "port mapping pcp": pmFuzz, // portmap_test.go
 		"port mapping soap": func(b []byte) { _, _, _ = parseSOAP(b) },

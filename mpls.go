@@ -82,6 +82,8 @@ type MPLSIfStatus struct {
 	LDP bool `json:"ldp,omitempty"`
 	// SR: an IGP runs segment routing on it (sr.go)
 	SR bool `json:"segment_routing,omitempty"`
+	// TE: traffic engineering tunnels may use it (te.go)
+	TE bool `json:"traffic_eng,omitempty"`
 }
 
 type LDPAdjStatus struct {

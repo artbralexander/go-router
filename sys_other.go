@@ -421,5 +421,14 @@ func kernelIfIndex(string) (int, error)                      { return 0, errors.
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
 
+// rsvp_linux.go
+type rsvpSockets struct{}
+
+func newRSVPSockets(*TE) *rsvpSockets              { return &rsvpSockets{} }
+func (*rsvpSockets) send(rsvpPacket) error         { return errNotLinux }
+func (*rsvpSockets) run(ctx context.Context) error { <-ctx.Done(); return nil }
+func (*rsvpSockets) close()                        {}
+func setTunnelCarrier(map[string]bool)             {}
+
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}

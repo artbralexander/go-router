@@ -62,6 +62,8 @@ const (
 	vppMsgNeighborReply       = "ip_neighbor_add_del_reply_1992deab"
 	vppMsgSetPunt             = "set_punt_47d0e347"
 	vppMsgSetPuntReply        = "set_punt_reply_e8d4e804"
+	vppMsgPuntRedirect        = "add_del_ip_punt_redirect_v2_9e804227"
+	vppMsgPuntRedirectReply   = "add_del_ip_punt_redirect_v2_reply_e8d4e804"
 	vppMsgRAConfig            = "sw_interface_ip6nd_ra_config_3eb00b1c"
 	vppMsgRAConfigReply       = "sw_interface_ip6nd_ra_config_reply_e8d4e804"
 	vppMsgLCPEthertype        = "lcp_ethertype_enable_f893dae1"
@@ -151,7 +153,7 @@ var vppMessages = []string{
 	vppMsgIPRouteDump, vppMsgIPRouteDetails, vppMsgMPLSTableAddDel, vppMsgMPLSTableReply,
 	vppMsgMPLSRouteAddDel, vppMsgMPLSRouteReply, vppMsgMPLSRouteDump, vppMsgMPLSRouteDetails,
 	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgIPMrouteAddDel, vppMsgIPMrouteReply,
-	vppMsgL2Xconnect, vppMsgL2XconnectReply, vppMsgNeighbor, vppMsgNeighborReply, vppMsgSetPunt, vppMsgSetPuntReply,
+	vppMsgL2Xconnect, vppMsgL2XconnectReply, vppMsgNeighbor, vppMsgNeighborReply, vppMsgSetPunt, vppMsgSetPuntReply, vppMsgPuntRedirect, vppMsgPuntRedirectReply,
 	vppMsgRAConfig, vppMsgRAConfigReply, vppMsgLCPEthertype, vppMsgLCPEthertypeReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
 }
 
@@ -250,6 +252,8 @@ const (
 	// FIB_API_PATH_TYPE_ICMP_UNREACH and _PROHIBIT: drop and answer with ICMP
 	vppPathUnreach  = 5
 	vppPathProhibit = 6
+	// FIB_API_PATH_TYPE_DVR: out of the interface with the Ethernet header it came with
+	vppPathDVR = 8
 	// FIB_API_PATH_TYPE_INTERFACE_RX: as if the packet had come in on the interface
 	vppPathIfRx = 9
 
@@ -574,6 +578,18 @@ func vppPuntProtoMsg(id uint16, client, ctx uint32, v6 bool, proto uint8) []byte
 	e.bool(v6)
 	e.u8(proto)
 	e.u16(0) // the union is as long as its longest member (l4)
+	return e.b
+}
+
+// vppPuntRedirectMsg sends the IPv4 packets from rx that VPP would punt out of tx, as they
+// came.
+func vppPuntRedirectMsg(id uint16, client, ctx, rx, tx uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(true)
+	e.u32(rx)
+	e.u8(0) // IPv4
+	e.u32(1)
+	e.path(vppPath{SwIfIndex: tx, Type: vppPathDVR, Proto: vppNHIP4})
 	return e.b
 }
 

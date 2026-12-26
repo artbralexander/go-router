@@ -378,6 +378,7 @@ func cliTree() *cliNode {
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			lispShowNode(), // cli_lisp.go
 			kw("ip", "IP information",
+				rsvpShowNode(), explicitPathsShowNode(), // cli_te.go
 				lispIPShowNode("ipv4"),
 				ddnsShowNode(),
 				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
@@ -513,7 +514,7 @@ func cliTree() *cliNode {
 			hostsShowNode(),
 			dhcpShowNode(),
 			srShowNode(), // cli_sr.go
-			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
+			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode(), teShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
 			mvpnShowNode(),                     // mvpn_unit.go
@@ -535,6 +536,7 @@ func cliTree() *cliNode {
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
+		teExecNode(),         // cli_te.go
 		redundancyExecNode(), // HA (cli_cfgsync.go)
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),

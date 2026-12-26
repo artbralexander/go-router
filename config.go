@@ -46,6 +46,8 @@ type Config struct {
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
+	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
+	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
 	// PerfMeasure holds configured link delays, SRLG the shared risk link groups of
 	// interfaces (flexalgo_config.go)
 	PerfMeasure *PerfMeasureConfig `json:"performance_measurement,omitempty"`
@@ -451,6 +453,8 @@ type OSPFConfig struct {
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -520,7 +524,9 @@ type ISISConfig struct {
 	MetricStyle  string   `json:"metric_style,omitempty"`
 	Redistribute []string `json:"redistribute"`
 	// SR is segment routing (sr_config.go).
-	SR          *SRIGPConfig `json:"segment_routing,omitempty"`
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE          *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	FlexAlgoIGP              // flexalgo_config.go
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
@@ -865,6 +871,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
+		return nil, err
+	}
+	if err := c.validateTE(); err != nil { // traffic engineering (te_config.go)
 		return nil, err
 	}
 	if err := c.validateVRFs(); err != nil {

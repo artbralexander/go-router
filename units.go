@@ -730,6 +730,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// before everything that takes labels, so that the global block is free (sr_unit.go)
 	add(r.srUnit())
+	add(r.teUnit()) // te_unit.go
 	add(r.evpnMPLSUnit())
 
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},

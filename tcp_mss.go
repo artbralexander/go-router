@@ -187,6 +187,8 @@ func tcpMSSCounters() ([]tcpMSSCounter, error) {
 // VPP carries GRE over IPv4 only, and clamps no MSS.
 func tunnelKernelReason(ic InterfaceConf) string {
 	switch {
+	case ic.GRE != nil && ic.GRE.Mode == modeMPLSTE:
+		return "a label switched path: its routes carry the packets" // te_rib.go
 	case ic.GRE != nil && isIPsecMode(ic.GRE.Mode):
 		return "tunnel mode " + ic.GRE.mode().words + " (IPsec runs in the kernel)" // ipsec_run.go
 	case ic.GRE.access():
@@ -212,7 +214,7 @@ func tunnelVPPModes(c *Config, set func(name, why string)) {
 			set(ic.Name, "tcp adjust-mss")
 		}
 		why := tunnelKernelReason(ic)
-		if ic.GRE == nil || why == "" {
+		if ic.GRE == nil || why == "" || ic.GRE.Mode == modeMPLSTE {
 			continue
 		}
 		if ic.GRE.access() { // both the port the address is on and the one towards the provider

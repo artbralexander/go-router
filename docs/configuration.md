@@ -2125,6 +2125,51 @@ A block that is not complete is not used, and `show isis flex-algo` or
 `performance_measurement`, `srlg`, and `flex_algo` in the address families of
 `segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
 
+### MPLS traffic engineering
+
+```
+mpls traffic-eng tunnels                          ! off by default
+mpls traffic-eng reoptimize timers frequency 3600 ! seconds, the default; 0 never
+ip rsvp signalling hello                          ! find lost neighbors (4 hellos)
+ip rsvp signalling refresh interval 30000         ! ms, the default
+ip rsvp signalling refresh misses 4               ! the default
+ip rsvp signalling refresh reduction              ! RFC 2961
+ip explicit-path name south
+ index 10 next-address 10.0.2.3                   ! index is optional; also: next-address strict
+ index 20 next-address loose 192.0.2.9
+ index 30 exclude-address 10.0.7.1
+interface GigabitEthernet0/0
+ mpls traffic-eng tunnels                         ! tunnels may use the link
+ mpls traffic-eng administrative-weight 20        ! default: the IGP's metric
+ mpls traffic-eng attribute-flags 0x1
+ mpls traffic-eng backup-path Tunnel9             ! link protection
+ ip rsvp bandwidth 100000 50000                   ! kb/s in all [and per reservation]; default 75 %
+interface Tunnel1
+ ip unnumbered Loopback0
+ tunnel mode mpls traffic-eng
+ tunnel destination 192.0.2.4
+ tunnel mpls traffic-eng path-option 10 explicit name south lockdown
+ tunnel mpls traffic-eng path-option 20 dynamic
+ tunnel mpls traffic-eng bandwidth 20000
+ tunnel mpls traffic-eng priority 5 4             ! setup and hold, default 7 7
+ tunnel mpls traffic-eng affinity 0x1 mask 0xFF   ! default 0x0 mask 0xFFFF
+ tunnel mpls traffic-eng path-selection metric igp ! default: te
+ tunnel mpls traffic-eng autoroute announce
+ tunnel mpls traffic-eng autoroute metric relative -5 ! or: metric absolute 10
+ tunnel mpls traffic-eng record-route
+ tunnel mpls traffic-eng fast-reroute
+router ospf 1
+ mpls traffic-eng area 0
+ mpls traffic-eng router-id Loopback0             ! default: the OSPF router ID
+router isis
+ mpls traffic-eng level-2                         ! or level-1
+ mpls traffic-eng router-id Loopback0
+```
+
+Changes apply without resetting an adjacency; a tunnel moves without loss. In JSON:
+`mpls_traffic_eng`, at the top level, in a tunnel's `gre`, and under `ospf` and `isis`. [mpls-te.md](mpls-te.md)
+explains the commands, their limits and how to check a tunnel.
+
 ### LDP label allocation
 
 LDP binds labels to connected, static, OSPF and IS-IS routes, never to iBGP or eBGP
