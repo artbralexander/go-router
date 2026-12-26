@@ -1437,7 +1437,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	// PKI: the trustpoints the web UI and syslog look up, expiry warnings (pki_api.go)
 	pki := add(&unit{name: "pki", class: classUpdate,
-		spec:  func(c *Config) any { return c.PKI },
+		spec:  pkiSpec,
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)

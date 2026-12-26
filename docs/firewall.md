@@ -91,11 +91,15 @@ ip access-list extended TO-PARTNERS
 - The router resolves each name itself, through its DNS forwarder when `ip dns server` runs
   (its local records, views and cache apply), otherwise through the servers in
   `/etc/resolv.conf`. It asks for A and AAAA records and follows CNAMEs.
-- It asks again when the shortest TTL of the answer runs out: at least every 5 seconds, at
-  most every hour. A negative answer (NXDOMAIN, no records) empties the name's addresses
-  until the next lookup, after the SOA's TTL and 5 minutes at most. A failed lookup (timeout, SERVFAIL) keeps
-  the previous addresses and is retried every 30 seconds, so a DNS outage does not cut
-  traffic that was allowed.
+- A and AAAA are separate questions. Each is asked again when the shortest TTL of its answer
+  runs out: at least every 5 seconds, at most every hour. A negative answer (NXDOMAIN, no
+  such record) removes the name's addresses of that family until the next lookup, after the
+  SOA's TTL (30 seconds without an SOA) and 5 minutes at most.
+- A failed lookup (timeout, SERVFAIL, REFUSED) keeps the previous addresses of that family,
+  for as long as it fails, and is retried after 30 seconds, so a DNS outage does not cut
+  traffic that was allowed. While the servers answer for the other family, the wait doubles
+  up to an hour: some servers fail for every AAAA question. `show object-group` then says
+  `last lookup failed: AAAA: ...`; the IPv4 addresses are up to date all the same.
 - With `ip dns server`, only the router's own forwarder is asked, never the servers in
   `/etc/resolv.conf`. Every name is looked up again when the forwarder starts and when its
   configuration changes, so a new `ip host` applies at once. A lookup that is running at that
@@ -115,7 +119,8 @@ ip access-list extended TO-PARTNERS
 
 `show object-group` prints each name with its current addresses and TTL, or why the last
 lookup failed; `GET /api/object-groups/fqdn` gives every name with its groups, addresses,
-TTL, time of the last answer, seconds to the next lookup, and lookup and failure counts.
+TTL, time of the last answer, seconds to the next lookup, and the counts of questions (A and
+AAAA separately) and failures.
 The shadowed-rule analysis never treats a group with names as covering another rule.
 
 ### Dynamic groups filled by rules
