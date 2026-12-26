@@ -153,7 +153,7 @@ more "IPv6" 95000 "$b" "$(tx netflix)"
 b=$(rx netflix)
 ip netns exec h1 timeout 3 openssl s_client -quic -alpn h3 -servername www.netflix.com -connect 203.0.113.80:443 </dev/null >/tmp/quic.out 2>&1
 more "QUIC: OpenSSL's client" 1000 "$b" "$(rx netflix)"
-b=$(rx ssh); ip netns exec h1 timeout 2 nc 203.0.113.80 2022 </dev/null >/dev/null 2>&1
+b=$(rx ssh); (sleep 1; echo SSH-2.0-client; sleep 1) | ip netns exec h1 timeout 3 nc 203.0.113.80 2022 >/dev/null 2>&1
 more "SSH on another port, by the server's banner" 40 "$b" "$(rx ssh)"
 b=$(rx unknown); ip netns exec h1 tool say 10.1.0.10 203.0.113.80:4000
 more "an unknown protocol is unknown" 500 "$b" "$(rx unknown)"
