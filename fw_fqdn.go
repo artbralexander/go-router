@@ -221,11 +221,14 @@ func (s *fqdnStore) fail(q fqdnQuestion, err error, now time.Time) {
 	e.Lookups++
 	e.Failures++
 	f, other := &e.fam[b2i(q.v6)], &e.fam[b2i(!q.v6)]
-	if f.failSince.IsZero() {
+	switch {
+	case f.failSince.IsZero():
 		f.failSince, f.retry = now, fqdnRetry
-	} else if !other.Resolved.Before(f.failSince) {
+	case other.Err != "": // an outage: soon again, however long the wait was before
+		f.retry = fqdnRetry
+	case !other.Resolved.Before(f.failSince):
 		// the servers are there and answer for the other family: it is this question they
-		// do not like. In an outage both fail, and the wait stays short
+		// do not like
 		f.retry = min(2*f.retry, fqdnMaxRefresh)
 	}
 	f.Err, f.Next = err.Error(), now.Add(f.retry)

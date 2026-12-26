@@ -339,12 +339,22 @@ func TestFQDNFamiliesApart(t *testing.T) {
 		return
 	}
 	nA, nAAAA := count(24 * time.Hour)
-	if nA < 280 || nA > 290 || nAAAA < 24 || nAAAA > 35 {
+	if nA < 280 || nA > 290 || nAAAA < 24 || nAAAA > 45 {
 		t.Errorf("%d questions for A, %d for AAAA in a day", nA, nAAAA)
 	}
 	if _, _, _, err := s.m[n].view(); err != "AAAA: server answered SERVFAIL" {
 		t.Errorf("%q", err)
 	}
+	// an outage now: the long wait for AAAA does not come back for either
+	rcode[dnsTypeA] = rcodeServFail
+	count(3 * time.Hour)
+	if a, b := s.m[n].fam[0].retry, s.m[n].fam[1].retry; a != fqdnRetry || b != fqdnRetry {
+		t.Errorf("in an outage: A again after %s, AAAA after %s", a, b)
+	}
+	has("[192.0.2.1] []")
+	rcode[dnsTypeA] = rcodeOK
+	ask(a)
+
 	// new servers: asked at once, and the wait starts from the beginning
 	s.recheck()
 	ask(aaaa)
