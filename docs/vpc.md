@@ -124,9 +124,11 @@ with `mode on` is held down: without LACP the device could not tell that a link 
 The last row has a price: while one daemon is dead, a leg that fails and returns gives no
 redundancy until the daemon runs again. The daemon is supervised and restarts within seconds.
 
-A router whose daemon is dead does not react to failures either. If its own cable to a device
-fails in that time, the other router is not told, and hosts on orphan ports of the dead one do
-not reach the device until the daemon is back.
+A router whose daemon is dead does not react to failures either. **A daemon that is dead and a cable to a
+device that fails in the same time** are therefore a double failure that costs traffic: the dead one's kernel still keeps
+frames from the peer link away from that device, so whatever arrives at the living router for it is
+lost until the daemon is back. That is the traffic of the living router's orphan ports, and about half
+of that from other vPCs. The other direction, from the device, goes on.
 
 ## Looking at it
 

@@ -61,19 +61,28 @@ def send(iface, dst, tag, count, pps):
 
 
 def count(ifaces, tags):
-    socks = []
-    for i in ifaces.split(","):
-        if i not in [n for _, n in socket.if_nameindex()]:
-            continue  # the cable to a VTEP that is gone
-        s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-        s.bind((i, 0))
-        # promiscuous: unknown unicast is for another address
-        s.setsockopt(263, 1, struct.pack("IHH8s", socket.if_nametoindex(i), 1, 0, b""))
-        socks.append(s)
+    socks, waiting = [], ifaces.split(",")
+
+    def listen():
+        for i in waiting[:]:
+            if i not in [n for _, n in socket.if_nameindex()]:
+                continue  # the cable to a router that is gone, and may come back
+            waiting.remove(i)
+            s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+            s.bind((i, 0))
+            # promiscuous: unknown unicast is for another address
+            s.setsockopt(263, 1, struct.pack("IHH8s", socket.if_nametoindex(i), 1, 0, b""))
+            socks.append(s)
+
+    listen()
     print("ready", flush=True)
     seen = {t: collections.Counter() for t in tags}
+    looked = time.monotonic()
     while not stop:
+        if waiting and time.monotonic() - looked > 0.2:
+            listen()
+            looked = time.monotonic()
         for s in select.select(socks, [], [], 0.2)[0]:
             try:
                 b, addr = s.recvfrom(2048)

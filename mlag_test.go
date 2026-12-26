@@ -591,6 +591,24 @@ func TestVPCFailures(t *testing.T) {
 			w.ok()
 		}
 	})
+	t.Run("both paths fail while the other daemon is frozen and passes for this router", func(t *testing.T) {
+		w := vsUp(t, 11)
+		w.legs["A1"] = false
+		w.until(5*time.Second, "B passes for A", func() bool { return w.b.k.pass[1] })
+		w.b.frozen = true // its filter stays as it is, whatever happens to the links
+		w.link, w.alive = false, false
+		w.legs["A1"] = true
+		w.until(60*time.Second, "A carries on alone", open(w.a, 1))
+		if !w.a.k.cut {
+			t.Fatal("A has not cut the peer link", w.dump())
+		}
+		w.link = true // and B still passes
+		w.run(30 * time.Second)
+		w.ok()
+		w.b.frozen, w.alive = false, true
+		w.until(120*time.Second, "both in use again", func() bool { return w.settled() == "" })
+		w.ok()
+	})
 	t.Run("a planned stop", func(t *testing.T) {
 		w := vsUp(t, 8)
 		if !w.a.c.leave(w.now) {

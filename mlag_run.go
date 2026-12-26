@@ -149,12 +149,18 @@ func (x *vpcRuntime) pause(ctx context.Context, i int, d time.Duration) bool {
 
 // ---------------------------------------------------------------- the workers
 
-const vpcPoll = 50 * time.Millisecond
+const (
+	vpcPoll = 50 * time.Millisecond
+	// while a bundle forms: the partner uses the link as soon as LACP agrees, and what it
+	// sends until the leg is open is lost
+	vpcPollJoin = 10 * time.Millisecond
+)
 
 func (x *vpcRuntime) fast(ctx context.Context) {
 	var last, setup time.Time
 	said := ""
-	for x.pause(ctx, vpcPokeFast, vpcPoll) {
+	poll := vpcPoll
+	for x.pause(ctx, vpcPokeFast, poll) {
 		p, now := x.planNow(), time.Now()
 		if now.Sub(setup) > time.Second {
 			setup = now
@@ -173,6 +179,10 @@ func (x *vpcRuntime) fast(ctx context.Context) {
 		}
 		for range 5 { // a step often leads to the next one
 			w := x.core.wants()
+			poll = vpcPoll
+			if slices.ContainsFunc(w.Legs, func(l vpcWantLeg) bool { return l.Gate == vpcGateJoin }) {
+				poll = vpcPollJoin
+			}
 			if err := x.k.Apply(p, w); err != nil && now.Sub(last) > 10*time.Second {
 				last = now
 				x.log.Warn("vpc: the kernel refused a change", "err", err)
