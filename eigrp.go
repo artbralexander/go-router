@@ -505,7 +505,11 @@ func (r *EIGRP) updateLocal() {
 			continue
 		}
 		o := c.RedistOptions[rt.Proto]
-		m := cmp.Or(o.Metric, c.DefaultMetric)
+		x, ok := igpApply(rt, nil, 0, o.RouteMap, r.pol, rt.Metric)
+		if !ok {
+			continue
+		}
+		m := cmp.Or(x.eigrp, o.Metric, c.DefaultMetric)
 		var v eVec
 		switch {
 		case m != nil:
@@ -519,16 +523,12 @@ func (r *EIGRP) updateLocal() {
 			r.noMet[rt.Proto] = true
 			continue
 		}
-		x, ok := igpApply(rt, nil, 0, o.RouteMap, r.pol, rt.Metric)
-		if !ok {
-			continue
-		}
 		put(p, rt.Proto, v, true, eExt{RID: addrToU32(r.rid()), Tag: x.Tag, Metric: rt.Metric, Proto: protoEIGRP[rt.Proto]})
 	}
 	for proto := range r.noMet {
 		if !r.warned["metric "+proto] {
 			r.warned["metric "+proto] = true
-			r.log.Warn("redistributed routes have no metric and are not advertised: set \"metric\" on the redistribute line or \"default-metric\"", "from", proto)
+			r.log.Warn("redistributed routes have no metric and are not advertised: set \"metric\" on the redistribute line or in its route-map, or \"default-metric\"", "from", proto)
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(r.ifs)) {

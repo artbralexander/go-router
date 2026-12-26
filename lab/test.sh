@@ -31,6 +31,7 @@ unit|2|go|900|the whole Go suite (go test -count=1 .); unit:REGEX runs a subset
 race|2|lab|1800|the Go suite under the race detector on Linux with Go 1.24
 cli|2|go|600|CLI: transcripts, completion, help, commit mode, show output
 config|2|go|600|configuration: differential, lifecycle, round trip, validation, reconciler
+sweep|3|go|1800|every configuration command typed, saved, loaded and removed, and every pair of lines that could replace each other; reports only what no rule explains (LAB_SWEEP_JOBS processes)
 stateful|2|go|900|randomised configuration sequences with invariants (--seed, LAB_ITER)
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
 kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
@@ -60,6 +61,7 @@ ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
+srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
@@ -261,8 +263,9 @@ s_quick() {
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
 s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
-# every configuration command swept (LAB_SWEEP=all), and every configuration compared (LAB_FULL), not a share of them as in the unit suite
-s_config() { LAB_SWEEP=all LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+# every configuration compared (LAB_FULL), not a share of them as in the unit suite; every command: the sweep suite
+s_config() { LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+s_sweep() { LAB_SWEEP=all gotest "$1" -count=1 -timeout 28m -run "${2:-^Test(Sweep|CLITypedLine|NoOverwrite)}"; }
 s_stateful() {
   local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
   echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."
@@ -558,6 +561,7 @@ s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

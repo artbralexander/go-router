@@ -30,7 +30,8 @@ func srShowNode() *cliNode {
 			kw("connected-prefix-sid-map", "SIDs of this router's prefixes, and the SIDs in use", fam((*cliCtx).showSRConnected)...),
 			kw("mapping-server", "Mapping server entries, configured and received", fam((*cliCtx).showSRMapping)...),
 		),
-		srteShowNode()) // cli_srte.go
+		srteShowNode(), // cli_srte.go
+		srv6ShowNode()) // cli_srv6.go
 }
 
 // withSR fetches the status and hands it to f, unless segment routing is off.
@@ -211,8 +212,8 @@ func (c *cliCtx) showSRMapping(v6 bool) error {
 }
 
 // srIGPShowNode is "segment-routing" under show isis and show ip ospf.
-func srIGPShowNode(proto string) *cliNode {
-	return kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs").do(func(c *cliCtx, _ []string) error {
+func srIGPShowNode(proto string, sub ...*cliNode) *cliNode {
+	return kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs", sub...).do(func(c *cliCtx, _ []string) error {
 		return c.showSROf(proto)
 	})
 }

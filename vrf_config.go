@@ -53,6 +53,7 @@ type VRFBGPConfig struct {
 	// options of the VRF's address families and backdoor networks (bgp_afopts.go)
 	AFOptions map[string]BGPAFOptions `json:"af_options,omitempty"`
 	Backdoor  []string                `json:"backdoor_networks,omitempty"`
+	SRv6      map[string]VRFSRv6      `json:"srv6,omitempty"` // ipv4, ipv6: the locator of the VRF's SID (srv6_config.go)
 }
 
 // vrfParams are the effective (defaulted, parsed) settings of a VRF.

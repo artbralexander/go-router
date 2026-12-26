@@ -173,7 +173,7 @@ func addSRGrammar(g map[string]*cliNode) {
 		}
 	}
 	addSRTEGrammar(g)
-	g[modeGlobal].children = append(g[modeGlobal].children, kw("segment-routing", "Segment routing", srDataplaneNodes()...))
+	srv6Keyword(g[modeGlobal], srDataplaneNodes()...) // beside "srv6" (srv6_config.go)
 
 	sr := func(p **SRIGPConfig) *SRIGPConfig {
 		if *p == nil {
@@ -181,8 +181,7 @@ func addSRGrammar(g map[string]*cliNode) {
 		}
 		return *p
 	}
-	g[modeISIS].children = append(g[modeISIS].children, kw("segment-routing", "Segment routing",
-		srIGPNodes(func(b *iosB) *SRIGPConfig { return sr(&b.isis().SR) })...))
+	srv6Keyword(g[modeISIS], srIGPNodes(func(b *iosB) *SRIGPConfig { return sr(&b.isis().SR) })...)
 	g[modeOSPF].children = append(g[modeOSPF].children, kw("segment-routing", "Segment routing",
 		srIGPNodes(func(b *iosB) *SRIGPConfig { return sr(&b.ospf().SR) })...))
 	attr := func(f func(b *iosB) *bool) *cliNode {

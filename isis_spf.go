@@ -12,7 +12,8 @@ type isisNodeInfo struct {
 	prefixes map[netip.Prefix]reachInfo
 	overload bool
 	att      bool
-	mt       isisMTInfo // what it says about the IPv6 topology (isis_mt.go)
+	srv6     *isisSRv6Info // srv6_isis.go
+	mt       isisMTInfo    // what it says about the IPv6 topology (isis_mt.go)
 }
 
 // parseNodes groups the live LSP fragments of a level per node and extracts
@@ -51,6 +52,10 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 				ni.prefixes[p] = reachInfo{m, down}
 			}
 		}
+		if ni.srv6 == nil {
+			ni.srv6 = &isisSRv6Info{}
+		}
+		ni.srv6.add(l.tlvs(), s.name) // srv6_isis.go
 		for _, t := range l.tlvs() {
 			switch t.t {
 			case tlvMTs, tlvMTISReach, tlvMTIPv6Reach:
@@ -179,6 +184,7 @@ func (s *ISIS) spf(lv *isisLevel) {
 	lv.auto = nil
 	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
+	s.srv6Learn(lv, nodes) // srv6_isis.go
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
 	if s.multiTopology() { // IPv6 has its own tree (isis_mt.go)

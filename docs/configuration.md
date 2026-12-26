@@ -61,8 +61,9 @@ In `configure terminal`:
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
 - `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
-  configured, because those lines turn multicast routing on by themselves; remove them
-  first.
+  configured in that table, because those lines turn multicast routing on by themselves; remove
+  them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
+  NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
   until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.
@@ -1989,6 +1990,7 @@ route-map NAME permit|deny SEQ
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
  match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
+ set metric BANDWIDTH DELAY RELIABILITY LOAD MTU  ! for redistribution into EIGRP only
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -2052,7 +2054,13 @@ Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interf
 % Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
 ```
 
-Enter the addresses again after it. Entering the VRF the interface is already in changes
+Enter the addresses again after it.
+
+The `ip pim` and `ip igmp` lines go too, with a message, when the interface leaves a VRF that has
+`ip multicast-routing vrf NAME` for the default table, or for a VRF without that line, while
+multicast routing is off in the default table: they would turn it on there. Where it is on, they stay.
+
+Entering the VRF the interface is already in changes
 nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
 A configuration file or API upload is taken as written, with both the VRF and the
 addresses.
@@ -2375,6 +2383,44 @@ stay with the kernel while a firewall is configured. Measured results and the fu
 design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). JSON:
 `forwarding_backend`, `forwarding_xdp_mode`, `forwarding_entries` and
 `interface_backends` (`[{"name": "eth3", "backend": "linux"}]`) in the `mpls` object.
+
+## Segment routing over IPv6 (SRv6)
+
+Off by default. [srv6.md](srv6.md) explains it, with a complete example and the security of
+the domain's border.
+
+```
+segment-routing srv6
+ encapsulation source-address 2001:db8:ffff::1
+ locators
+  locator MAIN
+   prefix fc00:0:1::/48 block-len 32 node-len 16 func-bits 16
+  locator MICRO
+   format usid-f3216
+   prefix fcbb:bb00:1::/48
+!
+interface GigabitEthernet0/0
+ segment-routing srv6
+!
+router isis
+ segment-routing srv6 locator MAIN
+!
+router bgp 65000
+ address-family vpnv4
+  neighbor 2001:db8:ffff::2 encapsulation-type srv6
+ address-family ipv4 vrf red
+  segment-routing srv6 locator MAIN
+  segment-routing srv6 alloc mode per-vrf
+```
+
+- `segment-routing srv6` on an interface makes it part of the SR domain. Packets to SIDs are
+  accepted there only, and dropped at every other interface.
+- A locator that is named before it is defined is no error; `show segment-routing srv6
+  manager` lists it as a problem.
+- Two locators may not overlap, and the encapsulation source may not be inside a micro-SID
+  locator.
+- A VRF whose locator is missing, or whose SID is not in the kernel, is announced with its
+  MPLS label as before.
 
 ## L2VPN: pseudowires and VPLS
 
@@ -3184,6 +3230,8 @@ router rip                                   ! RIP for IPv4; nothing runs withou
  distance 90 10.0.0.2 0.0.0.0 10             ! what 10.0.0.2 advertises, of access list 10
  distribute-list 10 in eth0
  distribute-list prefix PL out
+ distribute-list gateway GW in               ! only from the neighbors that prefix list GW permits
+ distribute-list prefix PL gateway GW in eth0
  offset-list 10 in 3 eth0
  maximum-paths 4
  auto-summary                                ! off unless configured

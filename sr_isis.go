@@ -15,7 +15,18 @@ import (
 
 // capabilityTLVs are the Router Capability TLVs of our LSPs (fragment 0).
 func (s *ISIS) capabilityTLVs(lv *isisLevel) [][]byte {
-	return s.packCaps(append(s.srCapSubTLVs(lv), s.flexDefSubTLVs()...)) // flexalgo_isis.go
+	subs := s.srCapSubTLVs(lv)
+	for _, x := range s.srv6Caps() { // srv6_isis.go
+		// both data planes name the algorithms, which may be said once (RFC 8667 3.2)
+		if !slices.ContainsFunc(subs, func(o []byte) bool { return o[0] == x[0] }) {
+			subs = append(subs, x)
+		}
+	}
+	subs = append(subs, s.flexDefSubTLVs()...) // flexalgo_isis.go
+	if len(subs) == 0 || !s.routerID.Is4() {
+		return nil
+	}
+	return s.packCaps(subs)
 }
 
 // adjSubTLVs are the sub-TLVs of the extended IS reachability entry for adjs: the one
@@ -30,7 +41,11 @@ func (s *ISIS) adjSubTLVs(level int, c *isisCircuit, adjs []*isisAdj, mt uint16)
 			out = append(out, x)
 		}
 	}
-	return append(out, s.srAdjSubTLVs(c, adjs, mt)...)
+	out = append(out, s.srAdjSubTLVs(c, adjs, mt)...)
+	for _, a := range adjs {
+		out = append(out, s.srv6EndX(c, a, mt)...) // srv6_isis.go
+	}
+	return out
 }
 
 // prefixSubTLVs are the sub-TLVs of a prefix we advertise at level lv.

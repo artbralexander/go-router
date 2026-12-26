@@ -1196,15 +1196,20 @@ func TestEIGRPShowCommands(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	for cmd, want := range map[string]string{
-		"show ip eigrp neighbors":              "10.1.0.2",
-		"show ip eigrp neighbors detail":       "10.1.0.2",
-		"show ip eigrp topology":               "10.255.0.2/32",
-		"show ip eigrp topology all-links":     "10.255.0.2/32",
-		"show ip eigrp topology 10.255.0.2/32": "10.1.0.2",
-		"show ip eigrp interfaces":             "Lo",
-		"show ip eigrp interfaces detail":      "Hello",
-		"show ip eigrp traffic":                "Hello",
-		"show ip protocols":                    "10.1.0.2",
+		"show ip eigrp neighbors":                                   "10.1.0.2",
+		"show ip eigrp neighbors detail":                            "10.1.0.2",
+		"show ip eigrp topology":                                    "10.255.0.2/32",
+		"show ip eigrp topology all-links":                          "10.255.0.2/32",
+		"show ip eigrp topology 10.255.0.2/32":                      "10.1.0.2",
+		"show ip eigrp interfaces":                                  "Lo",
+		"show ip eigrp interfaces detail":                           "Hello",
+		"show ip eigrp traffic":                                     "Hello",
+		"show ip protocols":                                         "10.1.0.2",
+		"show eigrp address-family ipv4 neighbors":                  "10.1.0.2",
+		"show eigrp address-family ipv4 100 topology all-links":     "10.255.0.2/32",
+		"show eigrp address-family ipv4 vrf red 100 interfaces":     "Lo",
+		"show eigrp address-family ipv4 100 topology 10.255.0.2/32": "10.1.0.2",
+		"show eigrp address-family ipv4 7 neighbors":                "autonomous system 100 here, not in 7",
 	} {
 		out := &strings.Builder{}
 		c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}

@@ -160,7 +160,7 @@ func addEIGRPGrammar(g map[string]*cliNode) {
 					return nil
 				}).key(2)))),
 			number("variance", "Control load balancing variance", "<1-128>", "Metric variance multiplier", func(a *EIGRPAF) *int { return &a.Variance }),
-			distributeListNode(!v6, map[bool]string{false: "prefix", true: "prefix-list"}[v6], func(b *iosB) *[]DistributeList { return &b.eaf().DistributeLists }),
+			distributeListNode(!v6, false, map[bool]string{false: "prefix", true: "prefix-list"}[v6], func(b *iosB) *[]DistributeList { return &b.eaf().DistributeLists }),
 			kw("timers", "Adjust routing timers", kw("active-time", "How long a route may stay active before a neighbor is reset",
 				param("<1-65535>", "Minutes").set(func(b *iosB, t []string) error { n := atoi(t[2]); b.eaf().ActiveTime = &n; return nil }).key(2),
 				kw("disabled", "No limit").set(func(b *iosB, _ []string) error { n := 0; b.eaf().ActiveTime = &n; return nil }).key(2)))}

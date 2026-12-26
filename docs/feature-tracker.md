@@ -56,9 +56,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng ([rip.md](rip.md)); not RFC 2091 demand circuits | `router rip`, `ipv6 router rip` | done |
+| RIPv2 and RIPng ([rip.md](rip.md)); open: triggered RIP (RFC 2091), `metric transparent`, SHA authentication (RFC 4822), several RIPng processes per table | `router rip`, `ipv6 router rip` | done |
 | Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | done |
-| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); not nonstop forwarding, leak maps, several processes per table | `router eigrp` | done |
+| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); open: nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads | `router eigrp` | done |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |
@@ -73,9 +73,11 @@ unchanged. The change that finishes a feature updates its row here.
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
 | Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
-| Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
+| Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators per algorithm, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
 | SR policies (RFC 9256) with explicit segment lists, dynamic paths by node SID or flexible algorithm, binding SIDs, steering of BGP, VPN and labeled unicast routes by colour, policies received and reflected in BGP (RFC 9830). Left out: originating them in BGP, null end point, `steering invalid drop`, segment types other than labels, SRv6 | `segment-routing traffic-eng` | done |
-| SRv6 | `segment-routing srv6` | wave 3 |
+| SRv6: locators, micro-SIDs, L3VPN (RFC 9252), IS-IS (RFC 9352), closed border ([srv6.md](srv6.md)) | `segment-routing srv6` | merging |
+| SRv6: OSPFv3 (RFC 9513), EVPN over SRv6 | `segment-routing srv6` | next, after the row above |
+| SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |

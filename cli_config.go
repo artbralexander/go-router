@@ -446,7 +446,7 @@ func (s *cfgSession) flush() {
 // apply posts the whole configuration without saving it and waits for the daemon.
 func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
-		if len(l.children) > 0 && s.needsDefinition(l) {
+		if len(l.children) > 0 && s.needsDefinition(l) && !plainTunnel(l) {
 			if halfIPsec(l) {
 				return fmt.Errorf("%s: \"tunnel mode ipsec ipv4|ipv6\" needs \"tunnel protection ipsec profile NAME\"", l.text)
 			}
@@ -584,7 +584,46 @@ func (s *cfgSession) report(line string, err error) {
 	if errors.As(err, &ce) && ce.pos >= 0 {
 		fmt.Fprintf(s.c.out, "%s\n%s^\n", line, strings.Repeat(" ", ce.pos))
 	}
-	fmt.Fprintln(s.c.out, err)
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "%") {
+		msg = "% " + msg // every refusal starts with it, for the eye and for scripts
+	}
+	fmt.Fprintln(s.c.out, msg)
+}
+
+// retype deals with a line that the block has at i already. Usually there is nothing to do.
+// But when "device-role router", "device-role host" and "device-role router" are typed
+// before anything is applied, the block has the first two and the second one counts: then
+// the line moves to the end, where the last word is said.
+func (s *cfgSession) retype(list *[]*cfgLine, i int) {
+	l := (*list)[i]
+	words := strings.Fields(l.text)
+	if !slices.ContainsFunc((*list)[i+1:], func(o *cfgLine) bool {
+		f, n := strings.Fields(strings.TrimPrefix(o.text, "no ")), 0
+		for n < len(f) && n < len(words) && f[n] == words[n] {
+			n++
+		}
+		return n > 0 && n >= min(len(f), len(words))-1
+	}) {
+		return
+	}
+	read := func() (string, bool) {
+		c, err := parseIOS(renderCfgTree(s.tree))
+		if err != nil {
+			return "", false
+		}
+		return renderIOS(c), true
+	}
+	was := *list
+	before, ok := read()
+	if !ok {
+		return
+	}
+	*list = append(slices.Delete(slices.Clone(was), i, i+1), l)
+	// a line that counts, and is shown, stays where it is
+	if after, ok := read(); !ok || after == before || strings.Contains(before, l.text+"\n") {
+		*list = was
+	}
 }
 
 // keyOf is how many leading tokens identify the setting a line configures.
@@ -731,11 +770,22 @@ func (s *cfgSession) set(line string) {
 		fmt.Fprintf(s.c.out, "%% VRF %s not configured\n", canon[2])
 		return
 	}
+	oldVRF := ""
+	if moving {
+		for _, l := range *list {
+			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok {
+				oldVRF = name
+			}
+		}
+	}
 	k := keyOf(n, canon, root)
 	var keep []*cfgLine
-	for _, l := range *list {
+	for i, l := range *list {
 		lt := strings.TrimPrefix(l.text, "no ")
 		if lt == text && l.text == text {
+			if !n.multi {
+				s.retype(list, i)
+			}
 			return // already configured
 		}
 		if s.mode() == modeIf && promotes(canon, l.text) {
@@ -754,7 +804,7 @@ func (s *cfgSession) set(line string) {
 		keep = append(keep, l)
 	}
 	if moving && !slices.ContainsFunc(*list, func(l *cfgLine) bool { return l.text == text }) {
-		keep = s.dropAddresses(keep, "enabling", canon[2])
+		keep = s.dropMulticast(s.dropAddresses(keep, "enabling", canon[2]), oldVRF, canon[2])
 	}
 	*list = append(keep, &cfgLine{text: text})
 }
@@ -842,7 +892,7 @@ func (s *cfgSession) negate(line string) {
 			return false
 		}
 		for _, l := range *list {
-			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
+			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, isMulticastLine) && multicastTable(s.tree, l) == vrf {
 				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\", \"ip igmp\", \"ip msdp\" or \"ip mroute\" is configured (%s): remove those lines first\n", l.text)
 				return
 			}
@@ -864,7 +914,13 @@ func (s *cfgSession) negate(line string) {
 	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
+	// "no ip multicast-routing" is about the default table, as on IOS: a VRF has its own line
+	multicast := s.mode() == modeGlobal && (text == "ip multicast-routing" || text == "ipv6 multicast-routing")
 	for _, l := range *list {
+		if multicast && strings.HasPrefix(l.text, text+" vrf ") {
+			keep = append(keep, l)
+			continue
+		}
 		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
@@ -875,10 +931,11 @@ func (s *cfgSession) negate(line string) {
 		keep = append(keep, l)
 	}
 	if leftVRF != "" {
-		keep = s.dropAddresses(keep, "disabling", leftVRF)
+		keep = s.dropMulticast(s.dropAddresses(keep, "disabling", leftVRF), leftVRF, "")
 	}
 	*list = keep
-	removed += s.negateLDPLabel(canon) // ldp_label.go
+	removed += s.negateLDPLabel(canon)     // ldp_label.go
+	removed += s.negateBundle(canon, list) // cli_negate.go
 	before := len(*list)
 	s.negateCascade(canon) // cli_negate.go
 	removed += before - len(*list)

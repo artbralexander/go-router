@@ -43,6 +43,10 @@ type Route struct {
 	VNI    uint32   `json:"vni,omitempty"`
 	// Alt are extra equal-cost paths (ECMP); NextHop/Ifindex is the first path.
 	Alt []PathNH `json:"alt,omitempty"`
+	// SID is the SRv6 segment the packets are sent to (Encap "srv6", srv6_vrf.go); SIDSrc
+	// the outer source address, set when the route is programmed.
+	SID    netip.Addr `json:"sid,omitzero"`
+	SIDSrc netip.Addr `json:"-"`
 	// Type is "" for a route that forwards, or "blackhole", "unreachable" or
 	// "prohibit" for a static route that discards (static.go).
 	Type string `json:"type,omitempty"`
@@ -80,12 +84,13 @@ type PathNH struct {
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
 	Color   uint32     `json:"color,omitempty"`     // see Route.Color
+	SID     netip.Addr `json:"sid,omitzero"`        // see Route.SID
 	from    *Peer      // see Route.from
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, Color: r.Color, from: r.from}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, SID: r.SID, Color: r.Color, from: r.from}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -109,10 +114,10 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom && r.Color == o.Color &&
-		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && r.SID == o.SID && r.SIDSrc == o.SIDSrc && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.Color == b.Color && a.from == b.from
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.SID == b.SID && a.Color == b.Color && a.from == b.from
 		})
 }
 
@@ -183,6 +188,7 @@ type MainRIB struct {
 	switched func()           // called, with mu held, when paths failed or came back: must not block (sr_rib.go)
 	deadNb   map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
 	reach    func(pe netip.Addr, mpls bool) bool
+	reachSID func(sid netip.Addr) bool // srv6_vrf.go
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu

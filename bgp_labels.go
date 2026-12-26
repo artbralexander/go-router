@@ -291,6 +291,10 @@ func nextHopChanged(a *pathAttrs, best *bgpPath) bool {
 // for a local route or an unchanged next hop, else a label of this router. nil
 // means the route cannot be advertised (no label left). Caller holds mu.
 func (b *BGP) vpnOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []byte {
+	if l, ok := srv6OutLabel(a, best); ok { // srv6_bgp.go
+		b.labelUnuse(n, s)
+		return l
+	}
 	if best.src == nil || !nextHopChanged(a, best) {
 		b.labelUnuse(n, s)
 		return best.extra
@@ -334,6 +338,9 @@ func (b *BGP) shownOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []b
 			return nil
 		}
 		return best.extra
+	}
+	if l, ok := srv6OutLabel(a, best); ok && isVPN(n.Fam) { // srv6_bgp.go
+		return l
 	}
 	key := n
 	if wire.labeled() {

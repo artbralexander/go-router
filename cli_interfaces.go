@@ -270,6 +270,11 @@ func (s *cfgSession) checkInterface(canon []string, remove bool) bool {
 			return false
 		}
 	}
+	if !remove && slices.ContainsFunc(s.tree, func(l *cfgLine) bool {
+		return strings.HasPrefix(l.text, "interface ") && linuxName(strings.TrimPrefix(l.text, "interface ")) == name && plainTunnel(l)
+	}) {
+		s.create(name) // there is a block, but no tunnel yet: its lines are held until they describe one
+	}
 	if remove || known[name] {
 		return true
 	}
@@ -279,15 +284,20 @@ func (s *cfgSession) checkInterface(canon []string, remove bool) bool {
 	}
 	if validNewInterface(name, known) {
 		if newVirtualPort.MatchString(name) {
-			if s.creating == nil {
-				s.creating = map[string]bool{}
-			}
-			s.creating[name] = true
+			s.create(name)
 		}
 		return true
 	}
 	fmt.Fprintf(s.c.out, "%% Invalid interface %q\n", label)
 	return false
+}
+
+// create notes an interface that is not defined yet (needsDefinition).
+func (s *cfgSession) create(name string) {
+	if s.creating == nil {
+		s.creating = map[string]bool{}
+	}
+	s.creating[name] = true
 }
 
 func (s *cfgSession) needsDefinition(l *cfgLine) bool {
@@ -338,6 +348,15 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return false // what is missing is a reason in "show mpls traffic-eng tunnels" (te_config.go)
 	}
 	return !(src && (dst || clat) || transport && user)
+}
+
+// plainTunnel: a tunnel interface with settings, but nothing yet about the tunnel. As on IOS
+// (and in a file) that is accepted: the interface comes up when the tunnel is described.
+func plainTunnel(l *cfgLine) bool {
+	name := linuxName(strings.TrimPrefix(l.text, "interface "))
+	return tunnelNameRE.MatchString(name) && !slices.ContainsFunc(l.children, func(x *cfgLine) bool {
+		return strings.HasPrefix(x.text, "tunnel ") || strings.HasPrefix(x.text, "wireguard ") || strings.HasPrefix(x.text, "source ") || strings.HasPrefix(x.text, "ppp ")
+	})
 }
 
 // halfIPsec: "tunnel mode ipsec" is not valid without "tunnel protection", and the two are
