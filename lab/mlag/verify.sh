@@ -362,7 +362,7 @@ section config "changes and a wrong key" && {
   check "va says so" has va 'has another .key' "show vpc peer-keepalive"
   event "and the right one again" 300 25 change_vb $'vpc domain 7\nkey lab-vpc-key'
   healthy "after it"
-  event "vPC 1 is shut down on vb" 1500 10 change_vb $'interface po1\nshutdown'
+  event "vPC 1 is shut down on vb" 300 10 change_vb $'interface po1\nshutdown'
   event "and brought up again" 300 20 change_vb $'interface po1\nno shutdown'
   healthy "after it"
   pairs=$all
