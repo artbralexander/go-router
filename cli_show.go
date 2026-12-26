@@ -33,6 +33,7 @@ var routeCodes = map[string]string{
 	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
 	protoLISP:   "l", // what a proxy ITR attracts (lisp_dp.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	srv6Proto:   "s", // the SIDs of an SRv6 locator of this router (srv6.go)
 	protoSub:    "U", // a subscriber's Framed-Route (subscriber.go)
 	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
@@ -40,7 +41,7 @@ var routeCodes = map[string]string{
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - EIGRP or DHCP,
        B - BGP, O - OSPF, i - IS-IS, R - RIP, A - Babel, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - routes of VPN clients, PPP users and subscribers,
-       N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
+       N - 464XLAT, MAP and 6rd, l - LISP proxy ITR, s - SRv6 locator,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -136,6 +137,8 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	switch e.Encap {
 	case "mpls":
 		via += " (vrf default), label " + labelsText(e.Labels)
+	case "srv6": // srv6_vrf.go
+		via += " (vrf default), sid " + e.SID.String()
 	case "vxlan":
 		via += fmt.Sprintf(" onlink, vni %d", e.VNI)
 	case "":
@@ -160,6 +163,9 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		if len(p.Labels) > 0 {
 			alt += ", label " + labelsText(p.Labels)
+		}
+		if p.SID.IsValid() {
+			alt += ", sid " + p.SID.String()
 		}
 		if age != "" {
 			alt += ", " + age
@@ -820,6 +826,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.LargeComm != "" {
 			fmt.Fprintf(c.out, "      Large Community: %s\n", r.LargeComm)
+		}
+		if r.SID != "" { // srv6_bgp.go
+			fmt.Fprintf(c.out, "      SRv6 SID: %s%s\n", r.SID, map[bool]string{true: " (" + r.SIDBehavior + ")"}[r.SIDBehavior != ""])
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)

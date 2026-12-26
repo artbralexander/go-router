@@ -61,6 +61,7 @@ ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
+srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
@@ -560,6 +561,7 @@ s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

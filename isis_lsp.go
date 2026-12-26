@@ -440,6 +440,9 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 			add(p.Masked(), reachInfo{metric: m})
 		}
 	}
+	for _, l := range s.srv6Locators() { // srv6_isis.go
+		add(l.Prefix, reachInfo{})
+	}
 	if lv.n == 2 {
 		for p, m := range s.lv1Leak() {
 			add(p, reachInfo{metric: m})
@@ -554,9 +557,9 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
 	}
-	items = append(items, s.srBindingTLVs()...)  // sr_isis.go
-	items = append(items, s.flexSRLGTLVs(lv)...) // flexalgo_isis.go
-	return fixed, items
+	items = append(items, s.srBindingTLVs()...)         // sr_isis.go
+	items = append(items, s.flexSRLGTLVs(lv)...)        // flexalgo_isis.go
+	return fixed, append(items, s.srv6LocatorTLVs()...) // srv6_isis.go
 }
 
 // lspFlags is the flags byte of our LSPs: ATT, OL and the IS type.
@@ -599,6 +602,7 @@ func (s *ISIS) originate(lv *isisLevel) {
 	lv.dirty = false
 	lv.ownAt = time.Now()
 	active := map[lspID]bool{}
+	s.srv6Adjacencies() // srv6_isis.go
 	fixed, items := s.ownTLVs(lv)
 	s.installFragments(lv, 0, s.lspFlags(lv), fixed, items, active)
 	for _, c := range s.circuits {
