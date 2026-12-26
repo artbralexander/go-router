@@ -926,7 +926,15 @@ wait_for 90 "and the sham links are back" sh -c 'for f in ip ipv6; do bgprouter 
 wait_for 60 "type-5: host3 reaches FRR's side" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
 echo "== Route churn =="
-base=$(fib "Routes in VPP")
+# The VTEP address has just changed, and routes still come back: the number to return to is one
+# that has stood for ten seconds.
+base=$(fib "Routes in VPP") still=0
+for i in $(seq 90); do
+  sleep 1; n=$(fib "Routes in VPP")
+  if [ "$n" = "$base" ]; then still=$((still + 1)); else base=$n still=0; fi
+  [ $still -ge 10 ] && break
+done
+echo "    routes in VPP before: $base"
 for round in 1 2; do
   for i in $(seq 0 1999); do echo "route add 10.200.$((i/250)).$((i%250))/32 dev lo"; done | ip netns exec peer ip -batch -
   wait_for 90 "round $round: 2000 OSPF externals in VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -ge $((base + 2000)) ]"
