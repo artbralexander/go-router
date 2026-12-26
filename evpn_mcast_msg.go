@@ -120,6 +120,14 @@ func (r *evpnRoute) mcRespTime() int {
 	return int(r.Tail[4])
 }
 
+// mcLeaveNum is the synchronization number of a type 8 route: another one is another leave.
+func (r *evpnRoute) mcLeaveNum() uint32 {
+	if len(r.Tail) != 6 {
+		return 0
+	}
+	return binary.BigEndian.Uint32(r.Tail)
+}
+
 func mcAddrText(a netip.Addr) string {
 	if !a.IsValid() {
 		return "[*]"

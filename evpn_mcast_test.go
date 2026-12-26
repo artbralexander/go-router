@@ -204,7 +204,7 @@ func (r *mcRig) deliver(vtep, from, sender string, src, g netip.Addr, got map[st
 			if p == "po1" {
 				// a segment's port: the designated forwarder, and local bias
 				f, on := r.dps[vtep].filter[p]
-				if on && from == "vxlan" && (!f.DF || sender == "10.0.0.1" || sender == "10.0.0.2") {
+				if on && from == "vxlan" && (!f.DF || slices.Contains(f.Peers, r.dps[vtep].marks[ip(sender)])) {
 					continue
 				}
 				if keys, on := st.Joined[p]; on && st.Snoop && !slices.Contains(st.All, p) && !r.dead[vtep] &&
@@ -249,6 +249,15 @@ func (r *mcRig) send(vtep, port string, src, g netip.Addr) (got map[string]int, 
 
 func (r *mcRig) check(when string, exact bool) {
 	r.t.Helper()
+	if more := r.excess(when); exact && more != "" {
+		r.t.Fatal(more)
+	}
+}
+
+// excess fails when a host lacks a packet or gets one twice, and returns the first case of a
+// VTEP that gets a group without need.
+func (r *mcRig) excess(when string) (more string) {
+	r.t.Helper()
 	type origin struct{ vtep, port string }
 	for _, o := range []origin{{"10.0.0.1", "s1"}, {"10.0.0.2", "po1"}, {"10.0.0.3", "s1"}, {"10.0.0.4", "s1"}} {
 		if !r.nodes[o.vtep].up[o.port] || r.off[o.vtep] {
@@ -292,13 +301,34 @@ func (r *mcRig) check(when string, exact bool) {
 					}
 				}
 				for _, a := range to {
-					if exact && !need[a] && o.vtep != "10.0.0.4" {
-						r.t.Fatalf("%s: (%s,%s) from %s goes to %s, where nobody wants it; hosts %s", when, src, g, o.vtep, a, r.describe())
+					if more == "" && !need[a] && o.vtep != "10.0.0.4" {
+						more = fmt.Sprintf("%s: (%s,%s) from %s goes to %s, where nobody wants it; hosts %s\n%s", when, src, g, o.vtep, a, r.describe(), r.dump(a))
 					}
 				}
 			}
 		}
 	}
+	return more
+}
+
+// dump is what a VTEP knows.
+func (r *mcRig) dump(a string) string {
+	v := r.nodes[a].e.mcast.vnis[mhVNI]
+	if v == nil {
+		return "off"
+	}
+	s := ""
+	for n, p := range v.ports {
+		s += fmt.Sprintf("port %q seg %v groups", n, v.segs[n])
+		for g, x := range p.groups {
+			s += fmt.Sprintf(" %v%+v", g, x.wants(g, r.clock))
+		}
+		s += fmt.Sprintf(" leaves %v linger %v synced %v\n", p.leaves, p.linger, v.syncedAll(p))
+	}
+	for n := range v.sent {
+		s += n.String() + "\n"
+	}
+	return s
 }
 
 func (r *mcRig) describe() string {
@@ -368,8 +398,9 @@ func TestMcastSelective(t *testing.T) {
 func TestMcastRandom(t *testing.T) {
 	sets := []func() mcSet{func() mcSet { return mcSet{} }, func() mcSet { return mcSet{} }, anySource,
 		func() mcSet { return from("198.51.100.1") }, func() mcSet { return from("198.51.100.1", "198.51.100.2") }, func() mcSet { return allBut("198.51.100.2") }}
-	for seed := int64(1); seed <= 12; seed++ {
+	for seed := int64(1); seed <= 60; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
 			r := newMcRig(t, seed)
 			r.addHosts()
 			r.host("three").v2 = seed%3 == 0
@@ -398,7 +429,13 @@ func TestMcastRandom(t *testing.T) {
 				}
 				if r.rnd.Intn(3) > 0 { // sometimes several at once
 					r.run(20 * time.Second)
-					r.check(fmt.Sprint("step ", step, " ", what), true)
+					what = fmt.Sprint("step ", step, " ", what)
+					if r.excess(what) != "" {
+						// a source that a host excludes in answer to a query goes on for the
+						// membership time (RFC 3376 section 6.4.1), and no longer
+						r.run(mcMembership + mcQueryEvery + 20*time.Second)
+						r.check(what, true)
+					}
 				}
 			}
 		})

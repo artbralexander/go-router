@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -222,6 +223,10 @@ type mcLeave struct {
 	until time.Time
 	resp  int  // tenths of a second, as announced
 	mine  bool // this VTEP has heard it and asks the hosts
+	num   uint32
+	// the last one of another VTEP
+	from netip.Addr
+	fnum uint32
 }
 
 type mcAsk struct {
@@ -236,6 +241,7 @@ type mcPort struct {
 	router [2]time.Time // until when there is a multicast router, per family
 	rv2    [2]bool      // the last query heard knows no sources
 	leaves map[mcKey]mcLeave
+	left   map[netip.Addr]time.Time // segment: until when a join from another VTEP may be older than a leave heard here
 	linger map[mcKey]mcLinger7
 	asks   []mcAsk
 	over   bool      // more groups than the limit
@@ -249,9 +255,10 @@ type mcLinger7 struct {
 
 // mcSeg is what the engine needs to know of a segment's port.
 type mcSeg struct {
-	ESI esiID
-	Up  bool
-	DF  bool
+	ESI   esiID
+	Up    bool
+	DF    bool
+	Peers string // the other VTEPs: when one goes, what it heard last may not have been announced
 }
 
 type mcRemote struct { // an IMET route
@@ -309,6 +316,7 @@ type evpnMcast struct {
 	out    []mcOut // to send when the lock is free
 	lease  time.Time
 	learn  time.Duration
+	num    uint32    // counts the leaves announced
 	still  time.Time // the daemon stood still: no selective sending before
 
 	// toRouter gives a report to the multicast routing of this router
@@ -376,7 +384,7 @@ func (m *evpnMH) mcSegs() map[uint32]map[string]mcSeg {
 			if out[vni] == nil {
 				out[vni] = map[string]mcSeg{}
 			}
-			out[vni][port] = mcSeg{s.ESI, s.up, s.up && s.df[vni].DF}
+			out[vni][port] = mcSeg{s.ESI, s.up, s.up && s.df[vni].DF, fmt.Sprint(s.with)}
 		}
 	}
 	return out
@@ -423,11 +431,13 @@ func (x *evpnMcast) route(n nlri, best *bgpPath, uses []evpnProg) {
 				v.dirty = true
 				if had && got == nil {
 					x.lostSync(v, old)
+				} else if !had {
+					x.lateSync(v, *got)
 				}
 			}
 		case evpnLeaveSync:
 			if got != nil {
-				x.leaveSync(v, got, r.mcRespTime())
+				x.leaveSync(v, got, r.mcRespTime(), r.mcLeaveNum())
 			}
 		}
 	}
@@ -487,7 +497,24 @@ func (x *evpnMcast) lostSync(v *mcVNI, r mcRoute) {
 		return
 	}
 	p.linger[r.key] = mcLinger7{r.flags, now.Add(mcLinger)}
-	fam := mcFam(r.key.Grp)
+	p.askAll(mcFam(r.key.Grp), now)
+}
+
+// lateSync: a join that another VTEP heard before this one heard a leave of the group. The
+// leave did not include it, so the hosts are asked again.
+func (x *evpnMcast) lateSync(v *mcVNI, r mcRoute) {
+	p := v.segPort(r.esi)
+	if p == nil || !x.e.now().Before(p.left[r.key.Grp]) {
+		return
+	}
+	if r.flags&mcExclude != 0 && r.key.Src.IsValid() {
+		return // what is not wanted cannot be left
+	}
+	x.ask(v, p, &mcGroup{src: map[netip.Addr]time.Time{}}, r.key.Grp, []netip.Addr{r.key.Src})
+}
+
+// askAll starts general queries on a port.
+func (p *mcPort) askAll(fam int, now time.Time) {
 	for _, a := range p.asks {
 		if !a.key.Grp.IsValid() && a.key.Src == mcAnyOf(fam) {
 			return // asked already
@@ -512,13 +539,22 @@ func mcFam(a netip.Addr) int {
 }
 
 // leaveSync: another VTEP of a segment has heard a leave, and asks.
-func (x *evpnMcast) leaveSync(v *mcVNI, r *mcRoute, resp int) {
+func (x *evpnMcast) leaveSync(v *mcVNI, r *mcRoute, resp int, num uint32) {
 	p := v.segPort(r.esi)
 	now := x.e.now()
-	if p == nil || now.Before(p.leaves[r.key].until) {
+	if p == nil {
 		return
 	}
-	x.leaving(p, r.key, mcLeave{until: now.Add(time.Duration(resp) * 100 * time.Millisecond), resp: resp})
+	l, ok := p.leaves[r.key]
+	if ok && l.from == r.orig && l.fnum == num {
+		return // the same again
+	}
+	l.from, l.fnum = r.orig, num
+	until := now.Add(time.Duration(resp) * 100 * time.Millisecond)
+	if until.After(l.until) {
+		l.until = until
+	}
+	x.leaving(p, r.key, l)
 }
 
 // leaving ends what was heard here by the end of a leave, unless a host reports again.
@@ -666,6 +702,9 @@ func (x *evpnMcast) record(v *mcVNI, p *mcPort, g *mcGroup, r igmpRecord, v3 boo
 	}
 	excl := now.Before(g.ex)
 	want := func(s netip.Addr) bool { t, ok := g.src[s]; return ok && !t.IsZero() }
+	if onSeg && (r.Type == igmpToInclude || r.Type == igmpBlockOld) && len(p.left) < v.plan.Limit {
+		p.left[r.Group] = now.Add(mcLastCount*mcLastEvery + time.Duration(v.plan.Delay)*time.Second)
+	}
 	// the sources that hosts want, for a leave: of a segment also those that others heard
 	known := func() []netip.Addr {
 		m := map[netip.Addr]bool{}
@@ -782,10 +821,12 @@ func (x *evpnMcast) ask(v *mcVNI, p *mcPort, g *mcGroup, grp netip.Addr, srcs []
 	for _, s := range srcs {
 		k := mcKey{grp, s}
 		if onSeg {
-			if now.Before(p.leaves[k].until) {
-				continue
-			}
-			x.leaving(p, k, mcLeave{until: now.Add(wait), resp: int(wait / (100 * time.Millisecond)), mine: true})
+			// also while one is under way: a host may have reported since it began
+			l := p.leaves[k]
+			l.until, l.resp, l.mine = now.Add(wait), int(wait/(100*time.Millisecond)), true
+			x.num++
+			l.num = x.num
+			x.leaving(p, k, l)
 		} else if s.IsValid() {
 			if t := g.src[s]; !t.IsZero() && t.After(now.Add(wait)) {
 				g.src[s] = now.Add(wait)
@@ -793,7 +834,9 @@ func (x *evpnMcast) ask(v *mcVNI, p *mcPort, g *mcGroup, grp netip.Addr, srcs []
 		} else {
 			g.end(now.Add(wait))
 		}
-		if !slices.ContainsFunc(p.asks, func(a mcAsk) bool { return a.key == k }) {
+		if i := slices.IndexFunc(p.asks, func(a mcAsk) bool { return a.key == k }); i >= 0 {
+			p.asks[i].left = mcLastCount
+		} else {
 			p.asks = append(p.asks, mcAsk{k, mcLastCount, now})
 		}
 	}
@@ -948,7 +991,7 @@ func (x *evpnMcast) sync(now time.Time) {
 				ports: map[string]*mcPort{}, imets: map[nlri]mcRemote{}, smets: map[nlri]mcRoute{}, syncs: map[nlri]mcRoute{},
 				sent: map[nlri]string{}, elsew: mcSets{}, dirty: true}
 			for _, name := range append([]string{""}, v.Ports...) {
-				v.ports[name] = &mcPort{name: name, groups: map[netip.Addr]*mcGroup{}, leaves: map[mcKey]mcLeave{}, linger: map[mcKey]mcLinger7{}}
+				v.ports[name] = &mcPort{name: name, groups: map[netip.Addr]*mcGroup{}, leaves: map[mcKey]mcLeave{}, linger: map[mcKey]mcLinger7{}, left: map[netip.Addr]time.Time{}}
 			}
 			x.vnis[vni] = v
 			v.stop = x.dp.McListen(v.mcDev, func(port string, h mcHeard) { x.hear(vni, port, h) })
@@ -973,7 +1016,11 @@ func (x *evpnMcast) sync(now time.Time) {
 				if p := v.ports[name]; p != nil && !seg.Up && v.segs[name].Up {
 					clear(p.groups) // the port-channel is down: the others ask the hosts
 					clear(p.leaves)
+					clear(p.left)
 					p.asks = nil
+				} else if p != nil && seg.Up && seg.Peers != v.segs[name].Peers {
+					p.askAll(0, now)
+					p.askAll(1, now)
 				}
 			}
 			v.segs, v.dirty = s, true
@@ -994,9 +1041,8 @@ func (x *evpnMcast) portTimers(v *mcVNI, p *mcPort, now time.Time) (changed bool
 		// what was refused is not known: every group until the hosts have said it again
 		if p.probe.IsZero() {
 			p.probe = now.Add(mcLinger)
-			for fam := range 2 {
-				p.asks = append(p.asks, mcAsk{mcKey{Src: mcAnyOf(fam)}, mcLastCount, now})
-			}
+			p.askAll(0, now)
+			p.askAll(1, now)
 		} else if !now.Before(p.probe) {
 			p.over, p.probe, changed = false, time.Time{}, true
 		}
@@ -1017,6 +1063,7 @@ func (x *evpnMcast) portTimers(v *mcVNI, p *mcPort, now time.Time) (changed bool
 			}
 		}
 	}
+	maps.DeleteFunc(p.left, func(_ netip.Addr, t time.Time) bool { return !now.Before(t) })
 	for k, l := range p.linger {
 		if !now.Before(l.until) {
 			delete(p.linger, k)
@@ -1121,7 +1168,7 @@ func (x *evpnMcast) settle(v *mcVNI, now time.Time) {
 						if !k.Src.IsValid() {
 							f |= mcExclude
 						}
-						r.Tail = []byte{0, 0, 0, 0, byte(min(l.resp, 255)), f}
+						r.Tail = append(binary.BigEndian.AppendUint32(nil, l.num), byte(min(l.resp, 255)), f)
 						want[mcKeyOf(r)] = mcAdvert{r, v.syncECs(seg.ESI)}
 					}
 				}
