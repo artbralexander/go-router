@@ -166,10 +166,14 @@ func TestSRv6FlexNetwork(t *testing.T) {
 			}
 			r1.s.mu.Unlock()
 			eventually(t, 10*time.Second, "4's locator in 1's border", func() bool { return slices.Contains(n1.state().Border, pfx("fc00:80:4::/48")) })
-			st := r1.s.FlexStatus()
-			if len(st.Flex) != 1 || !st.Flex[0].Active || len(st.Flex[0].Locators) != 2 || st.Flex[0].Locators[1].Node != "0000.0000.0004" || st.Flex[0].Locators[1].Unused != "" {
-				t.Errorf("status %+v", st)
-			}
+			eventually(t, 10*time.Second, "both locators in 1's status", func() bool {
+				st := r1.s.FlexStatus()
+				if len(st.Flex) != 1 || !st.Flex[0].Active || len(st.Flex[0].Locators) != 2 {
+					return false
+				}
+				l := st.Flex[0].Locators[1]
+				return l.Node == "0000.0000.0004" && l.Unused == ""
+			})
 			if p := r1.s.srv6LocatorProblems(); len(p) != 0 {
 				t.Errorf("problems %v", p)
 			}

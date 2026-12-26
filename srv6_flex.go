@@ -67,6 +67,12 @@ func (s *ISIS) srv6Announced(lv *isisLevel) (out []srv6Loc) {
 	return out
 }
 
+// srv6Own reports whether p is a locator of this router, announced or not.
+func (s *ISIS) srv6Own(p netip.Prefix) bool {
+	st := s.srv6Node().state()
+	return st != nil && slices.ContainsFunc(st.Locators, func(l srv6Loc) bool { return l.Prefix == p })
+}
+
 // isisPassLocator is a locator TLV's entry for a locator of the other level. The attribute
 // flags are a must here: they say that the prefix is not this router's own.
 func isisPassLocator(p netip.Prefix, algo uint8, metric uint32, down bool) []byte {
@@ -88,7 +94,6 @@ func (s *ISIS) flexPassLocators(lv *isisLevel) (out [][]byte) {
 	if o == nil || lv.n == 1 && !s.cfg.LeakL2L1 {
 		return nil
 	}
-	own := s.srv6Locators()
 	for _, a := range lv.flex.active() {
 		if !o.flex.has(a) {
 			continue
@@ -102,7 +107,7 @@ func (s *ISIS) flexPassLocators(lv *isisLevel) (out [][]byte) {
 			} else {
 				ok = r.rank == 0 // what came down does not go up again
 			}
-			if !ok || m > isisMaxPathMetric || !s.flexLocAgreed(p, a) || slices.ContainsFunc(own, func(l srv6Loc) bool { return l.Prefix == p }) {
+			if !ok || m > isisMaxPathMetric || !s.flexLocAgreed(p, a) || s.srv6Own(p) {
 				continue
 			}
 			out = append(out, isisPassLocator(p, a, m, lv.n == 1))
@@ -170,7 +175,7 @@ func (s *ISIS) flexLocAgreed(p netip.Prefix, algo uint8) bool {
 // routes.
 func (s *ISIS) flexLocRoutes(merged map[netip.Prefix]*Route) map[netip.Prefix]*Route {
 	s.locUnused = map[netip.Prefix]string{}
-	own, found := s.srv6Locators(), map[netip.Prefix]*Route{}
+	found := map[netip.Prefix]*Route{}
 	for _, n := range []int{2, 1} { // level 1 goes first unless it only has it from level 2
 		lv := s.lv[n]
 		if lv == nil {
@@ -180,7 +185,7 @@ func (s *ISIS) flexLocRoutes(merged map[netip.Prefix]*Route) map[netip.Prefix]*R
 			for p, r := range lv.flex.algos[a].locs {
 				switch {
 				case n == 1 && r.rank > 0 && found[p] != nil:
-				case slices.ContainsFunc(own, func(l srv6Loc) bool { return l.Prefix == p }):
+				case s.srv6Own(p):
 					s.locUnused[p] = "it is a locator of this router"
 				case !s.flexLocAgreed(p, a):
 					s.locUnused[p] = "it is announced for several algorithms"
