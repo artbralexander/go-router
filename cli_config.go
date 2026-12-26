@@ -43,6 +43,8 @@ type cfgSession struct {
 	entered bool     // the last line only entered a sub-mode
 	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
+	took    bool     // a line was applied
+	refused []string // why lines were refused, during a replay
 
 	offline  bool   // editing a candidate in the daemon (cfgmerge.go): no router to talk to
 	deferred bool   // commit mode: nothing applies until "commit"
@@ -394,6 +396,7 @@ func (s *cfgSession) flush() {
 	}
 	err := s.apply(s.cur)
 	if err == nil {
+		s.took = true
 		s.dirty, s.batch, s.good = false, nil, s.snapshot()
 		if s.source == "" && s.commitModeOn() {
 			s.startCommitMode() // "service commit-mode" was just applied: the next lines wait for "commit"
@@ -421,16 +424,22 @@ func (s *cfgSession) flush() {
 	// replaying a batch that failed to start would restart the router once per line
 	var failed startError
 	if s.force || len(lines) <= 1 || errors.As(err, &failed) {
+		s.refused = append(s.refused, err.Error())
 		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
 		return
 	}
-	s.force = true
+	s.force, s.took, s.refused = true, false, nil
 	defer func() { s.force = false }()
 	for _, l := range lines {
 		s.handle(l)
 		if s.dirty {
 			s.flush()
 		}
+	}
+	// Lines that need each other are all refused one by one, as incomplete: that says
+	// nothing about what was wrong with them together.
+	if why := err.Error(); !s.took && !slices.Contains(s.refused, why) {
+		fmt.Fprintf(s.c.out, "%% Configuration rejected: %s\n", why)
 	}
 }
 

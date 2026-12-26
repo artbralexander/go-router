@@ -11,7 +11,7 @@ for h in md5 sha; do
   docker run --rm -v "$root:/src:ro" -v "$out:/out" -w /src -e CGO_ENABLED=0 -e LAB_L2TP_PCAP=/out/$h.pcap -e LAB_L2TP_HASH="${h#md5}" golang:1.24-alpine \
     go test -count=1 -run TestL2TP3Capture . >"$out/go.log" 2>&1 || { cat "$out/go.log"; exit 2; }
 done
-docker run --rm -i -v "$out:/out" alpine:3.21 sh -s <<'Y'
+docker run --rm -i -v "$out:/out" alpine:3.25 sh -s <<'Y'
 apk add -q tshark >/dev/null || exit 2
 pass=0 failed=0
 check() { c=$1; shift; if "$@" >/tmp/o 2>&1; then echo "  PASS $c"; pass=$((pass+1)); else echo "  FAIL $c"; sed 's/^/    | /' /tmp/o | tail -20; failed=$((failed+1)); fi; }

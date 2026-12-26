@@ -130,7 +130,7 @@ kea() { # kea [OPTION-JSON]: (re)start the DHCPv6 server
     "pd-pools": [{"prefix": "$PD", "prefix-len": 56, "delegated-len": 56}]}],
   "loggers": [{"name": "kea-dhcp6", "output_options": [{"output": "/tmp/kea6.log"}], "severity": "INFO"}]}}
 EOC
-  KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none ip netns exec isp kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
+  KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none KEA_LOG_FILE_DIR=/tmp ip netns exec isp kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
   keapid=$!
 }
 router() { # router: starts the router under test with the configuration on stdin

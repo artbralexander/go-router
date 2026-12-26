@@ -106,6 +106,8 @@ func (w *qosNftWriter) qosMatchConds(m QoSMatch, at *qosWhere) []qosCond {
 			v = "{ " + strings.Join(parts, ", ") + " }"
 		}
 		return []qosCond{{"4", "ip dscp " + neg + v}, {"6", "ip6 dscp " + neg + v}}
+	case nbarIsApp(m.Protocol):
+		return w.nbarConds(m, at) // nbar_config.go
 	case m.Protocol != "":
 		fam := map[string]string{"ip": "4", "ipv6": "6"}[m.Protocol]
 		if m.Not {

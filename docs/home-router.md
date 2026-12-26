@@ -90,7 +90,7 @@ one while IPv6CP is up:
   `ip route 0.0.0.0 0.0.0.0 pppoe0`, with `no ppp default-route`.
 - With `no fib-install` the router writes no routes, so pppd installs the default itself.
 
-For a named session VRF, pppd 2.5.1 runs a generated net-pre-up script
+For a named session VRF, pppd runs a generated net-pre-up script
 before address negotiation on every connection. The script
 replaces the corresponding system hook and needs an executable temporary
 directory. Subscriber PD routes and the client's discard route also use
