@@ -218,11 +218,27 @@ func wireParsers() map[string]func([]byte) {
 		"link state databases": lsFuzzDBs,
 		"bgp orf":              func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
 		"bgp aigp":             func(b []byte) { decodeAIGP(b) },
-		"bgp update":           func(b []byte) { decodeUpdateAP(b, true, nil) },
-		"kernel route event":   func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
-		"kernel link event":    func(b []byte) { parseKernelEvent(rtmNewLink, b) },
-		"bgp update addpath":   func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
-		"dhcp":                 func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
+		"bgp prefix-sid": func(b []byte) { // srv6_bgp.go
+			checkPrefixSID(b)
+			a := &pathAttrs{PrefixSID: b}
+			if s, ok := a.srv6L3(); ok {
+				s.restore(0xfffff)
+				s.transpose()
+			}
+			a.stripSRv6()
+			srv6RouteSID(&bgpPath{Attrs: &pathAttrs{PrefixSID: b}, extra: mplsLabelField(5, true)}, false)
+		},
+		"isis srv6": func(b []byte) { // srv6_isis.go
+			for _, t := range []uint8{tlvSRv6Locator, tlvRouterCap, tlvExtISReach} {
+				(&isisSRv6Info{}).add([]tlv{{t, b}}, func(s sysID) string { return string(s[:]) })
+			}
+		},
+		"srv6 route":         func(b []byte) { parseSRv6Route(b) },
+		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
+		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
+		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
+		"dhcp":               func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go

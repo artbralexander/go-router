@@ -233,7 +233,9 @@ is what lets a tunnel move without needing its bandwidth twice.
 already has (`te_frr.go`): on link failure it writes the protected labels again with the backup
 tunnel's label on top, sends the path's Path messages through the backup under its own address as sender
 (section 6.4.3), and tells the head (error 25/3). The merge point finds the path by session, LSP
-ID and name. When the backup itself goes, the path ends.
+ID and name. When the backup itself goes, the path ends. That the failed
+link's addresses leave the topology does not matter: a tunnel that was found to end at the next hop
+stays its backup.
 
 **Interoperability.** Path messages carry an ADSPEC, because freeRtr drops those without one.
 A loose hop is expanded with this router's database. Reservations for several paths of a tunnel

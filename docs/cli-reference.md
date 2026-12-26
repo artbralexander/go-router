@@ -282,7 +282,7 @@ from the `linux` shell:
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
-| `show ip route A.B.C.D` | Network in the routing table (longest match) |
+| `show ip route A.B.C.D` | Network in the routing table (longest match), with every next hop of a multipath route |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
 | `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
@@ -736,6 +736,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip eigrp topology all-links`, `show ip eigrp topology active` | Also the paths that are not feasible; only the routes that are being computed, with the neighbors they wait for |
 | `show ip eigrp topology A.B.C.D`, `show ip eigrp topology A.B.C.D/M` | Every path of one destination with its metric components and external data |
 | `show ip eigrp interfaces`, `show ip eigrp interfaces detail`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show eigrp address-family ipv4 neighbors`, `show eigrp address-family ipv6 vrf NAME 100 topology` | The commands `neighbors`, `topology`, `interfaces` and `traffic` in the spelling of named mode, with an optional VRF and AS |
 | `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
 | `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
 | `show ipv6 eigrp neighbors detail`, `show ipv6 eigrp interfaces detail`, `show ipv6 eigrp topology all-links`, `show ipv6 eigrp topology active`, `show ipv6 eigrp topology X:X::X`, `show ipv6 eigrp topology X:X::X/M` | The detailed forms, as for IPv4 |
@@ -841,6 +842,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
@@ -928,6 +930,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 |---|---|
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
+| `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, problems |
+| `show segment-routing srv6 locator` | SRv6 locators of this router and their state |
+| `show segment-routing srv6 locator WORD` | One locator |
+| `show segment-routing srv6 sid` | Local SIDs: behavior, VRF or neighbor, packets, errors, and why one is not installed |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
 | `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj` ([segment routing](segment-routing.md): its two blocks as ranges, and adjacency SIDs) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
@@ -1090,7 +1096,7 @@ See [lisp.md](lisp.md).
 | `clear ipv6 dhcp binding *\|X:X::X\|X:X::X/M` | Forgets DHCPv6 leases: all, one address, or one delegated prefix, whose route is removed at once (the router that held it gets NoBinding at its next renewal and asks again); `POST /api/dhcp6/clear` |
 | `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
-| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
+| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons; below it, the connections between members that are not offloaded, and why |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
 | `show firewall acceleration flows` | Connections offloaded to the flowtable (software or hardware) with their tuples and counters |
 | `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
@@ -1431,6 +1437,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
+| `/api/srv6` | Segment routing over IPv6: locators, SIDs with counters, domain, border, problems |
+| `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
 | `/api/bfd` | BFD sessions and counters |

@@ -382,7 +382,7 @@ func (s *ISIS) describeOpt(l *isisLSP, t tlv) (out []string) {
 			eachExtIS(t.v[2:], func(n isisNode, m uint32) {
 				out = append(out, fmt.Sprintf("MT Reachability: %s (Metric: %d) %s", s.nodeName(n), m, mt))
 			})
-			return out
+			return append(out, s.describeSRv6(t)...) // srv6_isis.go
 		}
 		eachIPv6Reach(t.v[2:], func(p netip.Prefix, ri reachInfo) {
 			x := fmt.Sprintf("MT IPv6 Reachability: %s (Metric: %d) %s", p, ri.metric, mt)

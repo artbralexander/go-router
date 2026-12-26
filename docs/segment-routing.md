@@ -13,6 +13,9 @@ Use it instead of LDP in a new network, or next to LDP while you migrate. The VP
 ([VPNv4/VPNv6](vrf-vpn.md), [L2VPN](l2vpn.md) next hops, BGP labeled unicast) use its
 labels to reach the other PE without further configuration.
 
+Segment routing with IPv6 addresses instead of labels is in [srv6.md](srv6.md). Both can run
+at once.
+
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [Labels and blocks](#labels-and-blocks)
@@ -428,9 +431,9 @@ only stores and computes; everything that needs another component's lock (label 
 **For what builds on it.** `srView` has the topology: every node with its blocks, prefix
 SIDs (`nodeSIDs`), links and their adjacency SIDs, LANs as nodes of their own, and this
 router's adjacency SIDs with next hop and interface. `SR.view(proto)` returns the last one;
-it never changes once published. Another data plane adds its keyword in `srDataplaneNodes`
-and its IS-IS sub-TLVs in `capabilityTLVs`, `adjSubTLVs` and `prefixSubTLVs`
-([sr_isis.go](../sr_isis.go)).
+it never changes once published. SRv6 adds its IS-IS sub-TLVs
+in `capabilityTLVs` and `adjSubTLVs` ([sr_isis.go](../sr_isis.go)), and its commands beside
+`mpls` under the same `segment-routing` keywords (`srv6Keyword`, `srShowNode`).
 
 **Flexible algorithms.** The attributes of a link are sent as application-specific ones for
 flexible algorithms (RFC 9479 in IS-IS, RFC 9492 in OSPF), never as the older traffic

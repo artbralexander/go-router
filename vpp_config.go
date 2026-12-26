@@ -296,6 +296,7 @@ func vppModeReasons(c *Config) map[string]string {
 			}
 		}
 	}
+	srv6VPPModes(c, set)                 // srv6_vrf.go
 	for _, p := range dot1xEnforced(c) { // the programs that close it are on the kernel's port (dot1x_bpf.go)
 		set(p, "port access control (802.1X, MAB)")
 	}

@@ -271,7 +271,7 @@ func (r *RIP) reconfigure(cfg *ripRun) {
 		}
 		e.paths = slices.DeleteFunc(e.paths, func(h ripPath) bool {
 			i := r.ifs[h.If]
-			return i == nil || !r.permitted(false, i, p) || r.cfg.distanceOf(h.From, p) == 255
+			return i == nil || !r.permitted(false, i, p, h.From) || r.cfg.distanceOf(h.From, p) == 255
 		})
 		if n := r.cfg.maxPaths(); len(e.paths) > n {
 			e.paths = e.paths[:n]
@@ -916,7 +916,7 @@ func (r *RIP) nbrLost(ifn string, a netip.Addr) {
 
 // accept filters one received route and puts it into the table.
 func (r *RIP) accept(i *ripIf, from netip.Addr, rte ripRTE) {
-	if !r.permitted(false, i, rte.Prefix) || r.cfg.distanceOf(from, rte.Prefix) == 255 {
+	if !r.permitted(false, i, rte.Prefix, from) || r.cfg.distanceOf(from, rte.Prefix) == 255 {
 		return
 	}
 	m := rte.Metric + r.cfg.offset(false, i.Name, rte.Prefix)
@@ -1311,7 +1311,7 @@ func (r *RIP) outRoutes(i *ripIf, src netip.Prefix, version int) map[netip.Prefi
 				}
 			}
 		}
-		if !r.permitted(true, i, p) {
+		if !r.permitted(true, i, p, netip.Addr{}) {
 			continue
 		}
 		if rte.Metric < ripInfinity {
@@ -1355,17 +1355,21 @@ func (r *RIP) outRoutes(i *ripIf, src netip.Prefix, version int) map[netip.Prefi
 }
 
 // permitted applies the distribute lists of a direction: those for every interface and
-// those for this one must all permit the prefix.
-func (r *RIP) permitted(out bool, i *ripIf, p netip.Prefix) bool {
+// those for this one must all permit the prefix. A list with a gateway permits what comes from
+// a neighbor in its gateway list, as far as its prefix list does.
+func (r *RIP) permitted(out bool, i *ripIf, p netip.Prefix, from netip.Addr) bool {
 	for _, l := range r.cfg.Conf.DistributeLists {
 		if l.Out != out || l.Interface != "" && l.Interface != i.Name {
 			continue
+		}
+		if l.Gateway != "" && r.pol.hasPrefixList(l.Gateway, false) && !r.pol.PrefixListPermits(l.Gateway, netip.PrefixFrom(from, from.BitLen())) {
+			return false
 		}
 		if l.Prefix != "" {
 			if r.pol.hasPrefixList(l.Prefix, p.Addr().Is6()) && !r.pol.PrefixListPermits(l.Prefix, p) {
 				return false
 			}
-		} else if !r.cfg.aclPermits(l.List, p.Addr()) {
+		} else if l.List != "" && !r.cfg.aclPermits(l.List, p.Addr()) {
 			return false
 		}
 	}

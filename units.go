@@ -622,6 +622,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
 	add(ldpSync)
 
+	add(r.srv6Unit(vrfDevices)) // before BGP and IS-IS, which announce its SIDs (srv6.go)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {
@@ -1020,6 +1022,7 @@ func firewallSpec(c *Config) any {
 		On     bool
 		Script string
 		Err    string
+		QoS    any // what service policies keep from the flowtable (qos_offload.go)
 		NAT    any
 		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
 	}{On: c.Firewall != nil}
@@ -1029,6 +1032,9 @@ func firewallSpec(c *Config) any {
 			s.Err = err.Error()
 		}
 		s.NAT = c.Firewall
+		if a := c.Firewall.Acceleration; a != nil && a.Flowtable {
+			s.QoS = qosNoOffload(c)
+		}
 		if nbarActive(c) {
 			s.NBAR = nbarNoOffload(c)
 		}

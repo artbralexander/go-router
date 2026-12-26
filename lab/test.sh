@@ -31,13 +31,14 @@ unit|2|go|900|the whole Go suite (go test -count=1 .); unit:REGEX runs a subset
 race|2|lab|1800|the Go suite under the race detector on Linux with Go 1.24
 cli|2|go|600|CLI: transcripts, completion, help, commit mode, show output
 config|2|go|600|configuration: differential, lifecycle, round trip, validation, reconciler
+sweep|3|go|1800|every configuration command typed, saved, loaded and removed, and every pair of lines that could replace each other; reports only what no rule explains (LAB_SWEEP_JOBS processes)
 stateful|2|go|900|randomised configuration sequences with invariants (--seed, LAB_ITER)
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
 kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
 routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION runs a section or group
 reconfig|3|lab|3000|live configuration changes on the converged lab (lab/reconfig.sh)
 scenarios|3|lab|4800|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
-firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
+firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP), features next to the flowtable (firewall:hooks runs that one)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
@@ -60,9 +61,10 @@ ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|6000|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd), and with a vPC domain (rstp:vpc runs only that)
+srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp)
-vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
+vpp|4|lab|5400|the VPP dataplane lab, router services, home router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
@@ -261,8 +263,9 @@ s_quick() {
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
 s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
-# every configuration command swept (LAB_SWEEP=all), and every configuration compared (LAB_FULL), not a share of them as in the unit suite
-s_config() { LAB_SWEEP=all LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+# every configuration compared (LAB_FULL), not a share of them as in the unit suite; every command: the sweep suite
+s_config() { LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+s_sweep() { LAB_SWEEP=all gotest "$1" -count=1 -timeout 28m -run "${2:-^Test(Sweep|CLITypedLine|NoOverwrite)}"; }
 s_stateful() {
   local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
   echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."
@@ -388,7 +391,11 @@ one_container() { # script: runs it in a disposable privileged router container
   docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 \
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
-s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
+s_firewall() {
+  ensure_image "$1" || return 2
+  case ${2:-} in hooks) run_each "bash lab/fwaccel/verify.sh --hooks"; return ;; esac
+  run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh" "bash lab/fwaccel/verify.sh --hooks"}
+}
 s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
 s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
@@ -533,7 +540,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
@@ -562,6 +569,7 @@ s_rstp() { # rstp:vpc is only the part with a vPC domain
   [ "${2:-}" = vpc ] && { run_each "bash lab/mlag/vm.sh"; return; }
   run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh" "bash lab/mlag/vm.sh"
 }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

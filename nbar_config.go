@@ -360,8 +360,9 @@ func nbarScript(c *Config) string {
 	// never used: the kernel gives connections room for labels only while a rule sets some
 	w("  chain labels {\n    ct label set %s\n  }", nbarNft(255, 255))
 	w("  chain copy {")
-	for _, f := range [][2]string{{"4", "ip"}, {"6", "ip6"}} {
-		w("    add @hosts%s { ct original %s saddr limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
+	// an IPv6 host has as many addresses as it likes in its /64, which counts as one host
+	for _, f := range [][2]string{{"4", "ip saddr"}, {"6", "ip6 saddr and ffff:ffff:ffff:ffff::"}} {
+		w("    add @hosts%s { ct original %s limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
 	}
 	w("    limit rate over %d/second burst %d packets counter name over_total return", nbarTotalRate, nbarTotalRate/2)
 	w("    counter name copied log group %d snaplen %d queue-threshold 1", nbarLogGroup, nbarSnaplen)

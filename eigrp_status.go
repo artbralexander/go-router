@@ -365,6 +365,36 @@ func eigrpShowNode(v6 bool) *cliNode {
 	return kw("eigrp", "EIGRP information", append(eigrpShowNodes(v6), eigrpVRFNode(eigrpShowNodes(v6)...))...)
 }
 
+// eigrpFamilyShowNode is IOS's other spelling of the show commands: "show eigrp address-family
+// ipv4|ipv6 [vrf NAME] [AS] neighbors|topology|interfaces|traffic".
+func eigrpFamilyShowNode() *cliNode {
+	inAS := func(nodes []*cliNode) *cliNode {
+		var wrap func(l []*cliNode) []*cliNode
+		wrap = func(l []*cliNode) (out []*cliNode) {
+			for _, n := range l {
+				cp := *n
+				if run := n.run; run != nil {
+					cp.run = func(c *cliCtx, a []string) error {
+						c.eigrpAS = atoi(a[0])
+						defer func() { c.eigrpAS = 0 }()
+						return run(c, a[1:])
+					}
+				}
+				cp.children = wrap(n.children)
+				out = append(out, &cp)
+			}
+			return
+		}
+		return param("<1-65535>", "Autonomous system", wrap(nodes)...)
+	}
+	family := func(word, help string, v6 bool) *cliNode {
+		nodes := func() []*cliNode { return append(eigrpShowNodes(v6), inAS(eigrpShowNodes(v6))) }
+		return kw(word, help, append(nodes(), eigrpVRFNode(nodes()...))...)
+	}
+	return kw("eigrp", "EIGRP information", kw("address-family", "EIGRP by address family",
+		family("ipv4", "EIGRP for IPv4", false), family("ipv6", "EIGRP for IPv6", true)))
+}
+
 func eigrpClearNode(v6 bool) *cliNode {
 	run := func(c *cliCtx, a []string) error {
 		path, sep := "/api/eigrp/clear", "?"
@@ -395,7 +425,10 @@ func (c *cliCtx) eigrpStatus(v6 bool) (st EIGRPStatus, err error) {
 	if v6 {
 		path = "/api/eigrp6"
 	}
-	return st, c.get(path, &st)
+	if err = c.get(path, &st); err == nil && c.eigrpAS != 0 && c.eigrpAS != st.AS {
+		err = fmt.Errorf("EIGRP runs in autonomous system %d here, not in %d", st.AS, c.eigrpAS)
+	}
+	return st, err
 }
 
 // eigrpTitle is the first line of the show commands, in the words of IOS.

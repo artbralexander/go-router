@@ -380,8 +380,15 @@ diagnostics of each suite. The exit status tells three things apart:
 | `LAB_SEED` | the random tests and suites | The seed; every failure prints the one to repeat it with |
 | `LAB_ITER`, `LAB_STEPS` | `stateful`, `kernel`, the parser mutations | How many sequences or messages, and how long |
 | `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a sixth of them |
-| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
+| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped\|TestNoOverwrite'` | Every configuration command instead of a sample; `bash lab/test.sh sweep` sets it |
+| `LAB_SWEEP_JOBS` | the full sweep | How many processes share it (default: one per CPU, at most 6) |
 | `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
+
+`bash lab/test.sh sweep` types every configuration command, not a tenth of them as the unit
+suite does. Run it after a change to the grammar or the rendering. It reports only what no rule
+explains: a new finding is either a bug, or needs a line in `sweepKnown`, `keepKnown` or
+`overwriteRules` that says why it is meant to be so. A rule in `sweepKnown` that matches nothing
+any more fails too.
 
 The sweep of the configuration grammar knows two kinds of behaviour that IOS does not have.
 They are deliberate for now, and worth knowing at the keyboard:
@@ -569,9 +576,16 @@ the refusal and runs on nftables. [lab/fwaccel/vm.sh](../lab/fwaccel/vm.sh) runs
 script in the VM image under QEMU, whose kernel has the flowtable; `--bench` runs the
 benchmarks instead.
 
+`--hooks` (both scripts; `bash lab/test.sh firewall:hooks`) runs
+[lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): service policies, policy routing, zone
+policies, access lists, NAT, sFlow and connection counters are each measured with the same
+connection under plain nftables and with the flowtable. `LOST with the flowtable` means that
+the feature does not see offloaded packets: its interfaces must be excluded in
+[fwaccel.go](../fwaccel.go). Add every feature that works on each packet in a netfilter hook.
+
 ```sh
 docker build -t bgplab-gorouter . && bash lab/fwaccel/verify.sh   # in your private daemon
-bash lab/fwaccel/vm.sh [--bench]                                   # needs vm/out/bgprouter.raw
+bash lab/fwaccel/vm.sh [--bench|--hooks]                           # needs vm/out/bgprouter.raw
 ```
 
 The XDP program's kernel tests need root:
@@ -1530,6 +1544,17 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
 
+## SRv6 lab
+
+`bash lab/test.sh srv6` boots a small VM with the kernel of the VM image (QEMU; the WSL2
+kernel has no SRv6) and runs [SRv6](srv6.md) between two bgprouters, a bgprouter without
+SIDs in the middle and FRR 10.2, each in a network namespace: IS-IS and L3VPN both ways,
+packets on the wire, MTU, ECMP, routing headers, micro-SIDs, multi-topology, a graceful restart with
+measured loss, the attempts to get into a VRF
+from outside, changes, a crash and a clean stop. Then `TestSRv6Kernel` runs as root in the
+same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
+`vm/stage/srv6/out.txt`.
+
 ## BGP unnumbered lab
 
 `bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
@@ -1887,6 +1912,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
+| Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
+| VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
+| Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
 
