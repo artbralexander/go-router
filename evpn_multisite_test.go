@@ -1043,6 +1043,7 @@ func TestMultisiteDaemonGone(t *testing.T) {
 					w.pass(500 * time.Millisecond)
 				}
 				w.wantOpen(what, gA)
+				w.pass(4 * time.Second)
 				w.check(what)
 			}
 			settle("start")
@@ -1058,6 +1059,7 @@ func TestMultisiteDaemonGone(t *testing.T) {
 				w.pass(500 * time.Millisecond)
 			}
 			w.wantOpen("the daemon was killed", gB)
+			w.pass(4 * time.Second)
 			w.check("the daemon was killed")
 			w.boot(gA)
 			w.deliverAll()
@@ -1078,6 +1080,7 @@ func TestMultisiteDaemonGone(t *testing.T) {
 				w.pass(500 * time.Millisecond)
 			}
 			w.wantOpen("it stands still", gB)
+			w.pass(4 * time.Second)
 			w.check("it stands still")
 			w.thaw(gA)
 			w.announce()
