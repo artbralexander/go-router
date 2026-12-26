@@ -411,6 +411,7 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 			slog.Warn("WireGuard cleanup", "err", err)
 		}
 	}
+	freeWireGuardPorts(tunnels, dp)
 	for _, ic := range tunnels {
 		w := *ic.WireGuard
 		if w.MTU == 0 {
@@ -422,6 +423,34 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 		}
 	}
 	return stop, nil
+}
+
+// freeWireGuardPorts lets go of listen ports that move from one kept device to another,
+// or that a device without a listen-port line still has from before: the kernel refuses
+// a port that another device listens on, whichever of the two is changed first.
+func freeWireGuardPorts(tunnels []InterfaceConf, dp wgDataplane) {
+	owner := map[int]string{}
+	for _, ic := range tunnels {
+		if p := ic.WireGuard.ListenPort; p != 0 {
+			owner[p] = ic.Name
+		}
+	}
+	if len(tunnels) < 2 {
+		return
+	}
+	for _, ic := range tunnels {
+		dev, err := dp.Device(ic.Name)
+		if err != nil || dev == nil { // not made yet
+			continue
+		}
+		if o := owner[dev.ListenPort]; o == "" || o == ic.Name {
+			continue
+		}
+		anyPort := 0
+		if err := dp.Configure(&wgDeviceChange{Name: ic.Name, ListenPort: &anyPort}); err != nil {
+			slog.Warn("WireGuard: listen port not released", "if", ic.Name, "port", dev.ListenPort, "err", err)
+		}
+	}
 }
 
 // apply brings one device to the configured state, whether it is new or kept.
@@ -436,12 +465,18 @@ func (w *WireGuardConfig) apply(name string, addresses []string, change *wgDevic
 	// Peers are not replaced wholesale, which would end their sessions: the ones no
 	// longer configured are removed one by one, first, to free their allowed IPs.
 	configured := map[[32]byte]bool{}
+	fixed := map[[32]byte]bool{} // with an endpoint of their own
 	for _, p := range change.Peers {
 		configured[p.PublicKey] = true
+		fixed[p.PublicKey] = p.Endpoint.IsValid()
 	}
 	var removed []wgPeerChange
 	for _, p := range dev.Peers {
-		if !configured[p.PublicKey] {
+		// The kernel cannot forget an endpoint. A peer that has one, never answered, and has
+		// none in the configuration, has the one that was configured before: it is made anew,
+		// and has no session to lose. After a handshake the address is the peer's own word.
+		stale := p.Endpoint.IsValid() && !fixed[p.PublicKey] && p.LastHandshake.IsZero()
+		if !configured[p.PublicKey] || stale {
 			removed = append(removed, wgPeerChange{PublicKey: p.PublicKey, Remove: true})
 		}
 	}

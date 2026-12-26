@@ -192,6 +192,7 @@ type Babel struct {
 	rescan               time.Time                 // before the next regular scan: the kernel has not answered yet
 	links                late[string, []babelLink] // babel_late.go
 	opens                late[babelOpenKey, babelOpened]
+	linkGen              int // link events so far that concerned an interface
 	warned               map[string]bool
 	epoch                time.Time // of the timestamps
 

@@ -130,6 +130,7 @@ func (r *l2tpRunner) Run(ctx context.Context) {
 }
 
 func (r *l2tpRunner) Close() {
+	r.goodbye() // igp_goodbye.go
 	r.eng.Close(time.Now())
 	r.sync(nil)
 }

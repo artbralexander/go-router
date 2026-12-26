@@ -256,6 +256,11 @@ wait $pp; echo "-- d2 to d1 while the link fails: $(grep received /run/ping.out)
 wait_for 10 "b1 reaches d2 through d1 (over us or directly)" is 'h b1 ping -c2 -W1 -I 10.88.101.1 10.88.104.1'
 ip link set eth1 up
 wait_for 60 "eth1 up: back, metric 96" is 'cli "show ip route babel" | grep "10.88.104.1/32" | grep -q "\[100/96\]"'
+check "VRF red: b3 is a neighbor on eth2" is 'cli "show babel vrf red neighbors" | grep -q eth2'
+h b3 ip link set eth0 down; sleep 1
+check "eth2 loses its carrier: neighbor and routes are gone within a second" is 'ip link show eth2 | grep -q NO-CARRIER && ! cli "show babel vrf red neighbors" | grep -q eth2 && ! r4 vrf red 10.88.105.1 | grep -q via'
+h b3 ip link set eth0 up
+wait_for 60 "the carrier returns: b3's loopback is back" is 'r4 vrf red 10.88.105.1 | grep -q "via 10.88.3.1 dev eth2"'
 check "babeld on d2 is there to be killed" kill -9 "$(cat /run/babeld-d2.pid)"; rm -f /run/babeld-d2.pid
 wait_for 25 "babeld on d2 killed: its loopback leaves us, and nobody comes to us for it" is '! r4 10.88.104.1 | grep -q via && for n in b1 d1 f; do ! h $n ip route show 10.88.104.1 | grep -q "via 10.88.1.9" || exit 1; done'
 # d1 may have told b1 of its own way before it noticed, and babeld does not retract that on the

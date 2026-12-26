@@ -1,0 +1,3 @@
+# The kernel kept the endpoint of a WireGuard peer after the configuration had none.
+cfg: interface wg0 / ip address 10.8.0.1 255.255.255.0 / wireguard private-key HOME / wireguard listen-port 51820 / wireguard peer p1 / public-key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA= / allowed-ips 10.8.0.2/32 / endpoint 192.0.2.9 port 51820
+cfg: interface wg0 / wireguard peer p1 / no endpoint

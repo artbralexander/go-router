@@ -29,19 +29,26 @@ type lispRunner struct {
 	vrf    string
 	binder *vrfBinder
 
+	// The clock waits for neither the kernel nor the disk (late.go): registrations would
+	// expire at the map servers, and requests would not be repeated.
+	addrs func(vrf string) (map[string][]lispIfAddr, bool)
+	asked late[string, lispAddrs]
+	write func(path string, b []byte) error
+	files lateWriter[string]
+
 	mu    sync.Mutex
 	conns [2]net.PacketConn // by family
-	ran   lispRan
+	ran   time.Time         // when the nonces were saved
 }
 
-// lispRan is what was written to the nonce file.
-type lispRan struct {
-	at time.Time
-	n  int
+type lispAddrs struct {
+	m  map[string][]lispIfAddr
+	ok bool
 }
 
 func newLISPRunner(p *lispPlan) *lispRunner {
-	s := &lispRunner{vrf: p.LocatorVRF}
+	s := &lispRunner{vrf: p.LocatorVRF, addrs: lispKernelAddrs, write: writeFileAtomic}
+	s.files.after = func(_ string, _ bool, err error) { lispSaveFailed(err) }
 	s.eng = newLISPEngine(lispEnv{send: s.send,
 		changed: func() {
 			if s.dp != nil {
@@ -110,16 +117,29 @@ func (s *lispRunner) Run(ctx context.Context) error {
 	defer t.Stop()
 	for i := 0; ; i++ {
 		if i%2 == 0 {
-			s.eng.setAddrs(lispKernelAddrs(s.vrf))
+			s.look()
 		}
 		s.eng.tick()
 		s.save(false)
 		select {
 		case <-ctx.Done():
 			s.save(true)
+			s.files.flush()
 			return nil
 		case <-t.C:
 		}
+	}
+}
+
+// look gives the engine the addresses of the locator interfaces: those of the last time while
+// the kernel does not answer.
+func (s *lispRunner) look() {
+	a, known := s.asked.ask(s.vrf, func() (a lispAddrs) {
+		a.m, a.ok = s.addrs(s.vrf)
+		return a
+	})
+	if known && a.ok {
+		s.eng.setAddrs(a.m)
 	}
 }
 
@@ -141,17 +161,22 @@ func (s *lispRunner) load() {
 
 func (s *lispRunner) save(now bool) {
 	s.eng.mu.Lock()
-	if !s.eng.ms.unsaved || !now && time.Since(s.ran.at) < 5*time.Second {
+	if !s.eng.ms.unsaved || !now && time.Since(s.ran) < 5*time.Second {
 		s.eng.mu.Unlock()
 		return
 	}
 	b, err := json.Marshal(s.eng.ms.last)
 	s.eng.ms.unsaved = false
 	s.eng.mu.Unlock()
-	s.ran.at = time.Now()
+	s.ran = time.Now()
 	if err == nil {
-		err = writeFileAtomic(lispNonceFile, b)
+		file := lispNonceFile
+		err = s.files.do(file, true, func() error { return s.write(file, b) })
 	}
+	lispSaveFailed(err)
+}
+
+func lispSaveFailed(err error) {
 	if err != nil {
 		slog.Warn("lisp: cannot save the nonces of registrations", "err", err)
 	}
@@ -184,7 +209,7 @@ func (r *Router) lispUnit() *unit {
 				s.dp = newLISPDP(s.eng, ops, r.ribOf, func(v string) uint32 { return t[v] })
 			}
 			s.load()
-			s.eng.setAddrs(lispKernelAddrs(p.LocatorVRF))
+			s.look()
 			r.setService(func() { r.lisp = s })
 			if err := r.startBinder("lisp", s.binder); err != nil {
 				return err

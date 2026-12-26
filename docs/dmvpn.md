@@ -197,11 +197,20 @@ implemented.
   DMVPN is not supported; IOS designs use `ip ospf network point-to-multipoint` on the
   hub and spokes for that reason. Use BGP, or OSPF on point-to-point GRE tunnels.
 
+## When a spoke stops
+
+A spoke that stops in order, or whose tunnel is removed or loses its NHRP configuration, sends
+an NHRP purge request to its hubs and to the spokes that it knows: they drop the mapping of its
+tunnel address and the shortcuts through it at once, instead of keeping them for the holding
+time. A tunnel that is only made again, after a change of its settings, sends none, and neither
+does a planned [graceful restart](routing.md#graceful-restart). With `tunnel protection` the end of
+the IPsec SAs does the same, so no purge is sent.
+
 ## Interoperability
 
 - **Cisco IOS / IOS XE**: the packet formats (fixed header, CIEs, cleartext
   authentication extension, traffic indication) follow IOS. Not implemented: purge on
-  route withdrawal, the NAT extension without `tunnel protection` (the hub maps the outer
+  route withdrawal (only a router that [stops](#when-a-spoke-stops) sends one), the NAT extension without `tunnel protection` (the hub maps the outer
   source address anyway), `ip nhrp map multicast`, `ip nhrp registration no-unique`
   (registrations replace each other), the IPv6 address family.
 - **FRR nhrpd**: `lab/tunnels2/frr-interop.sh` runs an FRR 10.2.1 spoke against a

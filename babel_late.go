@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -33,6 +34,51 @@ func (d *babelLink) openKey() babelOpenKey { return babelOpenKey{d.Name, d.Index
 // babelRescan is when the loop asks again after the kernel did not answer.
 const babelRescan = 100 * time.Millisecond
 
+// followLinks makes an interface without link one that is down (igp_linkdown.go). It asks where
+// the scan runs, without the instance's lock.
+func (r *Babel) followLinks(up func(index int) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	scan := r.scan
+	r.scan = func(names []string) []babelLink {
+		out := scan(names)
+		for n := range out {
+			out[n].Up = out[n].Up && (out[n].Loop || up(out[n].Index))
+		}
+		return out
+	}
+}
+
+// linkEvent handles a report about the link of interface index, called name. A lost link takes
+// the interface down at once, although it may be back by now: the neighbors saw it go. What the
+// kernel says about it afterwards must be asked anew: an answer from before is about the old link.
+func (r *Babel) linkEvent(index int, name string, up bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hit := false
+	if up {
+		_, hit = r.cfg.Ifaces[name]
+		hit = hit && r.ifs[name] == nil
+	} else {
+		for _, i := range r.sortedIfs() {
+			if i.Index == index && !i.Loop {
+				r.log.Info("interface lost its link", "if", i.Name)
+				r.closeIf(i)
+				hit = true
+			}
+		}
+	}
+	if !hit || !r.started {
+		return
+	}
+	r.linkGen++
+	if !up {
+		r.updateLocal()
+	}
+	r.rescan = r.now()
+	r.wake()
+}
+
 // lookIfaces finds the configured interfaces. While the kernel does not answer, they are as they
 // were; before its first answer about this configuration those that run already are.
 func (r *Babel) lookIfaces() []babelLink {
@@ -44,7 +90,7 @@ func (r *Babel) lookIfaces() []babelLink {
 	if r.sync {
 		return r.scan(names)
 	}
-	k, scan := strings.Join(names, " "), r.scan
+	k, scan := fmt.Sprint(r.linkGen, " ", strings.Join(names, " ")), r.scan
 	out, known := r.links.ask(k, func() []babelLink { return scan(names) })
 	r.links.forget(func(x string) bool { return x == k }, func([]babelLink) {})
 	if !known {

@@ -18,13 +18,13 @@ func slaShowNodes() []*cliNode {
 	node := func(word, help string, show func(c *cliCtx, id int) error) *cliNode {
 		return kw(word, help, slaNumber(show)).do(func(c *cliCtx, _ []string) error { return show(c, 0) })
 	}
-	return []*cliNode{
+	return append(twampShowNodes(), []*cliNode{
 		node("history", "Kept results (history lives-kept)", (*cliCtx).showIPSLAHistory),
 		node("configuration", "Configuration of the operations, defaults included", (*cliCtx).showIPSLAConfig),
 		node("reaction-configuration", "Reactions and their state", (*cliCtx).showIPSLAReactions),
 		node("reaction-trigger", "Operations that others start", (*cliCtx).showIPSLATriggers),
 		kw("responder", "The IP SLA responder").do(func(c *cliCtx, _ []string) error { return c.showIPSLAResponder() }),
-	}
+	}...)
 }
 
 // slaMs prints microseconds as milliseconds.
@@ -173,7 +173,9 @@ func (c *cliCtx) showIPSLAConfig(only int) error {
 		p("Tag", s.Tag)
 		p("Type of operation to perform", s.Type)
 		dst := s.Target
-		if s.Port != 0 {
+		if s.Type == "twamp" {
+			dst += " control port " + strconv.Itoa(orInt(s.Port, twampPort))
+		} else if s.Port != 0 {
 			dst += " port " + strconv.Itoa(s.Port)
 		}
 		p("Target address/Source address", dst+"/"+orStr(orStr(s.SourceIP, s.SourceInterface), "chosen by routing"))
@@ -189,7 +191,10 @@ func (c *cliCtx) showIPSLAConfig(only int) error {
 		if s.Codec != "" {
 			p("Codec/Advantage factor", fmt.Sprintf("%s/%d", s.Codec, s.AdvantageFactor))
 		}
-		if s.isUDP() || s.Type == "icmp-echo" || s.Type == "path-echo" {
+		if s.Type == "twamp-light" {
+			p("Reflector", map[bool]string{false: "stateful", true: "stateless"}[s.Stateless])
+		}
+		if s.isUDP() || s.isTWAMP() || s.Type == "icmp-echo" || s.Type == "path-echo" {
 			p("Request size (data)", s.size())
 		}
 		p("Type Of Service parameter", fmt.Sprintf("0x%X", s.TOS))

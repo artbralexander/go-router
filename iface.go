@@ -138,12 +138,20 @@ func ifaceMaster(name string) string {
 }
 
 // connectedPrefixes returns the attached subnets (excluding loopback and
-// link-local) of the interfaces accepted by keep (nil: all).
+// link-local) of the interfaces accepted by keep (nil: all). When several have a subnet, the
+// one connectedBefore names first gets it.
 func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
-	out := map[netip.Prefix]int{}
+	out, _ := connectedShared(keep)
+	return out
+}
+
+// connectedShared is connectedPrefixes, and tells which subnets several interfaces have.
+func connectedShared(keep func(ifname string) bool) (out map[netip.Prefix]int, shared map[netip.Prefix]bool) {
+	out, shared = map[netip.Prefix]int{}, map[netip.Prefix]bool{}
+	owner := map[netip.Prefix]string{}
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return out
+		return out, shared
 	}
 	users := map[int]bool{} // devices of PPP users (ppp_aaa_run.go)
 	for _, ifc := range ifs {
@@ -169,10 +177,13 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 			}
 			ones, _ := ipn.Mask.Size()
 			p := netip.PrefixFrom(ip, ones).Masked()
-			if _, have := out[p]; have && users[ifc.Index] { // our side, borrowed from another interface
-				continue
+			if had, ok := owner[p]; ok {
+				shared[p] = shared[p] || had != ifc.Name
+				if !connectedBefore(ifc.Name, had) {
+					continue
+				}
 			}
-			out[p] = ifc.Index
+			out[p], owner[p] = ifc.Index, ifc.Name
 		}
 	}
 	if len(users) > 0 {
@@ -182,7 +193,27 @@ func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
 			}
 		}
 	}
-	return out
+	return out, shared
+}
+
+// connectedBefore orders interfaces that have the same subnet. Routes through it must not
+// depend on which one was there first, which a restart changes. A port, behind which its hosts
+// can be, goes before a loopback, and both before the device of an L2TP user, whose address is
+// borrowed from another interface; among equals the name decides.
+func connectedBefore(a, b string) bool {
+	rank := func(n string) int {
+		switch {
+		case isVPDNDevice(n):
+			return 2
+		case loopbackRE.MatchString(n):
+			return 1
+		}
+		return 0
+	}
+	if x, y := rank(a), rank(b); x != y {
+		return x < y
+	}
+	return a < b
 }
 
 func maskOf(bits int) netip.Addr {

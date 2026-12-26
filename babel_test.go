@@ -1412,6 +1412,70 @@ func TestBabelOutlivesStuckKernel(t *testing.T) {
 	eventually(t, 10*time.Second, "every socket closed", func() bool { return opened.Load() == 1 && closed.Load() == 1 })
 }
 
+// TestBabelLinkEvent: a lost link takes the interface, its neighbors and its networks down at
+// once, also while the kernel does not answer, whose last answer still has the link. An event for
+// another interface changes nothing. The returned link is used without waiting for the next scan.
+func TestBabelLinkEvent(t *testing.T) {
+	t.Parallel()
+	k := newStall(t)
+	var up atomic.Bool
+	up.Store(true)
+	run := &babelRun{Ifaces: map[string]BabelIface{"eth0": {Name: "eth0", Enable: true}, "eth1": {Name: "eth1", Enable: true}}}
+	b := newBabel("", run, newMainRIB(nil))
+	b.log = discardLogger()
+	b.scan = func([]string) []babelLink {
+		k.wait()
+		return []babelLink{
+			{Name: "eth0", Index: 2, MTU: 1500, Up: true, LL: ip("fe80::1"), V6: []netip.Prefix{pfx("2001:db8:1::1/64")}},
+			{Name: "eth1", Index: 3, MTU: 1500, Up: true, LL: ip("fe80::2")}}
+	}
+	b.open = func(d *babelLink) (babelConn, error) {
+		return &babelPipe{in: make(chan []byte), out: make(chan []byte, 4096), ll: ip("fe80::99"), done: make(chan struct{})}, nil
+	}
+	b.followLinks(func(index int) bool { return index != 2 || up.Load() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); b.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	// state is whether eth0 runs, eth1's object and whether eth0's network is announced
+	state := func() (bool, *babelIf, bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		i, e := b.ifs["eth0"], b.table[pfx("2001:db8:1::/64")]
+		return i != nil && i.conn != nil, b.ifs["eth1"], e != nil && e.local != nil
+	}
+	runs := func() bool { on, i1, net := state(); return on && i1 != nil && i1.conn != nil && net }
+	eventually(t, 10*time.Second, "the interfaces", runs)
+	_, eth1, _ := state()
+	b.linkEvent(7, "eth7", false)
+	if !runs() {
+		t.Fatal("the link of another interface took one down")
+	}
+
+	k.stick()
+	up.Store(false)
+	b.linkEvent(2, "eth0", false)
+	for end := time.Now().Add(babelScanEvery + 500*time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if on, _, net := state(); on || net {
+			t.Fatalf("while the kernel is stuck: eth0 runs %v, its network is announced %v", on, net)
+		}
+	}
+	k.release()
+	time.Sleep(300 * time.Millisecond)
+	if on, i, net := state(); on || net || i != eth1 {
+		t.Fatalf("after the kernel's answer: eth0 runs %v, network %v, eth1 untouched %v", on, net, i == eth1)
+	}
+	up.Store(true)
+	at := time.Now()
+	b.linkEvent(2, "eth0", true)
+	b.mu.Lock()
+	if b.rescan.IsZero() && b.lastScan.Before(at) {
+		t.Error("the returned link waits for the next regular scan")
+	}
+	b.mu.Unlock()
+	eventually(t, 10*time.Second, "eth0 again", runs)
+}
+
 // TestBabelRun runs the real loop and its goroutines, for the race detector.
 func TestBabelRun(t *testing.T) {
 	t.Parallel()
