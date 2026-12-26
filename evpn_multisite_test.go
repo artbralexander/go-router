@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -1084,6 +1085,24 @@ func TestMultisiteDaemonGone(t *testing.T) {
 			w.deliverAll()
 			settle("it has the role again")
 		})
+	}
+}
+
+// A gateway that starts does not ask the VTEPs to flood to it before it has the role.
+func TestMultisiteStartSaysNothing(t *testing.T) {
+	w := newMSNet(t, 1, msModes("mpls"))
+	defer w.close()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	w.wantOpen("start", gA)
+	n := w.nodes[gB]
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := n.x.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n.bgp.dests[n.x.imetNLRI(n.x.vnis[mhVNI])] != nil {
+		t.Error("the gateway on standby has a type 3 route for its VNI")
 	}
 }
 

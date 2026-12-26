@@ -296,7 +296,9 @@ func (e *EVPN) Run(ctx context.Context) error {
 	e.mh.start()
 	if e.mpls == nil { // the others flood to this router from now on: the filters are there
 		for _, v := range e.sortedVNIs() {
-			e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
+			if v.gw == nil { // a gateway says so when it joins (evpnGW.sync)
+				e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
+			}
 		}
 	}
 	e.irb.start()
