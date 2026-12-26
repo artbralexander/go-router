@@ -53,7 +53,7 @@ wireguard mesh
  endpoint advertise ipv6 static
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600
- anchor 95.179.224.115 port 51820 key ` + testAnchorKey + `
+ anchor 203.0.113.115 port 51820 key ` + testAnchorKey + `
  anchor 2a06:a005:128f::1 port 51820 key ` + testAnchorKey + `
  trust root-key ` + testRootKey + `
  trust revoke serial 17
@@ -96,7 +96,7 @@ func TestWGMeshConfigRoundTrip(t *testing.T) {
 	for name, text := range map[string]string{
 		"site B": siteBConfig,
 		"anchor": "router-id 10.255.255.1\nwireguard mesh\n local-identity key A\n site-id 10.255.255.1\n role anchor\n listen-port 51820\n" +
-			" endpoint advertise ipv4 static 95.179.224.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n metrics listen 127.0.0.1:9179\n next-identity key K2\n next-certificate C2\n rotation-delay 120\n direct-peering\n direct-peering max-sessions 3\n direct-peering family ipv4-vpn\n direct-peering capability-code 200\n direct-peering stale-sites drop-after 600\n",
+			" endpoint advertise ipv4 static 203.0.113.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n metrics listen 127.0.0.1:9179\n next-identity key K2\n next-certificate C2\n rotation-delay 120\n direct-peering\n direct-peering max-sessions 3\n direct-peering family ipv4-vpn\n direct-peering capability-code 200\n direct-peering stale-sites drop-after 600\n",
 		"cache off": "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n site-cache disable\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 		"minimal":   "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 	} {
@@ -237,7 +237,7 @@ func TestCLIE2EWGMesh(t *testing.T) {
 	e.mustApply(t, "vrf definition RED", "rd 10.255.0.2:100", "route-target both 203873:100",
 		"wireguard-overlay", "listen-port 51901", "tunnel-address unnumbered Loopback0", "exit", "exit",
 		"wireguard mesh", "local-identity key MESH-B", "site-id 10.255.0.2",
-		"anchor 95.179.224.115 port 51820 key "+testAnchorKey, "end")
+		"anchor 203.0.113.115 port 51820 key "+testAnchorKey, "end")
 	c := e.r.config()
 	if c.WGMesh == nil || c.WGMesh.SiteID != "10.255.0.2" || len(c.VRFs) != 1 || c.VRFs[0].WG == nil || c.VRFs[0].WG.ListenPort != 51901 {
 		t.Fatalf("config %+v %+v", c.WGMesh, c.VRFs)

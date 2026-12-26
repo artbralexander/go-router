@@ -101,7 +101,7 @@ interface wg10
  wireguard peer vultr
   public-key BASE64-PUBLIC-KEY
   allowed-ips 0.0.0.0/0
-  endpoint 95.179.224.115 port 41820
+  endpoint 203.0.113.115 port 41820
   persistent-keepalive 10
 ```
 

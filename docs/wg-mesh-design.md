@@ -1096,7 +1096,7 @@ wireguard mesh
   relay fallback
  path-preference ipv6-direct ipv4-direct hole-punch relay
  path probe-interval 60
- anchor 95.179.224.115 port 51820 key <base64>
+ anchor 203.0.113.115 port 51820 key <base64>
  anchor 2a06:a005:128f::1 port 51820 key <base64>
 !
 router bgp 203873
@@ -1104,7 +1104,7 @@ router bgp 203873
  neighbor MESH-DISCOVERY peer-group
  neighbor MESH-DISCOVERY remote-as 203873
  neighbor MESH-DISCOVERY ao MESH-AO
- neighbor 95.179.224.115 peer-group MESH-DISCOVERY
+ neighbor 203.0.113.115 peer-group MESH-DISCOVERY
  neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
  neighbor MESH-VPN peer-group
  neighbor MESH-VPN remote-as 203873
@@ -1457,7 +1457,7 @@ router bgp 4200000002
  neighbor MESH-DISCOVERY remote-as external
  neighbor MESH-DISCOVERY ebgp-multihop 255
  neighbor MESH-DISCOVERY ao MESH-AO
- neighbor 95.179.224.115 peer-group MESH-DISCOVERY
+ neighbor 203.0.113.115 peer-group MESH-DISCOVERY
  neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
  !
  neighbor MESH-VPN peer-group

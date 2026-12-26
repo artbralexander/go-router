@@ -4122,7 +4122,7 @@ wireguard mesh
  next-certificate CERT-B2
  rotation-delay 300                  ! seconds, default 300
  site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
- anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
+ anchor 203.0.113.115 port 51820 key BASE64-PUBLIC-KEY
  trust root-key BASE64-ED25519-KEY
  trust revoke serial 17
 ```
