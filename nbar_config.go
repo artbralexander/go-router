@@ -205,6 +205,9 @@ func nbarProblems(c *Config) []string {
 
 func nbarVPPModes(c *Config, set func(name, why string)) {
 	for _, i := range c.NBAR.discovery() {
+		if m := subIfaceRE.FindStringSubmatch(i); m != nil {
+			i = m[1]
+		}
 		set(i, "application recognition (ip nbar protocol-discovery)")
 	}
 }

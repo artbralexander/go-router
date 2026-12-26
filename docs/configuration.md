@@ -316,6 +316,25 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+#### Application recognition
+
+```
+ip nbar custom backup composite server-name *.backup.example.com
+ip nbar custom backup tcp 9102
+ip nbar custom voice udp range 16384 16483
+interface eth1
+ ip nbar protocol-discovery
+class-map match-any streaming
+ match protocol netflix
+route-map second-line permit 10
+ match protocol backup
+```
+
+`ip nbar protocol-discovery` counts the traffic of an interface per application. `ip nbar
+custom NAME` defines an application by server names (`composite server-name`) or ports.
+`match protocol` uses applications in class-maps and in route-maps for policy routing. All of
+it, with its limits, is in [nbar.md](nbar.md). JSON: `nbar` (`custom`, `discovery`).
+
 ### RESTCONF and telemetry
 
 [restconf.md](restconf.md) explains both. `restconf` needs `ip http server` and `ip http
