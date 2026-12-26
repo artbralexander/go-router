@@ -41,6 +41,8 @@ type SRAF struct {
 	ExplicitNull bool `json:"explicit_null,omitempty"`
 	// Connected is connected-prefix-sid-map: the SIDs of our own prefixes.
 	Connected []SRMap `json:"connected_prefix_sid_map,omitempty"`
+	// Flex is the same per flexible algorithm (flexalgo_config.go).
+	Flex []SRFlexMap `json:"flex_algo,omitempty"`
 }
 
 // SRBlock is a range of labels, both ends included.
@@ -267,6 +269,11 @@ type srParams struct {
 	Connected    []srMapping
 	Mapping      []srMapping
 	Dropped      []string // configured lines that cannot be used, and why
+	// for flexible algorithms (flexalgo_config.go): SIDs per algorithm, and delay and
+	// shared risk link groups per interface
+	Flex  map[uint8][]srMapping
+	Delay map[string]uint32
+	SRLG  map[string][]uint32
 }
 
 func famIndex(v6 bool) int {
@@ -278,40 +285,42 @@ func famIndex(v6 bool) int {
 
 func compileSR(c *SRMPLSConfig) *srParams {
 	p := &srParams{Global: c.global(), Local: c.local(), HasLocal: !c.global().overlaps(c.local())}
-	conv := func(what string, e SRMap) (srMapping, bool) {
-		pfx, err := netip.ParsePrefix(e.Prefix)
-		if err != nil {
-			return srMapping{}, false
-		}
-		m := srMapping{Prefix: pfx, Index: e.Index, Range: e.count(), Pref: srDefaultPreference}
-		if e.Absolute {
-			if e.Index < p.Global.Lo {
-				p.Dropped = append(p.Dropped, fmt.Sprintf("%s %s: label %d is outside the global block %s", what, e.Prefix, e.Index, p.Global))
-				return m, false
-			}
-			m.Index -= p.Global.Lo
-		}
-		if uint64(m.Index)+uint64(m.Range) > uint64(p.Global.size()) {
-			p.Dropped = append(p.Dropped, fmt.Sprintf("%s %s: index %d range %d does not fit the global block %s", what, e.Prefix, m.Index, m.Range, p.Global))
-			return m, false
-		}
-		return m, true
-	}
 	for _, v6 := range []bool{false, true} {
 		af := c.af(v6)
 		p.Preferred[famIndex(v6)], p.ExplicitNull[famIndex(v6)] = af.Preferred, af.ExplicitNull
 		for _, e := range af.Connected {
-			if m, ok := conv("connected-prefix-sid-map", e); ok {
+			if m, ok := p.conv("connected-prefix-sid-map", e); ok {
 				p.Connected = append(p.Connected, m)
 			}
 		}
 	}
 	for _, e := range c.Mapping {
-		if m, ok := conv("prefix-sid-map", e); ok {
+		if m, ok := p.conv("prefix-sid-map", e); ok {
 			p.Mapping = append(p.Mapping, m)
 		}
 	}
 	return p
+}
+
+// conv compiles an entry; one that does not fit the global block is dropped with a reason.
+func (p *srParams) conv(what string, e SRMap) (srMapping, bool) {
+	pfx, err := netip.ParsePrefix(e.Prefix)
+	if err != nil {
+		return srMapping{}, false
+	}
+	m := srMapping{Prefix: pfx, Index: e.Index, Range: e.count(), Pref: srDefaultPreference}
+	if e.Absolute {
+		if e.Index < p.Global.Lo {
+			p.Dropped = append(p.Dropped, fmt.Sprintf("%s %s: label %d is outside the global block %s", what, e.Prefix, e.Index, p.Global))
+			return m, false
+		}
+		m.Index -= p.Global.Lo
+	}
+	if uint64(m.Index)+uint64(m.Range) > uint64(p.Global.size()) {
+		p.Dropped = append(p.Dropped, fmt.Sprintf("%s %s: index %d range %d does not fit the global block %s", what, e.Prefix, m.Index, m.Range, p.Global))
+		return m, false
+	}
+	return m, true
 }
 
 // connected returns the index of one of our own prefixes.

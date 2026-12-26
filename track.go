@@ -148,7 +148,7 @@ func (s IPSLAConfig) check() error {
 			return fmt.Errorf("%s: give the port in the URL", where)
 		}
 	case "":
-		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo or dns)", where)
+		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo, dns, twamp or twamp-light)", where)
 	default:
 		var err error
 		if v6, err = s.checkType(where); err != nil {

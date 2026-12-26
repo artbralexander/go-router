@@ -699,6 +699,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
 			e.mobil = planMobility(c)
+			e.mh.watch = (&leaseWatch{r: r}).end
+			e.mh.speaks = r.speaksVXLAN()
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -1243,6 +1245,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)
 	add(r.lispUnit())    // router lisp (lisp_run.go)
 	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 

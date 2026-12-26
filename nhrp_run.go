@@ -205,6 +205,7 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 			}
 		}
 	})
+	r.onStop(uname, func() { r.leaveNHRP(name) }) // igp_goodbye.go
 }
 
 // nhrpReceive calls read until the tunnel's NHRP stops. A packet socket reports once that

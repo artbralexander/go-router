@@ -83,6 +83,10 @@ func (d *linuxEVPNDataplane) delNexthop(id uint32) error {
 }
 
 func (d *linuxEVPNDataplane) StopMH() {
+	saBlocked.Lock()
+	d.saStopped = true // its open ports close with the gate, until the next engine
+	saBlocked.Unlock()
+	defer d.gate.close()
 	if d.mh == nil {
 		return
 	}
@@ -246,7 +250,10 @@ func (d *linuxEVPNDataplane) loadFilter() (err error) {
 			return err
 		}
 	}
-	code, err := mhFilterProgram(m.ports, m.peers, m.known).assemble()
+	if err := d.gate.open(); err != nil {
+		return err
+	}
+	code, err := mhFilterProgram(m.ports, m.peers, m.known, d.gate.lease, d.gate.progs).assemble()
 	if err != nil {
 		return err
 	}

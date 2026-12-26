@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const vppL2Head = "router-id 10.0.0.1\ndataplane vpp\n port vpp1 af-packet eth9\n port vpp2 af-packet eth8\n port vpp3 af-packet eth7\n port vpp4 af-packet eth6\n" +
@@ -109,7 +110,9 @@ func (x evFakeL2) SetXconnect(a, p string) error                           { ret
 func (x evFakeL2) DelXconnect(a string) error                              { return x.fakeL2DP.DelXconnect(a) }
 func (x evFakeL2) Counters(n string) (l2PWCounters, bool)                  { return x.fakeL2DP.Counters(n) }
 func (x evFakeL2) ACUp(n string) bool                                      { return x.fakeL2DP.ACUp(n) }
+func (x evFakeL2) ACIndex(n string) int                                    { return x.fakeL2DP.ACIndex(n) }
 func (x evFakeL2) Close()                                                  { x.fakeL2DP.Close() }
+func (x evFakeL2) SetLease(time.Time) error                                { return nil }
 func (x evFakeL2) SplitDrops(string) uint64                                { return 0 }
 func (x evFakeL2) SetGateway(uint32, net.HardwareAddr, []netip.Addr) error { return nil }
 

@@ -25,7 +25,7 @@ func testCert(site string, wgKey [32]byte, sign ed25519.PrivateKey, role uint8, 
 func signedSite(root ed25519.PrivateKey) (*wgSiteAdvert, ed25519.PrivateKey) {
 	s := testSite()
 	sign := testKey(20)
-	s.Cert = issueCert(testCert("10.255.0.1", s.PublicKey, sign, certRoleSpoke, "203873:100", "203873:200", "203873:300"), root)
+	s.Cert = issueCert(testCert("10.255.0.1", s.PublicKey, sign, certRoleSpoke, "65550:100", "65550:200", "65550:300"), root)
 	s.sign(sign, defaultWGTunnelType)
 	return s, sign
 }
@@ -41,7 +41,7 @@ func trustOf(roots ...ed25519.PrivateKey) *meshTrust {
 func TestMeshCertVerify(t *testing.T) {
 	root := testKey(10)
 	tr := trustOf(root)
-	c := testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "203873:100")
+	c := testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "65550:100")
 	b := issueCert(c, root)
 	got, err := tr.verifyCert(b, certNow)
 	if err != nil {
@@ -149,7 +149,7 @@ func TestMeshAcceptSite(t *testing.T) {
 		"other site":     {resign(func(c *wgSiteAdvert) { c.SiteID = netip.MustParseAddr("10.255.0.9") }), "certificate is for"},
 		"other WG key":   {resign(func(c *wgSiteAdvert) { c.PublicKey[0] ^= 1 }), "does not match"},
 		"VRF not allowed": {resign(func(c *wgSiteAdvert) {
-			c.VRFs = append(c.VRFs, wgVRFEntry{RT: mustRT("203873:999"), Port: 1})
+			c.VRFs = append(c.VRFs, wgVRFEntry{RT: mustRT("65550:999"), Port: 1})
 		}), "not allowed"},
 		"unsigned":              {func() *wgSiteAdvert { c, _ := signedSite(root); c.Signature = nil; return c }(), "signature"},
 		"next key without cert": {resign(func(c *wgSiteAdvert) { c.NextKey = &nk }), "next key without"},
@@ -192,7 +192,7 @@ func TestMeshAnchorCannotForge(t *testing.T) {
 	}
 	// It cannot mint a certificate either: only the root can.
 	s, _ = signedSite(root)
-	s.Cert = issueCert(testCert("10.255.0.1", s.PublicKey, anchorSign, certRoleSpoke, "203873:100"), anchorSign)
+	s.Cert = issueCert(testCert("10.255.0.1", s.PublicKey, anchorSign, certRoleSpoke, "65550:100"), anchorSign)
 	s.sign(anchorSign, defaultWGTunnelType)
 	if _, err := tr.acceptSite(s, defaultWGTunnelType, certNow); err == nil {
 		t.Fatal("anchor-issued certificate accepted")
@@ -232,7 +232,7 @@ func TestMeshAnchorCannotForge(t *testing.T) {
 
 func FuzzMeshCert(f *testing.F) {
 	root := testKey(10)
-	f.Add(issueCert(testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "203873:100"), root))
+	f.Add(issueCert(testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "65550:100"), root))
 	tr := trustOf(root)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		c, tbs, sig, err := parseCert(b)
@@ -250,7 +250,7 @@ func FuzzMeshCert(f *testing.F) {
 func TestMeshCertASN(t *testing.T) {
 	root := testKey(10)
 	tr := trustOf(root)
-	c := testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "203873:100")
+	c := testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "65550:100")
 	c.ASN = 4200000002
 	got, err := tr.verifyCert(issueCert(c, root), certNow)
 	if err != nil || got.ASN != 4200000002 {

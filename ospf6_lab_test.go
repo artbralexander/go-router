@@ -154,7 +154,8 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		l.prep(o)
 	}
 	l.wg.Add(1)
-	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()
+	ctx := l.ctx // a test may give each router its own
+	go func() { defer l.wg.Done(); _ = o.Run(ctx) }()
 	return o
 }
 

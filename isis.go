@@ -127,6 +127,8 @@ type isisLevel struct {
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
 	sr       *isisSRLevel          // segment routing (sr_isis.go)
+	flex     *flexArea             // flexible algorithms (flexalgo_isis.go)
+	flexFull bool                  // warned: too many SIDs for one prefix
 	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
@@ -185,10 +187,11 @@ type ISIS struct {
 	lastWatch time.Time
 	carrier   igpLinks // igp_linkdown.go
 
-	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
-	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
-	ldps ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
-	gr   igpGR                    // graceful restart (isis_gr.go)
+	sums    [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
+	wake    chan struct{}            // an SPF run is due (isis_spfdelay.go)
+	ldps    ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
+	gr      igpGR                    // graceful restart (isis_gr.go)
+	leaving bool                     // the goodbye is on its way (igp_goodbye.go)
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
@@ -544,6 +547,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
+			s.goodbyeAll() // igp_goodbye.go
 			for _, c := range s.circuits {
 				if c.conn != nil {
 					c.conn.Close()

@@ -203,7 +203,8 @@ func (s *ISIS) spf(lv *isisLevel) {
 			s.lv[1].dirty = true
 		}
 	}
-	s.srLevel(lv) // sr_isis.go
+	s.srLevel(lv)   // sr_isis.go
+	s.flexLevel(lv) // flexalgo_isis.go
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.

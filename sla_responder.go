@@ -627,6 +627,7 @@ func (r *Router) slaAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/ip-sla/history", func(w http.ResponseWriter, _ *http.Request) { js(w, r.trackerIfRunning().SLAHistories()) })
 	mux.HandleFunc("GET /api/ip-sla/reactions", func(w http.ResponseWriter, _ *http.Request) { js(w, r.trackerIfRunning().Reactions()) })
 	mux.HandleFunc("GET /api/ip-sla/responder", func(w http.ResponseWriter, _ *http.Request) { js(w, r.slaRespStatus()) })
+	mux.HandleFunc("GET /api/ip-sla/twamp", func(w http.ResponseWriter, _ *http.Request) { js(w, r.twampStatus()) })
 }
 
 // slaResponderAllow are the accept rules of the responder (firewall_allow.go). The

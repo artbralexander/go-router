@@ -63,7 +63,8 @@ type L2VPN struct {
 	local       map[nlri]localRoute  // VPLS routes we originate, as last given to BGP
 	acMACs      map[string][][6]byte // MACs learned on each attachment circuit, last pass
 	acUp        map[string]bool
-	homes       *vppL2Homes // what VPP carries
+	acIdx       map[string]int // the device each attachment circuit was last seen as
+	homes       *vppL2Homes    // what VPP carries
 	bridges     map[int]l2BridgePlan
 	xcs         map[string]string
 	coreSet     bool
@@ -142,7 +143,7 @@ type l2pw struct {
 func newL2VPN(cfg *Config, ldp *LDP, bgp *BGP, rib *MainRIB, dp l2Dataplane, log *slog.Logger) *L2VPN {
 	l := &L2VPN{log: log, ldp: ldp, bgp: bgp, rib: rib, dp: dp,
 		pws: map[string]*l2pw{}, names: map[string]bool{}, blocks: map[string][]*vplsBlock{},
-		local: map[nlri]localRoute{}, acUp: map[string]bool{}, bridges: map[int]l2BridgePlan{}, xcs: map[string]string{},
+		local: map[nlri]localRoute{}, acUp: map[string]bool{}, acIdx: map[string]int{}, bridges: map[int]l2BridgePlan{}, xcs: map[string]string{},
 		errs: map[string]string{}, remote: map[nlri]*vplsRemote{}, kick: make(chan struct{}, 1), localAddr: localIPv4}
 	l.l2tp = newL2TPRunner(log, l.Kick)
 	if rib != nil {
@@ -612,16 +613,26 @@ func (l *L2VPN) sync() {
 		}
 	}
 	var wentDown []string
+	moved := map[string]bool{}
 	for n := range acs {
 		up := l.dp.ACUp(n)
 		if was, ok := l.acUp[n]; ok && was && !up {
 			wentDown = append(wentDown, n)
 		}
 		l.acUp[n] = up
+		// a port that was deleted and made again is another device, with nothing of ours on it
+		if i := l.dp.ACIndex(n); i != 0 {
+			if was, ok := l.acIdx[n]; ok && was != i {
+				moved[n] = true
+				l.log.Info("l2vpn: the attachment circuit is a new device", "interface", n)
+			}
+			l.acIdx[n] = i
+		}
 	}
 	for n := range l.acUp {
 		if !acs[n] {
 			delete(l.acUp, n)
+			delete(l.acIdx, n)
 		}
 	}
 	want, routes := l.want(remote)
@@ -745,7 +756,8 @@ func (l *L2VPN) sync() {
 		}
 	}
 	for id, b := range bds {
-		if old, ok := l.bridges[id]; ok && old.VPP == b.VPP && old.Aging == b.Aging && slices.Equal(old.Interfaces, b.Interfaces) {
+		again := slices.ContainsFunc(b.Interfaces, func(n string) bool { return moved[n] })
+		if old, ok := l.bridges[id]; ok && !again && old.VPP == b.VPP && old.Aging == b.Aging && slices.Equal(old.Interfaces, b.Interfaces) {
 			continue
 		}
 		if err := l.dp.SetBridge(b); err != nil {
@@ -759,7 +771,7 @@ func (l *L2VPN) sync() {
 	l.bridges = bds
 	// cross-connects
 	for ac, pw := range xcs {
-		if l.xcs[ac] == pw {
+		if l.xcs[ac] == pw && !moved[ac] {
 			continue
 		}
 		if err := l.dp.SetXconnect(ac, pw); err != nil {

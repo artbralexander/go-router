@@ -105,6 +105,8 @@ type bpfVM struct {
 	// returns the result code
 	fib func(params []byte, flags int64) int64
 	now uint64 // bpf_ktime_get_ns
+	// program arrays by descriptor: whether there is a program in it, which passes everything
+	progs map[int]bool
 	// tunnel is bpf_skb_get_tunnel_key: the struct bpf_tunnel_key of the packet and
 	// whether its addresses are IPv6
 	tunnel  []byte
@@ -472,6 +474,18 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case fnMapLookup, fnMapUpdate:
 				case fnKtimeGetNS:
 					clobber(vmVal{n: vm.now})
+					continue
+				case fnTailCall:
+					alive, ok := vm.progs[r[2].mfd]
+					if !in.tc || r[1].mem != ctx || !ok || r[3].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_tail_call", pc)
+					}
+					if alive {
+						pass := int32(tcActUnspec)
+						res.verdict, res.frame = uint64(uint32(pass)), bytes.Clone(pkt.b)
+						return res, nil
+					}
+					clobber(vmVal{})
 					continue
 				case fnFibLookup:
 					p := r[2]

@@ -298,6 +298,52 @@ func TestVRFTableChangeReachesTheUnits(t *testing.T) {
 	}
 }
 
+// The same for units that need more around them: the uplinks of a VRF, carrier-grade NAT for
+// one, and the WireGuard mesh.
+func TestVRFTableChangeReachesMoreUnits(t *testing.T) {
+	g := newModelRig(t, siteBConfig+`interface wan0
+ vrf forwarding BLUE
+ ip address 203.0.113.2 255.255.255.0
+ ip nat outside
+interface lan0
+ vrf forwarding RED
+ ip address 100.64.0.1 255.255.0.0
+ ip nat inside
+wan uplink ISP1
+ interface wan0
+ ip next-hop 203.0.113.1
+access-list 5 permit 100.64.0.0 0.0.255.255
+ip nat pool SUBS 203.0.113.64 203.0.113.127 prefix-length 24
+ip nat inside source list 5 pool SUBS vrf RED overload
+ip nat settings mode cgn
+ip nat settings pap bpa
+`)
+	for _, c := range []struct {
+		nums      map[string]int
+		want, not []string
+	}{
+		{map[string]int{"RED": 0, "BLUE": 1}, nil, []string{"multi-wan", "cgnat", "wireguard-mesh"}},
+		{map[string]int{"RED": 0, "BLUE": 20}, []string{"multi-wan", "wireguard-mesh"}, []string{"cgnat"}},
+		{map[string]int{"RED": 20, "BLUE": 1}, []string{"cgnat", "wireguard-mesh"}, []string{"multi-wan"}},
+	} {
+		g.r.st.vrfNums = c.nums
+		got := map[string]bool{}
+		for _, ch := range g.r.planConfig(g.r.config()) {
+			got[ch.Unit] = true
+		}
+		for _, u := range c.want {
+			if !got[u] {
+				t.Errorf("numbers %v: unit %q does not notice (changed: %v)", c.nums, u, slices.Sorted(maps.Keys(got)))
+			}
+		}
+		for _, u := range c.not {
+			if got[u] {
+				t.Errorf("numbers %v: unit %q changes for nothing", c.nums, u)
+			}
+		}
+	}
+}
+
 func TestVRFNumbersOverARestart(t *testing.T) {
 	id := "boot 1"
 	devices := map[string]uint32{}

@@ -59,3 +59,38 @@ func TestRAWaitsForTheInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// When the port is made again, the old socket is bound to a device that is gone.
+func TestRAFollowsARecreatedInterface(t *testing.T) {
+	r := &raIface{name: "lan0", ifc: &ifaceInfo{Name: "lan0", Index: 5, LL: netip.MustParseAddr("fe80::1")}, interval: time.Hour, kick: make(chan struct{}, 1)}
+	var index atomic.Int32
+	index.Store(5)
+	opened := make(chan int, 10)
+	d := &RADaemon{ifaces: []*raIface{r}, log: discardLogger(), now: time.Now, retry: time.Millisecond,
+		stale: func(i *ifaceInfo) bool { return i.Index != int(index.Load()) },
+		resolve: func(string) (*ifaceInfo, error) {
+			return &ifaceInfo{Name: "lan0", Index: int(index.Load()), LL: netip.MustParseAddr("fe80::1")}, nil
+		},
+		openSock: func(i *ifaceInfo) (icmp6Conn, error) {
+			opened <- i.Index
+			return &sentConn{sent: make(chan struct{}, 1), closed: make(chan struct{})}, nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+	for _, want := range []int{5, 9} {
+		index.Store(int32(want))
+		select {
+		case got := <-opened:
+			if got != want {
+				t.Fatalf("socket on interface %d, want %d", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no socket on interface %d", want)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(opened) > 0 {
+		t.Error("the socket is made again although nothing changed")
+	}
+}

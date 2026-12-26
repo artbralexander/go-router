@@ -859,6 +859,8 @@ type session struct {
 	endNotif       atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
 	writeMu sync.Mutex
+	sent    sentStamp // the last message that was written (evpn_lease.go)
+	heard   evHeard   // evpn_lease.go
 	qmu     sync.Mutex
 	queue   [][]byte
 	qbytes  int  // bytes in queue; guarded by qmu
@@ -915,9 +917,12 @@ func (s *session) close() {
 func (s *session) write(b []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	at := time.Now()
+	_ = s.conn.SetWriteDeadline(at.Add(30 * time.Second))
 	_, err := s.conn.Write(b)
 	if err == nil {
+		s.sent.set(at)
+		pokeLease()
 		s.peer.msgOut.Add(1)
 	}
 	return err
@@ -1169,6 +1174,7 @@ func (s *session) run() error {
 		if err != nil {
 			return s.fail(err)
 		}
+		s.heard.any.Store(true)
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:
@@ -1197,11 +1203,7 @@ func (s *session) run() error {
 func (s *session) writer() {
 	var tick <-chan time.Time
 	if s.hold > 0 {
-		ka := s.hold / 3
-		if k := time.Duration(s.peer.cfg.Keepalive) * time.Second; k > 0 && k < s.hold {
-			ka = k
-		}
-		t := time.NewTicker(ka)
+		t := time.NewTicker(s.keepaliveEvery())
 		defer t.Stop()
 		tick = t.C
 	}

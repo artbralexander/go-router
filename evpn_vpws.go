@@ -279,6 +279,7 @@ type evWire struct {
 	why    string
 	linked bool // the interface is connected
 	fresh  bool // and has to be again
+	acIdx  int  // the device the interface was last seen as
 	gone   l2PWCounters
 }
 
@@ -555,6 +556,10 @@ func (m *evpnMPLS) syncWire(w *evWire) {
 	s := m.e.mh.onPort(w.plan.ID, w.plan.AC)
 	if up := m.dp.ACUp(w.plan.AC); up != w.acUp {
 		w.acUp, w.fresh = up, up // it may be another device of the name
+	}
+	// deleted and made again between two looks
+	if i := m.dp.ACIndex(w.plan.AC); i != 0 && i != w.acIdx {
+		w.acIdx, w.fresh = i, w.acUp
 	}
 	m.announceWire(w, s == nil && w.acUp)
 	picks, why := m.pickWire(w)

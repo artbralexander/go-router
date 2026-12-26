@@ -37,6 +37,7 @@ func ospfCircuit(c OSPFIfaceConf) string {
 	c.HelloInterval, c.DeadInterval, c.HelloMultiplier, c.RetransmitInterval, c.TransmitDelay, c.Auth = 0, 0, 0, 0, 0, nil
 	c.OSPF2IfaceOpts = OSPF2IfaceOpts{} // ospf2_opts.go
 	c.FRRIface = FRRIface{}             // read by SPF
+	c.FlexAlgoIface = FlexAlgoIface{}   // flexalgo_config.go
 	return marshal(c)
 }
 
@@ -229,6 +230,7 @@ func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
 func isisCircuitFixed(c ISISIfaceConf) string {
 	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
 	c.HelloPadding, c.PrefixSuppress, c.NoNodeSID, c.Metric6, c.FRR = nil, false, false, 0, nil
+	c.FlexAlgoIface = FlexAlgoIface{} // flexalgo_config.go
 	return marshal(c)
 }
 

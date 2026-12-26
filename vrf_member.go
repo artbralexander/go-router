@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -224,6 +225,36 @@ func tentativeIn(text, dev string, a netip.Addr) bool {
 		return err == nil && (flags&dadFailed != 0 || flags&tentative != 0 && flags&optimistic == 0)
 	}
 	return false
+}
+
+// anycastAtRisk reports whether deleting the IPv6 address p now would take its subnet's
+// anycast address (the prefix with zeros, RFC 4291 2.6.1) along, though another address of the
+// subnet stays. A router that forwards counts the addresses that need it: one joins when
+// duplicate address detection ends, about two seconds after it was set, but leaves whenever it
+// is deleted (seen on Linux 6.12). text is /proc/net/if_inet6.
+func anycastAtRisk(text, dev string, p netip.Prefix) bool {
+	const dadFailed, tentative = 0x08, 0x40 // IFA_F_*
+	if !p.Addr().Is6() || p.Bits() >= 127 { // those have none
+		return false
+	}
+	checking, other := false, false
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 6 || f[5] != dev || f[2] != fmt.Sprintf("%02x", p.Bits()) {
+			continue
+		}
+		b, err := hex.DecodeString(f[0])
+		flags, err2 := strconv.ParseUint(f[4], 16, 32)
+		a, ok := netip.AddrFromSlice(b)
+		switch {
+		case err != nil || err2 != nil || !ok:
+		case a == p.Addr():
+			checking = flags&tentative != 0 && flags&dadFailed == 0
+		case p.Contains(a) && flags&tentative == 0:
+			other = true
+		}
+	}
+	return checking && other
 }
 
 // noAddrGen reports whether the kernel makes no link-local addresses for a device

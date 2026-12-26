@@ -778,6 +778,7 @@ func TestISISLinkFlapWhileRestarting(t *testing.T) {
 		t.Run(orStr(network, "p2p"), func(t *testing.T) {
 			t.Parallel()
 			g := newGRRig(t, network, true)
+			g.r2.s.graceStop(60*time.Second, 1, time.Second) // a plain stop says goodbye instead
 			g.stop()
 			time.Sleep(300 * time.Millisecond)
 			r := g.newR2(network)

@@ -1274,6 +1274,10 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
+ip sla 16
+ twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 17
+ twamp-light 192.0.2.10 862 reflector-mode stateful num-packets 50 interval 20   ! TWAMP Light or STAMP; or stateless
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
 ip sla reaction-configuration 11 react timeout threshold-type consecutive 3 action-type trapOnly
@@ -1284,6 +1288,25 @@ ip sla responder vrf blue                       ! only there; repeatable, or "de
 ip sla responder udp-echo ipaddress 192.0.2.1 port 5000   ! always open
 ip sla responder tcp-connect port 5001 vrf blue
 ```
+
+Being measured with [TWAMP and STAMP](policy-routing.md#twamp-and-stamp):
+
+```
+ip sla server twamp                             ! control protocol; does nothing without the next block
+ port 862                                       ! TCP, default 862
+ timer inactivity 900                           ! seconds, 1-6000, default 900
+ access-group CLIENTS                           ! default: everybody may connect
+ vrf blue                                       ! only there; repeatable, or "default"
+ip sla responder twamp                          ! reflects the test packets of the server's clients
+ timeout 900                                    ! seconds, 1-604800, default 900
+ip sla responder twamp-light test-session 1 local-ip 192.0.2.1 local-port 862 remote-ip 198.51.100.7
+ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 remote-ip 198.51.100.7 remote-port 6000 vrf blue
+```
+
+`no` removes each block or line; `no ip sla responder` leaves the TWAMP lines alone. JSON: `twamp` with `server` (`port`, `inactivity_timer_seconds`,
+`access_group`, `vrf`, `vrfs`), `responder` (`timeout_seconds`) and the list `light` (`id`, `local_ip`,
+`local_port`, `remote_ip`, `remote_port`, `vrf`); the operations are types `twamp` and `twamp-light` of
+`ip_sla`, with `stateless`.
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
@@ -1605,11 +1628,11 @@ another AS is refused at once, and the session stays in global configuration mod
 
 ```
 coresw(config)#router bgp 6500
-% BGP is already running; AS is 203873
+% BGP is already running; AS is 65550
 coresw(config)#
 ```
 
-To change the AS, remove the instance first with `no router bgp 203873` (in the same session
+To change the AS, remove the instance first with `no router bgp 65550` (in the same session
 or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
 `router bgp` blocks with different AS numbers is refused with the same message. To present
 another AS to some neighbors, use `neighbor X local-as N` instead:
@@ -2062,6 +2085,45 @@ that is already in use is reported by `show segment-routing mpls state` and segm
 waits for it. In JSON: `segment_routing.mpls`, and `segment_routing` under `isis` and `ospf`.
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### Flexible algorithms
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4 algorithm 128               ! SIDs of the algorithm; 128-255
+   192.0.2.1/32 index 801 range 1
+  exit-address-family
+!
+router isis                                       ! or router ospf N
+ affinity-map RED bit-position 0
+ flex-algo 128                                    ! take part
+  advertise-definition                            ! and say what the algorithm is
+  metric-type delay                               ! or te (OSPF: te-metric); default: IGP
+  priority 200                                    ! default 128, the highest wins
+  prefix-metric                                   ! own metric between areas and levels
+  affinity
+   exclude-any                                    ! or include-any, include-all
+    name RED
+  srlg exclude-any 100
+!
+interface Ethernet1
+ isis affinity flex-algo                          ! or ip ospf affinity flex-algo
+  name RED
+ isis te-metric flex-algo 10                      ! or ip ospf te-metric flex-algo 10
+ srlg gid 100
+!
+performance-measurement                           ! link delays, typed by hand
+ interface Ethernet1
+  delay-measurement
+   advertise-delay 1500                           ! microseconds
+```
+
+A block that is not complete is not used, and `show isis flex-algo` or
+`show ip ospf flex-algo` says why. In JSON: `flex_algo` and `affinity_map` under `isis` and
+`ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
+`performance_measurement`, `srlg`, and `flex_algo` in the address families of
+`segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
 
 ### LDP label allocation
 
@@ -4072,7 +4134,7 @@ the anchor and run the three-site lab.
 ```
 vrf definition RED
  rd 10.255.0.2:100                    ! one RD per site, type 1 (A.B.C.D:NN) or ASN:NN
- route-target both 203873:100
+ route-target both 65550:100
  wireguard-overlay
   listen-port 51901                   ! UDP port of wg-RED, unique on the router
   tunnel-address unnumbered Loopback0 ! or: tunnel-address 100.64.1.2/24
@@ -4108,7 +4170,7 @@ wireguard mesh
  next-certificate CERT-B2
  rotation-delay 300                  ! seconds, default 300
  site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
- anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
+ anchor 203.0.113.115 port 51820 key BASE64-PUBLIC-KEY
  trust root-key BASE64-ED25519-KEY
  trust revoke serial 17
 ```
@@ -5419,7 +5481,7 @@ VRFs; `ip ssh server vrf default` is the global table.
 ### Services in VRFs
 
 `ip ssh server vrf`, `ip dns server vrf`, `ntp vrf`, `ip http vrf`, `snmp-server vrf` and
-`tftp-server vrf` and `ip sla responder vrf` each take a VRF name or `default` and can be repeated. Without one, a
+`tftp-server vrf`, `ip sla responder vrf` and `vrf` in `ip sla server twamp` each take a VRF name or `default` and can be repeated. Without one, a
 service answers everywhere. JSON: a single VRF is the field `vrf` of `ssh`, `web`, `snmp` and
 `tftp_server`, as in older releases; several, or `default`, are the list `vrfs` (always
 the list for `dns` and `system.ntp`). A VRF that does not exist yet is a warning, not an

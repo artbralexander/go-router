@@ -1,0 +1,5 @@
+# The router's own address in another VRF is a host route in this one. When an interface
+# here got the same address, the kernel left out the routes of its subnet.
+cfg: vrf definition red / route-target export 65000:1 / vrf definition blue / route-target import 65000:1
+cfg: interface up0 / vrf forwarding red / ip address 10.1.0.2 255.255.255.0
+cfg: interface Loopback7 / vrf forwarding blue / ip address 10.1.0.2 255.255.255.0
