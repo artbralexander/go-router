@@ -833,6 +833,36 @@ func TestMicroloopFarEndOSPF(t *testing.T) {
 	}
 }
 
+// TestMicroloopFarEndDR: the designated router's network LSA goes before its router LSA
+// changes, and an SPF run between the two already takes the routes elsewhere.
+func TestMicroloopFarEndDR(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	c := OSPFConfig{}
+	c.FastReroute = &FRRConfig{Areas: map[string]string{"": "low"}, Microloop: true, MicroloopDelay: 60000}
+	s := l.router("s", "192.0.2.1", c, labIf{seg: "se", addr: "10.0.1.1/24", cost: 10, bcast: true}, labIf{seg: "sb", addr: "10.0.2.1/24", cost: 10})
+	l.router("e", "192.0.2.2", OSPFConfig{}, labIf{seg: "se", addr: "10.0.1.2/24", cost: 10, bcast: true}, labIf{seg: "be", addr: "10.0.3.2/24", cost: 10}, labIf{addr: "192.0.2.2/32", loop: true})
+	l.router("b", "192.0.2.3", OSPFConfig{}, labIf{seg: "sb", addr: "10.0.2.3/24", cost: 10}, labIf{seg: "be", addr: "10.0.3.3/24", cost: 10})
+	p := pfx("192.0.2.2/32")
+	testConnected(s.mrib, "10.0.2.0/24")
+	eventually(t, 30*time.Second, "a repair path", func() bool { r, ok := s.route(p.String()); return ok && r.Backup != nil })
+	time.Sleep(300 * time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.routes[p]
+	n := 0
+	for k := range s.lsdb {
+		if k.Type == lsaNetwork {
+			delete(s.lsdb, k)
+			n++
+		}
+	}
+	s.spf()
+	if n == 0 || s.routes[p] != was || !s.mrib.BackupActive(p) || s.hold.until.IsZero() {
+		t.Errorf("%d network LSAs; the route did not stay on its repair path: %+v", n, s.routes[p])
+	}
+}
+
 func TestMicroloopFarEndOSPF6(t *testing.T) {
 	t.Parallel()
 	l := newOSPF6Lab(t)

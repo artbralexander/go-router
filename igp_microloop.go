@@ -67,7 +67,9 @@ func (h *frrHold) farEnd(delay time.Duration, m *MainRIB, now map[PathKey]bool) 
 }
 
 // farEnds is what farEnd needs from OSPFv2. On a network with a designated router the
-// neighbor lists the network, by an address that is on it whoever the router is.
+// neighbor lists the network, by an address that is on it whoever that router is, and the
+// network LSA has to name both of us: a designated router that loses the link flushes it
+// before its router LSA changes.
 func (o *OSPF) farEnds() map[PathKey]bool {
 	out := map[PathKey]bool{}
 	for _, a := range o.areas {
@@ -86,7 +88,15 @@ func (o *OSPF) farEnds() map[PathKey]bool {
 						if x.Type == linkP2P {
 							return x.ID == o.rid && (x.Data == addrToU32(n.addr) || !i.ifc.Prefix.Contains(n.addr))
 						}
-						return x.Type == linkTransit && i.ifc.Prefix.Contains(u32ToAddr(x.ID))
+						if x.Type != linkTransit || !i.ifc.Prefix.Contains(u32ToAddr(x.ID)) {
+							return false
+						}
+						net := o.findLSA(a.id, lsaNetwork, x.ID)
+						if net == nil {
+							return false
+						}
+						_, on := decodeNetworkLSA(net.body())
+						return slices.Contains(on, n.rid) && slices.Contains(on, o.rid)
 					})
 				}
 				out[PathKey{n.addr, i.ifc.Index}] = ok
