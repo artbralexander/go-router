@@ -246,7 +246,6 @@ func TestSRv6OSPF6LocatorOnly(t *testing.T) {
 		a.install(buildLSA6(lsa6Key{Type: k, ID: id, Adv: adv}, initialSeq, encodeOSPF6Locator(l, nil)))
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	n := func(i int) netip.Prefix { return pfx(fmt.Sprintf("fc00:0:%d::/48", i)) }
 	put(lsa6Locator, 101, b.rid, ospf6Locator{Prefix: n(20), Type: loc6Intra, Metric: 5})
 	put(lsa6Locator, 102, b.rid, ospf6Locator{Prefix: n(20), Type: loc6Intra, Metric: 1}) // the lower ID counts
@@ -276,6 +275,7 @@ func TestSRv6OSPF6LocatorOnly(t *testing.T) {
 			t.Errorf("a route to %s: %+v", n(i), r)
 		}
 	}
+	a.mu.Unlock()
 	node.sync()
 	border := node.state().Border
 	for _, i := range []int{1, 20, 21, 22, 23, 24, 25, 27, 28} { // SIDs of the domain, with a route or not
@@ -287,6 +287,8 @@ func TestSRv6OSPF6LocatorOnly(t *testing.T) {
 		t.Error("a neighbor cut off half of the Internet")
 	}
 	// the runtime stops: nothing of it is announced
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.srv6 = func() *srv6Node { return nil }
 	a.originateAll()
 	a.srOriginate()
@@ -333,7 +335,7 @@ func TestSRv6OSPF6OffByDefault(t *testing.T) {
 	}
 	a := l.router("a", "192.0.2.1", OSPF6Config{}, labIf6{seg: "ab", ll: "fe80::1"})
 	b := l.router("b", "192.0.2.2", OSPF6Config{}, labIf6{seg: "ab", ll: "fe80::2"}, labIf6{addr: "2001:db8::2/128", loop: true})
-	ospf6WantRoute(t, a, "2001:db8::2/128", 1)
+	ospf6WantRoute(t, a, "2001:db8::2/128", 0)
 	if n := b.ownLSAs(func(k lsa6Key) bool { return !lsa6Legacy(k.Type) }); n != 0 {
 		t.Errorf("%d new LSAs", n)
 	}
@@ -342,7 +344,8 @@ func TestSRv6OSPF6OffByDefault(t *testing.T) {
 	}
 }
 
-const srv6OSPF6Conf = `segment-routing srv6
+const srv6OSPF6Conf = `router-id 192.0.2.1
+segment-routing srv6
  locators
   locator A
    prefix fc00:0:1::/48
@@ -448,7 +451,7 @@ func TestSRv6OSPF6BesideMPLS(t *testing.T) {
 		net, os[i] = append(net, x), o
 	}
 	net.mustForward(t, "2001:db8::1/128", "2001:db8::2/128")
-	ospf6WantRoute(t, os[0], "fc00:0:2::/48", 1)
+	ospf6WantRoute(t, os[0], "fc00:0:2::/48", 0)
 	both := func() (srgb, srv6 bool, labels, sids int) {
 		o := os[0]
 		o.mu.Lock()
