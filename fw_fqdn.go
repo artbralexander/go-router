@@ -9,11 +9,13 @@ package main
 //
 // Each name is resolved through the router's own DNS forwarder when it runs
 // (its local records, views and cache included), otherwise through the servers
-// in /etc/resolv.conf. A name is resolved again when the shortest TTL of its
-// answer runs out (at least every fqdnMinRefresh, at most every
-// fqdnMaxRefresh). The answer replaces the name's addresses; a failed lookup
-// keeps the previous ones and is retried after fqdnRetry. An answer without
-// addresses holds for fqdnMaxNegative at most.
+// in /etc/resolv.conf. A and AAAA records are two questions with a state each
+// (fqdnFamily). One is asked again when the shortest TTL of its answer runs out
+// (at least every fqdnMinRefresh, at most every fqdnMaxRefresh). The answer
+// replaces the name's addresses of that family; a failed lookup keeps them and
+// is retried after fqdnRetry, and later and later while the other family gets
+// answers: some servers always fail for AAAA. An answer without addresses holds
+// for fqdnMaxNegative at most.
 //
 // Where the configuration has a forwarder, only the forwarder is asked: at startup
 // the resolver runs before it, and the system's servers would answer that a local
@@ -100,15 +102,70 @@ func checkFQDN(name, family string) error {
 // ---------------------------------------------------------------------------
 // the cache
 
+// fqdnFamily is what is known about a name's addresses of one family.
+type fqdnFamily struct {
+	Addrs     []netip.Addr // sorted
+	Resolved  time.Time    // last successful answer
+	TTL       uint32       // shortest TTL of that answer
+	Next      time.Time    // next lookup
+	Err       string       // last failure, "" after a success
+	failSince time.Time    // the first failure since the last answer
+	retry     time.Duration
+}
+
 // fqdnEntry is what is known about one name.
 type fqdnEntry struct {
-	Addrs    []netip.Addr // sorted
-	Resolved time.Time    // last successful answer
-	TTL      uint32       // shortest TTL of that answer
-	Next     time.Time    // next lookup
-	Err      string       // last failure, "" after a success
+	fam      [2]fqdnFamily // A, AAAA
 	Lookups  uint64
 	Failures uint64
+}
+
+// fqdnQuestion is one lookup: a name's addresses of a family.
+type fqdnQuestion struct {
+	name string
+	v6   bool
+}
+
+func (q fqdnQuestion) rrType() uint16 {
+	if q.v6 {
+		return dnsTypeAAAA
+	}
+	return dnsTypeA
+}
+
+// addrs are the addresses of both families.
+func (e *fqdnEntry) addrs() []netip.Addr { return slices.Concat(e.fam[0].Addrs, e.fam[1].Addrs) }
+
+// view sums up both families: the last answer, the shortest TTL of the addresses, the
+// next lookup, and what fails.
+func (e *fqdnEntry) view() (resolved time.Time, ttl uint32, next time.Time, err string) {
+	a, b := &e.fam[0], &e.fam[1]
+	resolved, next = a.Resolved, a.Next
+	if b.Resolved.After(resolved) {
+		resolved = b.Resolved
+	}
+	if b.Next.Before(next) {
+		next = b.Next
+	}
+	switch {
+	case len(a.Addrs) > 0 && len(b.Addrs) > 0, len(a.Addrs)+len(b.Addrs) == 0:
+		ttl = min(a.TTL, b.TTL)
+	case len(a.Addrs) > 0:
+		ttl = a.TTL
+	default:
+		ttl = b.TTL
+	}
+	switch {
+	case a.Err == b.Err:
+		err = a.Err
+	case b.Err == "":
+		err = "A: " + a.Err
+	case a.Err == "":
+		err = "AAAA: " + b.Err
+	default:
+		err = "A: " + a.Err + "; AAAA: " + b.Err
+	}
+	return resolved, ttl, next, err
 }
 
 type fqdnStore struct {
@@ -127,13 +184,7 @@ func (s *fqdnStore) addrs(name string, v6 bool) []netip.Addr {
 	if e == nil {
 		return nil
 	}
-	var out []netip.Addr
-	for _, a := range e.Addrs {
-		if a.Is6() == v6 {
-			out = append(out, a)
-		}
-	}
-	return out
+	return slices.Clone(e.fam[b2i(v6)].Addrs)
 }
 
 func (s *fqdnStore) reset() {
@@ -142,31 +193,45 @@ func (s *fqdnStore) reset() {
 	s.mu.Unlock()
 }
 
-// set records an answer; it reports whether the addresses changed.
-func (s *fqdnStore) set(name string, addrs []netip.Addr, ttl uint32, now time.Time) bool {
+// answer records an answer; it reports whether the addresses changed.
+func (s *fqdnStore) answer(q fqdnQuestion, addrs []netip.Addr, ttl uint32, now time.Time) bool {
 	slices.SortFunc(addrs, func(a, b netip.Addr) int { return a.Compare(b) })
 	addrs = slices.Compact(addrs)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.entry(name)
-	changed := !slices.Equal(e.Addrs, addrs)
-	e.Addrs, e.Resolved, e.TTL, e.Err = addrs, now, ttl, ""
-	longest := fqdnMaxRefresh
-	if len(addrs) == 0 {
-		longest = fqdnMaxNegative
-	}
-	e.Next = now.Add(min(max(time.Duration(ttl)*time.Second, fqdnMinRefresh), longest))
+	e := s.entry(q.name)
 	e.Lookups++
+	f := &e.fam[b2i(q.v6)]
+	changed := !slices.Equal(f.Addrs, addrs)
+	hold := min(max(time.Duration(ttl)*time.Second, fqdnMinRefresh), fqdnMaxRefresh)
+	if len(addrs) == 0 {
+		if hold = min(hold, fqdnMaxNegative); ttl == 0 { // no SOA says how long
+			hold = fqdnRetry
+		}
+	}
+	*f = fqdnFamily{Addrs: addrs, Resolved: now, TTL: ttl, Next: now.Add(hold)}
 	return changed
 }
 
-func (s *fqdnStore) fail(name string, err error, now time.Time) {
+// fail records a failure: the addresses stay.
+func (s *fqdnStore) fail(q fqdnQuestion, err error, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.entry(name)
-	e.Err, e.Next = err.Error(), now.Add(fqdnRetry)
+	e := s.entry(q.name)
 	e.Lookups++
 	e.Failures++
+	f, other := &e.fam[b2i(q.v6)], &e.fam[b2i(!q.v6)]
+	switch {
+	case f.failSince.IsZero():
+		f.failSince, f.retry = now, fqdnRetry
+	case other.Err != "": // an outage: soon again, however long the wait was before
+		f.retry = fqdnRetry
+	case !other.Resolved.Before(f.failSince):
+		// the servers are there and answer for the other family: it is this question they
+		// do not like
+		f.retry = min(2*f.retry, fqdnMaxRefresh)
+	}
+	f.Err, f.Next = err.Error(), now.Add(f.retry)
 }
 
 // recheck makes every name due, with the addresses kept until the answer.
@@ -175,7 +240,9 @@ func (s *fqdnStore) recheck() {
 	defer s.mu.Unlock()
 	s.gen++
 	for _, e := range s.m {
-		e.Next = time.Time{}
+		for i := range e.fam {
+			e.fam[i].Next, e.fam[i].failSince = time.Time{}, time.Time{}
+		}
 	}
 }
 
@@ -186,14 +253,14 @@ func (s *fqdnStore) generation() uint64 {
 	return s.gen
 }
 
-// settle is called after set or fail with the generation from before the lookup. If
-// recheck was called in between, set or fail has overwritten what it did, with a result
+// settle is called after answer or fail with the generation from before the lookup. If
+// recheck was called in between, that has overwritten what it did, with a result
 // that may be from before the change: the name is due again.
-func (s *fqdnStore) settle(name string, gen uint64) {
+func (s *fqdnStore) settle(q fqdnQuestion, gen uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e := s.m[name]; e != nil && s.gen != gen {
-		e.Next = time.Time{}
+	if e := s.m[q.name]; e != nil && s.gen != gen {
+		e.fam[b2i(q.v6)].Next = time.Time{}
 	}
 }
 
@@ -206,19 +273,19 @@ func (s *fqdnStore) entry(name string) *fqdnEntry {
 	return e
 }
 
-// due lists the names whose lookup is due, and when the next one is.
-func (s *fqdnStore) due(names []string, now time.Time) (due []string, next time.Time) {
+// due lists the lookups that are due, and when the next one is.
+func (s *fqdnStore) due(names []string, now time.Time) (due []fqdnQuestion, next time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next = now.Add(fqdnMaxRefresh)
 	for _, n := range names {
 		e := s.m[n]
-		if e == nil || !e.Next.After(now) {
-			due = append(due, n)
-			continue
-		}
-		if e.Next.Before(next) {
-			next = e.Next
+		for _, v6 := range []bool{false, true} {
+			if e == nil || !e.fam[b2i(v6)].Next.After(now) {
+				due = append(due, fqdnQuestion{n, v6})
+			} else if at := e.fam[b2i(v6)].Next; at.Before(next) {
+				next = at
+			}
 		}
 	}
 	return due, next
@@ -281,62 +348,48 @@ func fqdnNames(c *Config) []string {
 	return slices.Compact(out)
 }
 
-// fqdnLookup asks for a name's A and AAAA records. exchange sends one query and
-// returns the answer.
-func fqdnLookup(ctx context.Context, name string, exchange func(context.Context, []byte) ([]byte, error)) ([]netip.Addr, uint32, error) {
-	wire, err := nameWire(strings.TrimSuffix(name, ".") + ".")
+// fqdnLookup asks for a name's A or AAAA records. exchange sends one query and returns the
+// answer. "No such name" and "no such record" are answers without addresses; everything
+// else without an address is an error.
+func fqdnLookup(ctx context.Context, fq fqdnQuestion, exchange func(context.Context, []byte) ([]byte, error)) (addrs []netip.Addr, ttl uint32, err error) {
+	wire, err := nameWire(strings.TrimSuffix(fq.name, ".") + ".")
 	if err != nil {
 		return nil, 0, err
 	}
-	var addrs []netip.Addr
-	ttl := uint32(0)
-	answered := false
-	var lastErr error
-	for _, qt := range []uint16{dnsTypeA, dnsTypeAAAA} {
-		q := &dnsMsg{ID: uint16(rand.IntN(65536)), Flags: dnsFlagRD, QName: wire, QType: qt, QClass: dnsClassIN, HasQ: true}
-		b, err := exchange(ctx, q.pack(512))
-		if err != nil {
-			lastErr = err
+	q := &dnsMsg{ID: uint16(rand.IntN(65536)), Flags: dnsFlagRD, QName: wire, QType: fq.rrType(), QClass: dnsClassIN, HasQ: true}
+	b, err := exchange(ctx, q.pack(512))
+	if err != nil {
+		return nil, 0, err
+	}
+	m, err := parseDNSMsg(b)
+	if err != nil || m.ID != q.ID {
+		return nil, 0, fmt.Errorf("bad answer")
+	}
+	switch m.rcode() {
+	case rcodeOK, rcodeNXDomain:
+	default:
+		return nil, 0, fmt.Errorf("server answered %s", dnsRcodeString(m.rcode()))
+	}
+	for _, rr := range m.Answer {
+		if rr.Type != q.QType {
 			continue
 		}
-		m, err := parseDNSMsg(b)
-		if err != nil || m.ID != q.ID {
-			lastErr = fmt.Errorf("bad answer")
+		a, ok := netip.AddrFromSlice(rr.Data)
+		if !ok || a.Is6() != fq.v6 {
 			continue
 		}
-		switch m.rcode() {
-		case rcodeOK, rcodeNXDomain:
-		default:
-			lastErr = fmt.Errorf("server answered %s", dnsRcodeString(m.rcode()))
-			continue
+		if len(addrs) == 0 || rr.TTL < ttl {
+			ttl = rr.TTL
 		}
-		answered = true
-		for _, rr := range m.Answer {
-			var a netip.Addr
-			switch {
-			case rr.Type == dnsTypeA && len(rr.Data) == 4:
-				a = netip.AddrFrom4([4]byte(rr.Data))
-			case rr.Type == dnsTypeAAAA && len(rr.Data) == 16:
-				a = netip.AddrFrom16([16]byte(rr.Data))
-			default:
-				continue
-			}
-			addrs = append(addrs, a)
-			if ttl == 0 || rr.TTL < ttl {
+		addrs = append(addrs, a)
+	}
+	if len(addrs) == 0 {
+		// a negative answer: ask again after the SOA's TTL, if any
+		for _, rr := range m.Auth {
+			if rr.Type == dnsTypeSOA && (ttl == 0 || rr.TTL < ttl) {
 				ttl = rr.TTL
 			}
 		}
-		if len(m.Answer) == 0 {
-			// a negative answer: ask again after the SOA's TTL, if any
-			for _, rr := range m.Auth {
-				if rr.Type == dnsTypeSOA && (ttl == 0 || rr.TTL < ttl) {
-					ttl = rr.TTL
-				}
-			}
-		}
-	}
-	if !answered {
-		return nil, 0, lastErr
 	}
 	return addrs, ttl, nil
 }
@@ -439,28 +492,28 @@ func (f *fqdnResolver) run(ctx context.Context) error {
 		f.mu.Unlock()
 		due, next := fqdnCache.due(names, time.Now())
 		if len(due) > 0 {
-			for _, n := range due {
+			for _, q := range due {
 				gen := fqdnCache.generation()
 				lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				addrs, ttl, err := fqdnLookup(lctx, n, f.exchange)
+				addrs, ttl, err := fqdnLookup(lctx, q, f.exchange)
 				cancel()
 				if ctx.Err() != nil {
 					return nil
 				}
 				if err != nil {
-					fqdnCache.fail(n, err, time.Now())
-					fqdnCache.settle(n, gen)
+					fqdnCache.fail(q, err, time.Now())
+					fqdnCache.settle(q, gen)
 					if errors.Is(err, errFQDNNoForwarder) { // its start wakes the resolver
-						slog.Debug("fqdn lookup waits", "name", n, "err", err)
+						slog.Debug("fqdn lookup waits", "name", q.name, "type", dnsTypeString(q.rrType()), "err", err)
 						continue
 					}
-					slog.Warn("fqdn lookup failed; keeping the previous addresses", "name", n, "err", err)
+					slog.Warn("fqdn lookup failed; keeping the previous addresses", "name", q.name, "type", dnsTypeString(q.rrType()), "err", err)
 					continue
 				}
-				changed := fqdnCache.set(n, addrs, ttl, time.Now())
-				fqdnCache.settle(n, gen)
+				changed := fqdnCache.answer(q, addrs, ttl, time.Now())
+				fqdnCache.settle(q, gen)
 				if changed {
-					slog.Info("fqdn addresses changed", "name", n, "addresses", fmt.Sprint(addrs), "ttl", ttl)
+					slog.Info("fqdn addresses changed", "name", q.name, "type", dnsTypeString(q.rrType()), "addresses", fmt.Sprint(addrs), "ttl", ttl)
 				}
 			}
 			// rewrite the sets after every round: a table loaded meanwhile may hold
@@ -649,14 +702,15 @@ func fqdnStatus(c *Config) []FQDNStatus {
 		}
 		fqdnCache.mu.Lock()
 		if e := fqdnCache.m[n]; e != nil {
-			for _, a := range e.Addrs {
+			for _, a := range e.addrs() {
 				s.Addresses = append(s.Addresses, a.String())
 			}
-			s.TTL, s.Error, s.Lookups, s.Failures = e.TTL, e.Err, e.Lookups, e.Failures
-			if !e.Resolved.IsZero() {
-				s.Resolved = e.Resolved.Format(time.RFC3339)
+			resolved, ttl, next, err := e.view()
+			s.TTL, s.Error, s.Lookups, s.Failures = ttl, err, e.Lookups, e.Failures
+			if !resolved.IsZero() {
+				s.Resolved = resolved.Format(time.RFC3339)
 			}
-			s.NextIn = max(0, int(e.Next.Sub(now).Seconds()))
+			s.NextIn = max(0, int(next.Sub(now).Seconds()))
 		}
 		fqdnCache.mu.Unlock()
 		out = append(out, s)
@@ -673,14 +727,15 @@ func fqdnShowSuffix(e ObjEntry) string {
 	fqdnCache.mu.Lock()
 	defer fqdnCache.mu.Unlock()
 	x := fqdnCache.m[n]
-	switch {
-	case x == nil:
+	if x == nil {
 		return " (not resolved yet)"
-	case x.Resolved.IsZero():
-		return " (lookup failed: " + x.Err + ")"
+	}
+	resolved, ttl, _, lerr := x.view()
+	if resolved.IsZero() {
+		return " (lookup failed: " + lerr + ")"
 	}
 	var as []string
-	for _, a := range x.Addrs {
+	for _, a := range x.addrs() {
 		if a.Is4() && e.FQDNFamily != "v6" || a.Is6() && e.FQDNFamily != "v4" {
 			as = append(as, a.String())
 		}
@@ -688,9 +743,9 @@ func fqdnShowSuffix(e ObjEntry) string {
 	if len(as) == 0 {
 		as = []string{"no address"}
 	}
-	s := fmt.Sprintf(" (%s; ttl %d", strings.Join(as, ", "), x.TTL)
-	if x.Err != "" {
-		s += "; last lookup failed: " + x.Err
+	s := fmt.Sprintf(" (%s; ttl %d", strings.Join(as, ", "), ttl)
+	if lerr != "" {
+		s += "; last lookup failed: " + lerr
 	}
 	return s + ")"
 }
