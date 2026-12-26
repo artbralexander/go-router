@@ -170,6 +170,7 @@ func TestMcProgram(t *testing.T) {
 	entry("239.1.1.1", "", 1)
 	entry("239.1.1.1", "198.51.100.9", 0)
 	entry("239.1.1.2", "", 0)
+	entry("239.1.1.3", "", mcGroupFlood)
 	entry("ff0e::1", "", 1)
 	data := func(src, dst string) []byte {
 		s, d := ip(src), ip(dst)
@@ -226,6 +227,7 @@ func TestMcProgram(t *testing.T) {
 		{"group", data("198.51.100.1", "239.1.1.1"), pass, pass, flood, flood, pass},
 		{"excluded source", data("198.51.100.9", "239.1.1.1"), drop, drop, flood, flood, pass},
 		{"nobody", data("198.51.100.1", "239.1.1.2"), drop, drop, flood, flood, pass},
+		{"list being changed", data("198.51.100.1", "239.1.1.3"), flood, flood, flood, flood, ""},
 		{"unknown", data("198.51.100.1", "239.9.9.9"), drop, pass, flood, flood, pass},
 		{"v6", data("2001:db8::1", "ff0e::1"), pass, pass, flood, flood, pass},
 		{"v6 unknown", data("2001:db8::1", "ff0e::2"), drop, pass, flood, flood, pass},

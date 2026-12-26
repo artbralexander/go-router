@@ -51,7 +51,7 @@ neighbor discovery work as before. Only IGMP and MLD messages themselves are han
 | Hosts exclude a source (IGMPv3) that was wanted before | It may go on for the membership time of 260 seconds, as with any IGMPv3 router |
 | A host disappears without a leave | The group ends after 260 seconds |
 | A link of a segment, or a VTEP of it, fails | The VTEPs that remain know the segment's groups already. They ask the hosts again and keep the groups meanwhile |
-| The list of receivers of a group changes | The group may be flooded for a moment |
+| The list of receivers of a group changes | This group may be flooded for a moment, others are not. When the first VTEP without support appears, or the last one goes, this holds for every group |
 | The daemon is killed | The kernel floods at once: a host that joins now gets its group |
 | The daemon stands still | The same after at most 10 seconds |
 | No BGP session has delivered EVPN routes yet | The VNI floods |

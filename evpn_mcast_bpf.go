@@ -26,7 +26,7 @@ import (
 // Maps (hash):
 //
 //	ports   ifindex -> mcPortValue
-//	groups  ifindex, group, source or zeros (IPv4 as ::ffff:a.b.c.d) -> 1: pass, 0: drop
+//	groups  ifindex, group, source or zeros (IPv4 as ::ffff:a.b.c.d) -> mcGroup...
 
 const (
 	mcProgName = "bgpr_ev_mcast"
@@ -44,6 +44,10 @@ const (
 	mcPortSent   = 24
 	mcPortLen    = 32
 	mcGroupLen   = 36
+
+	mcGroupDrop  = 0
+	mcGroupPass  = 1
+	mcGroupFlood = 2 // its list of receivers is being changed
 
 	mcSlotPass = 0
 	mcSlotDrop = 1
@@ -198,7 +202,8 @@ func mcProgram(ports, groups, lease, progs int) *bpfAsm {
 	a.ja("drop")
 	a.label("found")
 	a.ldx(bpfW, r1, r0, 0)
-	a.jK(bpfJEQ, r1, 0, "drop")
+	a.jK(bpfJEQ, r1, mcGroupDrop, "drop")
+	a.jK(bpfJEQ, r1, mcGroupFlood, "flood")
 	a.label("send")
 	count(mcPortSent)
 	a.st(bpfW, rFP, slt, mcSlotPass)

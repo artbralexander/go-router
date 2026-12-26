@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -187,6 +188,49 @@ func TestEVPNMcastKernel(t *testing.T) {
 	expect("ipv6, nobody", "2001:db8::1", "ff0e::2", "")
 	expect("link-local", s1, ll, "2 3 4 s")
 	expect("link-local", "fe80::1", "ff02::5", "2 3 4 s")
+
+	// lists of several receivers come and go: that group may be flooded, the others not
+	_, _, before := d.McCounters(78)
+	full, less := st.Entries, map[mcKey][]netip.Addr{{Grp: ip(a)}: {v2, v3}}
+	stop, stopped := make(chan struct{}), make(chan int)
+	go func() {
+		f, n := data(s1, a), 0
+		for {
+			select {
+			case <-stop:
+				stopped <- n
+				return
+			default:
+				if syscall.Sendto(host, f, 0, &syscall.SockaddrLinklayer{Ifindex: hidx, Halen: 6}) == nil {
+					n++
+				}
+			}
+		}
+	}()
+	many := maps.Clone(full)
+	many[mcKey{Grp: ip(c)}] = []netip.Addr{v2, v3, v4}
+	for range 100 {
+		st.Entries = many
+		must(d.McApply(st))
+		st.Entries = less
+		must(d.McApply(st))
+	}
+	close(stop)
+	sentA := <-stopped
+	if _, _, after := d.McCounters(78); after != before || sentA < 100 {
+		t.Errorf("%d of %d frames of a group were flooded while the lists of another changed", after-before, sentA)
+	}
+	st.Entries = many
+	must(d.McApply(st))
+	for _, fd := range []int{wire, seg} { // what is left of it
+		for buf := make([]byte, 4096); ; {
+			if _, _, err := syscall.Recvfrom(fd, buf, 0); err != nil {
+				break
+			}
+		}
+	}
+	expect("after many changes", s1, a, "2 3 s")
+	expect("after many changes", s1, c, "2 3 4")
 
 	// a VTEP that takes everything
 	st.Rest, st.Quiet = [2][]netip.Addr{{v4}, nil}, [2]bool{false, true}

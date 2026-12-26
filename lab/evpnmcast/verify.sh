@@ -187,8 +187,9 @@ section fail "The link and the VTEP that heard the report fail" && {
   wait_for 60 "the segment is whole again" has va 'po1 .*yes' show l2vpn evpn multicast detail
   recv srv srv $G 5001; sleep 3
   send hc $G 5001 200 25 & p=$!; sleep 2
-  sh_ va 'touch /hold; pkill -9 bgprouter'; sh_ srv 'ip link set s-a down'; sleep 10
-  sh_ va 'rm /hold'; sh_ srv 'ip link set s-a up'; wait $p; fin srv
+  sh_ va 'touch /hold; date -u +"        killed %T.%3N" >&2; pkill -9 bgprouter'
+  sh_ srv 'ip link set s-a down; date -u +"        its link down %T.%3N" >&2'; sleep 10
+  sh_ va 'rm /hold; date -u +"        started %T.%3N" >&2'; sh_ srv 'ip link set s-a up'; wait $p; fin srv; cat "$tmp/srv"
   measure "longest gap, designated forwarder dead" "$(val srv gap)" ms
   check "the other VTEP takes over" short 4000 srv
   check "to the end" enough 4100 srv

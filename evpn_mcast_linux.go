@@ -254,7 +254,8 @@ func (m *linuxMcast) apply(v *linuxMcVNI, st mcState) error {
 }
 
 // selective brings the lists of receivers in line. The kernel changes them one receiver at a
-// time, so a list that is made or goes with several is changed while the group is flooded.
+// time, so a list that is made or goes with several is changed while the group is flooded;
+// for the list of the groups without an entry of their own, that is every group.
 func (m *linuxMcast) selective(v *linuxMcVNI, st mcState) error {
 	if v.mdb == nil {
 		v.mdb = map[mcKey]map[netip.Addr]bool{}
@@ -294,6 +295,14 @@ func (m *linuxMcast) selective(v *linuxMcVNI, st mcState) error {
 	}
 	var add, del []change
 	flood := false
+	turning := map[string]byte{}
+	turn := func(k mcKey) {
+		if k.Grp == mcAnyOf(0) || k.Grp == mcAnyOf(1) {
+			flood = true
+		} else if key := string(mcGroupKey(v.vxlan, k)); verdicts[key] == mcGroupPass || want[k] == nil {
+			turning[key] = mcGroupFlood
+		}
+	}
 	for k, l := range want {
 		have := v.mdb[k]
 		n := len(add)
@@ -307,19 +316,26 @@ func (m *linuxMcast) selective(v *linuxMcVNI, st mcState) error {
 				del = append(del, change{k, a})
 			}
 		}
-		flood = flood || len(have) == 0 && len(add)-n > 1
+		if len(have) == 0 && len(add)-n > 1 {
+			turn(k)
+		}
 	}
 	for k, have := range v.mdb {
 		if _, ok := want[k]; !ok {
 			for a := range have {
 				del = append(del, change{k, a})
 			}
-			flood = flood || len(have) > 1
+			if _, empty := verdicts[string(mcGroupKey(v.vxlan, k))]; len(have) > 1 && !empty {
+				turn(k)
+			}
 		}
 	}
 	flags := st.mcFlagsOf()
 	// a group whose list becomes empty is dropped before the list goes
 	if err := m.setGroups(v, st.VXLAN, onlyValue(verdicts, 0), true); err != nil {
+		return err
+	}
+	if err := m.setGroups(v, st.VXLAN, turning, true); err != nil {
 		return err
 	}
 	if flood {
@@ -342,7 +358,7 @@ func (m *linuxMcast) selective(v *linuxMcVNI, st mcState) error {
 		v.mdb[c.k][c.dst] = true
 	}
 	if err := errors.Join(m.setGroups(v, st.VXLAN, verdicts, true), m.port(v, st.VXLAN, map[bool]uint32{false: flags, true: 0}[flood]),
-		m.setGroups(v, st.VXLAN, verdicts, false)); err != nil {
+		m.setGroups(v, st.VXLAN, bothOf(verdicts, turning), false)); err != nil {
 		return err
 	}
 	for _, c := range del {
@@ -354,7 +370,13 @@ func (m *linuxMcast) selective(v *linuxMcVNI, st mcState) error {
 			delete(v.mdb, c.k)
 		}
 	}
-	return m.port(v, st.VXLAN, flags)
+	return errors.Join(m.setGroups(v, st.VXLAN, verdicts, false), m.port(v, st.VXLAN, flags))
+}
+
+func bothOf(a, b map[string]byte) map[string]byte {
+	out := maps.Clone(a)
+	maps.Copy(out, b)
+	return out
 }
 
 func onlyValue(m map[string]byte, v byte) map[string]byte {
