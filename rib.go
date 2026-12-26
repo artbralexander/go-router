@@ -641,6 +641,9 @@ func (m *MainRIB) scanConnected() {
 		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected, shared: shared[p]}
 	}
 	m.Replace("connected", set)
+	if table, _, ok := m.kernelTable(); ok && table != 0 && !grExiting.Load() {
+		orderConnected(execRunner, table, shared) // connected.go
+	}
 	m.mu.Lock()
 	if f, ok := m.fib.(interface{ refreshMapped() }); ok {
 		f.refreshMapped()
