@@ -616,6 +616,7 @@ func TestPTPShow(t *testing.T) {
 	defer srv.Close()
 	out := &strings.Builder{}
 	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
+	wantLines(t, renderMetrics(metricsInput{PTP: &st}), "bgprouter_ptp_aligned 0", "bgprouter_ptp_offset_seconds", `bgprouter_ptp_clock_steps_total{clock="system"} 0`)
 	for cmd, want := range map[string][]string{
 		"show ptp clock running":                 {"PTP Ordinary Clock [Domain 0]", "PORT SUMMARY", "SESSION INFORMATION", "System clock: not set by PTP", "\"transport\" is missing", "192.0.2.9"},
 		"show ptp clock dataset default":         {"Priority1: 128", "Domain Number: 0", "Slave Only: No"},

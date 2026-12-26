@@ -76,6 +76,7 @@ type metricsInput struct {
 	AddressLists []AddressListStatus
 	// DNSBlock are the DNS blocklists and filters, nil without the forwarder
 	DNSBlock *DNSBlockStatus
+	PTP      *PTPStatus // ptp_unit.go
 	Uptime   time.Duration
 }
 
@@ -160,6 +161,9 @@ func renderMetrics(in metricsInput) string {
 	}
 	if in.CGN != nil { // carrier-grade NAT (cli_cgnat.go)
 		in.CGN.metrics(&p)
+	}
+	if in.PTP != nil {
+		in.PTP.metrics(&p)
 	}
 	for _, pool := range sortedKeys(in.DHCPLeases) {
 		p.m("bgprouter_dhcp_leases", "gauge", "Active DHCPv4 leases by pool", float64(in.DHCPLeases[pool]), "pool", pool)
@@ -288,6 +292,10 @@ func (r *Router) metricsInput() metricsInput {
 				in.DHCPLeases[l.Pool]++
 			}
 		}
+	}
+	if x := r.ptp.Load(); x != nil {
+		s := x.status()
+		in.PTP = &s
 	}
 	in.AddressLists = addressListStatus(c)
 	if d := r.dnsServer(); d != nil {

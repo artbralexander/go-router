@@ -305,3 +305,17 @@ func (r *Router) registerPTPAPI(mux *apiMux) {
 		_ = json.NewEncoder(w).Encode("ok")
 	}))
 }
+
+func (st *PTPStatus) metrics(p *promWriter) {
+	p.m("bgprouter_ptp_aligned", "gauge", "1 while the clock has the time of a PTP master", b2f(st.State == ptpLocked.String()))
+	p.m("bgprouter_ptp_sets_system_clock", "gauge", "1 while PTP sets the system clock", b2f(st.SetsClock))
+	if st.Parent != nil {
+		p.m("bgprouter_ptp_offset_seconds", "gauge", "Last offset from the PTP master", st.OffsetNS/1e9)
+		p.m("bgprouter_ptp_path_delay_seconds", "gauge", "Mean path delay to the PTP master", st.DelayNS/1e9)
+	}
+	p.m("bgprouter_ptp_master_changes_total", "counter", "How often another PTP master was chosen, or none", float64(st.Changes))
+	for _, k := range st.Clocks {
+		p.m("bgprouter_ptp_clock_steps_total", "counter", "Steps of a clock by PTP", float64(k.Steps), "clock", k.Name)
+		p.m("bgprouter_ptp_masters_refused_total", "counter", "PTP masters that were not followed because their time is too far away", float64(k.Refused), "clock", k.Name)
+	}
+}
