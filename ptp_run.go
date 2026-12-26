@@ -454,8 +454,10 @@ func (r *ptpRun) sender(p *ptpPortRun, c ptpConn, e *ptpEngine, done <-chan stru
 		at, stamped, err := c.send(o.b, o.typ, o.to)
 		if err != nil {
 			r.mu.Lock()
-			p.sendBad++
-			p.sendErr = err.Error()
+			if p.conn == c { // else it was closed meanwhile
+				p.sendBad++
+				p.sendErr = err.Error()
+			}
 			r.mu.Unlock()
 			continue
 		}

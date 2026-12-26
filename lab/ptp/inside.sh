@@ -140,14 +140,19 @@ check "without \"clock protocol ptp\" the clock stays alone, and the command say
 wait_for 20 "the port says that the master is gone" shows r1 "show ptp clock dataset parent" "There is no master"
 
 echo "== Wireshark =="
-ptp gm a0 "logSyncInterval -3" "logAnnounceInterval -1" "logMinDelayReqInterval -3" "network_transport UDPv4" "priority1 10" "udp_ttl 1"
-conf $S1 "no ptp clock" "ptp clock boundary domain 0" "clock-port UP slave" "transport ipv4 multicast interface a0" "sync interval -3" "delay-req interval -3" "exit" \
-	"clock-port DOWN" "transport ipv4 multicast interface b0" "sync interval -3" "announce interval -1" >/dev/null
-sleep 6
-ip netns exec sl timeout 6 tshark -q -i b0 -w /tmp/ptp.pcap >/dev/null 2>&1
-check "the messages are right in its eyes" sh -c "tshark -r /tmp/ptp.pcap -V >/tmp/ptp.txt 2>/dev/null; grep -c 'Precision Time Protocol' /tmp/ptp.txt; ! grep -iE 'malformed|expert info .*(warn|error)|bad ' /tmp/ptp.txt"
-check "Sync and Follow_Up with a time that fits" sh -c "grep -q 'messageId: Sync' /tmp/ptp.txt && grep -q 'messageId: Follow_Up' /tmp/ptp.txt && tshark -r /tmp/ptp.pcap -Y 'ptp.v2.messagetype==8' -T fields -e frame.time_epoch -e ptp.v2.fu.preciseorigintimestamp.seconds 2>/dev/null | tee /tmp/fu.txt | awk '{ d = \$2 - \$1; if (d < 36 || d > 38) bad = 1; n++ } END { exit bad || !n }'"
-unptp gm
+for t in ipv4 ethernet; do
+	conf $S1 "no ptp clock" "ptp clock ordinary domain 0" "clock-port DOWN master" "transport $t multicast interface b0" "sync interval -3" "announce interval -1" >/dev/null
+	wait_for 10 "$t: it is the master" shows r1 "show ptp clock running" "DOWN .* Master "
+	ip netns exec sl timeout 8 tshark -q -i b0 -w /tmp/ptp.pcap >/dev/null 2>&1
+	# in two passes: in one, no Sync has its Follow_Up yet; the capture may end between the two
+	check "$t: the messages are right in its eyes" sh -c "tshark -2 -r /tmp/ptp.pcap -Y ptp -V >/tmp/ptp.txt 2>/dev/null
+		grep -c 'Precision Time Protocol' /tmp/ptp.txt && ! grep -iE 'malformed|expert info .*(warn|error)' /tmp/ptp.txt | grep -v 'No Follow Up' &&
+		[ \$(grep -c 'No Follow Up' /tmp/ptp.txt) -le 1 ]"
+	# PTP time is 37 s ahead of the capture's
+	check "$t: each Follow_Up has the time that its Sync left" sh -c "tshark -r /tmp/ptp.pcap -Y 'ptp.v2.messagetype==8' -T fields -e frame.time_epoch -e ptp.v2.fu.preciseorigintimestamp.seconds 2>&1 |
+		tee /dev/stderr | awk 'NF == 2 { d = \$1 - \$2; if (d < -37.5 || d > -35) bad = 1; n++ } END { exit bad || n < 10 }'"
+done
+conf $S1 "no ptp clock" >/dev/null
 
 echo "== the best master of a LAN =="
 conf $S1 "no ptp clock" "ptp clock ordinary domain 5" "priority1 100" "clock-port LAN" "transport ipv4 multicast interface l0" \

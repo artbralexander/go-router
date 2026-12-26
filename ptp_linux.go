@@ -271,7 +271,13 @@ func (s *ptpSocks) send(b []byte, typ uint8, to netip.Addr) (at int64, stamped b
 		dst = ptpSockaddr(netip.AddrPortFrom(to, port), s.idx)
 	}
 	if !event {
-		return 0, false, sock.sendto(b, dst)
+		err := sock.sendto(b, dst)
+		if sock == s.event { // over Ethernet all use one socket: the kernel numbers these too
+			if s.txID++; err != nil {
+				_ = s.stamps()
+			}
+		}
+		return 0, false, err
 	}
 	if err := sock.sendto(b, dst); err != nil {
 		_ = s.stamps() // whether the kernel counted it is not certain
