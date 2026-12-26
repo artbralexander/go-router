@@ -148,7 +148,7 @@ not looked at and counts as `unknown`; it is forwarded as always.
 Server names say what people do. So:
 
 - The statistics are per interface and application. There is no list of hosts and no name in
-  `show`, the API, the log, metrics or the history.
+  `show`, the API, the log or the metrics.
 - Names are compared and forgotten. Policy routing remembers host, server address and
   application number in memory and the kernel, for an hour. The support archive leaves these
   tables out.
@@ -197,6 +197,8 @@ survive configuration changes, not a restart of the daemon.
 | `monitor ip nbar [host ADDRESS] [seconds N]` | Connections with server names, as they are recognised |
 
 API: `GET /api/nbar`, `GET /api/nbar/applications`, `POST /api/nbar/clear`.
+Prometheus (`ip http metrics`): `bgprouter_application_bytes_total` and `_packets_total` with `interface`,
+`application` and `direction`, read every 30 seconds.
 
 ## Internals
 

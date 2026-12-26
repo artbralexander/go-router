@@ -466,14 +466,14 @@ func (n *nbarRuntime) status() NBARStatus {
 	return st
 }
 
-func (n *nbarRuntime) applications() []NBARApplication {
+// traffic is what the interfaces counted when they were last read, for the metrics.
+func (n *nbarRuntime) traffic() []NBARInterface {
 	n.mu.Lock()
-	var cfg *NBARConfig
-	if n.cfg != nil {
-		cfg = n.cfg.NBAR
+	defer n.mu.Unlock()
+	if !n.on || n.cfg == nil {
+		return nil
 	}
-	n.mu.Unlock()
-	return nbarApplications(cfg)
+	return n.stats.list(newNBARTable(n.cfg.NBAR))
 }
 
 func nbarApplications(cfg *NBARConfig) []NBARApplication {

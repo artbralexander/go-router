@@ -74,6 +74,8 @@ type metricsInput struct {
 	Flow       *FlowStatus
 	// AddressLists are the lists fetched from URLs
 	AddressLists []AddressListStatus
+	// NBAR is the traffic by application, as read in the last half minute
+	NBAR []NBARInterface
 	// DNSBlock are the DNS blocklists and filters, nil without the forwarder
 	DNSBlock *DNSBlockStatus
 	Uptime   time.Duration
@@ -226,6 +228,18 @@ func renderMetrics(in metricsInput) string {
 			p.m("bgprouter_flow_export_errors_total", "counter", "Export packets that could not be sent", float64(x.Errors), "exporter", x.Name)
 		}
 	}
+	for _, i := range in.NBAR { // nbar_unit.go
+		for _, a := range i.Applications {
+			for _, d := range []struct {
+				name           string
+				packets, bytes uint64
+			}{{"in", a.InPackets, a.InBytes}, {"out", a.OutPackets, a.OutBytes}} {
+				l := []string{"interface", i.Interface, "application", a.Application, "direction", d.name}
+				p.m("bgprouter_application_packets_total", "counter", "Forwarded packets by application", float64(d.packets), l...)
+				p.m("bgprouter_application_bytes_total", "counter", "Forwarded bytes by application", float64(d.bytes), l...)
+			}
+		}
+	}
 	return p.b.String()
 }
 
@@ -290,6 +304,7 @@ func (r *Router) metricsInput() metricsInput {
 		}
 	}
 	in.AddressLists = addressListStatus(c)
+	in.NBAR = nbar.traffic()
 	if d := r.dnsServer(); d != nil {
 		b := blockStatus(c, d, 0)
 		in.DNSBlock = &b
