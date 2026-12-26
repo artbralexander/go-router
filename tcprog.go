@@ -15,9 +15,10 @@ import "time"
 //	         0x0500 mirror                                 7      EVPN multihoming
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x0600 storm control                          0x8000 private VLANs
-//	         0x0700 CDP and UDLD frames                    0xf000 mirror
-//	         0x0800 private VLANs                          0xf100 mirror destination
-//	         0x0b67 LAN guard, then the others             0xf180 GETVPN
+//	         0x0700 CDP and UDLD frames                    0xe000 DF bit of L2TPv3
+//	         0x0800 private VLANs                          0xf000 mirror
+//	         0x0b67 LAN guard, then the others             0xf100 mirror destination
+//	                                                       0xf180 GETVPN
 //	                                                       0xf200 MACsec
 //
 // MACsec (macsec_bpf.go) is around all of them: they see what was decrypted, and what is

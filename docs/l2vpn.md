@@ -244,7 +244,12 @@ by the peer, which costs performance: a core MTU of 1550 avoids it.
 `ip pmtu` or `ip dfbit set` puts the DF bit in the outer header, and the router learns the
 path's MTU from the ICMP messages that come back. It then fragments to that size
 itself, so that no router on the path has to. It sends no ICMP to the customer: a pseudowire carries
-frames, not only IP. (On IOS `ip pmtu` also makes the router drop and answer large customer
+frames, not only IP. The kernel's L2TP cannot set the bit itself: a small tc program on the
+devices that lead to the peer does it (`tc filter show dev IFNAME egress` lists `bgpr_l2tp_df`; it
+follows the route within 3 seconds), and up to Linux 7.2 a rule of the table `ip bgprouter_l2tp` as well.
+Linux 7.3 no longer lets nftables write that field. On such a kernel, packets that
+leave the router with an MPLS label or through a crypto map carry no DF bit, as without
+`ip pmtu`. (On IOS `ip pmtu` also makes the router drop and answer large customer
 packets with their DF bit.)
 
 ### Dataplane
