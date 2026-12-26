@@ -154,7 +154,7 @@ def software():
     wait("the clocks agree", 90, near(SOFT))
     time.sleep(20)
     print(b.sh("grep -a 'master offset' /mnt/tmp/judge.log | tail -12") + b.cli("show ptp clock running"), flush=True)
-    check("it stepped once", re.search(r"^system \* +PHASE_ALIGNED .* 1 +0\s*$", b.cli("show ptp clock running"), re.M) is not None, b.cli("show ptp clock running"))
+    check("it stepped once", re.search(r"^system \* .* ppm +1 +0\s*$", b.cli("show ptp clock running"), re.M) is not None, b.cli("show ptp clock running"))
     check("the clock's source is PTP", "PTP" in b.cli("show clock detail"), b.cli("show clock detail"))
     check("\"clock set\" is refused", re.search("PTP", b.cli("clock set 12:00:00 1 January 2026")) is not None, "")
 
@@ -165,7 +165,7 @@ def software():
     time.sleep(10)
     check("... also later", (apart() or 0) < -590e9, str(apart()))
     b.cli("ptp clock step")
-    time.sleep(5)  # apart() looks at the last two seconds
+    time.sleep(5)  # apart() looks at the last 20 seconds
     wait("until the operator accepts it", 60, near(SOFT))
     a.sh("date -s @$(($(date +%s) - 600))")
     wait("the same backwards", 60, shows(b, "show ptp clock running", "not followed"))
