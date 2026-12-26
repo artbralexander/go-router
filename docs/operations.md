@@ -1365,6 +1365,20 @@ with OSPFv2.
 
 See [segment-routing.md](segment-routing.md).
 
+## Flexible algorithms lab
+
+The square of the segment routing lab in `lab/flexalgo/vm/test.sh`, with one algorithm that
+minimises the delay and one that stays off a coloured link.
+
+- `bash lab/flexalgo/verify.sh` (`bash lab/test.sh interop:flexalgo`), in a container: with
+  IS-IS between bgprouter and FRR, each electing the other's definition; with OSPFv2 between
+  four bgprouters in two areas and an FRR border router that takes no part, and Wireshark's
+  dissector as the second reader of the LSAs (FRR and freeRtr have no definitions in OSPF).
+- `bash lab/flexalgo/run.sh` (`bash lab/test.sh vmkernel:flexalgo-vm`), in the VM: the same
+  with labelled packets on the algorithms' paths, before and after changes and failures.
+
+See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
 ## MPLS with BGP labels lab
 
 `bash lab/mpls-bgp/run.sh` (QEMU, in the private daemon; `--shell` boots the VM with SSH
@@ -1698,6 +1712,8 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
 | Segment routing is configured and `show segment-routing mpls state` says `WAITING` | Something holds labels of the global or local block; the command and the log (`proto=sr`) name it. Choose another `global-block`, set `mpls label range` outside it, or restart the router: segment routing takes its block first at boot. |
 | A prefix has no SID although its router is configured for one | `show isis segment-routing` or `show ip ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
+| A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
 | Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |
 | With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
@@ -2465,6 +2481,9 @@ Things to know:
 - When the protocol or the OSPFv3 address family was removed from the configuration before
   the start, its kept routes are deleted at the end of startup (`graceful restart: no longer
   configured proto=...`).
+- The restart (of OSPF, OSPFv3 and IS-IS) is not over while the kernel has not answered yet
+  which interfaces there are (log: `interface not ready, will retry ... waiting for the
+  kernel`); the kept routes stay meanwhile, at most until the grace period ends.
 - While restarting, OSPF routes are not in the RIB (the kernel keeps them): `show ip route
   ospf` is empty for a second or two, and redistribution of OSPF into BGP waits too. BGP's
   own restart sweep waits for the OSPF restart.

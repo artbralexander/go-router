@@ -171,6 +171,7 @@ func wireParsers() map[string]func([]byte) {
 			arpAnswer(b, nil, nil)
 			ndAnswer(b, nil, nil)
 		},
+		"flex isis tlvs": flexISISFuzz, // flexalgo_test.go
 		"sr isis tlvs": func(b []byte) { // sr_isis.go
 			n := &isisSRNode{sids: map[netip.Prefix][]srPrefixSID{}, reach: map[netip.Prefix]reachInfo{}}
 			s := &ISIS{cfg: &ISISConfig{}}

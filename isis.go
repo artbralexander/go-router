@@ -127,6 +127,8 @@ type isisLevel struct {
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
 	down     map[netip.Prefix]bool // routes learned with the up/down bit set
 	sr       *isisSRLevel          // segment routing (sr_isis.go)
+	flex     *flexArea             // flexible algorithms (flexalgo_isis.go)
+	flexFull bool                  // warned: too many SIDs for one prefix
 	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)

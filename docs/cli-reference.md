@@ -716,6 +716,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
 | `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
 | `show ip ospf segment-routing` | Segment routing in OSPF: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
+| `show ip ospf flex-algo`, `show ip ospf flex-algo N` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
+| `show ip ospf topology flex-algo N` | Metric and next hops to the routers that take part |
+| `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs: metric, index, origin, next hops |
 | `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
 | `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
@@ -804,6 +807,9 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
 | `show isis segment-routing` | Segment routing in IS-IS: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
+| `show isis flex-algo`, `show isis flex-algo N` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
+| `show isis topology flex-algo N` | Metric and next hops to the routers that take part |
+| `show isis rib flex-algo N` | The algorithm's prefix SIDs: metric, index, origin, next hops |
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -1374,7 +1380,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table (each entry with `owner` `ldp`, `vrf` or `bgp`, and for BGP `rd` and `not_installed`), `label_allocation`, `kernel` and `kernel_reason`, `label_space` (every label and its owner) and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local LDP label. Answers without LDP when BGP uses labels or `mpls bgp forwarding` is set (404 without any MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without any MPLS) |
-| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs |
+| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |

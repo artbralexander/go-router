@@ -14,19 +14,15 @@ import (
 // adds its own there.
 
 // capabilityTLVs are the Router Capability TLVs of our LSPs (fragment 0).
-func (s *ISIS) capabilityTLVs() [][]byte {
-	subs := s.srCapSubTLVs()
-	if len(subs) == 0 {
-		return nil
-	}
-	return [][]byte{isisRouterCap(s.routerID, 0, subs...)}
+func (s *ISIS) capabilityTLVs(lv *isisLevel) [][]byte {
+	return s.packCaps(append(s.srCapSubTLVs(lv), s.flexDefSubTLVs()...)) // flexalgo_isis.go
 }
 
 // adjSubTLVs are the sub-TLVs of the extended IS reachability entry for adjs: the one
 // neighbor of a point-to-point circuit, or every neighbor on a LAN. mt is the topology the
 // entry belongs to: 0 (TLV 22) or mtIPv6 (TLV 222).
 func (s *ISIS) adjSubTLVs(c *isisCircuit, adjs []*isisAdj, mt uint16) [][]byte {
-	return s.srAdjSubTLVs(c, adjs, mt)
+	return append(s.flexLinkSubTLVs(c, adjs), s.srAdjSubTLVs(c, adjs, mt)...) // flexalgo_isis.go
 }
 
 // prefixSubTLVs are the sub-TLVs of a prefix we advertise at level lv.
@@ -34,7 +30,12 @@ func (s *ISIS) prefixSubTLVs(lv *isisLevel, p netip.Prefix, ri reachInfo) []byte
 	if s.srOn() == nil {
 		return nil
 	}
-	return append(s.srPrefixAttr(lv, p), s.srPrefixSubTLVs(lv, p)...)
+	out := append(s.srPrefixAttr(lv, p), s.srPrefixSubTLVs(lv, p)...)
+	room := 255 - 1 - 5 - (p.Bits()+7)/8 // of an entry that has a TLV to itself
+	if p.Addr().Is6() {
+		room -= 3 // its longer header, and the topology of TLV 237
+	}
+	return append(out, s.flexPrefixSubTLVs(lv, p, ri, room-len(out))...) // flexalgo_isis.go
 }
 
 // Prefix attribute flags (RFC 7794).
@@ -76,6 +77,11 @@ func appendISReach(ents [][]byte, n [7]byte, m uint32, subs [][]byte) [][]byte {
 	for _, s := range subs {
 		if len(cur)+len(s) > isisMaxSubTLVs && len(cur) > 0 {
 			flush()
+			for _, x := range subs { // the link's attributes are for every entry
+				if repeatedSub(x) { // flexalgo_isis.go
+					cur = append(cur, x...)
+				}
+			}
 		}
 		cur = append(cur, s...)
 	}
@@ -108,12 +114,12 @@ func (s *ISIS) srOn() *srParams {
 	return s.sr.current()
 }
 
-func (s *ISIS) srCapSubTLVs() [][]byte {
+func (s *ISIS) srCapSubTLVs(lv *isisLevel) [][]byte {
 	ps := s.srOn()
 	if ps == nil {
 		return nil
 	}
-	out := [][]byte{isisSRCap([]SRBlock{ps.Global}), appendTLV(nil, isisSubSRAlgo, []byte{0})}
+	out := [][]byte{isisSRCap([]SRBlock{ps.Global}), appendTLV(nil, isisSubSRAlgo, append([]byte{0}, lv.flex.active()...))}
 	if ps.HasLocal {
 		out = append(out, isisSRLB(ps.Local))
 	}
@@ -623,6 +629,7 @@ func (s *ISIS) srPublish(merged map[netip.Prefix]*Route) {
 			own(p)
 		}
 	}
+	s.flexView(v) // flexalgo_isis.go
 	s.sr.publish("isis", v, adjs)
 }
 

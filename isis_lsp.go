@@ -467,7 +467,7 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		fixed = append(fixed, s.mtTLV(lv)) // isis_mt.go
 	}
-	fixed = append(fixed, s.capabilityTLVs()...) // sr_isis.go
+	fixed = append(fixed, s.capabilityTLVs(lv)...) // sr_isis.go
 
 	var wideIS, narrowIS [][]byte
 	addIS := func(n [7]byte, m uint32, subs [][]byte) {
@@ -535,7 +535,8 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
 	}
-	items = append(items, s.srBindingTLVs()...) // sr_isis.go
+	items = append(items, s.srBindingTLVs()...)  // sr_isis.go
+	items = append(items, s.flexSRLGTLVs(lv)...) // flexalgo_isis.go
 	return fixed, items
 }
 

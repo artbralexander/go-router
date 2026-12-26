@@ -72,10 +72,14 @@ type srView struct {
 	Nodes    map[string]*srNode
 	NbrNode  map[netip.Addr]string // a next hop (srNH) to its node
 	Prefixes map[netip.Prefix]*srPrefix
-	Adjs     []srOwnAdj
-	Mapping  []srMapping // of the mapping servers in reach; nil when they are ignored
-	Ifaces   []string    // where labelled packets arrive
-	Problem  string      // why SIDs cannot be advertised or used
+	// Flex holds the prefixes that have a SID of a flexible algorithm this router takes
+	// part in, with that algorithm's paths; FlexAlgos is for show (flexalgo.go).
+	Flex      map[uint8]map[netip.Prefix]*srPrefix
+	FlexAlgos []FlexAlgoStatus
+	Adjs      []srOwnAdj
+	Mapping   []srMapping // of the mapping servers in reach; nil when they are ignored
+	Ifaces    []string    // where labelled packets arrive
+	Problem   string      // why SIDs cannot be advertised or used
 }
 
 // srNH is a next hop as a label lookup key: a link-local address only names a neighbor
@@ -142,6 +146,7 @@ func (v *srView) mapped(p netip.Prefix) (srMapping, uint32, bool) {
 // srSIDStatus is one prefix SID and what became of it.
 type srSIDStatus struct {
 	Prefix  netip.Prefix `json:"prefix"`
+	Algo    uint8        `json:"algorithm,omitempty"` // a flexible algorithm
 	Index   uint32       `json:"index"`
 	Label   uint32       `json:"label,omitempty"` // of the global block
 	Proto   string       `json:"protocol"`
@@ -181,7 +186,8 @@ type srCandidate struct {
 	pr     *srPrefix
 	ad     srAdvert
 	mapped bool
-	rank   int // among the SIDs of the prefix
+	rank   int   // among the SIDs of the prefix
+	algo   uint8 // a flexible algorithm's SID
 }
 
 // candidates lists the SIDs of a view: per prefix the best path's first. A node that
@@ -212,7 +218,31 @@ func (v *srView) candidates() []srCandidate {
 			}
 		}
 	}
+	for algo, ps := range v.Flex {
+		for p, pr := range ps {
+			seen := map[uint32]bool{}
+			for _, a := range pr.Adverts { // sorted: the best path's first
+				if !seen[a.Index] {
+					out = append(out, srCandidate{v: v, p: p, pr: pr, ad: a, rank: len(seen), algo: algo})
+					seen[a.Index] = true
+				}
+			}
+		}
+	}
 	return out
+}
+
+// srSIDKey is what an index stands for: a prefix in one algorithm.
+type srSIDKey struct {
+	p    netip.Prefix
+	algo uint8
+}
+
+func (k srSIDKey) String() string {
+	if k.algo != 0 {
+		return fmt.Sprintf("%s algorithm %d", k.p, k.algo)
+	}
+	return k.p.String()
 }
 
 // srCompute decides which prefix has which label (RFC 8660 section 2.5), and builds the
@@ -233,16 +263,17 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 	slices.SortFunc(cands, func(a, b srCandidate) int {
 		return cmp.Or(cmp.Compare(a.v.Distance, b.v.Distance), cmp.Compare(a.v.Proto, b.v.Proto),
 			cmp.Compare(famIndex(a.p.Addr().Is6()), famIndex(b.p.Addr().Is6())), cmp.Compare(a.p.Bits(), b.p.Bits()),
-			a.p.Addr().Compare(b.p.Addr()), cmp.Compare(a.rank, b.rank))
+			a.p.Addr().Compare(b.p.Addr()), cmp.Compare(a.algo, b.algo), cmp.Compare(a.rank, b.rank))
 	})
-	owner := map[uint32]netip.Prefix{}
-	used := map[netip.Prefix]uint32{}
+	owner := map[uint32]srSIDKey{}
+	used := map[srSIDKey]uint32{}
 	for _, c := range cands {
 		i := c.ad.Index
-		st := srSIDStatus{Prefix: c.p, Index: i, Proto: c.v.Proto, Node: c.ad.Node, Local: c.pr.Local, Mapped: c.mapped, Flags: srFlagText(c.ad.srPrefixSID)}
+		key := srSIDKey{c.p, c.algo}
+		st := srSIDStatus{Prefix: c.p, Algo: c.algo, Index: i, Proto: c.v.Proto, Node: c.ad.Node, Local: c.pr.Local, Mapped: c.mapped, Flags: srFlagText(c.ad.srPrefixSID)}
 		problem := func(f string, a ...any) {
 			st.Problem = fmt.Sprintf(f, a...)
-			res.conflicts = append(res.conflicts, fmt.Sprintf("%s: %s index %d of %s: %s", c.v.Proto, c.p, i, c.ad.Node, st.Problem))
+			res.conflicts = append(res.conflicts, fmt.Sprintf("%s: %s index %d of %s: %s", c.v.Proto, key, i, c.ad.Node, st.Problem))
 		}
 		if i >= ps.Global.size() {
 			problem("outside the global block %s", ps.Global)
@@ -250,23 +281,23 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 			continue
 		}
 		st.Label = ps.Global.Lo + i
-		if o, taken := owner[i]; taken && o != c.p {
+		if o, taken := owner[i]; taken && o != key {
 			problem("%s has it already", o)
 			res.sids = append(res.sids, st)
 			continue
 		}
 		_, again := owner[i]
-		owner[i] = c.p
-		if u, ok := used[c.p]; !ok {
-			used[c.p], st.Used = i, true
+		owner[i] = key
+		if u, ok := used[key]; !ok {
+			used[key], st.Used = i, c.algo == 0 // nothing is sent into a flexible algorithm by itself
 		} else if u == i {
-			st.Used = !again
+			st.Used = !again && c.algo == 0
 		} else {
 			problem("the prefix also has index %d, which packets sent from here use", u)
 		}
 		// the labels to push, for every neighbor: a static route or a backup path may use
 		// another one than the shortest path
-		if used[c.p] == i && !c.pr.Local {
+		if c.algo == 0 && used[key] == i && !c.pr.Local {
 			for nh := range c.v.NbrNode {
 				if nh.Is6() != c.p.Addr().Is6() {
 					continue
@@ -284,13 +315,16 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 		if again {
 			continue // the label forwards along the paths of the better protocol
 		}
-		e := lfibEntry{Label: st.Label, FEC: c.p, Proto: "sr"}
+		e := lfibEntry{Label: st.Label, FEC: c.p, Proto: "sr", Algo: c.algo}
 		if c.pr.Local {
 			e.Paths = []lfibPath{{Ifindex: lo}}
 		}
 		for _, h := range c.pr.Paths {
 			np := lfibPath{NextHop: h.Addr, Ifindex: h.Ifindex}
 			l, ok := c.v.out(c.p, c.pr, i, c.mapped, srNH(h))
+			if !ok && c.algo != 0 {
+				continue // without the label the packet would leave the algorithm's path
+			}
 			if !ok && ldp != nil {
 				l, ok = ldp(c.p, h.Addr.Unmap())
 			}
