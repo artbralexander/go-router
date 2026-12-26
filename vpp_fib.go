@@ -639,7 +639,7 @@ func (d *vppDP) routeOps(k vppKey, ops []vppOp, after []func(error)) ([]vppOp, [
 			delete(d.have, k)
 			delete(d.failed, k)
 		})
-		return ops, after
+		return d.resetSubnet(k, ops, after)
 	}
 	if !d.tables[k.Table] && k.Table != 0 {
 		ops, after = d.tableOps(k.Table, ops, after)
@@ -1030,6 +1030,14 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		}
 		if !known {
 			add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
+		}
+		if tap != 0 && !known && d.tuns[name] == nil {
+			// what Linux sends goes past VPP's routing, except packets with IP options
+			// (router alert: RSVP Path messages, IGMP reports): VPP looks at those before
+			// linux-cp's cross-connect sees them, and punts them
+			add("options from the mirror of "+name, vppMsgPuntRedirect, vppMsgPuntRedirectReply, func(id uint16, c, ctx uint32) []byte {
+				return vppPuntRedirectMsg(id, c, ctx, tap, sw)
+			}, note("options from the mirror of "+name))
 		}
 		if known && h.Table != w.Table {
 			ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)

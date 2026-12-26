@@ -7,9 +7,10 @@
   mc.py asserts IFNAME SECONDS             the PIM Asserts on a link
   mc.py report FILE [SKIP]                 packets, lost, dup and labels of a receiver's file
 """
-import collections, ipaddress, socket, struct, sys, time
+import collections, glob, ipaddress, os, socket, struct, sys, time
 
 PORT = 5000
+SENT = "/tmp/mc-sent-%s-"  # each sender's log, "TIME LABEL SEQ": wire compares the link with it
 
 
 def sock(group):
@@ -28,14 +29,31 @@ def send(group, ifn, label, rate="20", source=None):
     else:
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, struct.pack("4s4si", b"\0" * 4, b"\0" * 4, idx))
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 16)
-    n = 0
-    while True:
-        try:
-            s.sendto(b"%s %d" % (label.encode(), n), (group, PORT))
-        except OSError:
-            pass
-        n += 1
-        time.sleep(1 / float(rate))
+    n, start = 0, time.monotonic()
+    with open(SENT % group + str(os.getpid()), "w", buffering=1) as log:
+        while True:
+            now = time.monotonic()
+            try:
+                s.sendto(b"%s %d" % (label.encode(), n), (group, PORT))
+                log.write("%.6f %s %d\n" % (now, label, n))
+            except OSError:
+                pass
+            n += 1
+            # by the clock, so that a loaded machine does not lower the rate
+            time.sleep(max(0, start + n / float(rate) - time.monotonic()))
+
+
+def sent(group, start, end):
+    """What the senders of this machine sent to a group in that time: {(label, seq): time}."""
+    out = {}
+    for path in glob.glob(SENT % group + "*"):
+        with open(path) as f:
+            for line in f:
+                t, row = line.rstrip("\n").split(" ", 1)
+                if line.endswith("\n") and start <= float(t) <= end:
+                    label, n = row.rsplit(" ", 1)
+                    out[label, int(n)] = float(t)
+    return out
 
 
 def recv(path, group, ifn, source=None):
@@ -68,10 +86,10 @@ def wire(ifn, group, seconds):
     s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(proto))
     s.bind((ifn, proto))
     s.settimeout(0.2)
-    seen, log = collections.Counter(), []
-    start = time.time()
+    log = []
+    start = time.monotonic()
     end = start + float(seconds)
-    while time.time() < end:
+    while time.monotonic() < end + 0.5:  # what was sent at the very end may still be under way
         try:
             p, a = s.recvfrom(4096)
         except socket.timeout:
@@ -86,9 +104,16 @@ def wire(ifn, group, seconds):
             if p[24:40] != g or p[6] != 17:
                 continue
             k = p[48:]
-        seen[k] += 1
-        log.append((time.time() - start, k.decode(errors="replace"), a[4].hex(":")))
-    show([k.decode(errors="replace") for k in seen.elements()])
+        log.append((time.monotonic() - start, k.decode(errors="replace"), a[4].hex(":")))
+    # Leave out what was sent after the end. The last packet may be here before its line is in
+    # the sender's log (or has no log at all): then its arrival counts.
+    known = sent(group, 0, float("inf"))
+    rows = []
+    for t, row, _ in log:
+        label, n = row.rsplit(" ", 1)
+        if known.get((label, int(n)), start + t) <= end:
+            rows.append(row)
+    show(rows, {k: t for k, t in known.items() if start <= t <= end})
     oddities(log)
 
 
@@ -124,7 +149,10 @@ def asserts(ifn, seconds):
               socket.inet_ntoa(b[8:12]), "rpt" if pref >> 31 else "spt", pref & 0x7FFFFFFF, metric), flush=True)
 
 
-def show(rows):
+def show(rows, sent=None):
+    """The counts. With the senders' log, a packet that was sent and is not in rows is lost
+    also before the first and after the last one seen, and "sent" and "pause" (the longest
+    time between two packets of a sender) tell a slow sender from a stream that paused."""
     by = collections.defaultdict(list)
     for r in rows:
         label, n = r.rsplit(" ", 1)
@@ -134,10 +162,18 @@ def show(rows):
     for label, v in by.items():
         total += len(v)
         dup += len(v) - len(set(v))
-        gone = sorted(set(range(min(v), max(v) + 1)) - set(v))
+        want = {n for l, n in sent or {} if l == label}
+        gone = sorted((set(range(min(v), max(v) + 1)) | want) - set(v))
         lost += len(gone)
         missing += ["%s-%d/%d" % (label, n, max(v)) for n in gone[:5]]
-    print("packets=%d lost=%d dup=%d from=%s%s" % (total, lost, dup, ",".join(sorted(k.replace(" ", ":") for k in by)),
+    source = ""
+    if sent:
+        pause = 0
+        for label in by:
+            t = sorted(t for (l, _), t in sent.items() if l == label)
+            pause = max([pause] + [b - a for a, b in zip(t, t[1:])])
+        source = " sent=%d pause=%.2fs" % (sum(l in by for l, _ in sent), pause)
+    print("packets=%d lost=%d dup=%d from=%s%s%s" % (total, lost, dup, ",".join(sorted(k.replace(" ", ":") for k in by)), source,
           " missing=" + ",".join(missing) if missing else ""))
 
 

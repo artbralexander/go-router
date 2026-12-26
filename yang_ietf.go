@@ -576,13 +576,13 @@ func (v *yView) routing(root *yData) error {
 	for _, vrf := range v.cfg.VRFs {
 		names = append(names, vrf.Name)
 	}
-	namer := ifaceNamer()
 	total := 0
 	for _, vrf := range names {
 		m := v.r.ribOf(vrf)
 		if m == nil {
 			continue
 		}
+		namer := ifaceNamer(m)
 		suffix := ""
 		if vrf != "" {
 			suffix = "-" + vrf

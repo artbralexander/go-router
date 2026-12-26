@@ -18,6 +18,8 @@ import (
 //     waits (df-election wait-time) while the one in charge knows of it and stops; whoever
 //     wins the role from a VTEP that is still there takes it a moment later than the other
 //     gives it up. When the forwarder is lost there is nobody to wait for.
+//   - The port of the forwarder has a classifier too, which closes it when the daemon dies
+//     or stands still (evpn_lease.go).
 //   - The new forwarder puts the MACs it knows of the segment on its port and advertises
 //     them, and sends a frame from every MAC behind the tunnels to the site, so that the
 //     site's switch finds the new way at once and not after its next broadcast.
@@ -30,11 +32,13 @@ const (
 	mhAnnounceMax = 2000
 )
 
-// mhBlock is a port on which a VNI is blocked. The tags in Pass belong to subinterfaces of
-// the port, which have their own state.
+// mhBlock is a port on which a VNI is blocked, or open for as long as the daemon lives
+// (evpn_lease.go). The tags in Pass belong to subinterfaces of the port, which have their
+// own state.
 type mhBlock struct {
 	Port string
 	Pass []uint16
+	Open bool
 }
 
 // mhLately is a MAC of a segment whose route has just been withdrawn.
@@ -93,17 +97,17 @@ func (m *evpnMH) stage(s *mhSeg, cands []dfCandidate, now time.Time, soon func(t
 	return staged, in
 }
 
-// blocks lists the ports that must not forward now.
+// blocks lists the ports of single-active segments and whether they forward now.
 func (m *evpnMH) blocks() (out []mhBlock) {
 	for _, s := range m.segs {
 		if !s.Single {
 			continue
 		}
 		for vni, port := range s.Access {
-			if m.e.vnis[vni] == nil || s.up && s.df[vni].DF {
+			if m.e.vnis[vni] == nil {
 				continue
 			}
-			b := mhBlock{Port: port}
+			b := mhBlock{Port: port, Open: s.up && s.df[vni].DF}
 			if port == s.Port {
 				b.Pass = s.SubVLANs
 			}
@@ -240,20 +244,34 @@ func (m *evpnMH) vtepChanged(a netip.Addr) {
 			m.dirty[r.esi] = true
 		}
 	}
+	for _, s := range m.segs {
+		if _, was := s.gone[a]; was {
+			m.dirty[s.ESI] = true // sharers
+		}
+	}
 }
 
 // ---------------------------------------------------------------- the filter
 
 const (
 	saProgName = "bgpr_evpn_sa"
-	saTCPrio   = 6 // before the filter of all-active segments
+	saOpenName = "bgpr_evpn_open" // an open port's, which closes with the daemon
+	saTCPrio   = 6                // before the filter of all-active segments
 )
 
 // saProgram drops every frame, except those with the VLAN tag of a subinterface. It runs on
 // both directions of a blocked port. LACP frames do not pass here: they belong to the
 // member links.
-func saProgram(pass []uint16) *bpfAsm {
+func saProgram(pass []uint16) *bpfAsm { return saPortProgram(pass, nil) }
+
+// saOpenProgram is that of an open port: everything passes the gate.
+func saOpenProgram(pass []uint16, lease, progs int) *bpfAsm {
+	return saPortProgram(pass, func(a *bpfAsm) { evGate(a, lease, progs) })
+}
+
+func saPortProgram(pass []uint16, gate func(*bpfAsm)) *bpfAsm {
 	a := newBPFAsm()
+	a.movX(r6, r1)
 	if len(pass) > 0 {
 		a.ldx(bpfW, r2, r1, 20) // vlan_present
 		a.jK(bpfJEQ, r2, 0, "drop")
@@ -263,6 +281,9 @@ func saProgram(pass []uint16) *bpfAsm {
 			a.jK(bpfJEQ, r2, int32(vid), "pass")
 		}
 		a.label("drop")
+	}
+	if gate != nil {
+		gate(a)
 	}
 	a.movK(r0, tcActShot)
 	a.exit()

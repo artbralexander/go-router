@@ -138,6 +138,7 @@ type ncSession struct {
 	cm      *cfgManager
 	ctx     context.Context
 	cancel  context.CancelFunc
+	freed   chan struct{} // closed when the session holds nothing any more
 
 	wmu    sync.Mutex // replies and notifications do not mix
 	stat   ncCounters // atomic
@@ -178,7 +179,7 @@ func (r *Router) serveNetconf(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "use the SSH subsystem netconf", http.StatusBadRequest)
 		return
 	}
-	s := &ncSession{rt: rt, cm: cfgMgr(r.cfgPath), Since: time.Now(), uid: ctxInt(req, peerUIDKey{}), From: "local"}
+	s := &ncSession{rt: rt, freed: make(chan struct{}), cm: cfgMgr(r.cfgPath), Since: time.Now(), uid: ctxInt(req, peerUIDKey{}), From: "local"}
 	level, view := roleOf(req)
 	s.role.Store(&privInfo{level: level, view: view})
 	_, s.User = requestPrivilege(req)
@@ -311,6 +312,7 @@ func (s *ncSession) run(r *bufio.Reader) {
 // close releases what the session holds.
 func (s *ncSession) close(hello bool) {
 	rt := s.rt
+	defer close(s.freed)
 	s.end("closed")
 	rt.mu.Lock()
 	delete(rt.sessions, s.ID)
@@ -871,14 +873,9 @@ func (rt *ncRuntime) kill(id, by uint32, why string) bool {
 	}
 	o.killer.Store(by)
 	o.end(why)
-	for range 100 {
-		rt.mu.Lock()
-		_, there := rt.sessions[id]
-		rt.mu.Unlock()
-		if !there {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	select { // it leaves the list of sessions before its locks are free
+	case <-o.freed:
+	case <-time.After(2 * time.Second):
 	}
 	return true
 }

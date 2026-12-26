@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,7 +38,11 @@ import (
 //   - the one that is not elected any more stops first and says so; the elected one starts
 //     when nobody says that it forwards, and nobody's probes arrive;
 //   - a forwarding gateway sends a probe to every VTEP and PE. One that forwards and gets the
-//     probe of another with a lower address stops, whatever the routes say.
+//     probe of another with a lower address stops, whatever the routes say;
+//   - the kernel of a gateway whose daemon is gone or stands still would go on joining the
+//     sides beside the one that takes over. So the VXLAN device passes frames only while the
+//     daemon lives and its lease runs (Fence, evpn_lease.go). What is left is a router with
+//     one side.
 //
 // The other gateway is a plain PE of the instance, without the VNI, or (with pseudowires)
 // a plain VTEP whose pseudowires are blocked.
@@ -50,6 +55,7 @@ const (
 	gwProbeHold  = time.Second
 	gwLostAfter  = 3 * time.Second // a side without VTEPs or PEs counts as lost
 	gwBackAfter  = 10 * time.Second
+	gwStill      = time.Second // without a beat, which comes four times a second: the daemon stood still
 	gwBlockMin   = 10 * time.Second
 	gwBlockMax   = 300 * time.Second
 
@@ -66,6 +72,9 @@ type gwDataplane interface {
 	// It is repeated, and says when a device is another one than before.
 	JoinBridge(v *evpnVNI, vtep netip.Addr) (fresh bool, err error)
 	OpenVNI(v *evpnVNI, up bool) error
+	// Fence makes the VNI's device drop everything when this process has ended, or the time
+	// of SetLease is over.
+	Fence(v *evpnVNI, on bool) error
 	// SendProbe sends frame(side) out of every port toward VTEPs and PEs.
 	SendProbe(v *evpnVNI, frame func(side uint8) []byte)
 	ListenProbes(heard func(bridge string, side uint8, frame []byte)) (stop func())
@@ -84,6 +93,8 @@ type evpnGW struct {
 	open   bool // elected, or alone
 	xon    bool // the VNI takes part in EVPN
 	joined bool
+	fenced bool // the device closes without the daemon
+	lapsed bool // stood still: apart until its pseudowires are blocked
 	err    string
 	why    string
 	winner netip.Addr
@@ -95,6 +106,8 @@ type evpnGW struct {
 	blockUntil   time.Time
 	block        time.Duration // of the last time
 	blockedBy    netip.Addr
+	fwds         map[netip.Addr]bool // the others that forwarded when the election looked last
+	lostAt       time.Time           // one of them was gone, without a word
 	warning      string
 
 	side map[string]uint8 // where a MAC was, for equal numbers
@@ -160,6 +173,9 @@ type evpnMS struct {
 	sent     map[nlri]string
 	probed   time.Time
 	quit     func()
+	doubt    mhDoubt     // after a start, and after the daemon stood still
+	leased   atomic.Bool // there are gateways that others can replace
+	beat     atomic.Pointer[time.Time]
 
 	hmu   sync.Mutex
 	queue []gwFrame
@@ -262,6 +278,7 @@ func (s *evpnMS) setPlan(plans []gwPlan, site uint64) {
 			s.e.gates.set(p.BD, false)
 		}
 	}
+	s.leased.Store(site != 0 && len(s.e.gateways()) > 0)
 }
 
 // pairGateways ties the VNIs in bridge domains to the instances over MPLS there. Both are
@@ -345,8 +362,9 @@ func (g *evpnGW) quiet() bool {
 	case g.plan.EVI != 0:
 		return !g.open || g.mv == nil
 	case g.plan.PWs:
-		// at the start the pseudowires are blocked before the VTEPs hear of this one
-		return !g.xon && !g.open && !g.x.gates.confirmed(g.plan.BD)
+		// at the start the pseudowires are blocked before the VTEPs hear of this one, and
+		// before the fence opens again
+		return (!g.xon || g.lapsed) && !g.open && !g.x.gates.confirmed(g.plan.BD)
 	}
 	return false
 }
@@ -374,6 +392,11 @@ func (g *evpnGW) tick() {
 		return
 	}
 	fresh, err := dp.JoinBridge(g.xv, g.x.vtep)
+	if fence := g.x.ms.site != 0; err == nil && (fresh || !g.joined || g.fenced != fence) {
+		if err = dp.Fence(g.xv, fence); err == nil {
+			g.fenced = fence
+		}
+	}
 	if err != nil {
 		if err.Error() != g.err {
 			g.x.log.Info("vni waits for its bridge domain", "vni", g.xv.vni, "bridge-domain", g.plan.BD, "err", err)
@@ -402,6 +425,7 @@ func (g *evpnGW) tick() {
 // sync starts or ends the VNI's part in EVPN.
 func (g *evpnGW) sync() {
 	on := !g.quiet()
+	g.lapsed = g.lapsed && !on
 	if on == g.xon {
 		return
 	}
@@ -477,8 +501,47 @@ func (g *evpnGW) allMACs() []string {
 
 func (s *evpnMS) start() {
 	s.started = true
+	if now := s.e.now(); s.site != 0 {
+		s.doubt = mhDoubt{1, now, now, now.Add(doubtMax)} // the sessions may be older than the IGP's routes
+	}
 	if s.dp != nil && len(s.e.gateways()) > 0 {
 		s.listen()
+	}
+}
+
+// lapse: the daemon stood still for longer than the neighbors wait, and the fences closed.
+// They open again after this, so every bridge domain is left first. As after a start, the
+// gateway then has to hear what the others do.
+func (s *evpnMS) lapse(now time.Time, old *leaseEnd, warn bool) {
+	if !s.leased.Load() {
+		return
+	}
+	if warn {
+		s.e.log.Warn("evpn multisite: this router stood still, it stopped joining the sides of its bridge domains", "expected", old.why,
+			"late", now.Sub(old.t).Round(time.Millisecond))
+	}
+	s.doubt = mhDoubt{1, now, now, now.Add(doubtMax)}
+	for _, g := range s.e.gateways() {
+		g.lapsed = true
+		if g.open {
+			g.why = "this router stood still"
+			s.set(g, false, now)
+		}
+		g.sync()
+	}
+}
+
+// stood looks for a pause that was too short to lose the role. The time a gateway listens
+// before it takes a role has not passed in it: what the others said meanwhile is still unread.
+func (s *evpnMS) stood(now time.Time) {
+	if b := s.beat.Load(); b == nil || now.Sub(*b) < gwStill {
+		return
+	}
+	s.beat.Store(&now)
+	for _, g := range s.e.gateways() {
+		if !g.open {
+			g.born = now
+		}
 	}
 }
 
@@ -594,6 +657,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	}
 	s.listen()
 	now := s.e.now()
+	s.stood(now)
 	soon := func(t time.Time) bool {
 		d := t.Sub(now)
 		if d > 0 && (next == 0 || d < next) {
@@ -612,6 +676,7 @@ func (s *evpnMS) run() (next time.Duration) {
 		s.ready, s.readyAt = true, now
 	}
 	synced = s.ready && soon(s.readyAt.Add(gwWait))
+	doubt := s.doubt.waits(s.e.mh, now, func(t time.Time) { soon(t) })
 	cands, _ := s.e.mh.peersOf(s.esi)
 	s.meet(cands)
 	type change struct {
@@ -621,7 +686,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	var opens []change
 	flags := map[*evpnGW]int{}
 	for _, g := range gws {
-		waiting := !synced || !soon(g.born.Add(gwWait))
+		waiting := !synced || doubt || !soon(g.born.Add(gwWait))
 		want, why := true, "no site number: this gateway always joins the sides"
 		able := true
 		if s.site != 0 {
@@ -794,6 +859,15 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 			others = append(others, c.Addr)
 		}
 	}
+	for a := range g.fwds {
+		if _, ok := s.peer(a, g.xv.vni); !ok || !slices.ContainsFunc(cands, func(c dfCandidate) bool { return c.Addr == a }) {
+			g.lostAt = now
+		}
+	}
+	g.fwds = map[netip.Addr]bool{}
+	for _, a := range others {
+		g.fwds[a] = true
+	}
 	mine := dfCandidate{Addr: me, AC: true, NoAC: lost != ""}
 	all, start = append(all, mine), append(start, mine)
 	w, rule := electDF(all, s.esi, g.xv.vni)
@@ -815,6 +889,8 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 	case !want:
 	case !g.open && len(others) > 0:
 		return false, able, fmt.Sprintf("taking over from %s, which still forwards", others[0])
+	case !g.open && !soon(g.lostAt.Add(mhLostMargin)):
+		return false, able, "the gateway that forwarded is gone: its kernel needs a moment to stop"
 	case !g.open && near != nil:
 		soon(near.last().Add(gwProbeHold))
 		return false, able, fmt.Sprintf("gateway %s still forwards: its frames arrive, its routes do not", near.VTEP)

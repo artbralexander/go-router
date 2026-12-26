@@ -509,8 +509,9 @@ func (r *Router) units(old, target *Config) []*unit {
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	add(aaaUnit)
 
-	add(r.dot1xUnit())  // before the ports join the switch (dot1x_unit.go)
-	add(r.macsecUnit()) // likewise (macsec.go)
+	add(r.dot1xUnit())      // before the ports join the switch (dot1x_unit.go)
+	add(r.macsecUnit())     // likewise (macsec.go)
+	add(r.subscriberUnit()) // likewise (subscriber_show.go)
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
@@ -705,6 +706,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
 			e.mobil = planMobility(c)
+			e.mh.watch = (&leaseWatch{r: r}).end
+			e.mh.speaks = r.speaksVXLAN()
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -736,6 +739,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// before everything that takes labels, so that the global block is free (sr_unit.go)
 	add(r.srUnit())
+	add(r.teUnit()) // te_unit.go
 	add(r.evpnMPLSUnit())
 
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
@@ -908,6 +912,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	for _, u := range r.pimUnits(append([]string{""}, vrfNames...)) { // multicast (pim_unit.go)
 		add(u)
 	}
+	add(r.mvpnUnit(vrfUnits)) // multicast VPNs (mvpn_unit.go)
 
 	// ---- services
 
@@ -1255,6 +1260,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)
 	add(r.lispUnit())    // router lisp (lisp_run.go)
 	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 
@@ -1465,6 +1471,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.lanGuardUnit())
 	// AAA: RFC 5176 requests (dot1x_unit.go)
 	add(r.dot1xRunUnit())
+	add(r.subscriberRunUnit())
 	add(r.dynAuthorUnit())
 	add(r.supplicantUnit()) // the router logs in at its switch (dot1x_supp.go)
 	// monitoring: sFlow agent (sflow_unit.go)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -54,8 +55,17 @@ type msRouter struct {
 	gates *bdGates
 	rr    [2]bool // sessions to the reflectors of the two sides
 	alive bool
-	fixed []string // static MACs of its access port
-	slow  bool     // the pseudowire manager has not made its first pass
+	// The kernel goes on without the daemon: the process has ended (alive is false, died says
+	// when), or it stands still. cut: the neighbors have given up the sessions of one that
+	// stands still, and owed is what it will hear of that.
+	kern         bool
+	died, frozen time.Time
+	cut          bool
+	owed         []nlri
+	fence        bool
+	lease        time.Time
+	fixed        []string // static MACs of its access port
+	slow         bool     // the pseudowire manager has not made its first pass
 
 	fdb    map[string]msEntry
 	vxfdb  map[string]netip.Addr
@@ -190,6 +200,57 @@ func (d *msX) JoinBridge(*evpnVNI, netip.Addr) (bool, error) {
 	return !was, nil
 }
 func (d *msX) OpenVNI(_ *evpnVNI, up bool) error { d.n.vxup = up; return nil }
+func (d *msX) Fence(_ *evpnVNI, on bool) error   { d.n.fence = on; return nil }
+func (d *msX) SetLease(until time.Time) error    { d.n.lease = until; return nil }
+
+// vx: the VXLAN device passes frames. The gate of a process that ended closes a moment later.
+func (n *msRouter) vx() bool {
+	return n.kern && n.vxup && (!n.fence || n.lingers() && n.net.clock.Before(n.lease))
+}
+
+// lingers: the kernel has not yet dropped what the process held.
+func (n *msRouter) lingers() bool {
+	return n.alive || n.kern && n.net.clock.Before(n.died.Add(mhLostMargin/2))
+}
+
+const msHold = 9 * time.Second // of the BGP sessions
+
+// kill ends a router's process and leaves its kernel.
+func (w *msNet) kill(name string) {
+	n := w.nodes[name]
+	n.alive, n.died, n.frozen = false, w.clock, time.Time{}
+	w.connect(name, false)
+}
+
+func (w *msNet) freeze(name string) { w.nodes[name].frozen = w.clock }
+
+// expire: the neighbors of a router that stands still give it up.
+func (w *msNet) expire() {
+	for _, a := range w.names {
+		if n := w.nodes[a]; !n.frozen.IsZero() && !n.cut && w.clock.Sub(n.frozen) >= msHold {
+			w.note("the sessions of %s end", a)
+			n.cut = true
+			w.connect(a, false)
+		}
+	}
+}
+
+func (w *msNet) thaw(name string) {
+	n := w.nodes[name]
+	n.frozen = time.Time{}
+	owed, cut := n.owed, n.cut
+	n.owed, n.cut = nil, false
+	for _, x := range owed {
+		for _, e := range n.engines() {
+			e.process(evpnEvent{x, nil})
+		}
+	}
+	w.run(name)
+	if cut {
+		w.connect(name, true)
+		w.run(name)
+	}
+}
 func (d *msX) ListenProbes(func(string, uint8, []byte)) func() {
 	return func() {}
 }
@@ -236,7 +297,7 @@ func (n *msRouter) ports() (out []string) {
 // pwUp: a pseudowire forwards when neither end has blocked it.
 func (n *msRouter) pwUp(peer string) bool {
 	o := n.net.nodes[peer]
-	return n.alive && o.alive && slices.Contains(n.mode.pws, peer) && slices.Contains(o.mode.pws, n.name) &&
+	return n.lingers() && o.lingers() && !n.cut && !o.cut && slices.Contains(n.mode.pws, peer) && slices.Contains(o.mode.pws, n.name) &&
 		n.gates.view()[msBD].why(o.a) == "" && o.gates.view()[msBD].why(n.a) == ""
 }
 
@@ -245,14 +306,14 @@ func (n *msRouter) pwUp(peer string) bool {
 func (n *msRouter) eachOut(port, mac string, f func(o *msRouter, port string)) {
 	net := n.net
 	to := func(a netip.Addr) *msRouter {
-		if o := net.nodes[a.String()]; o != nil && o.alive {
+		if o := net.nodes[a.String()]; o != nil && o.kern {
 			return o
 		}
 		return nil
 	}
 	switch {
 	case port == msVX:
-		if !n.vxup {
+		if !n.vx() {
 			return
 		}
 		as := sortedAddrs(n.floods)
@@ -260,7 +321,7 @@ func (n *msRouter) eachOut(port, mac string, f func(o *msRouter, port string)) {
 			as = []netip.Addr{a}
 		}
 		for _, a := range as {
-			if o := to(a); o != nil && o.vxup {
+			if o := to(a); o != nil && o.vx() {
 				f(o, msVX)
 			}
 		}
@@ -332,7 +393,7 @@ func (w *msNet) send(host, dst string) map[string]int {
 		}
 	}
 	from := w.nodes[w.at[host]]
-	if !from.alive {
+	if !from.kern {
 		return out
 	}
 	in(from, msAC)
@@ -361,7 +422,7 @@ func (w *msNet) state() string {
 	var b strings.Builder
 	for _, name := range w.names {
 		n := w.nodes[name]
-		fmt.Fprintf(&b, "%s alive %v rr %v vxup %v floods %v fdb %v\n", name, n.alive, n.rr, n.vxup, sortedAddrs(n.floods), n.fdb)
+		fmt.Fprintf(&b, "%s alive %v kernel %v frozen %v rr %v vxup %v floods %v fdb %v\n", name, n.alive, n.kern, !n.frozen.IsZero(), n.rr, n.vxup, sortedAddrs(n.floods), n.fdb)
 		if n.x != nil {
 			for _, g := range n.x.gateways() {
 				fmt.Fprintf(&b, "    open %v joined-sides %v why %q sides %v held %v warning %q block %v\n", g.open, g.xon, g.why, g.side, g.held, g.warning, g.block)
@@ -403,6 +464,7 @@ func (w *msNet) boot(name string) {
 	n := w.nodes[name]
 	n.fdb, n.vxfdb, n.floods, n.vxup, n.joined = map[string]msEntry{}, map[string]netip.Addr{}, map[netip.Addr]bool{}, false, false
 	n.alive, n.gates = true, newBDGates()
+	n.kern, n.frozen, n.cut, n.owed, n.fence, n.lease = true, time.Time{}, false, nil, false, time.Time{}
 	n.x, n.m, n.ev = nil, nil, nil
 	n.bgp, _, _ = policyBGP(w.t.(*testing.T), nil, NeighborConfig{})
 	now := func() time.Time { return w.clock }
@@ -414,6 +476,8 @@ func (w *msNet) boot(name string) {
 		e.log, e.now, e.gates = discardLogger(), now, n.gates
 		e.mh.member = &mhLinkState{}
 		e.mh.linkUp = func(string) bool { return true }
+		e.mh.speaks = func(time.Time) bool { return (n.rr[0] || n.rr[1]) && len(n.waiting) == 0 }
+		e.mh.watch = func(now time.Time) leaseEnd { return leaseEnd{now.Add(msHold - msHold/20), "a test"} }
 	}
 	stitched := n.mode.vni && (n.mode.evi || len(n.mode.pws) > 0)
 	if len(n.mode.pws) > 0 {
@@ -543,8 +607,11 @@ func (n *msRouter) manage() {
 // run is what a router does when something wakes it.
 func (w *msNet) run(name string) {
 	n := w.nodes[name]
-	if !n.alive {
+	if !n.alive || !n.frozen.IsZero() {
 		return
+	}
+	if n.x != nil {
+		n.x.mh.renew(w.clock)
 	}
 	for range 2 {
 		for _, e := range n.engines() {
@@ -598,6 +665,10 @@ func (w *msNet) relink() {
 			if !n.alive {
 				continue
 			}
+			if !n.frozen.IsZero() {
+				n.owed = append(n.owed, w.shuffled(had)...)
+				continue
+			}
 			for _, x := range w.shuffled(had) {
 				for _, e := range n.engines() {
 					e.process(evpnEvent{x, nil})
@@ -620,7 +691,7 @@ func (w *msNet) shuffled(m map[nlri]string) []nlri {
 // pump queues what a router has changed, for each of the others.
 func (w *msNet) pump(from string) {
 	f := w.nodes[from]
-	if f.bgp == nil {
+	if f.bgp == nil { // the reflectors have the routes of one that stands still
 		return // not started yet
 	}
 	now := map[nlri]*bgpPath{}
@@ -682,7 +753,7 @@ func (w *msNet) wantPinned() {
 func (w *msNet) deliver(from, to string, k int) bool {
 	n := w.nodes[to]
 	q := n.queue[from]
-	if len(q) == 0 {
+	if len(q) == 0 || !n.frozen.IsZero() {
 		return false
 	}
 	k = min(k, len(q))
@@ -756,8 +827,9 @@ func (w *msNet) pass(d time.Duration) {
 	for i := 1; d > 0; i++ {
 		d -= 500 * time.Millisecond
 		w.clock = w.clock.Add(500 * time.Millisecond)
+		w.expire()
 		for _, a := range w.names {
-			if n := w.nodes[a]; i%4 == 0 && n.alive {
+			if n := w.nodes[a]; i%4 == 0 && n.alive && n.frozen.IsZero() {
 				for _, e := range n.engines() {
 					e.pollLocal()
 				}
@@ -781,22 +853,25 @@ func (w *msNet) announce() {
 
 const bcast = "ff:ff:ff:ff:ff:ff"
 
+// serves: nobody has given it up.
+func (n *msRouter) serves() bool { return n.alive && !n.cut }
+
 // check: every frame arrives exactly once, known or flooded.
 func (w *msNet) check(what string, skip ...string) {
 	w.t.Helper()
 	for _, h := range w.hosts() {
-		if slices.Contains(skip, h) || !w.nodes[w.at[h]].alive {
+		if slices.Contains(skip, h) || !w.nodes[w.at[h]].serves() {
 			continue
 		}
 		out := w.send(h, bcast)
 		for _, a := range w.names {
-			want := b2i(a != w.at[h] && w.nodes[a].alive)
+			want := b2i(a != w.at[h] && w.nodes[a].serves())
 			if out[a] != int(want) {
 				w.fail("%s: a broadcast of %s (at %s) arrives at %s %d times", what, h, w.at[h], a, out[a])
 			}
 		}
 		for _, d := range w.hosts() {
-			if slices.Contains(skip, d) || w.shared(h, d) || !w.nodes[w.at[d]].alive {
+			if slices.Contains(skip, d) || w.shared(h, d) || !w.nodes[w.at[d]].serves() {
 				continue
 			}
 			if out := w.send(h, d); out[w.at[d]] != 1 || len(out) != 1 {
@@ -808,7 +883,7 @@ func (w *msNet) check(what string, skip ...string) {
 
 func (w *msNet) opened() (out []string) {
 	for _, a := range w.names {
-		if n := w.nodes[a]; n.x != nil && n.alive {
+		if n := w.nodes[a]; n.x != nil && n.serves() {
 			for _, g := range n.x.gateways() {
 				if g.open {
 					out = append(out, a)
@@ -905,7 +980,7 @@ func TestMultisiteFailover(t *testing.T) {
 			w.pass(4 * time.Second)
 			w.check("start")
 
-			w.nodes[gA].alive = false
+			w.nodes[gA].alive, w.nodes[gA].kern = false, false
 			w.connect(gA, false)
 			w.deliverAll()
 			w.pass(1500 * time.Millisecond)
@@ -949,6 +1024,113 @@ func TestMultisiteFailover(t *testing.T) {
 			w.pass(4 * time.Second)
 			w.check("sessions back")
 		})
+	}
+}
+
+// A gateway without its daemon: the kernel must not go on joining the sides beside the one
+// that takes over.
+func TestMultisiteDaemonGone(t *testing.T) {
+	for _, kind := range []string{"mpls", "vpls", "all"} {
+		t.Run(kind, func(t *testing.T) {
+			w := newMSNet(t, 3, msModes(kind))
+			defer w.close()
+			w.place()
+			w.deliverAll()
+			settle := func(what string) {
+				t.Helper()
+				for range 40 {
+					w.announce()
+					w.pass(500 * time.Millisecond)
+				}
+				w.wantOpen(what, gA)
+				w.pass(4 * time.Second)
+				w.check(what)
+			}
+			settle("start")
+			w.kill(gA)
+			w.deliverAll()
+			w.announce()
+			w.wantOpen("its kernel still joins the sides")
+			w.clock = w.clock.Add(mhLostMargin)
+			w.run(gB)
+			w.deliverAll()
+			for range 10 {
+				w.announce()
+				w.pass(500 * time.Millisecond)
+			}
+			w.wantOpen("the daemon was killed", gB)
+			w.pass(4 * time.Second)
+			w.check("the daemon was killed")
+			w.boot(gA)
+			w.deliverAll()
+			settle("it runs again")
+
+			// a pause that nobody notices
+			w.freeze(gA)
+			w.pass(5 * time.Second)
+			w.check("it stands still, and nobody else forwards")
+			w.thaw(gA)
+			w.wantOpen("a short pause", gA)
+			w.pass(2 * time.Second)
+			w.wantOpen("a short pause", gA)
+
+			w.freeze(gA)
+			for range 40 {
+				w.announce()
+				w.pass(500 * time.Millisecond)
+			}
+			w.wantOpen("it stands still", gB)
+			w.pass(4 * time.Second)
+			w.check("it stands still")
+			w.thaw(gA)
+			w.announce()
+			w.wantOpen("it goes on", gB)
+			w.deliverAll()
+			settle("it has the role again")
+		})
+	}
+}
+
+// A gateway that stands still while it listens has not listened: when it goes on, the other
+// one may have the role, and the message that says so is still to be read.
+func TestMultisitePauseWhileStarting(t *testing.T) {
+	w := newMSNet(t, 4, msModes("mpls"))
+	defer w.close()
+	w.place()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	for _, a := range []string{gA, gB} {
+		w.nodes[a].alive, w.nodes[a].kern = false, false
+		w.connect(a, false)
+	}
+	w.boot(gA)
+	w.boot(gB)
+	w.deliverAll()
+	w.freeze(gA)
+	w.freeze(gB)
+	w.clock = w.clock.Add(5 * time.Second)
+	w.thaw(gB)
+	w.thaw(gA)
+	w.announce()
+	w.pass(20 * time.Second)
+	w.wantOpen("both went on", gA)
+}
+
+// A gateway that starts does not ask the VTEPs to flood to it before it has the role.
+func TestMultisiteStartSaysNothing(t *testing.T) {
+	w := newMSNet(t, 1, msModes("mpls"))
+	defer w.close()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	w.wantOpen("start", gA)
+	n := w.nodes[gB]
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := n.x.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n.bgp.dests[n.x.imetNLRI(n.x.vnis[mhVNI])] != nil {
+		t.Error("the gateway on standby has a type 3 route for its VNI")
 	}
 }
 
@@ -1421,9 +1603,18 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 				case !g.alive:
 					w.note("%s starts", g.name)
 					w.boot(g.name)
+				case !g.frozen.IsZero():
+					w.note("%s goes on", g.name)
+					w.thaw(g.name)
+				case w.rnd.Intn(4) == 0:
+					w.note("the daemon of %s ends", g.name)
+					w.kill(g.name)
+				case w.rnd.Intn(4) == 0:
+					w.note("%s stands still", g.name)
+					w.freeze(g.name)
 				case w.rnd.Intn(2) == 0:
 					w.note("%s fails", g.name)
-					g.alive = false
+					g.alive, g.kern = false, false
 					w.connect(g.name, false)
 				default:
 					was := g.rr
@@ -1442,9 +1633,10 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 			default:
 				// routes take a second at most
 				w.clock = w.clock.Add(time.Duration(w.rnd.Intn(500)) * time.Millisecond)
+				w.expire()
 				for _, a := range w.names {
 					n := w.nodes[a]
-					if n.alive && w.rnd.Intn(4) == 0 {
+					if n.alive && n.frozen.IsZero() && w.rnd.Intn(4) == 0 {
 						for _, e := range n.engines() {
 							e.pollLocal()
 						}
@@ -1459,7 +1651,11 @@ func testMultisiteRandom(t *testing.T, kind string, seed int64) {
 		}
 		w.note("round %d ends", round)
 		for _, g := range gws {
-			if n := w.nodes[g]; !n.alive {
+			n := w.nodes[g]
+			if !n.frozen.IsZero() {
+				w.thaw(g)
+			}
+			if !n.alive {
 				w.boot(g)
 			} else if n.rr != [2]bool{true, n.mode.evi} {
 				w.connect(g, true)

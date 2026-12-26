@@ -14,6 +14,8 @@ type MultisiteStatus struct {
 	ESI      string          `json:"esi,omitempty"`
 	Ready    bool            `json:"ready"` // BGP has its routes, the gateway may take a role
 	Gateways []string        `json:"gateways,omitempty"`
+	Lease    int             `json:"lease_ms,omitempty"` // how long it would join the sides without its daemon
+	LeaseWhy string          `json:"lease_reason,omitempty"`
 	Domains  []MultisiteBD   `json:"bridge_domains"`
 	Idle     []MultisiteIdle `json:"idle,omitempty"`
 }
@@ -60,6 +62,9 @@ func (e *EVPN) MultisiteStatus() MultisiteStatus {
 	st := MultisiteStatus{Site: s.site, Ready: s.ready, Domains: []MultisiteBD{}}
 	if s.site != 0 {
 		st.ESI = s.esi.String()
+	}
+	if l := e.mh.leaseEnd.Load(); l != nil && s.leased.Load() {
+		st.Lease, st.LeaseWhy = int(max(time.Until(l.t), 1)/time.Millisecond), l.why
 	}
 	for _, a := range sortedAddrs(s.peers) {
 		st.Gateways = append(st.Gateways, a.String())
@@ -194,6 +199,9 @@ func (c *cliCtx) showMultisite(macs bool) error {
 			state = "waiting for BGP"
 		}
 		fmt.Fprintf(c.out, "Site: %d, segment %s, %s\nOther gateways: %s\n", st.Site, st.ESI, state, orStr(strings.Join(st.Gateways, ", "), "none"))
+		if st.Lease > 0 {
+			fmt.Fprintf(c.out, "If this daemon stood still, this router would stop joining the sides in %.1fs (%s)\n", float64(st.Lease)/1000, st.LeaseWhy)
+		}
 	}
 	for _, b := range st.Domains {
 		role := "standby"

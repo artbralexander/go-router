@@ -74,6 +74,46 @@ func (d *linuxEVPNDataplane) OpenVNI(v *evpnVNI, up bool) error {
 	return l2nlSetUp(d.nl, idx, up)
 }
 
+const gwFenceName = "bgpr_evpn_fence"
+
+// Fence puts the gate on both directions of the VXLAN device (evpn_lease.go). One that a
+// daemon before this one left is replaced or removed: it is shut for good.
+func (d *linuxEVPNDataplane) Fence(v *evpnVNI, on bool) error {
+	if !on {
+		return d.unfence(v.vxIdx)
+	}
+	if err := d.gate.open(); err != nil {
+		return err
+	}
+	code, err := saOpenProgram(nil, d.gate.lease, d.gate.progs).assemble()
+	if err != nil {
+		return err
+	}
+	prog, err := bpfProgNew(bpfProgSchedCl, code, gwFenceName)
+	if err != nil {
+		return fmt.Errorf("the program that closes %s without this process: %w", v.vxlan, err)
+	}
+	defer syscall.Close(prog) // the classifier holds it
+	for _, parent := range []uint32{tcIngressParent, tcEgressParent} {
+		if err := l2tcAttachAt(d.nl, v.vxIdx, parent, prog, gwFenceName, saTCPrio, saTCProto); err != nil {
+			return fmt.Errorf("%s: %w", v.vxlan, err)
+		}
+	}
+	return nil
+}
+
+func (d *linuxEVPNDataplane) unfence(vx int) error {
+	for _, parent := range []uint32{tcEgressParent, tcIngressParent} {
+		if !l2tcHasAt(d.nl, vx, parent, gwFenceName) {
+			continue
+		}
+		if err := d.nl.request(syscall.RTM_DELTFILTER, 0, tcMsg(vx, 1, parent, saTCPrio<<16|uint32(htons(saTCProto)))); err != nil {
+			return fmt.Errorf("remove the program that closed the device: %w", err)
+		}
+	}
+	return nil
+}
+
 // probePorts are the ports of a bridge toward other routers.
 func (d *linuxEVPNDataplane) probePorts(v *evpnVNI) gwPorts {
 	p := d.gw.ports[v.bridge]

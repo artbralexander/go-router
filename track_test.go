@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -535,5 +536,43 @@ func TestTrackerDoesNotWaitForKernel(t *testing.T) {
 	}
 	if !tr.Up(1) || !tr.Up(2) {
 		t.Error(tr.Up(1), tr.Up(2))
+	}
+}
+
+// A link the kernel has not told about yet is neither up nor down: a list with "not" must not
+// come up because of it.
+func TestTrackListWaitsForLateKernel(t *testing.T) {
+	tr, env := newFakeTracker(t, nil)
+	k := newStall(t)
+	k.stick()
+	defer k.release()
+	tr.mu.Lock()
+	tr.links.wait = 0
+	link := tr.link
+	tr.link = func(n string) (bool, bool) { k.wait(); return link(n) }
+	tr.mu.Unlock()
+	env.mu.Lock()
+	env.links["eth1"] = true
+	env.mu.Unlock()
+	var ups atomic.Int32
+	tr.Subscribe(2, "test", func(up bool) { ups.Add(1) })
+	tr.Configure(nil, []TrackConfig{
+		{ID: 1, Type: "interface", Interface: "eth1"},
+		{ID: 2, Type: "list", ListOp: "and", Objects: []TrackListObject{{ID: 1, Not: true}}},
+		{ID: 3, Type: "list", ListOp: "or", Objects: []TrackListObject{{ID: 2, Not: true}}},
+		{ID: 4, Type: "ip-sla", SLA: 1},
+		{ID: 5, Type: "list", ListOp: "or", Objects: []TrackListObject{{ID: 1}, {ID: 4, Not: true}}},
+	})
+	tr.Evaluate()
+	if !tr.Up(5) {
+		t.Error("the other object decides this list")
+	}
+	if tr.Up(1) || tr.Up(2) || tr.Up(3) {
+		t.Error("an object is up, and the kernel has said nothing")
+	}
+	k.release()
+	eventually(t, 10*time.Second, "the link", func() bool { tr.Evaluate(); return tr.Up(1) })
+	if tr.Up(2) || !tr.Up(3) || ups.Load() != 0 {
+		t.Errorf("lists: %v %v, %d events", tr.Up(2), tr.Up(3), ups.Load())
 	}
 }

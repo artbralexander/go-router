@@ -123,6 +123,9 @@ func (p *PIM) rpfFor(a netip.Addr) (rpfInfo, bool) {
 	if !ok || rt.Type != "" {
 		return rpfInfo{}, false
 	}
+	if r, ok := p.coreRPF(rt); ok {
+		return r, true // pim_core.go
+	}
 	// the first path that leads to a PIM neighbor, else the first over a PIM interface
 	best, found := rpfInfo{}, false
 	for _, nh := range append([]PathNH{{Addr: rt.NextHop, Ifindex: rt.Ifindex}}, rt.Alt...) {
@@ -189,6 +192,9 @@ func (p *PIM) includeSG(sg *pimSG, i *pimIface) bool {
 
 // starOif: i is in immediate_olist(*,G).
 func (p *PIM) starOif(g netip.Addr, i *pimIface, now time.Time) bool {
+	if i == p.core {
+		return false
+	}
 	s := p.stars[g]
 	if s != nil && s.bidir {
 		return p.bidirOif(s.rp, g, i, now)
@@ -212,16 +218,22 @@ func (p *PIM) rptWants(sg *pimSG, i *pimIface, now time.Time) bool {
 }
 
 func (p *PIM) immediateOif(sg *pimSG, i *pimIface, now time.Time) bool {
+	if i == p.core {
+		return p.coreOif(sg)
+	}
 	return !sg.bidir && (sg.down[i].joined(now) || p.includeSG(sg, i)) && !p.lostSG(sg, i)
 }
 
 func (p *PIM) inheritedOif(sg *pimSG, i *pimIface, now time.Time) bool {
+	if i == p.core {
+		return false // no shared trees there
+	}
 	return p.rptWants(sg, i, now) && !p.lostStar(sg.g, i) && !p.lostRPT(sg, i)
 }
 
 func (p *PIM) oifs(on func(*pimIface) bool) []*pimIface {
 	var out []*pimIface
-	for _, i := range p.ifaces {
+	for _, i := range p.treeIfaces() {
 		if on(i) {
 			out = append(out, i)
 		}
@@ -377,6 +389,7 @@ func (p *PIM) derive(now time.Time) {
 		p.noteOifs(s.oifUp, now, func(i *pimIface) bool { return p.starOif(s.g, i, now) })
 	}
 	p.msdpTrees(now)
+	p.coreTrees(now)
 	for k, sg := range p.sgs {
 		if b := p.isBidir(sg.g); b != sg.bidir {
 			delete(p.sgs, k) // starts again in the other mode
@@ -424,6 +437,8 @@ func (p *PIM) derive(now time.Time) {
 			sg.sptBit = true
 		case !star.isRP && sg.rpf.ifc != nil && sg.rpf.ifc == star.rpf.ifc && sg.rpf.nbr == star.rpf.nbr:
 			sg.sptBit = true // both trees come from the same upstream
+		case p.core != nil && sg.rpf.ifc == p.core && star.rpf.ifc == p.core && !star.isRP:
+			sg.sptBit = true // there is no shared tree in the core
 		}
 		p.noteOifs(sg.oifUp, now, func(i *pimIface) bool {
 			return p.immediateOif(sg, i, now) || p.inheritedOif(sg, i, now)
@@ -433,7 +448,7 @@ func (p *PIM) derive(now time.Time) {
 
 // noteOifs remembers since when each interface is in an outgoing list.
 func (p *PIM) noteOifs(up map[*pimIface]time.Time, now time.Time, on func(*pimIface) bool) {
-	for _, i := range p.ifaces {
+	for _, i := range p.treeIfaces() {
 		_, was := up[i]
 		if is := on(i); is && !was {
 			up[i] = now
@@ -461,7 +476,7 @@ func (p *PIM) wantEntry(sg *pimSG, now time.Time) (mfcEntry, bool) {
 		return mfcEntry{iif: iif}, true
 	}
 	var oifs []int
-	for _, i := range p.ifaces {
+	for _, i := range p.treeIfaces() {
 		if i.vif != iif && (p.immediateOif(sg, i, now) || p.inheritedOif(sg, i, now)) {
 			oifs = append(oifs, i.vif)
 		}
@@ -561,6 +576,7 @@ func (p *PIM) upstreamWanted(now time.Time) map[jpEntry]rpfInfo {
 // everything when periodic.
 func (p *PIM) syncUpstream(now time.Time, periodic bool) {
 	want := p.upstreamWanted(now)
+	p.coreAsks(want, now) // pim_core.go
 	out := jpBatch{}
 	for e, to := range p.sent {
 		// also after an assert moved us to the winner: the loser would otherwise forward
@@ -1003,6 +1019,9 @@ func (p *PIM) upcall(e mrEvent) {
 		i := p.byVif[e.Vif]
 		if sg == nil || i == nil || sg.dense {
 			return
+		}
+		if i == p.core && sg.rpf.ifc != i {
+			return // an old copy: nobody there takes part in asserts
 		}
 		if sg.bidir {
 			// the source is on another branch than it seemed: follow it

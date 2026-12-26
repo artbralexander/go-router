@@ -55,7 +55,8 @@ func TestLateFIBFailover(t *testing.T) {
 	a, b := idx["latefib0"], idx["latefib1"]
 
 	// one run: n routes with a backup, from the failure of the link to the last write
-	run := func(n int, late bool) (load, all time.Duration) {
+	// fresh new routes are given to the RIB right before the failure
+	run := func(n, fresh int, late bool) (load, all time.Duration) {
 		inner, err := newTableFIB(table)
 		if err != nil {
 			t.Fatal(err)
@@ -76,12 +77,25 @@ func TestLateFIBFailover(t *testing.T) {
 		}
 		m.flushFIB()
 		load = time.Since(start)
+		for i := n; i < n+fresh; i++ {
+			m.Set(&Route{Prefix: benchPrefix(i), Proto: "ospf", Distance: 110, NextHop: ip("198.18.1.2"), Ifindex: b})
+		}
 		start = time.Now()
 		if got := m.FailLink(a, true); got != n {
 			t.Fatalf("%d of %d routes switched", got, n)
 		}
+		if fresh > 0 {
+			for kernelRouteVia(t, table, benchPrefix(n-1)) != b {
+				if time.Since(start) > time.Minute {
+					t.Fatal("the route does not switch")
+				}
+			}
+			all = time.Since(start)
+		}
 		m.flushFIB()
-		all = time.Since(start)
+		if fresh == 0 {
+			all = time.Since(start)
+		}
 		// the kernel really has the last ones
 		for _, i := range []int{0, n / 2, n - 1} {
 			if got := kernelRouteVia(t, table, benchPrefix(i)); got != b {
@@ -98,7 +112,7 @@ func TestLateFIBFailover(t *testing.T) {
 		}
 		for i := 0; i < rounds; i++ {
 			for _, late := range []bool{false, true} {
-				l, s := run(n, late)
+				l, s := run(n, 0, late)
 				if o, ok := best[late]; !ok || s < o[1] {
 					best[late] = [2]time.Duration{l, s}
 				}
@@ -110,6 +124,23 @@ func TestLateFIBFailover(t *testing.T) {
 		if q[1] > 2*d[1]+5*time.Millisecond {
 			t.Errorf("%d routes: %v through the queue, %v without", n, q[1], d[1])
 		}
+	}
+	// a link fails while a new table is on its way: the time until the routes in use have
+	// switched does not depend on it
+	var alone, during time.Duration
+	for i := 0; i < 5; i++ {
+		_, x := run(1000, 1, true)
+		_, y := run(1000, 20000, true)
+		if i == 0 || x < alone {
+			alone = x
+		}
+		if i == 0 || y < during {
+			during = y
+		}
+	}
+	t.Logf("1000 routes in use: %v, and %v behind 20000 new ones", alone.Round(time.Microsecond), during.Round(time.Microsecond))
+	if during > 3*alone+50*time.Millisecond {
+		t.Errorf("the routes in use wait for the new ones: %v, alone %v", during, alone)
 	}
 }
 

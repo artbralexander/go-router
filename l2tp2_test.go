@@ -20,6 +20,7 @@ type l2tp2Net struct {
 	rnd   *rand.Rand
 	loss  float64
 	queue []l2tp2Packet
+	later []l2tp2Later
 	nodes map[netip.Addr]*l2tp2Node
 	sent  int
 }
@@ -30,13 +31,21 @@ type l2tp2Packet struct {
 	b        []byte
 }
 
+// l2tp2Later is work of a node's operating system, which takes its time.
+type l2tp2Later struct {
+	at time.Time
+	do func()
+}
+
 type l2tp2Node struct {
 	net     *l2tp2Net
 	e       *l2tp2Engine
 	tunnels map[uint16]l2tp2TunInfo
+	want    map[l2tp2ID]uint64 // Gen of the sessions ordered and not taken back
 	sess    map[l2tp2ID]l2tp2SessInfo
 	down    []string
 	fail    error // of SessionUp
+	failTun error // of TunnelUp
 }
 
 func (n *l2tp2Node) Send(p l2tp2Path, b []byte) {
@@ -49,22 +58,34 @@ func (n *l2tp2Node) Send(p l2tp2Path, b []byte) {
 		}
 	}
 }
-func (n *l2tp2Node) TunnelUp(t l2tp2TunInfo) error {
+func (n *l2tp2Node) work(f func()) {
+	n.net.later = append(n.net.later, l2tp2Later{n.net.now.Add(time.Duration(n.net.rnd.Intn(900)) * time.Millisecond), f})
+}
+func (n *l2tp2Node) TunnelUp(t l2tp2TunInfo) {
 	if _, ok := n.tunnels[t.ID]; ok || t.PeerID == 0 {
-		return errors.New("tunnel up twice")
+		panic("tunnel up twice")
 	}
 	n.tunnels[t.ID] = t
-	return nil
+	if n.failTun != nil {
+		n.work(func() { n.e.TunnelFailed(t, n.failTun.Error(), n.net.now) })
+	}
 }
 func (n *l2tp2Node) TunnelDown(id uint16) { delete(n.tunnels, id) }
-func (n *l2tp2Node) SessionUp(s l2tp2SessInfo) error {
-	if n.fail != nil {
-		return n.fail
-	}
-	n.sess[s.l2tp2ID] = s
-	return nil
+func (n *l2tp2Node) SessionUp(s l2tp2SessInfo) {
+	n.want[s.l2tp2ID] = s.Gen
+	n.work(func() { // the answers come also when the session has gone
+		if n.fail != nil {
+			n.e.SessionEnd(s, n.fail.Error(), n.net.now)
+			return
+		}
+		if n.want[s.l2tp2ID] == s.Gen {
+			n.sess[s.l2tp2ID] = s
+		}
+		n.e.SessionStarted(s, n.net.now)
+	})
 }
 func (n *l2tp2Node) SessionDown(s l2tp2SessInfo, why string) {
+	delete(n.want, s.l2tp2ID)
 	delete(n.sess, s.l2tp2ID)
 	n.down = append(n.down, why)
 }
@@ -74,7 +95,7 @@ func newL2TP2Net(seed int64, loss float64) *l2tp2Net {
 }
 
 func (w *l2tp2Net) node(addr string, groups ...l2tp2Group) *l2tp2Node {
-	n := &l2tp2Node{net: w, tunnels: map[uint16]l2tp2TunInfo{}, sess: map[l2tp2ID]l2tp2SessInfo{}}
+	n := &l2tp2Node{net: w, tunnels: map[uint16]l2tp2TunInfo{}, sess: map[l2tp2ID]l2tp2SessInfo{}, want: map[l2tp2ID]uint64{}}
 	n.e = newL2TP2Engine(n, slog.New(slog.DiscardHandler))
 	n.e.SetGroups(groups, w.now)
 	w.nodes[netip.MustParseAddr(addr)] = n
@@ -90,6 +111,15 @@ func (w *l2tp2Net) run(d time.Duration) {
 			w.queue = w.queue[1:]
 			if n := w.nodes[p.to.Addr()]; n != nil {
 				n.e.Input(l2tp2Path{Local: p.to.Addr(), Remote: p.from}, p.b, w.now)
+			}
+		}
+		todo := w.later
+		w.later = nil
+		for _, l := range todo {
+			if l.at.After(w.now) {
+				w.later = append(w.later, l)
+			} else {
+				l.do()
 			}
 		}
 		for _, n := range w.nodes {
@@ -219,6 +249,45 @@ func TestL2TP2Refusals(t *testing.T) {
 				t.Fatal("a session is up")
 			}
 		})
+	}
+}
+
+// The operating system's answers count only for the tunnel or session they are about.
+func TestL2TP2LateAnswers(t *testing.T) {
+	w := newL2TP2Net(1, 0)
+	lac, lns := w.node("192.0.2.1", l2tp2TestLAC(nil)), w.node("192.0.2.2", l2tp2TestLNS(nil))
+	id := lac.open(t, "ISP")
+	for len(lac.want) == 0 {
+		w.run(100 * time.Millisecond)
+	}
+	state := func() l2tp2State { return lac.e.tunnels[id.Tunnel].sess[id.Session].state }
+	if s := state(); s != l2tp2Connecting {
+		t.Fatalf("%s before PPP runs", s)
+	}
+	w.run(5 * time.Second)
+	if s := state(); s != l2tp2Up || len(lns.sess) != 1 {
+		t.Fatalf("%s", s)
+	}
+	old := lac.sess[id]
+	old.Gen--
+	lac.e.SessionEnd(old, "another session", w.now)
+	lac.e.TunnelFailed(l2tp2TunInfo{ID: id.Tunnel, Gen: lac.e.tunnels[id.Tunnel].gen + 100}, "another tunnel", w.now)
+	if w.run(5 * time.Second); len(lac.sess) != 1 || len(lns.sess) != 1 {
+		t.Fatalf("a late answer ended a session: %q", lac.down)
+	}
+	lac.e.SessionEnd(lac.sess[id], "PPP ended", w.now)
+	lac.e.SessionStarted(old, w.now)
+	if w.run(5 * time.Second); len(lac.sess)+len(lns.sess) != 0 {
+		t.Fatal("the session stays")
+	}
+	// a kernel that takes no tunnel: both ends clear up
+	lns.failTun = errors.New("no module")
+	lns.e.Stop(0, "test", w.now)
+	w.run(time.Second)
+	lac.open(t, "ISP")
+	w.run(40 * time.Second)
+	if n := len(lac.sess) + len(lns.sess) + len(lac.tunnels) + len(lns.tunnels); n != 0 {
+		t.Fatalf("%d things are left", n)
 	}
 }
 

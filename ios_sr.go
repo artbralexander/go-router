@@ -197,7 +197,7 @@ func addSRGrammar(g map[string]*cliNode) {
 
 // isSRAFMode reports whether exit-address-family leaves the mode.
 func isSRAFMode(m string) bool {
-	for _, x := range []string{modeSRConn, modeSRAttr, modeSRMapPfx} {
+	for _, x := range []string{modeSRConn, modeSRAttr, modeSRMapPfx, modeSRConnAlgo} {
 		if m == srAFMode(x, false) || m == srAFMode(x, true) {
 			return true
 		}
@@ -224,27 +224,29 @@ func renderSRMPLS(w func(int, string, ...any), m *SRMPLSConfig) {
 		w(1, "local-block %d %d", b.Lo, b.Hi)
 	}
 	// section prints a sub-mode with the families that have lines
-	section := func(depth int, head string, lines func(v6 bool) []string) {
+	type afLines struct {
+		af    string
+		lines []string
+	}
+	blocks := func(depth int, head string, all []afLines) {
 		first := true
-		for _, v6 := range []bool{false, true} {
-			ls := lines(v6)
-			if len(ls) == 0 {
+		for _, b := range all {
+			if len(b.lines) == 0 {
 				continue
 			}
 			if first {
 				w(depth, "%s", head)
 				first = false
 			}
-			if v6 {
-				w(depth+1, "address-family ipv6")
-			} else {
-				w(depth+1, "address-family ipv4")
-			}
-			for _, l := range ls {
+			w(depth+1, "address-family %s", b.af)
+			for _, l := range b.lines {
 				w(depth+2, "%s", l)
 			}
 			w(depth+1, "exit-address-family")
 		}
+	}
+	section := func(depth int, head string, lines func(v6 bool) []string) {
+		blocks(depth, head, []afLines{{"ipv4", lines(false)}, {"ipv6", lines(true)}})
 	}
 	entry := func(e SRMap) string {
 		kind := "index"
@@ -262,12 +264,24 @@ func renderSRMPLS(w func(int, string, ...any), m *SRMPLSConfig) {
 		}
 		return l
 	})
-	section(1, "connected-prefix-sid-map", func(v6 bool) (l []string) {
-		for _, e := range m.af(v6).Connected {
+	entries := func(es []SRMap) (l []string) {
+		for _, e := range es {
 			l = append(l, entry(e))
 		}
 		return l
-	})
+	}
+	var conn []afLines
+	for _, v6 := range []bool{false, true} {
+		af := "ipv4"
+		if v6 {
+			af = "ipv6"
+		}
+		conn = append(conn, afLines{af, entries(m.af(v6).Connected)})
+		for _, f := range m.af(v6).Flex { // flexalgo_config.go
+			conn = append(conn, afLines{fmt.Sprintf("%s algorithm %d", af, f.Algorithm), entries(f.Connected)})
+		}
+	}
+	blocks(1, "connected-prefix-sid-map", conn)
 	if len(m.Mapping) > 0 {
 		w(1, "mapping-server")
 		section(2, "prefix-sid-map", func(v6 bool) (l []string) {

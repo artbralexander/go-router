@@ -512,6 +512,10 @@ changes.
   or a duplicate address that went unnoticed before.
 - Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
   spread over both.
+- Two cases are fixed in which the bridge had no entry for a remote MAC although `show evpn mac` had
+  one, so that its frames were flooded until its route changed: when a static address here gave way to a static one
+  of another VTEP, and when the kernel removed the entry by itself, because it had been learned on a port that then
+  went down. Such an entry is written again now ([evpn.md](evpn.md)).
 
 ### Interfaces of VNIs
 
@@ -639,6 +643,13 @@ received LSAs are still ignored. Two details are different without them:
 the configuration does not define the VRF `NAME`, because something else on the host created
 it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
 is not defined`). Without an interface the VRF must still be defined.
+
+### One subnet on two interfaces
+
+With the same subnet on two interfaces of a table, its hosts and the next hops in it were
+reached through the interface that got its address first, and after a reboot perhaps through the
+other. Now the names decide ([routing.md](routing.md#one-subnet-on-two-interfaces)). If that is
+the wrong one, name the interface in the static route.
 
 ### PPPoE default route
 
@@ -813,3 +824,16 @@ order of their definitions.
   Now the other VRF moves. An older release still refuses such a configuration when it is started.
 - With conntrack synchronisation, type the same `table N` on both routers for VRFs with NAT, as
   [ha.md](ha.md) already asked. Two routers with the same text can have different numbers now.
+
+### IKEv2: rekeys of the IKE SA on a bad network
+
+**Changed after 0.3.0.** Nothing is translated and no command changed. It concerns every IKEv2
+tunnel, crypto map, remote access session and GETVPN membership.
+
+- When the answer to the rekey of an IKE SA got lost for more than 30 seconds, the router that had answered
+  deleted the old SA and the tunnel went down until it was negotiated again. It keeps the old SA for up to
+  two minutes now, so two SAs to one peer are normal for that long. Meanwhile it sends no liveness check to that peer.
+- When both ends rekeyed at once and the delete of the old SA got lost, the tunnel went down about 90 seconds
+  later. Now the new SA takes over.
+- The first fix works on the router that answers a rekey, the second on the one whose own request stays
+  unanswered. Either can be either end: upgrade both.

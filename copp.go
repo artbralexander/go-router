@@ -231,6 +231,7 @@ var coppPeerSources = []func(r *Router) []coppPeer{
 		}
 		return out
 	},
+	func(r *Router) []coppPeer { return r.te.coppPeers() }, // RSVP (te_unit.go)
 	func(r *Router) (out []coppPeer) { // the control messages of L2TP share the port with the users' packets
 		if x := r.st.vpdn.Load(); x != nil {
 			tunnels, _ := x.engine.Status()

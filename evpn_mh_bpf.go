@@ -16,7 +16,7 @@ import (
 //     That VTEP has sent them to the segment itself (local bias, RFC 8365 section
 //     8.3.1), or they came from it;
 //   - broadcast, multicast and unknown unicast from any VTEP, if this one is not the
-//     designated forwarder.
+//     designated forwarder, or was it when its daemon died (evpn_lease.go).
 //
 // A VXLAN frame does not say that it was flooded, nor, once the tunnel header is gone,
 // who sent it. "Unknown" is therefore every unicast MAC the control plane has not put
@@ -65,7 +65,7 @@ func mhKnownKey(ifindex uint32, mac []byte) []byte {
 	return append(b, 0, 0)
 }
 
-func mhFilterProgram(ports, peers, known int) *bpfAsm {
+func mhFilterProgram(ports, peers, known, lease, progs int) *bpfAsm {
 	a := newBPFAsm()
 	const (
 		keyPeer  = -8  // ifindex, mark
@@ -117,7 +117,9 @@ func mhFilterProgram(ports, peers, known int) *bpfAsm {
 	drop(mhPortHorizon)
 	a.label("notpeer")
 	a.ldx(bpfW, r1, r9, mhPortDF)
-	a.jK(bpfJNE, r1, 0, "pass")
+	a.jK(bpfJEQ, r1, 0, "notdf")
+	evGate(a, lease, progs) // the role ends with the daemon (evpn_lease.go)
+	a.label("notdf")
 	drop(mhPortNotDF)
 	a.label("pass")
 	a.movK(r0, tcActUnspec) // the port's other classifiers come next (tcprog.go)
