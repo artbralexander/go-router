@@ -213,6 +213,9 @@ func (m *MainRIB) switchover() int {
 	}
 	if n > 0 {
 		m.notify()
+		if m.switched != nil {
+			m.switched()
+		}
 	}
 	return n
 }

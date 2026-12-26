@@ -1362,13 +1362,20 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 
 ## Segment routing lab
 
-Two parts, both in the private daemon, with the topology in `lab/sr/vm/test.sh`: two
+Three parts, all in the private daemon. The first and the last have the topology in `lab/sr/vm/test.sh`: two
 bgprouter and two FRR 10 routers in a square, a VRF at each end, once with IS-IS and once
 with OSPFv2.
 
 - `bash lab/sr/verify.sh` (`bash lab/test.sh interop:sr`), in a container: the control plane,
   and the traffic below too when the kernel has MPLS (Docker Desktop's has not).
   Each side reads the other's blocks, prefix SIDs and adjacency SIDs.
+- `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
+  containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
+  for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
+  stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
+  must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
+  and the lab counts the pings lost of packets the router labels and of packets that arrive
+  with a label. SKIP without MPLS in the kernel.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1918,6 +1925,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Multicast receivers behind the switch stop receiving after about 4 minutes | IGMP/MLD snooping is on and no querier refreshes the groups. Configure `ip igmp snooping querier` (or a multicast router on the segment), or `no ip igmp snooping` to flood. `show ip igmp snooping groups` lists what the bridge has learned. |
 | `clear mac address-table dynamic` fails with `Operation not supported` or `invalid argument` | The kernel predates the bulk FDB flush (Linux 5.19). Nothing was flushed; the entries age out after `mac address-table aging-time`. |
 | An interface keeps flapping; `show interfaces IF` counts link flaps | Carrier changes come from the far end or the cable. The log has one `link state changed` line per change with the running count. `clear counters` does not reset the flap count: it covers the link's history since the daemon started. |
+| `show mpls forwarding-table` has segment routing labels `not installed: waiting for the kernel` | The kernel (or VPP) is slow to take them: something else holds its lock, such as containers being created. The protocols go on meanwhile. If it stays, look at the load and at `dmesg`; any other reason is the refusal itself, and the label is tried again every 5 seconds |
 | A route is selected (`>`) but not installed (no `*`) in `show ip route` | The kernel refused it, usually because the outgoing interface is down or has no address yet: `fib install failed` in the log gives the kernel's reason. It is tried again when an interface or address changes and every 30 seconds; `routes the kernel had refused are installed` reports success. |
 | The log says `kernel events were lost; every installed route was written again` | The monitor's socket overflowed, so it could not know what the kernel dropped and rewrote the whole table to be safe. Harmless once; if it repeats, something is churning routes or interfaces very fast. |
 | The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |

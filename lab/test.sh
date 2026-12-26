@@ -48,7 +48,7 @@ services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching macsec alerts history sla twamp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
-interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr te tertr vpnexport; interop:NAME runs one
+interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -62,7 +62,7 @@ switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLAN
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp)
-vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute and traffic engineering on VPP (builds a VPP image)
+vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
@@ -511,7 +511,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr te tertr vpnexport}; do
+  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -526,7 +526,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden

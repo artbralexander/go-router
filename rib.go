@@ -170,10 +170,11 @@ type MainRIB struct {
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
 	// is called with mu held and locks that table)
-	deadIf map[int]bool
-	npic   int
-	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
-	reach  func(pe netip.Addr, mpls bool) bool
+	deadIf   map[int]bool
+	npic     int
+	switched func()           // called, with mu held, when paths failed or came back: must not block (sr_rib.go)
+	deadNb   map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
+	reach    func(pe netip.Addr, mpls bool) bool
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu

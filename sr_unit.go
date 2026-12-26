@@ -149,9 +149,14 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for l, e := range s.res.Load().lfib {
+		if x, ok := s.lfib[l]; ok { // as written: a repair path while a link has failed
+			e = x
+		}
 		e.Paths = slices.Clone(e.Paths)
 		if st.Kernel { // else the kernel has no label at all, which "show mpls" says once
-			e.Reason = s.failed[l]
+			if e.Reason = s.failed[l]; e.Reason == "" && s.dpw.pending(l) {
+				e.Reason = "waiting for the kernel"
+			}
 		}
 		st.Forwarding = append(st.Forwarding, e)
 	}

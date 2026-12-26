@@ -164,8 +164,11 @@ other with segment routing.
   222) and follow its paths; the label blocks are the same for both. `multi-topology
   transition` advertises them in both forms.
 - **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
-  label for the same SID. It protects packets that this router puts the label on; packets that
-  arrive with a label follow after the next SPF run.
+  label for the same SID. The switch covers the packets this router puts the label on and
+  those that arrive with a prefix SID's label, in every forwarding backend;
+  `show mpls forwarding-table` shows the repair path while it is in use. A neighbor
+  without a label for the SID gets the packet without one, as on any path. Adjacency SIDs
+  are not repaired: they name the link that failed.
 - **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
   while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
   without `mpls ip` keeps its metric.
@@ -294,7 +297,7 @@ Conflicts are logged once and listed by `show segment-routing mpls state` and th
 |---|---|---|
 | Linux kernel | yes | yes: the label is popped into the loopback |
 | [eBPF fast path](mpls-ebpf.md) | yes | handed to the kernel |
-| [VPP](vpp.md) | yes, in VPP's label table | handed to the kernel |
+| [VPP](vpp.md) | yes, in VPP's label table | with another label under it: VPP pops it and forwards by the next; otherwise handed to the kernel |
 
 The interfaces of the IGP take labelled packets without `mpls ip`. The router answers
 traceroute for them as it does with LDP.
@@ -397,7 +400,9 @@ the IGPs send the same bytes as before.
 kernel with MPLS, once with IS-IS and once with OSPF: SIDs in both directions, ping through
 SID labels, a VPN over them, explicit null, a changed block, a link failure, LDP next to
 segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs no MPLS in the
-kernel. See [operations.md](operations.md#segment-routing-lab).
+kernel. `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
+through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
+link failure costs with fast reroute. See [operations.md](operations.md#segment-routing-lab).
 
 `bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
 see [operations.md](operations.md#flexible-algorithms-lab).

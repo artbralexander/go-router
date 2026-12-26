@@ -568,6 +568,8 @@ writes each label to the kernel first and then to VPP, and removes it from VPP f
 - **VPN labels go to the kernel**, through the main table's door with the label kept:
   the kernel pops it into the VRF, for IPv4 and IPv6 alike. So does a label whose next
   hop is not through a VPP-forwarded port. This needs `CONFIG_MPLS_ROUTING`.
+- **The router's own label** (its segment routing SID): VPP pops it and forwards by the label
+  under it; a packet without one is for the router or has to be routed, and goes to the kernel.
 - A label whose door changes later keeps its old entry until the label itself changes.
 
 ## Ethernet over MPLS

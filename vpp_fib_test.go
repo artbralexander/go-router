@@ -960,6 +960,10 @@ func TestVPPLabelRoutes(t *testing.T) {
 	}
 	// the kernel pops VPN labels (one label for IPv4 and IPv6) and forwards
 	// what is not through a VPP port
+	lo := func(int) (string, bool) { return "lo", false }
+	if ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 16001, Paths: []lfibPath{{Ifindex: 1}}}, lo); !reflect.DeepEqual(ws, vppOwnLabel) {
+		t.Errorf("the router's own SID: %+v", ws)
+	}
 	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 1000, VRF: "red", VRFTable: 1001}, port)
 	if !reflect.DeepEqual(ws, vppKernelLabel) {
 		t.Errorf("vpn %+v", ws)
