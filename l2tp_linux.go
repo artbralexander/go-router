@@ -23,7 +23,6 @@ import (
 // so everything beyond it is as with MPLS.
 
 const (
-	ipprotoL2TP   = 115
 	l2tpSessMTU   = 9216       // never the limit; the outer packet is fragmented
 	pwVLANPopPrio = 0xc0f0     // before the cross-connect
 	tcEgressAt    = 0xfffffff3 // clsact egress
@@ -331,7 +330,8 @@ func (d *linuxL2DP) dropL2TP(name string, st *l2pwState) {
 	}
 }
 
-// l2tpGuard loads the packet filter that goes with the sessions (l2tpNFT).
+// l2tpGuard loads what goes with the sessions: the packet filter (l2tpNFT) and the
+// program that sets the DF bit.
 func (d *linuxL2DP) l2tpGuard() error {
 	var plans []l2tpDPPlan
 	for _, st := range d.pws {
@@ -341,12 +341,14 @@ func (d *linuxL2DP) l2tpGuard() error {
 	}
 	script := l2tpNFT(plans)
 	if script == d.l2tpNFT || d.l2tpNFT == "" && len(plans) == 0 {
+		d.l2tpDFSync()
 		return nil
 	}
 	if err := nftRun(script); err != nil {
 		return fmt.Errorf("l2vpn: packet filter of the L2TPv3 peers: %w", err)
 	}
 	d.l2tpNFT = script
+	d.l2tpDFSync()
 	return nil
 }
 

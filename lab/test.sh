@@ -48,7 +48,7 @@ services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
-interop|3|lab|7200|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport; interop:NAME runs one
+interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -61,7 +61,7 @@ languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) 
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp)
+vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -178,7 +178,7 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
   # the images kept on this host, then those its daemon has: saves downloads
   bash lab/images.sh load "$dind" || return 2
   local img miss=
-  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 golang:1.24; do
+  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.25 golang:1.24; do
     docker exec "$dind" docker image inspect "$img" >/dev/null 2>&1 && continue
     docker image inspect "$img" >/dev/null 2>&1 && miss="$miss $img"
   done
@@ -324,7 +324,8 @@ wait_tests() {
     [ -f /.dockerenv ] && : > .image-tested
     return "$2"
   fi
-  tail -n 60 "$1/image-tests.log"
+  grep -E -A12 -- "--- FAIL|^[0-9.# ]*(panic|DATA RACE)" "$1/image-tests.log" | head -n 80
+  tail -n 30 "$1/image-tests.log"
   if go_failure "$1/image-tests.log"; then echo "  FAIL  go vet or go test; see image-tests.log"; return 1; fi
   infra "go vet and go test did not run; see image-tests.log"
   [ "$2" -eq 0 ] && return 2 || return "$2"
@@ -486,8 +487,9 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp}; do
+  for l in ${2:-go qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp}; do
     case $l in
+      go) list+=("SCRIPT=kernel/gotests.sh bash lab/qos-vm.sh") ;;
       qos) list+=("bash lab/qos-vm.sh") ;;
       qos-more) list+=("SCRIPT=qos-more.sh bash lab/qos-vm.sh") ;;
       nat-outside) list+=("SCRIPT=nat/outside-inside.sh bash lab/qos-vm.sh") ;;

@@ -432,6 +432,15 @@ A number that does not belong to the VRF stays a difference. The kernel modules 
 `macsec` and `wireguard` must be loaded; without one, the router reports it on both sides of
 the comparison, and nothing of that feature is tested.
 
+### The kernel of the image
+
+`bash lab/test.sh vmkernel:go` (about 15 minutes) runs the Go tests that need root and a kernel, netlink,
+nftables and above all every eBPF program, on the kernel of the VM image ([lab/kernel/gotests.sh](../lab/kernel/gotests.sh)). Run
+it after a change of an eBPF program, and whenever the image moves to another Alpine release: each
+kernel's verifier accepts and refuses other programs, and the kernel of the machine that runs
+Docker says nothing about it. (Linux 7 refused the decapsulation of Ethernet over MPLS that Linux
+6.12 took.)
+
 ## MTU lab
 
 ## PKI and PPPoE server labs
@@ -661,7 +670,7 @@ neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 ## OSPFv3 address family lab
 
 `bash lab/ospf6af/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
-image is built; suite `interop:ospf6af`) runs go-router between routers with BIRD 2 and
+image is built; suite `interop:ospf6af`) runs go-router between routers with BIRD 3 and
 FRR from Alpine's packages, all in one container: a LAN with BIRD (both families) and FRR
 (IPv6 only), an authenticated point-to-point link with BIRD in another area, and BIRD in
 a VRF. It checks both families' adjacencies with go-router as DR and not, inter-area and
@@ -685,7 +694,7 @@ table is in [babel.md](babel.md#troubleshooting).
 ## OSPFv3 options lab
 
 `bash lab/ospf6parity/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
-image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 2 in namespaces of one container. It
+image is built; suite `interop:ospf6parity`) runs go-router, FRR and BIRD 3 in namespaces of one container. It
 checks in their databases and routing tables, and with traffic: summaries, NSSA options and
 ranges, filter lists, distribute lists, prefix suppression, point-to-multipoint with FRR and
 BIRD, NBMA with BIRD, a virtual link to BIRD through an FRR transit router, key chains, clearing
@@ -2137,7 +2146,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
-| `Fatal signal 4` from pppd right after `rcvd [LCP ConfReq ... <mru N> <asyncmap 0x0> ...]` (`debug` output), and the PPPoE client dials again and again | A bug of pppd 2.5.1 and 2.5.2 as Alpine up to 3.23 builds them, the VM image's too: it dies when it refuses an option that is longer than what stands before it. Concentrators and L2TP servers built on pppd that offer an MRU and an asyncmap trigger it. Fixed in pppd 2.5.3 (Alpine 3.24). At the far end, the pppd option `default-mru` (no MRU offered) avoids it. |
+| `Fatal signal 4` from pppd right after `rcvd [LCP ConfReq ... <mru N> <asyncmap 0x0> ...]` (`debug` output), and the PPPoE client dials again and again | A bug of pppd 2.5.1 and 2.5.2 as Alpine up to 3.23 builds them, and so of VM images from before the move to Alpine 3.25 (upgrade the image): it dies when it refuses an option that is longer than what stands before it. Concentrators and L2TP servers built on pppd that offer an MRU and an asyncmap trigger it. Fixed in pppd 2.5.3 (Alpine 3.24). At the far end, the pppd option `default-mru` (no MRU offered) avoids it. |
 | A subscriber fails CHAP or PAP against the PPPoE server | `username NAME password` must match the client's secret; the router's users are in the `# BEGIN bgprouter` block of `/etc/ppp/chap-secrets` and `pap-secrets` (a hand-written line for the same name outside the block may win: pppd uses the first match). `ppp authentication pap` needs the client to accept PAP. The unit `ppp-users` logs `PPP users not removed` when it cannot write the files. |
 | `ppp: user refused` (WARN) | With `line`, `user`, `from` and `reason`; `show ppp all` keeps the last 32. The reasons are in [aaa.md](aaa.md#troubleshooting). |
 | PPP logins with RADIUS take many seconds although the server answers at once | pppd's plugin looks up the router's host name first. The router keeps a line for it in `/etc/hosts` (`127.0.1.1 NAME`); the log says so if it cannot write the file. |
