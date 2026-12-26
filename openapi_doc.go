@@ -429,6 +429,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ip-sla/responder":             {Sum: "The IP SLA responder: listeners, ports, senders and counters", Out: SLAResponderStatus{}},
 	"GET /api/ip-sla/twamp":                 {Sum: "TWAMP and STAMP: the control server, its connections and sessions, and the twamp-light sessions", Out: TWAMPStatus{}},
 	"GET /api/isis/srv6":                    {Sum: "SRv6 locators and SIDs in the IS-IS database", Out: []isisSRv6Node{}},
+	"GET /api/ospf6/srv6":                   {Sum: "SRv6 locators and SIDs in the OSPFv3 database", Out: []ospf6SRv6Node{}},
 	"GET /api/srv6":                         {Sum: "Segment routing over IPv6: locators, SIDs, domain", Out: SRv6Status{}},
 	"GET /api/eigrp":                        {Sum: "EIGRP for IPv4", Query: "vrf", Out: EIGRPStatus{}},
 	"GET /api/eigrp6":                       {Sum: "EIGRP for IPv6", Query: "vrf", Out: EIGRPStatus{}},

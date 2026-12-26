@@ -1445,7 +1445,8 @@ with OSPFv2.
   prefix and adjacency SIDs, an external prefix, traffic with the labels on the wire (with
   MPLS in the kernel), a link failure, a new index. freeRtr sends OSPFv2's sub-TLV numbers in
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
-  of the RFC less independently than Holo does.
+  of the RFC less independently than Holo does. freeRtr also announces an SRv6 locator (RFC
+  9513), which the lab reads and sends to.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1512,7 +1513,9 @@ from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
 take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
 [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) between three PEs: it counts broadcasts at every host of an
 instance with a server on two PEs, routes between subnets, joins two ports, sends frames to the SIDs
-from inside and outside the domain, and changes a locator. Then `TestSRv6Kernel` runs as root in the
+from inside and outside the domain, and changes a locator. `lab/srv6/ospf6.sh` has SRv6 in
+[OSPFv3](srv6.md#ospfv3) over FRR, which only floods the LSAs, and a border router between two
+areas: VPN traffic, the border, a crash, a planned restart, failures and changes. Then `TestSRv6Kernel` runs as root in the
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).

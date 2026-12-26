@@ -13,6 +13,7 @@ between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
 | VPNv4 and VPNv6 over SRv6, with other vendors' routers | RFC 9252 |
 | IS-IS announces locators, End and End.X SIDs | RFC 9352 |
 | Locators of [flexible algorithms](#flexible-algorithms) in IS-IS | RFC 9350, 9352 |
+| [OSPFv3](#ospfv3) announces locators, End and End.X SIDs | RFC 9513 |
 | [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): bridge domains, segments, routing, point-to-point services (End.DT2U, End.DT2M, End.DX2, and uDT2U, uDT2M, uDX2) | RFC 9252, 9819 |
 | A closed border of the SR domain | RFC 8754 section 5.1 |
 
@@ -78,6 +79,7 @@ router bgp 65000
 | `segment-routing srv6 locator NAME` (address family of a VRF) | The VRF's routes are sent with a SID of this locator. One SID (End.DT46) serves both families when both name the same locator |
 | `segment-routing srv6 alloc mode per-vrf` | One SID per VRF: the only mode, and the default |
 | `segment-routing srv6 locator NAME` (`router isis`) | IS-IS announces the locator, its End SID, and an End.X SID per adjacency |
+| `segment-routing srv6 locator NAME` (`ipv6 router ospf N`, `router ospfv3 N` or its IPv6 address family) | [OSPFv3](#ospfv3) does the same |
 | `neighbor X encapsulation-type srv6` (VPNv4, VPNv6, L2VPN EVPN) | VPN routes are exchanged with this neighbor with SIDs. Changing it resets the session |
 
 The syntax is that of IOS XE, and of IOS XR where IOS XE has none. `encapsulation-type
@@ -90,6 +92,41 @@ on its core interfaces, also one without locators: that is what makes it
 
 Choose locators from a block that is used for nothing else, for instance a unique local or
 documentation prefix of your own. A locator is not configured on any interface.
+
+## OSPFv3
+
+```
+interface GigabitEthernet0/0
+ ipv6 address 2001:db8:1::1/64
+ ipv6 ospf 1 area 0
+ segment-routing srv6
+!
+ipv6 router ospf 1
+ segment-routing srv6 locator MAIN
+```
+
+The rest of the configuration, the VPNs and the [border](#the-border-of-the-domain) are the
+same as with IS-IS. `router ospfv3 1` takes the command too, there or in its IPv6 address
+family. IS-IS and OSPFv3 can announce the same locator at the same time; each adjacency then
+has a SID per protocol.
+
+- Every router of an area gets a route to the locator, also one without SRv6: the locator is
+  in the ordinary Intra-Area-Prefix LSA of the router as well. This is why other
+  implementations in between do no harm.
+- Border routers announce the locators of an area in the others, as inter-area prefixes and as
+  locators, when they have a `segment-routing srv6 locator` of their own. So the routers
+  there know that the prefix is one of SIDs and guard it. An `area N range` that
+  covers locators hides them: VPNs work, but routers in other areas do not know these SIDs
+  and do not guard them. Give locators a range of their own outside of it, or none.
+- The router that translates the type 7 LSAs of an NSSA passes locators on in the same way, with
+  AS scope.
+- `extended-lsa only` and `segment-routing mpls` in the same OSPFv3 work together with SRv6.
+- `graceful-restart` keeps SRv6 going, as described [below](#sids-across-restarts).
+
+Not with OSPFv3: locators of flexible algorithms (this router has these algorithms in IS-IS and
+OSPFv2 only; such a locator is not announced, and `show segment-routing srv6 manager` says
+so), the IPv4 address family, and instances in a VRF. What other routers announce for a
+flexible algorithm gets no route, but the border knows it.
 
 ## Flexible algorithms
 
@@ -163,11 +200,12 @@ show segment-routing srv6 manager      ready or not and why, domain, border, pro
 show segment-routing srv6 locator      locators and their state
 show segment-routing srv6 sid          SIDs, what they do, packet and error counters
 show isis segment-routing srv6 locators    what every router announces
+show ospfv3 segment-routing srv6 locators  the same in OSPFv3
 show bgp ipv4 vpn 10.2.0.0/24              the SID of a route and its behavior
 show ip route vrf red                  "SID ..." at each path
 ```
 
-`/api/srv6` and `/api/isis/srv6` have the same as JSON.
+`/api/srv6`, `/api/isis/srv6` and `/api/ospf6/srv6` have the same as JSON.
 
 ### When a VPN route is not installed
 
@@ -203,8 +241,8 @@ twice, and there is no switch to open it:
    drops packets that arrive on an interface outside the domain and go to a known SID, on
    this router or beyond, those that would leave the domain, and those out of a VRF. Known
    are the router's own locators (the whole block when `block-len` or a micro-SID format
-   names it), all locators IS-IS learned, of whatever algorithm and reachable or not, and the locators
-   of imported VPN and EVPN routes.
+   names it), all locators IS-IS and OSPFv3 learned, of whatever algorithm and reachable or not, and the
+   locators of imported VPN and EVPN routes.
 
 If nftables refuses the table, no SID is installed: the router fails closed. The table is
 set up before the first SID and removed after the last.
@@ -263,12 +301,13 @@ bytes, and it does not tell the sender. Lower the customers' MTU there, or raise
 Functions are given out by the router, the first at 0x40 (0xe000 with micro-SIDs), and End
 is function 1. They are remembered in `srv6-sids.json` next to the configuration, so a VRF
 or adjacency has the same SID after a restart. If the file is lost, new SIDs are given out
-and BGP and IS-IS announce them.
+and BGP, IS-IS and OSPFv3 announce them.
 
-With a graceful restart (`bgp graceful-restart`, `nsf ietf` in `router isis`) SRv6 goes on
+With a graceful restart (`bgp graceful-restart`, `nsf ietf` in `router isis`,
+`graceful-restart` in `ipv6 router ospf`) SRv6 goes on
 in the kernel while the router is away: its SIDs, End.X included, the encapsulation and the
 border. The runtime keeps the adjacencies and the locators of the other routers in
-`api.sock.srv6-domain` next to the API socket, so that the new process has them before IS-IS
+`api.sock.srv6-domain` next to the API socket, so that the new process has them before the IGP
 and BGP have learned anything. It keeps these locators in its border for 30 minutes more,
 also when nobody announces them any longer. The file is used after a crash too; a full stop
 removes it, and all of SRv6 from the kernel.
@@ -333,8 +372,16 @@ since they must be in a topology of their locator (RFC 9352). Routes to locators
 without IPv6. With `multi-topology transition` both forms are announced. A router reads the
 locators of the topologies it takes part in; those of others close its border all the same.
 
+**LSAs in OSPFv3** ([srv6_ospf6.go](../srv6_ospf6.go)). One SRv6 Locator LSA per locator, with
+the End SID; the Router Information LSA with the capability and the MSDs; the End.X SIDs in
+the extended Router LSA (RFC 8362), which is sent beside the ordinary one and has only the links
+with a SID. The last two are shared with segment routing with MPLS. Where a prefix is both in
+an ordinary LSA and in a Locator LSA, the ordinary one makes the route, as RFC 9513 section 5
+demands; a locator that is in Locator LSAs alone gets a route by the rules of its route type.
+`show ospfv3 database detail` lists all of it.
+
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
-structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`). The
+structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`, `ospf6SRv6Node`). The
 topology itself is in the `srView` of [segment routing with MPLS](segment-routing.md#internals).
 SR policies and TI-LFA can build on them.
 
@@ -349,7 +396,8 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 
 | Missing | Why |
 |---|---|
-| OSPFv3 (RFC 9513) | not written yet; use IS-IS |
+| Locators of flexible algorithms in OSPFv3 | OSPFv3 has no flexible algorithms here; use IS-IS |
+| OSPFv3 with another implementation of RFC 9513 | tested in one direction only: freeRtr announces locators with their End SID, and this router uses them, but freeRtr, FRR, BIRD and Holo do not read any. End.X SIDs are not tested with another implementation |
 | Global IPv4 and IPv6 unicast over SRv6 | The kernel's End.DT4 needs a VRF device: it cannot deliver into the default table. Put the Internet table in a VRF |
 | `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |
 | Flavors PSP, USP, USD | not announced, received ones are fine |
@@ -358,7 +406,7 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 | SR policies, TI-LFA | separate features |
 | Fast reroute for locators of a flexible algorithm | repair paths would have to be computed per algorithm |
 | Leaking locator TLVs between IS-IS levels | the prefix is passed on, so VPNs work (for a flexible algorithm in the locator TLV); the End SIDs are seen in their own level only |
-| IS-IS in a VRF | locators are announced by the default instance |
+| IS-IS and OSPFv3 in a VRF | locators are announced by the default instance |
 | IS-IS on links without IPv4 | IS-IS needs an IPv4 address on its interfaces here |
 
 ## Lab
@@ -370,6 +418,7 @@ L3VPN in both directions, the packets on the wire, MTU, ECMP, routing headers an
 lists, changes at run time and restarts, and tries to get into a VRF from outside, from
 another VRF and across a transit router. `bash lab/srv6/vm.sh flex.sh` has two VRFs between
 the same routers, one on the shortest path and one on the path with the lowest delay, a
-border router between two levels, failures and the border. `bash lab/srv6/vm.sh evpn.sh` runs EVPN
+border router between two levels, failures and the border. `bash lab/srv6/vm.sh ospf6.sh` is
+[OSPFv3](#ospfv3) in two areas with a router in between that knows no SRv6 (FRR). `bash lab/srv6/vm.sh evpn.sh` runs EVPN
 between three PEs. `bash lab/vpp/verify.sh srv6`
 runs SRv6 on a router with VPP. See [operations.md](operations.md#srv6-lab).

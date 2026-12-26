@@ -77,7 +77,7 @@ unchanged. The change that finishes a feature updates its row here.
 | SR policies | `segment-routing traffic-eng` | wave 3 |
 | SRv6: locators, micro-SIDs, L3VPN (RFC 9252), IS-IS (RFC 9352), locators of flexible algorithms (RFC 9350), closed border ([srv6.md](srv6.md)) | `segment-routing srv6` | done |
 | EVPN over SRv6 (RFC 9252, RFC 9819): bridge domains, segments, symmetric IRB, type 5, EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#evpn-over-srv6)) | `encapsulation srv6` in `l2vpn evpn instance N` | done; not tested with another PE implementation; spanning tree and CDP frames do not cross (the kernel's End.DX2 drops 802.3 frames) |
-| SRv6: OSPFv3 (RFC 9513) | `segment-routing srv6` | in progress |
+| SRv6 in OSPFv3 (RFC 9513) ([srv6.md](srv6.md#ospfv3)) | `segment-routing srv6 locator NAME` in `ipv6 router ospf`, `router ospfv3` | done; no flexible algorithms in OSPFv3; reading locators and End SIDs is tested with freeRtr, which does not read those of others |
 | SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
@@ -317,7 +317,7 @@ of their wave:
 | Feature | Branch |
 |---|---|
 | Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
-| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
+| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352); then EVPN and OSPFv3 (RFC 9513) | srv6, srv6-more |
 | Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
 | VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |

@@ -126,7 +126,8 @@ func srv6WantOf(c *Config) srv6Want {
 			w.VRFs = append(w.VRFs, srv6VRFWant{Name: v.Name, Table: v.tableID(), IP4: a, IP6: b})
 		}
 	}
-	if c.srMPLS() == nil { // else "show segment-routing mpls state" says so
+	w.Notes = append(w.Notes, c.srv6OSPF6Notes()...) // srv6_ospf6.go
+	if c.srMPLS() == nil {                           // else "show segment-routing mpls state" says so
 		w.Notes = append(w.Notes, c.flexUnmapped()...)
 	}
 	for _, i := range c.Interfaces {
@@ -219,7 +220,7 @@ type srv6Node struct {
 
 	mu      sync.Mutex
 	want    srv6Want
-	adjs    map[string][]srv6Adj                 // by who has them ("isis")
+	adjs    map[string][]srv6Adj                 // by who has them ("isis", "ospf6")
 	adjLoc  map[string][]string                  // the locators they get SIDs in
 	l2      map[string][]srv6L2                  // layer 2 services, by who has them
 	remote  map[string]map[netip.Prefix]struct{} // SIDs elsewhere in the domain, by who knows them
@@ -808,6 +809,9 @@ func (r *Router) srv6Changed() {
 	}
 	if s := r.srv6ISIS.Load(); s != nil {
 		s.srv6Changed()
+	}
+	if o := r.srv6OSPF6.Load(); o != nil {
+		o.srv6Changed()
 	}
 	r.srv6EVPN.Load().wake()
 }

@@ -834,6 +834,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show ospfv3 segment-routing srv6 locators`, `show ipv6 ospf segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces in [OSPFv3](srv6.md#ospfv3), per area |
 | `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
@@ -1429,6 +1430,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
+| `/api/ospf6/srv6` | SRv6 locators and SIDs in the OSPFv3 database, per area and router |
 | `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |

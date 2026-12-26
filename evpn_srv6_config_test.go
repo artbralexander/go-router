@@ -325,36 +325,8 @@ func TestEVPNSRv6VRFRoutes(t *testing.T) {
 
 // The configurations that the lab writes have no line that would be idle.
 func TestEVPNSRv6LabConfigs(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("no bash")
-	}
-	b, err := os.ReadFile("lab/srv6/evpn.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	i, j := strings.Index(s, "common() {"), strings.Index(s, "start_go() {")
-	if i < 0 || j < i {
-		t.Fatal("the lab has another shape")
-	}
-	dir := t.TempDir()
-	cmd := exec.Command(bash, "-c", strings.ReplaceAll(s[i:j], "/etc/go/", "$OUT/"))
-	cmd.Env = append(os.Environ(), "OUT="+strings.ReplaceAll(dir, "\\", "/"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
 	pes := map[string]netip.Addr{}
-	for _, n := range []string{"r1", "r2", "r3", "p"} {
-		text, err := os.ReadFile(dir + "/" + n + ".cfg")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := parseIOS(string(text))
-		if err != nil {
-			t.Errorf("%s: %v", n, err)
-			continue
-		}
+	for n, c := range labScriptConfigs(t, "lab/srv6/evpn.sh", "start_go() {", "r1", "r2", "r3", "p") {
 		p, idle := planEVPNMPLS(c)
 		if len(idle) != 0 || (p == nil) != (n == "p") {
 			t.Errorf("%s: idle %v", n, idle)
@@ -369,4 +341,40 @@ func TestEVPNSRv6LabConfigs(t *testing.T) {
 	if len(pes) != 3 {
 		t.Errorf("PEs %v", pes)
 	}
+}
+
+// labScriptConfigs runs the part of a lab script that writes the routers' configurations,
+// from its function common to the line that starts with end, and reads them.
+func labScriptConfigs(t *testing.T, script, end string, routers ...string) map[string]*Config {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	b, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	i, j := strings.Index(s, "common() {"), strings.Index(s, end)
+	if i < 0 || j < i {
+		t.Fatal("the lab has another shape")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(bash, "-c", strings.ReplaceAll(s[i:j], "/etc/go/", "$OUT/"))
+	cmd.Env = append(os.Environ(), "OUT="+strings.ReplaceAll(dir, "\\", "/"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	out := map[string]*Config{}
+	for _, n := range routers {
+		text, err := os.ReadFile(dir + "/" + n + ".cfg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out[n], err = parseIOS(string(text)); err != nil {
+			t.Fatalf("%s: %v", n, err)
+		}
+	}
+	return out
 }

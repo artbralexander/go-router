@@ -408,13 +408,7 @@ func addSRv6Grammar(g map[string]*cliNode) {
 					return fam(b, func(v *VRFSRv6) { v.PerVRF = true })
 				})))))
 
-	srv6Keyword(g[modeISIS], kw("srv6", "Announce SRv6 locators and SIDs (RFC 9352)",
-		kw("locator", "A locator to announce",
-			param("WORD", "Locator name").set(func(b *iosB, t []string) error {
-				is := b.isis()
-				is.SRv6Locators = appendUnique(is.SRv6Locators, t[3])
-				return nil
-			}).many())))
+	srv6Keyword(g[modeISIS], srv6LocatorNode("RFC 9352", func(b *iosB) *[]string { return &b.isis().SRv6Locators }))
 
 	for _, p := range childNamed(g[modeBGPAF], "neighbor").children {
 		mergeNodes(p, []*cliNode{kw("encapsulation-type", "How packets to the neighbor's VPN routes travel",

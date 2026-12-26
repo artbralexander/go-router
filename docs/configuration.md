@@ -2371,6 +2371,9 @@ router isis
  segment-routing srv6 locator MAIN
  segment-routing srv6 locator FAST
 !
+ipv6 router ospf 1                             ! or router ospfv3 1
+ segment-routing srv6 locator MAIN
+!
 router bgp 65000
  address-family vpnv4
   neighbor 2001:db8:ffff::2 encapsulation-type srv6

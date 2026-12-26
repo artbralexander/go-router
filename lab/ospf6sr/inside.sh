@@ -154,6 +154,19 @@ wait_for 60 "and back" "is \"\$(sid pe1 2001:db8::5/128)\" '5 192.0.2.5 17005@et
 configure pe2 "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv6" "no 2001:db8::4/128 index 4 range 1" "2001:db8::4/128 index 44 range 1" >/dev/null
 wait_for 20 "a new index" "is \"\$(sid pe1 2001:db8::4/128)\" '44 192.0.2.4 17044@eth1'"
 [ $PEER = freertr ] && wait_for 20 "which it follows" "rtr 'show mpls forwarding' | grep -E '^17044 .*ethernet2 .* 3 '"
+if [ $PEER = freertr ]; then # SRv6 (RFC 9513): it announces a locator, and does not read those of others
+  echo "== $PEER: SRv6"
+  loc() { api pe1 /api/ospf6/srv6 | jq -ec '.[] | select(.router == "192.0.2.2") | .locators[] | select(.prefix == "2001:db8:f2::/64") | '"$1"; }
+  wait_for 20 "its locator, with the End SID" "is \"\$(loc '[.algorithm, .metric, .sids[0].sid, .sids[0].behavior]')\" '[0,0,\"2001:db8:f2::1\",29]'"
+  wait_for 0 "without SRv6 of our own: no route, it is in no LSA for prefixes" "! cli pe1 'show ipv6 route 2001:db8:f2::1' | grep eth1"
+  configure pe1 "segment-routing srv6" "locators" "locator MAIN" "prefix 2001:db8:f1::/48" end "configure terminal" "interface eth1" "segment-routing srv6" "interface eth2" "segment-routing srv6" "router ospfv3 1" "segment-routing srv6 locator MAIN" >/tmp/srv6.cfg
+  wait_for 20 "a route to it with SRv6, by its Locator LSA only" "cli pe1 'show ipv6 route 2001:db8:f2::1' | grep eth1"
+  wait_for 10 "and it answers there" "ns pe1 ping -c3 -W1 -I 2001:db8::1 2001:db8:f2::1"
+  wait_for 20 "it has the locator of pe1 as a prefix" "rtr 'show ipv6 route v1' | grep -i '2001:db8:f1::/48'"
+  wait_for 20 "and floods the Locator LSA of pe1, which pe2 reads" "api pe2 /api/ospf6/srv6 | jq -e '.[] | select(.router == \"192.0.2.1\") | .locators[] | select(.prefix == \"2001:db8:f1::/48\")'"
+  configure pe1 "router ospfv3 1" "no segment-routing srv6 locator MAIN" exit "no segment-routing srv6" >/dev/null
+  wait_for 20 "pe1 stops SRv6: the locator goes everywhere" "! api pe2 /api/ospf6/srv6 | jq -e '.[] | select(.router == \"192.0.2.1\")' && ! rtr 'show ipv6 route v1' | grep -i '2001:db8:f1::/48'"
+fi
 configure x "router ospfv3 1" "no segment-routing mpls" >/dev/null
 wait_for 20 "x stops segment routing: no SID, the route stays" "is \"\$(sid pe1 2001:db8::5/128)\" '' && cli pe1 'show ipv6 route 2001:db8::5' | grep eth1"
 wait_for 0 "no adjacency was reset by it" "! grep -h 'from=FULL\|from=Full' /tmp/x.log"

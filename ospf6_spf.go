@@ -326,6 +326,7 @@ func (o *OSPF6) originateAll() {
 		if la := o.vlinkAddr(a); la.IsValid() { // where the far ends of virtual links send to
 			pfxs = append(pfxs, pfx6{Prefix: netip.PrefixFrom(la, la.BitLen()), Opts: ospf6PfxLA})
 		}
+		pfxs = append(pfxs, o.srv6Prefixes()...) // srv6_ospf6.go
 		var flags uint8
 		if o.endOfVLink(a) {
 			flags |= 0x04 // V
@@ -677,6 +678,7 @@ func (o *OSPF6) spf() {
 			}
 		}
 	}
+	o.srv6Routes(tbl, rtrs) // srv6_ospf6.go
 	o.table, o.asbrs = tbl, rtrs
 	routes := map[netip.Prefix]*Route{}
 	attached, via := map[netip.Prefix]*Route{}, map[netip.Prefix]bool{} // ospf_sham.go
@@ -852,7 +854,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				put(o.defaultPfx(), def)
 			}
 			for p, r := range tbl {
-				if r.area == t.id || r.leadsInto(t.id) || covered[p] || ((t.stub || t.nssa) && t.noSummary) {
+				if r.area == t.id || r.leadsInto(t.id) || covered[p] || o.srv6Announces(p) || ((t.stub || t.nssa) && t.noSummary) {
 					continue
 				}
 				if (r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0)) && o.summaryAllowed(p, o.areas[r.area], t) {
@@ -977,6 +979,8 @@ func lsa6TypeName(t uint16) string {
 		return "Intra-Area-Prefix"
 	case lsa6RI:
 		return "Router-Information"
+	case lsa6Locator, lsa6LocatorAS:
+		return "SRv6-Locator"
 	}
 	if lsa6Extended(t) {
 		return "E-" + lsa6TypeName(lsa6BaseType(t))

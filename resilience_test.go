@@ -232,6 +232,12 @@ func wireParsers() map[string]func([]byte) {
 				(&isisSRv6Info{}).add([]tlv{{t, b}}, func(s sysID) string { return string(s[:]) })
 			}
 		},
+		"ospf3 srv6": func(b []byte) { // srv6_ospf6.go
+			decodeOSPF6Locators(b)
+			ospf6LocatorText(b)
+			decodeE6Link(append(make([]byte, 16), b...))
+			decodeOSPFRI(b)
+		},
 		"srv6 route":         func(b []byte) { parseSRv6Route(b) },
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },

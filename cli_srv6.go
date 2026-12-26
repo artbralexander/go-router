@@ -104,6 +104,13 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 		}
 		reply(w, r.isis.SRv6Status())
 	})
+	mux.HandleFunc("GET /api/ospf6/srv6", func(w http.ResponseWriter, _ *http.Request) {
+		if r.ospf6 == nil {
+			http.Error(w, igpNotConfigured("ospf6", ""), http.StatusNotFound)
+			return
+		}
+		reply(w, r.ospf6.SRv6Status()) // srv6_ospf6.go
+	})
 }
 
 // ---------------------------------------------------------------- CLI
