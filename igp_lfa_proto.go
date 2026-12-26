@@ -51,6 +51,7 @@ func (e *lfaEnds) areas(several bool) { e.multi = e.multi || several }
 // lfaArea is the computation of one area or level.
 type lfaArea struct {
 	calc *lfaCalc
+	g    *lfaGraph
 	name string
 	id   uint32
 	idx  map[any]int
@@ -143,7 +144,7 @@ func (o *OSPF) fastReroute(tbl map[netip.Prefix]*areaRoute, routes map[netip.Pre
 
 func (o *OSPF) lfaArea(a *ospfArea) *lfaArea {
 	g := &lfaGraph{}
-	x := &lfaArea{name: u32ToAddr(a.id).String(), id: a.id, idx: map[any]int{}}
+	x := &lfaArea{g: g, name: u32ToAddr(a.id).String(), id: a.id, idx: map[any]int{}}
 	at := map[vkey]int{}
 	for k, v := range a.tree.verts {
 		if v.done {
@@ -341,18 +342,12 @@ func (o *OSPF6) lfaArea(a *ospf6Area) *lfaArea {
 
 // ---- IS-IS
 
-// fastReroute adds the alternates of topology mt to lv.lfa, which spf clears: with
-// multi-topology a neighbor forwards IPv6 by the IPv6 topology, so its alternates are
-// looked for in that graph.
-func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNodeInfo, tree map[isisNode]*isisVertex, ends map[netip.Prefix]lfaEnds, routes map[netip.Prefix]*Route) {
-	f := s.cfg.FastReroute
-	level := fmt.Sprintf("level-%d", lv.n)
-	if f == nil || f.Levels[level] == "" {
-		return
-	}
-	begin := time.Now()
+func isisLevelName(n int) string { return fmt.Sprintf("level-%d", n) }
+
+// lfaGraph is the graph of a level, as the SPF tree reaches it.
+func (s *ISIS) lfaGraph(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, tree map[isisNode]*isisVertex) (*lfaArea, *lfaGraph) {
 	g := &lfaGraph{}
-	a := &lfaArea{name: level, id: uint32(lv.n), idx: map[any]int{}}
+	a := &lfaArea{g: g, name: isisLevelName(lv.n), id: uint32(lv.n), idx: map[any]int{}}
 	for n, v := range tree {
 		if v.done && nodes[n] != nil {
 			i := g.node(s.nodeName(n))
@@ -372,6 +367,20 @@ func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNod
 			}
 		}
 	}
+	return a, g
+}
+
+// fastReroute adds the alternates of topology mt to lv.lfa, which spf clears: with
+// multi-topology a neighbor forwards IPv6 by the IPv6 topology, so its alternates are
+// looked for in that graph.
+func (s *ISIS) fastReroute(lv *isisLevel, mt uint16, nodes map[isisNode]*isisNodeInfo, tree map[isisNode]*isisVertex, ends map[netip.Prefix]lfaEnds, routes map[netip.Prefix]*Route) {
+	f := s.cfg.FastReroute
+	level := isisLevelName(lv.n)
+	if f == nil || f.Levels[level] == "" {
+		return
+	}
+	begin := time.Now()
+	a, g := s.lfaGraph(lv, nodes, tree)
 	root := nodeOf(s.sys, 0)
 	var adjs []lfaAdj
 	for _, c := range s.circuits {

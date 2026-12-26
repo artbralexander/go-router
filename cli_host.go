@@ -297,18 +297,23 @@ func (h *hostedCLI) feed(l CLIHostLine) error {
 func (h *hostedCLI) follow(gone <-chan struct{}, emit func(CLIHostEvent)) {
 	stop := make(chan struct{})
 	defer close(stop)
-	ended := false // under h.mu
+	// Under h.mu. A request's context ends with the request too, and the client may have sent
+	// its next line by then: that command has a reader of its own. So ended is set before the
+	// client hears that the session waits.
+	ended := false
+	drop := func() { // with h.mu
+		if !ended && !h.waiting && !h.done {
+			h.deaf = true
+			h.out = nil
+			h.cancel()
+		}
+		ended = true
+	}
 	go func() {
 		select {
 		case <-gone:
 			h.mu.Lock()
-			// A request's context ends with the request too: then the running command is the
-			// next one, which has a reader of its own.
-			if !ended && !h.waiting && !h.done {
-				h.deaf = true
-				h.out = nil
-				h.cancel()
-			}
+			drop()
 			h.cond.Broadcast()
 			h.mu.Unlock()
 		case <-stop:
@@ -323,12 +328,13 @@ func (h *hostedCLI) follow(gone <-chan struct{}, emit func(CLIHostEvent)) {
 		}
 	}
 	h.mu.Lock()
-	defer func() { ended = true; h.mu.Unlock() }()
+	defer h.mu.Unlock()
 	for {
 		for len(h.out) == 0 && !(h.waiting && h.line == nil) && !h.done && !h.closed && !left() {
 			h.cond.Wait()
 		}
 		if left() {
+			drop()
 			return
 		}
 		if len(h.out) > 0 {
@@ -344,6 +350,7 @@ func (h *hostedCLI) follow(gone <-chan struct{}, emit func(CLIHostEvent)) {
 		if h.done || h.closed {
 			e = CLIHostEvent{Done: true, Failed: h.failed}
 		}
+		ended = true
 		h.mu.Unlock()
 		emit(e)
 		h.mu.Lock()

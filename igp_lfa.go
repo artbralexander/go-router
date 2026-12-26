@@ -353,7 +353,7 @@ func (c *lfaCalc) protect(r *Route, ends []lfaEnd, name func(ifindex int) string
 	a := &c.adjs[rp.adj]
 	h := PathNH{Addr: a.addr(v6), Ifindex: a.ifindex}
 	if len(rp.labels) > 0 { // to a neighbor the packet goes with the label that neighbor expects
-		h.Labels, h.end = rp.labels, rp.end
+		h.Labels, h.end = rp.labels, r.Proto+" "+rp.end
 	}
 	if permits != nil && !permits(h) {
 		v.Why = "distribute-list"

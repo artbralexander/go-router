@@ -369,10 +369,10 @@ func TestTILFASegments(t *testing.T) {
 
 // ---------------------------------------------------------------- whole routers
 
-// follow sends a packet for p with a stack into the network at a next hop and follows it
+// walk sends a packet for p with a stack into the network at a next hop and follows it
 // through the label tables, and as IP where the labels end early. No next hop may be one
 // of dead. It returns the names of the routers passed.
-func (n srTestNet) follow(nh netip.Addr, stack []uint32, p netip.Prefix, dead ...string) (string, error) {
+func (n srTestNet) walk(nh netip.Addr, stack []uint32, p netip.Prefix, dead ...string) (string, error) {
 	var way []string
 	for ttl := 20; ttl > 0; ttl-- {
 		at := n.owner(nh)
@@ -430,7 +430,7 @@ func (n srTestNet) repairWay(t *testing.T, at *srTestNode, p, want string, dead 
 		} else if l, ok := at.sr.label(pfx(p), srNH(h)); ok && l != ldpImplicitNull {
 			stack = append(stack, l)
 		}
-		way, last = n.follow(h.Addr, stack, pfx(p), dead...)
+		way, last = n.walk(h.Addr, stack, pfx(p), dead...)
 		return last == nil && way == want
 	})
 	if last != nil || way != want {
@@ -449,7 +449,7 @@ func (n srTestNet) transit(t *testing.T, at *srTestNode, rib *MainRIB, ifindex i
 	ok := false
 	for i := 0; i < 200 && !ok; i++ {
 		if ps, have := at.lfib.get(label); have && len(ps) == 1 {
-			way, last = n.follow(ps[0].NextHop, ps[0].Out, pfx(p), dead...)
+			way, last = n.walk(ps[0].NextHop, ps[0].Out, pfx(p), dead...)
 			ok = last == nil && way == want
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -618,10 +618,10 @@ func TestTILFARIB(t *testing.T) {
 func TestTILFALabelTable(t *testing.T) {
 	v := srTestView()
 	v.Prefixes[pfx("192.0.2.3/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 3, 20)}, Guard: true,
-		Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 2, Labels: []uint32{16002, 24001}, end: "r2"}}
+		Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 2, Labels: []uint32{16002, 24001}, end: srTestView().Proto + " r2"}}
 	v.Prefixes[pfx("192.0.2.2/32")] = &srPrefix{Paths: via("10.0.0.2", "10.0.0.3"), Adverts: []srAdvert{srAd("r2", 2, 20)}, Guard: true}
 	v.Prefixes[pfx("192.0.2.4/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 4, 20)}, Guard: true,
-		Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 2, Labels: []uint32{16002}, end: "r4"}} // no segment routing there
+		Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 2, Labels: []uint32{16002}, end: srTestView().Proto + " r4"}} // no segment routing there
 	v.Prefixes[pfx("192.0.2.5/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 5, 20)}, Guard: true,
 		Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 2}} // a neighbor, no segments
 	v.Prefixes[pfx("192.0.2.6/32")] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 6, 20)}}

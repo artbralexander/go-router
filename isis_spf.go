@@ -14,7 +14,8 @@ type isisNodeInfo struct {
 	prefixes map[netip.Prefix]reachInfo
 	overload bool
 	att      bool
-	mt       isisMTInfo // what it says about the IPv6 topology (isis_mt.go)
+	srv6     *isisSRv6Info // srv6_isis.go
+	mt       isisMTInfo    // what it says about the IPv6 topology (isis_mt.go)
 }
 
 // parseNodes groups the live LSP fragments of a level per node and extracts
@@ -53,6 +54,10 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 				ni.prefixes[p] = reachInfo{m, down}
 			}
 		}
+		if ni.srv6 == nil {
+			ni.srv6 = &isisSRv6Info{}
+		}
+		ni.srv6.add(l.tlvs(), s.name) // srv6_isis.go
 		for _, t := range l.tlvs() {
 			switch t.t {
 			case tlvMTs, tlvMTISReach, tlvMTIPv6Reach:
@@ -178,8 +183,10 @@ func (s *ISIS) maxPaths() int {
 func (s *ISIS) spf(lv *isisLevel) {
 	lv.spfAt = timeNow()
 	lv.spfRuns++
+	lv.auto = nil
 	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
+	s.srv6Learn(lv, nodes) // srv6_isis.go
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
 	var res6 isisSPFResult
@@ -207,10 +214,12 @@ func (s *ISIS) spf(lv *isisLevel) {
 		}
 	}
 	s.srLevel(lv)                                                   // sr_isis.go
-	s.fastReroute(lv, 0, res.nodes, res.tree, res.ends, res.routes) // igp_lfa_proto.go
+	s.flexLevel(lv)                                                 // flexalgo_isis.go
+	s.fastReroute(lv, 0, res.nodes, res.tree, res.ends, res.routes) // igp_lfa_proto.go: TI-LFA needs the SIDs
 	if res6.tree != nil {
 		s.fastReroute(lv, mtIPv6, res6.nodes, res6.tree, res6.ends, res.routes)
 	}
+	s.teAutoLevel(lv, res.nodes, res.tree, res.ends, res.routes) // te_auto.go: over the repair paths
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.
@@ -473,11 +482,21 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
+	s.tePublish() // te_isis.go
 	routes := maps.Clone(merged)
 	s.hold.keep(s.cfg.FastReroute.hold(), s.mrib.failures(), s.installed, routes, func(_ netip.Prefix, r *Route) uint32 { return r.Metric }, time.Now()) // igp_microloop.go
 	s.installed = maps.Clone(routes)
 	s.srPublish(merged, routes) // before the RIB asks for labels (sr_isis.go)
 	s.summaryDiscards(routes)   // isis_summary.go
+	for n := 1; n <= 2; n++ {   // the same routes through tunnels (te_auto.go)
+		if lv := s.lv[n]; lv != nil {
+			for p, r := range lv.auto {
+				if merged[p] == lv.routes[p] && merged[p] != nil {
+					routes[p] = r.teOver(routes[p])
+				}
+			}
+		}
+	}
 	s.mrib.Replace("isis", routes)
 }
 

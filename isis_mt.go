@@ -240,7 +240,7 @@ func (s *ISIS) mtTLV(lv *isisLevel) []byte {
 func (s *ISIS) mtReach(lv *isisLevel, ip6 [][]byte) [][]byte {
 	var links [][]byte
 	add := func(c *isisCircuit, n [7]byte, adjs []*isisAdj) {
-		links = appendISReach(links, n, c.metric6, s.adjSubTLVs(c, adjs, mtIPv6)) // sr_isis.go
+		links = appendISReach(links, n, c.metric6, s.adjSubTLVs(lv.n, c, adjs, mtIPv6)) // sr_isis.go
 	}
 	for _, c := range s.circuits {
 		if !c.hasLevel(lv.n) || c.passive || !c.v6() {

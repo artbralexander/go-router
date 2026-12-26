@@ -29,12 +29,12 @@ L="ip netns exec lan"
 # rxb PORT: the IP bytes isp has received for TCP port PORT (a counter rate adds, so
 # that nothing is stored: the VM's /tmp is small)
 rxb() {
-	$I nft list chain inet count in | sed -n "s/.*counter packets [0-9]* bytes \([0-9]*\) comment \"rx$1\".*/\1/p"
+	$I nft list chain inet tally in | sed -n "s/.*counter packets [0-9]* bytes \([0-9]*\) comment \"rx$1\".*/\1/p"
 }
 # rate PORT SECONDS: send TCP from lan to isp:PORT for SECONDS (at least 6), print the
 # bit/s received in the steady state (from second 2 to 2 seconds before the end)
 rate() {
-	$I nft add rule inet count in tcp dport $1 counter comment "\"rx$1\""
+	$I nft add rule inet tally in tcp dport $1 counter comment "\"rx$1\""
 	$I sh -c "nc -l -p $1 >/dev/null 2>&1" &
 	l=$!
 	sleep 0.5
@@ -51,8 +51,8 @@ rate() {
 }
 # rate2 PORT1 PORT2 SECONDS: two TCP flows at once, prints both rates as "r1 r2"
 rate2() {
-	$I nft add rule inet count in tcp dport $1 counter comment "\"rx$1\""
-	$I nft add rule inet count in tcp dport $2 counter comment "\"rx$2\""
+	$I nft add rule inet tally in tcp dport $1 counter comment "\"rx$1\""
+	$I nft add rule inet tally in tcp dport $2 counter comment "\"rx$2\""
 	$I sh -c "nc -l -p $1 >/dev/null 2>&1" &
 	l1=$!
 	$I sh -c "nc -l -p $2 >/dev/null 2>&1" &
@@ -73,7 +73,7 @@ rate2() {
 }
 # nftcount NAME: the packets of the far end's counter with that comment
 nftcount() {
-	$I nft list table inet count | sed -n "s/.*counter packets \([0-9]*\) bytes.*comment \"$1\".*/\1/p"
+	$I nft list table inet tally | sed -n "s/.*counter packets \([0-9]*\) bytes.*comment \"$1\".*/\1/p"
 }
 # avg ARGS...: the average RTT in ms (integer) of a ping from lan to isp
 avg() {
@@ -105,7 +105,7 @@ ip -n lan addr add 2001:db8:1::2/64 dev host nodad
 ip -n lan route add default via 2001:db8:1::1
 # the far end counts what arrives marked AF41
 $I nft -f - <<'EOF'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		tcp dport 5003 ip dscp af41 counter comment "marked"
@@ -201,8 +201,8 @@ echo "     TCP through the 1 Mbit/s policer: $r bit/s"
 check "the policer holds TCP near its CIR (0.3-1.2 Mbit/s over 8 s)" between "$r" 300000 1200000
 check "the policer dropped packets" sh -c 'bgprouter cli -c "show policy-map interface lan0" | grep -Eq "exceeded [1-9][0-9]* packets"'
 rate 5003 6 >/dev/null
-check "packets to 5003 arrive marked AF41" sh -c "$I nft list table inet count | grep 'comment \"marked\"' | grep -qv 'packets 0 '"
-check "other packets are not marked" sh -c "$I nft list table inet count | grep 'comment \"unmarked\"' | grep -q 'packets 0 '"
+check "packets to 5003 arrive marked AF41" sh -c "$I nft list table inet tally | grep 'comment \"marked\"' | grep -qv 'packets 0 '"
+check "other packets are not marked" sh -c "$I nft list table inet tally | grep 'comment \"unmarked\"' | grep -q 'packets 0 '"
 check "show policy-map interface lists both directions" sh -c 'out=$(bgprouter cli -c "show policy-map interface"); echo "$out";
 	echo "$out" | grep -q "Service-policy output: WAN" && echo "$out" | grep -q "Service-policy input: LAN-IN" && echo "$out" | grep -q "Class-map: MARK"'
 

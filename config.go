@@ -35,17 +35,30 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
+	// RIP and RIPng, and the interface commands of the distance vector protocols (rip_config.go)
+	RIP           *RIPConfig     `json:"rip,omitempty"`
+	RIPng         *RIPConfig     `json:"ripng,omitempty"`
+	EIGRP         []EIGRPProcess `json:"eigrp,omitempty"` // eigrp_config.go
+	RoutingIfaces []RoutingIface `json:"routing_interfaces,omitempty"`
+	BFD           *BFDConfig     `json:"bfd,omitempty"`
+	PIM           *PIMConfig     `json:"pim,omitempty"`
+	PIM6          *PIMConfig     `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
+	EVPN          *EVPNConfig    `json:"evpn"`
+	MPLS          *MPLSConfig    `json:"mpls,omitempty"`
+	Babel         *BabelConfig   `json:"babel,omitempty"` // babel_config.go
+	BabelIfaces   []BabelIface   `json:"babel_interfaces,omitempty"`
 	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
 	// instances it resolves to, found with ospf6In.
 	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
 	ospfv3Eff map[ospf6Table]*OSPF6Config
-	BFD       *BFDConfig  `json:"bfd,omitempty"`
-	PIM       *PIMConfig  `json:"pim,omitempty"`
-	PIM6      *PIMConfig  `json:"pim6,omitempty"` // IPv6 multicast (ios_pim6.go)
-	EVPN      *EVPNConfig `json:"evpn"`
-	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
+	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
+	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
+	// PerfMeasure holds configured link delays, SRLG the shared risk link groups of
+	// interfaces (flexalgo_config.go)
+	PerfMeasure *PerfMeasureConfig `json:"performance_measurement,omitempty"`
+	SRLG        []LinkSRLG         `json:"srlg,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -83,6 +96,8 @@ type Config struct {
 	SLATriggers  []SLATrigger        `json:"ip_sla_triggers,omitempty"`
 	SLAKeyChain  string              `json:"ip_sla_key_chain,omitempty"`
 	SLAResponder *SLAResponderConfig `json:"ip_sla_responder,omitempty"`
+	TWAMP        *TWAMPConfig        `json:"twamp,omitempty"` // twamp_config.go
+	PTP          *PTPConfig          `json:"ptp,omitempty"`   // ptp_config.go
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -113,8 +128,9 @@ type Config struct {
 	Macros           []CLIMacro `json:"macros,omitempty"`
 	MacroDescription string     `json:"macro_description,omitempty"`
 
-	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
-	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
+	Redundancy *HAConfig   `json:"redundancy,omitempty"`           // HA: conntrack sync, vrrp delay (ctsync.go)
+	KeyChains  []KeyChain  `json:"key_chains,omitempty"`           // protocols area: key chain (keychain.go)
+	SRv6       *SRv6Config `json:"segment_routing_srv6,omitempty"` // segment-routing srv6 (srv6_config.go)
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
@@ -145,12 +161,16 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// subscriber sessions, "ip subscriber" (subscriber_config.go)
+	Subscribers *SubscriberConfig `json:"subscribers,omitempty"`
 	// the router as an 802.1X supplicant (dot1x_supp_config.go)
 	Supplicant *SupplicantConfig `json:"supplicant,omitempty"`
 	// MACsec with MKA (macsec_config.go)
 	MACsec *MACsecConfig `json:"macsec,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// application recognition, "ip nbar" (nbar_config.go)
+	NBAR *NBARConfig `json:"nbar,omitempty"`
 	// firewall: address lists fetched from a URL (addrlist.go)
 	AddressLists []AddressList `json:"address_lists,omitempty"`
 	// monitoring: alerts by webhook and e-mail (callhome.go)
@@ -444,6 +464,8 @@ type OSPFConfig struct {
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -455,6 +477,7 @@ type OSPFConfig struct {
 	Summaries    []OSPFSummaryAddr  `json:"summary_addresses,omitempty"` // summary-address (ospf_summary.go)
 	Discard      *OSPFDiscard       `json:"discard_route,omitempty"`     // discard-route (ospf_summary.go)
 	OSPF2Options                    // ospf2_opts.go
+	FlexAlgoIGP                     // flexalgo_config.go
 }
 
 type OSPFIfaceConf struct {
@@ -490,6 +513,7 @@ type OSPFIfaceConf struct {
 	NoNodeSID      bool `json:"n_flag_clear,omitempty"`
 	OSPF2IfaceOpts      // ospf2_opts.go
 	FRRIface            // igp_frr.go
+	FlexAlgoIface       // flexalgo_config.go
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -512,6 +536,9 @@ type ISISConfig struct {
 	Redistribute []string `json:"redistribute"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE          *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
+	FlexAlgoIGP              // flexalgo_config.go
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
 	// SetOverload sets the overload bit (other routers stop transiting us);
@@ -543,6 +570,7 @@ type ISISConfig struct {
 	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
+	SRv6Locators  []string             `json:"srv6_locators,omitempty"`                     // announced locators (srv6_isis.go)
 	ISISOptions                        // isis_opts.go
 }
 
@@ -569,7 +597,8 @@ type ISISIfaceConf struct {
 	FRR            *ISISFRR `json:"fast_reroute,omitempty"` // igp_frr.go
 	// NoNodeSID ("isis prefix-attributes n-flag-clear"): the SIDs of the interface's host
 	// addresses name several routers, an anycast address (sr_isis.go).
-	NoNodeSID bool `json:"n_flag_clear,omitempty"`
+	NoNodeSID     bool `json:"n_flag_clear,omitempty"`
+	FlexAlgoIface      // flexalgo_config.go
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -624,6 +653,7 @@ type InterfaceConf struct {
 	// advertise and what is sent to it.
 	MDNSIn  []string `json:"mdns_in,omitempty"`
 	MDNSOut []string `json:"mdns_out,omitempty"`
+	SRv6    bool     `json:"segment_routing_srv6,omitempty"` // the interface is in the SRv6 domain (srv6_config.go)
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 	// interfaces area (iface_config.go): link settings, QinQ, unnumbered, proxy ARP/ND
@@ -847,13 +877,31 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateISIS(); err != nil {
 		return nil, err
 	}
+	if err := c.validateRIP(); err != nil { // rip_config.go
+		return nil, err
+	}
+	if err := c.validateEIGRP(); err != nil { // eigrp_config.go
+		return nil, err
+	}
+	if err := c.validateBabel(); err != nil { // babel_config.go
+		return nil, err
+	}
 	if err := c.validateServices(); err != nil {
+		return nil, err
+	}
+	if err := c.validateFlexAlgo(); err != nil { // flexalgo_config.go
 		return nil, err
 	}
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
 		return nil, err
 	}
+	if err := c.validateTE(); err != nil { // traffic engineering (te_config.go)
+		return nil, err
+	}
 	if err := c.validateVRFs(); err != nil {
+		return nil, err
+	}
+	if err := c.validateMVPN(); err != nil {
 		return nil, err
 	}
 	if err := c.validateWGMesh(); err != nil {
@@ -869,6 +917,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := validateMacros(&c); err != nil { // climacro.go
+		return nil, err
+	}
+	if err := c.validatePTP(); err != nil { // ptp_config.go
 		return nil, err
 	}
 	if err := c.validateSystem(); err != nil { // system area (system.go)
@@ -921,6 +972,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateSRv6(c); err != nil { // srv6_config.go
 		return err
 	}
 	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
@@ -1023,6 +1077,9 @@ func (c *Config) validateServices() error {
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
 		return err
 	}
+	if err := validateSubscribers(c); err != nil { // subscriber_config.go
+		return err
+	}
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)
 		return err
 	}
@@ -1054,6 +1111,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := validateNBAR(c); err != nil { // application recognition (nbar_config.go)
 		return err
 	}
 	if err := c.History.validate(); err != nil { // monitoring: history graphs (history.go)

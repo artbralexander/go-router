@@ -640,6 +640,13 @@ the configuration does not define the VRF `NAME`, because something else on the 
 it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
 is not defined`). Without an interface the VRF must still be defined.
 
+### One subnet on two interfaces
+
+With the same subnet on two interfaces of a table, its hosts and the next hops in it were
+reached through the interface that got its address first, and after a reboot perhaps through the
+other. Now the names decide ([routing.md](routing.md#one-subnet-on-two-interfaces)). If that is
+the wrong one, name the interface in the static route.
+
 ### PPPoE default route
 
 **Changed after 0.3.0.** The default routes of `ppp default-route` are now candidates in the
@@ -762,6 +769,22 @@ configured ([roles.md](roles.md)). With `privilege` lines that raise a command, 
 level lose the web UI and the HTTP API, through which the command's output could be read. An older
 release refuses a configuration with these lines: remove them before going back.
 
+### BGP Prefix-SID attribute
+
+The Prefix-SID attribute (RFC 8669, RFC 9252) is understood now. Before, it was passed on
+like any unknown attribute. No configuration changes, but routes that carry it are treated
+differently:
+
+- A VPN route with an SRv6 service is used, and accepted from a neighbor in another AS, only
+  with `neighbor X encapsulation-type srv6`. Earlier releases imported it with the label in
+  it, which is no MPLS label, and lost the packets.
+- The SRv6 services are removed when this router changes the next hop, since they describe
+  another router. Other parts of the attribute are passed on.
+- A malformed attribute no longer passes: the route is withdrawn (VPN and EVPN) or loses the
+  attribute.
+
+An interface called `srv6` cannot be configured while `segment-routing srv6` is on.
+
 ### Multicast: learned RPs, asserts and prunes
 
 **Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
@@ -798,6 +821,23 @@ router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It
 adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
 disable` under `router isis` turns that off.
 
+### Configuration mode: refusals and lines typed again
+
+Saved configurations load as before. What is different at the keyboard:
+
+- Every refusal starts with `% `. Those about a value (`bad list "x"`, a bad route target) did
+  not, so a script that looks for `%` took them for accepted.
+- `macsec`, `ipv6 pim` and `ip multicast-routing` no longer remove the lines beside them that
+  begin with the same words, such as `macsec access-control should-secure`. `no ip
+  multicast-routing` and `no ipv6 multicast-routing` leave the VRFs' lines alone.
+- `no route-target both X` in an EVPN instance over MPLS and `no errdisable recovery cause all`
+  remove all the lines that the word stands for.
+- `l2vpn evpn` is not shown when there are only EVPN instances and Ethernet segments, which
+  have blocks of their own. An empty `l2vpn evpn` block no longer stays when the last one is
+  removed.
+- `no vrf forwarding` removes the interface's `ip pim` and `ip igmp` lines when multicast routing
+  runs in that VRF and not in the default table. They used to turn it on in the default table.
+
 ### Tables of VRFs without `table N`
 
 **Changed after 0.3.0.** Nothing is translated. VRFs are numbered as before at boot: 1001, 1002, ... in the
@@ -813,3 +853,16 @@ order of their definitions.
   Now the other VRF moves. An older release still refuses such a configuration when it is started.
 - With conntrack synchronisation, type the same `table N` on both routers for VRFs with NAT, as
   [ha.md](ha.md) already asked. Two routers with the same text can have different numbers now.
+
+### IKEv2: rekeys of the IKE SA on a bad network
+
+**Changed after 0.3.0.** Nothing is translated and no command changed. It concerns every IKEv2
+tunnel, crypto map, remote access session and GETVPN membership.
+
+- When the answer to the rekey of an IKE SA got lost for more than 30 seconds, the router that had answered
+  deleted the old SA and the tunnel went down until it was negotiated again. It keeps the old SA for up to
+  two minutes now, so two SAs to one peer are normal for that long. Meanwhile it sends no liveness check to that peer.
+- When both ends rekeyed at once and the delete of the old SA got lost, the tunnel went down about 90 seconds
+  later. Now the new SA takes over.
+- The first fix works on the router that answers a rekey, the second on the one whose own request stays
+  unanswered. Either can be either end: upgrade both.

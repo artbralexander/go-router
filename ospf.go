@@ -86,6 +86,8 @@ type OSPF struct {
 	sham     shamLinks     // ospf_sham.go
 	sr       *SR           // segment routing (sr_ospf.go); nil in a VRF
 	srs      ospfSR
+	te       *TE // traffic engineering (te_ospf.go); nil in a VRF
+	tes      ospfTE
 	lim      ospfLimits // max-lsa (ospf2_opts.go)
 
 	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
@@ -385,6 +387,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			o.mu.Lock()
+			o.goodbyeAll() // igp_goodbye.go
 			for _, i := range o.ifaces {
 				if i.conn != nil {
 					i.conn.Close()
@@ -1341,6 +1344,7 @@ func (o *OSPF) install(l *ospfLSA) {
 	o.lsdb[l.lsaKey] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == maxAge) != (l.Age() == maxAge) {
 		o.spfDirty = o.spfDirty || !isOpaque(l.Type) || o.srRelevant(l.lsaKey) // sr_ospf.go
+		o.tes.dirty = o.tes.dirty || teRelevant(l.lsaKey)                      // te_ospf.go
 		o.grLSAChanged(l)                                                      // ospf_gr.go
 	}
 }
@@ -1511,7 +1515,7 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 
 // originateAll computes the set of LSAs we should own and (re)originates or flushes them.
 func (o *OSPF) originateAll() {
-	o.dirty, o.srs.dirty = false, true // sr_ospf.go
+	o.dirty, o.srs.dirty, o.tes.dirty = false, true, true // sr_ospf.go, te_ospf.go
 	want := map[lsaKey][]byte{}
 	abr := o.isABR()
 	asbr := len(o.redist) > 0
@@ -1573,7 +1577,7 @@ func (o *OSPF) originateAll() {
 		case lsaRouter, lsaNetwork, lsaNSSA:
 			return true
 		case lsaOpaqueArea, lsaOpaqueAS:
-			return !isSROpaque(k) || o.srOn() == nil // srOriginate looks after its own (sr_ospf.go)
+			return !o.ownOpaque(k) // te_ospf.go
 		case lsaExternal:
 			return !o.xlat[k]
 		}

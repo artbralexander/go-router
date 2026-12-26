@@ -36,10 +36,12 @@ clock timezone CET 1 0          ! fixed offset: name, hours, minutes
 - The short form with an offset is IOS's: `clock timezone CET 1 0` is one hour east of
   UTC, with no summer time. IOS's `clock summer-time` is not supported; use a zone name.
 - `clock set 14:30:00 18 Dec 2026` (exec mode, privilege 15) sets the system clock by
-  hand. It is refused while NTP keeps the clock synchronised.
+  hand. It is refused while NTP keeps the clock synchronised, or PTP sets it.
+- `clock protocol {ntp | ptp}` chooses who sets the system clock: NTP (the default), or
+  [PTP](ptp.md#who-sets-the-system-clock) while it follows a master.
 - `show clock` prints the time; a leading `*` means, as on IOS, that the time is not
   authoritative (no NTP synchronisation). `show clock detail` names the time source:
-  the router's NTP client, or another NTP client that keeps the kernel clock synchronised.
+  the router's NTP client, PTP, or another NTP client that keeps the kernel clock synchronised.
 
 ## NTP
 
@@ -96,6 +98,10 @@ How the client works:
 **Where it serves.** `ntp vrf NAME|default` (repeatable) limits the NTP server to the VRFs
 named; see [Services in VRFs](#services-in-vrfs). It does not affect the client, whose
 servers take `vrf NAME` themselves.
+
+**With [PTP](ptp.md)** and `clock protocol ptp`, PTP sets the clock while it follows a master. NTP goes on
+measuring without changing it, says in `show ntp status` when its servers have another time,
+serves PTP's time to its clients, and takes over again when PTP has no master any more.
 
 Show commands: `show ntp associations [detail]` and `show ntp status`. The JSON is at
 `GET /api/ntp`.
@@ -228,6 +234,7 @@ tftp-server vrf voice
 | SNMP agent | `snmp-server vrf NAME\|default` | a community or user |
 | TFTP server | `tftp-server vrf NAME\|default` | a `tftp-server PATH` line |
 | IP SLA responder | `ip sla responder vrf NAME\|default` | (the line enables the responder) |
+| TWAMP server and reflector | `vrf NAME\|default` in `ip sla server twamp` | `ip sla server twamp` and `ip sla responder twamp` |
 
 - **Without a line nothing changes:** the service answers in the global table and in every
   VRF while the router runs with `net.ipv4.tcp_l3mdev_accept=1` and `udp_l3mdev_accept=1`.

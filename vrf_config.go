@@ -30,10 +30,16 @@ type VRFConfig struct {
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
 	ISIS  *ISISConfig  `json:"isis,omitempty"`
+	RIP   *RIPConfig   `json:"rip,omitempty"` // rip_config.go
+	RIPng *RIPConfig   `json:"ripng,omitempty"`
+	Babel *BabelConfig `json:"babel,omitempty"` // babel_config.go
 	// Multicast routing in the VRF (pim_unit.go)
 	PIM *PIMConfig `json:"pim,omitempty"`
 	// PIM6 has the IPv6 instance's global settings; interface lines are in Config.PIM6.
 	PIM6 *PIMConfig `json:"pim6,omitempty"`
+	// "address-family ipv4|ipv6" of the definition: multicast VPN (mvpn_config.go)
+	MVPN  *MVPNConfig `json:"mvpn,omitempty"`
+	MVPN6 *MVPNConfig `json:"mvpn6,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.
@@ -47,6 +53,7 @@ type VRFBGPConfig struct {
 	// options of the VRF's address families and backdoor networks (bgp_afopts.go)
 	AFOptions map[string]BGPAFOptions `json:"af_options,omitempty"`
 	Backdoor  []string                `json:"backdoor_networks,omitempty"`
+	SRv6      map[string]VRFSRv6      `json:"srv6,omitempty"` // ipv4, ipv6: the locator of the VRF's SID (srv6_config.go)
 }
 
 // vrfParams are the effective (defaulted, parsed) settings of a VRF.
@@ -193,8 +200,8 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 			for _, r := range b.Redistribute {
-				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis"}, r) {
-					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6 or isis, not %q", v.Name, r)
+				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis", "rip", "ripng", "eigrp", "eigrp6", "babel"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6, isis, rip, ripng, eigrp, eigrp6 or babel, not %q", v.Name, r)
 				}
 			}
 			if err := c.checkInterfaceNeighbors(v.Name, b.Neighbors); err != nil { // bgp_unnum.go

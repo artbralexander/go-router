@@ -180,13 +180,7 @@ type netlinkFIB struct {
 	mapped       map[mappedHop]int // number of routes using each ARP mapping
 }
 
-func newFIB() (FIB, error) {
-	nl, err := newNLSock()
-	if err != nil {
-		return nil, err
-	}
-	return &netlinkFIB{nl: nl, table: rtTableMain}, nil
-}
+func newFIB() (FIB, error) { return newTableFIB(rtTableMain) }
 
 // newTableFIB programs routes into another kernel table (a VRF's).
 func newTableFIB(table uint32) (FIB, error) {
@@ -194,7 +188,9 @@ func newTableFIB(table uint32) (FIB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &netlinkFIB{nl: nl, table: table}, nil
+	f := &netlinkFIB{nl: nl, table: table}
+	fibOwners.opened(f.kernelTable()) // fibwatch.go
+	return f, nil
 }
 
 func (f *netlinkFIB) Close() error { return f.nl.Close() }
@@ -217,6 +213,14 @@ func (f *netlinkFIB) Replace(r *Route) error {
 	noteKernelWrite(f.table, r.Prefix)
 	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
 		return err
+	}
+	if behindLocal(r.Prefix, f.table) && grNote.Load() != nil {
+		// a version from before the metric may have left the route without it: a deletion
+		// takes the first one of the prefix and protocol, which may also be the new one
+		_ = f.nl.request(syscall.RTM_DELROUTE, 0, routeMsg(syscall.RTM_DELROUTE, r, f.table))
+		if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
+			return err
+		}
 	}
 	f.trackMapped(r.Prefix, mappedHops(r))
 	return nil
@@ -720,6 +724,14 @@ func addrDelete(ifname string, p netip.Prefix) error {
 		return err
 	}
 	defer nl.Close()
+	if ifc.Flags&net.FlagRunning != 0 { // without a carrier the check does not go on
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			b, _ := os.ReadFile("/proc/net/if_inet6")
+			if !anycastAtRisk(string(b), ifname, p) {
+				break
+			}
+		}
+	}
 	return nl.request(syscall.RTM_DELADDR, 0, addrMsg(ifc.Index, p, 0, 0))
 }
 

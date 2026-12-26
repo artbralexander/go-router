@@ -156,20 +156,9 @@ func (o *OSPF) goodbye(i *ospfIface) {
 	for _, ic := range o.qol.user.Interfaces {
 		off = off || ic.Shutdown && ic.Name == i.cfg.Name && (ic.Address == "" || ic.Address == i.cfg.Address)
 	}
-	if !off || i.passive {
-		return
+	if off {
+		o.sayGoodbye(i) // igp_goodbye.go
 	}
-	nbrs := i.nbrs
-	i.nbrs = nil
-	for a := range nbrs {
-		if i.nbma {
-			o.send(i, a, ospfHello, encodeHello(o.helloPkt(i)))
-		}
-	}
-	if !i.nbma {
-		o.sendHello(i)
-	}
-	i.nbrs = nbrs
 }
 
 // ---- prefix suppression

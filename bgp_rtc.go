@@ -145,7 +145,7 @@ func (b *BGP) rtcFlush(s *session) {
 		return
 	}
 	for k, d := range b.dests {
-		if !isVPN(k.Fam) || !s.families[k.Fam] || d.best == nil {
+		if !isVPN(k.Fam) && !isMVPN(k.Fam) || !s.families[k.Fam] || d.best == nil {
 			continue
 		}
 		_, sent := s.adjOut[k]

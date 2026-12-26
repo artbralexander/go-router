@@ -342,6 +342,9 @@ func (s *gkmServer) push(sa *ikeSA, ask askFunc) {
 
 // gkmRegister answers GSA_AUTH, of which front is the authentication, and GSA_REGISTRATION.
 func (sa *ikeSA) gkmRegister(ps []ikePayload, ns ikeNotifies, front []ikePayload, reply func([]ikePayload), now time.Time) {
+	if !sa.gkmInUse() {
+		return
+	}
 	if sa.gkm == nil {
 		sa.gkm = &gkmSA{regs: map[string]*gkmReg{}}
 	}

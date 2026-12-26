@@ -147,7 +147,7 @@ func (o *OSPF6) vlinkAddr(a *ospf6Area) (addr netip.Addr) {
 // vlinkPeerAddr finds the far end's address in the prefixes it announces: a host with the
 // LA-bit (RFC 5340 4.4.3.9). The lowest one, so that the choice does not move.
 func (o *OSPF6) vlinkPeerAddr(k vlKey) (best netip.Addr) {
-	for _, l := range o.lsdb {
+	for _, l := range o.view() {
 		if l.Type != lsa6IntraPfx || l.Scope != k.transit || l.Adv != k.peer || l.Age() == ospf6MaxLSAAge {
 			continue
 		}

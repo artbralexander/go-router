@@ -76,6 +76,9 @@ func (m *MainRIB) repairLabels(p netip.Prefix, h PathNH) (PathNH, bool) {
 func (m *MainRIB) Relabel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tunnels != nil {
+		m.resGen++ // a tail's labels decide what may use its tunnel (te_rib.go)
+	}
 	for p, e := range m.table {
 		if e.sel != nil && e.sel.Proto != "bgp" {
 			m.syncFIB(e, p, e.sel)
@@ -135,14 +138,14 @@ func (m *MainRIB) ResyncMPLS() {
 			}
 			act = act.fibRoute()
 		}
-		if act.Encap != "mpls" {
+		if act.Encap != "mpls" && act.Encap != "srv6" {
 			continue
 		}
 		program := m.fib.Replace
 		if f, ok := m.fib.(interface{ Refresh(*Route) error }); ok && e.inst != nil {
 			program = f.Refresh
 		}
-		err := program(act)
+		err := m.program(e, act, program)
 		m.fibAnswer(p, errors.Is(err, errFIBPending)) // bgp_fibpending.go
 		m.noteFIB(p)
 		if err != nil {
@@ -255,6 +258,14 @@ func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 			if p, ok = m.repairLabels(x.fec, PathNH{Addr: x.Addr, Ifindex: x.Ifindex, Labels: x.segs, end: x.end}); !ok {
 				continue // what is under the labels would come out at the wrong router
 			}
+		} else if f, ok := m.teTunnel(p.Ifindex); ok { // te_rib.go
+			if p.Labels, ok = m.teLabel(x.fec, f); !ok {
+				continue
+			}
+			if p, ok = m.teExpand(p); ok {
+				out = append(out, p)
+			}
+			continue
 		} else if m.labeler != nil {
 			v, ok := m.labeler(x.fec, srNH(p))
 			if !ok {
@@ -319,6 +330,13 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 				}
 			}
 			for _, h := range hops {
+				if f, ok := m.teTunnel(h.Ifindex); ok { // te_rib.go
+					h.Labels, _ = m.teLabel(r.Prefix, f)
+					if h, ok = m.teExpand(h); ok {
+						fr.Paths = append(fr.Paths, h)
+					}
+					continue
+				}
 				if proto == "connected" || !h.Addr.IsValid() {
 					continue
 				}
@@ -333,6 +351,13 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 				default:
 					for _, x := range rs.hops {
 						p := PathNH{Addr: x.Addr.Unmap(), Ifindex: x.Ifindex}
+						if f, ok := m.teTunnel(p.Ifindex); ok {
+							p.Labels, _ = m.teLabel(x.fec, f)
+							if p, ok = m.teExpand(p); ok {
+								fr.Paths = append(fr.Paths, p)
+							}
+							continue
+						}
 						if x.bgp || x.end != "" {
 							// a static route over a BGP route: the labels toward the BGP
 							// next hop, as the RIB pushes them

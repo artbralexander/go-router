@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,6 +95,9 @@ func pbrRouteMapLines(e RouteMapEntry) []string {
 	if m.LengthMax > 0 {
 		out = append(out, fmt.Sprintf("match length %d %d", m.LengthMin, m.LengthMax))
 	}
+	if len(m.Protocol) > 0 {
+		out = append(out, "match protocol "+strings.Join(m.Protocol, " "))
+	}
 	if len(m.Interface) > 0 {
 		out = append(out, "match interface "+strings.Join(m.Interface, " "))
 	}
@@ -139,7 +143,7 @@ func pbrOnlyClause(p *PolicyConfig, name string) string {
 func pbrStrip(e RouteMapEntry) RouteMapEntry {
 	e.Seq, e.Action = 0, ""
 	m, s := &e.Match, &e.Set
-	m.IPAddress, m.IPv6Address, m.LengthMin, m.LengthMax = nil, "", 0, 0
+	m.IPAddress, m.IPv6Address, m.LengthMin, m.LengthMax, m.Protocol = nil, "", 0, 0, nil
 	if a, err := netip.ParseAddr(s.NextHop); err == nil && a.Is4() {
 		s.NextHop = ""
 	}
@@ -171,6 +175,14 @@ func pbrEntryCheck(c *Config, name string, e RouteMapEntry) error {
 	if m.LengthMin < 0 || m.LengthMax < 0 || m.LengthMax > 0xffff || (m.LengthMin > m.LengthMax && m.LengthMax > 0) ||
 		(m.LengthMax == 0 && m.LengthMin != 0) {
 		return fmt.Errorf("%s: match length needs 0 <= minimum <= maximum <= 65535", where)
+	}
+	if len(m.Protocol) > 32 {
+		return fmt.Errorf("%s: match protocol takes at most 32 applications", where)
+	}
+	for _, p := range m.Protocol {
+		if err := nbarKnown(c, p); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
 	}
 	addr := func(what, v string, v6 bool) error {
 		if v == "" {
@@ -494,6 +506,9 @@ func compilePBR(c *Config) (*pbrProgram, error) {
 			if e.Match.LengthMax > 0 {
 				length = fmt.Sprintf("meta length %d-%d ", e.Match.LengthMin, e.Match.LengthMax)
 			}
+			if len(e.Match.Protocol) > 0 { // the application expected at the first packet
+				length += nbarExpr(nbarIDsOf(c, e.Match.Protocol), false, true) + " "
+			}
 			all := len(acls) == 0
 			var jumps []string
 			for j, name := range acls {
@@ -799,6 +814,7 @@ type pbrManager struct {
 	loaded    string
 	noFib     string // why the script without the fib expression is loaded
 	routes    map[pbrTableKey]pbrRoute
+	lost      atomic.Bool // the kernel may have dropped routes: write them again
 	resolved  []pbrResolved
 	err       error
 	subs      []func()
@@ -908,10 +924,14 @@ func (p *pbrManager) sync() {
 			errs = append(errs, err.Error())
 		}
 	}
+	again := p.lost.Swap(false)
 	for k, rt := range wantRoutes {
-		if cur, ok := p.routes[k]; !ok || cur != rt {
+		if cur, ok := p.routes[k]; !ok || cur != rt || again {
 			if err := p.be.SetRoute(rt); err != nil {
 				note(err)
+				if again {
+					p.lost.Store(true)
+				}
 				continue
 			}
 			p.routes[k] = rt

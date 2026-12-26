@@ -20,7 +20,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 docker build -q -t bgplab-macsec "$here" >/dev/null
 c=$(docker create bgplab-macsec)
@@ -40,7 +40,7 @@ chroot /mnt sh /lab/inside.sh </dev/null >>/tmp/vm.log 2>&1
 sleep 1; kill $tl
 echo "=== MACSEC VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 END_OF_RUN
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   'apk add -q e2fsprogs tar >/dev/null && mkdir -p /r/lab && tar xf /work/rootfs.tar -C /r && cp /work/inside.sh /work/radiusd.conf /r/lab/ && cp /work/run.sh /r/ &&
    rm -f /work/data.img /work/rootfs.tar && truncate -s 1G /work/data.img && mkfs.ext4 -q -F -d /r /work/data.img'
 
@@ -63,7 +63,7 @@ expect {
 send "poweroff\r"
 sleep 3
 END_OF_EXPECT
-docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== MACSEC VM START/,$p'
 grep -q "MACSEC VM DONE passed=[1-9][0-9]* failed=0" "$work/out.txt"

@@ -15,11 +15,12 @@ import (
 
 // ospfSR is the segment routing state of an OSPF instance; its lock is OSPF.mu.
 type ospfSR struct {
-	dirty bool              // our opaque LSAs may have to change
-	ids   map[string]uint32 // instance numbers of our opaque LSAs
-	adjs  []srOwnAdj        // as last published
-	read  *ospfSRRead       // of the last SPF run
-	lfa   *ospfSRRead       // the same, read earlier for TI-LFA
+	dirty bool                 // our opaque LSAs may have to change
+	ids   map[string]uint32    // instance numbers of our opaque LSAs
+	adjs  []srOwnAdj           // as last published
+	read  *ospfSRRead          // of the last SPF run
+	lfa   *ospfSRRead          // the same, read earlier for TI-LFA
+	flex  map[uint32]*flexArea // per area (flexalgo_ospf.go)
 }
 
 // ospfSRRead is what the opaque LSAs of the others say.
@@ -29,6 +30,15 @@ type ospfSRRead struct {
 	links map[uint32][]ospfExtLink
 	maps  map[ospfSRScope][]srMapping
 	sums  map[ospfSRKey]uint32 // metrics of the type 3 LSAs
+	// for flexible algorithms: definitions, prefixes that have their SIDs, external LSAs
+	defs map[ospfSRScope][]flexDef
+	flex map[ospfSRKey]*ospfExtPrefix
+	exts map[ospfSRKey]ospfExtMetric
+}
+
+type ospfExtMetric struct {
+	Metric uint32
+	E2     bool
 }
 
 type ospfSRScope struct {
@@ -125,12 +135,19 @@ func (o *OSPF) srOwn(ps *srParams) []ospfOwnSID {
 // srPrefixLSAs returns the extended prefix TLVs we advertise into each scope.
 func (o *OSPF) srPrefixLSAs(ps *srParams, add func(sc ospfSRScope, x ospfExtPrefix)) {
 	own := map[netip.Prefix]ospfOwnSID{}
-	for _, x := range o.srOwn(ps) {
-		if !x.ok {
-			continue
+	// put adds the SIDs of flexible algorithms (flexalgo_ospf.go)
+	put := func(sc ospfSRScope, x ospfExtPrefix, metric uint32, e2, xlat bool) {
+		if o.flexPrefix(ps, sc, &x, metric, e2, xlat); len(x.SIDs) > 0 {
+			add(sc, x)
 		}
-		own[x.p] = x
-		add(ospfSRScope{area: x.area}, ospfExtPrefix{RouteType: ospfRTIntra, Prefix: x.p, Node: x.sid.Node, SIDs: []srPrefixSID{x.sid}})
+	}
+	for _, x := range o.srOwn(ps) {
+		e := ospfExtPrefix{RouteType: ospfRTIntra, Prefix: x.p}
+		if x.ok {
+			own[x.p] = x
+			e.Node, e.SIDs = x.sid.Node, []srPrefixSID{x.sid}
+		}
+		put(ospfSRScope{area: x.area}, e, 0, false, false)
 	}
 	// a border router passes on the SIDs of the prefixes it summarises into an area.
 	// Unless the prefix is its own, the penultimate router must not pop: the packet has
@@ -155,12 +172,15 @@ func (o *OSPF) srPrefixLSAs(ps *srParams, add func(sc ospfSRScope, x ospfExtPref
 		switch {
 		case l.Age() == maxAge:
 		case k.Type == lsaSummary:
-			mask, _, ok := decodeSummaryLSA(l.body())
+			mask, metric, ok := decodeSummaryLSA(l.body())
 			p := netip.PrefixFrom(u32ToAddr(k.ID&mask), maskBits(u32ToAddr(mask)))
-			if sid, have := passOn(p); ok && have {
+			if ok {
 				r := o.table[p]
-				add(ospfSRScope{area: k.Area}, ospfExtPrefix{RouteType: ospfRTInter, Prefix: p,
-					Attached: r != nil && r.kind == routeIntra, Node: sid.Node, SIDs: []srPrefixSID{sid}})
+				x := ospfExtPrefix{RouteType: ospfRTInter, Prefix: p, Attached: r != nil && r.kind == routeIntra}
+				if sid, have := passOn(p); have {
+					x.Node, x.SIDs = sid.Node, []srPrefixSID{sid}
+				}
+				put(ospfSRScope{area: k.Area}, x, metric, false, false)
 			}
 		case k.Type == lsaExternal || k.Type == lsaNSSA:
 			e, ok := decodeExternalLSA(l.body())
@@ -174,16 +194,18 @@ func (o *OSPF) srPrefixLSAs(ps *srParams, add func(sc ospfSRScope, x ospfExtPref
 			}
 			var sid srPrefixSID
 			have := false
-			if x, mine := o.redist[p]; mine {
-				if x.Proto == "connected" {
+			if c, mine := o.redist[p]; mine {
+				if c.Proto == "connected" {
 					sid, have = srOwnSID(ps, p, true)
 				}
 			} else if o.xlat[k] {
 				sid, have = passOn(p)
 			}
+			x := ospfExtPrefix{RouteType: rt, Prefix: p}
 			if have {
-				add(sc, ospfExtPrefix{RouteType: rt, Prefix: p, Node: sid.Node, SIDs: []srPrefixSID{sid}})
+				x.Node, x.SIDs = sid.Node, []srPrefixSID{sid}
 			}
+			put(sc, x, e.Metric, e.E2, o.xlat[k])
 		}
 	}
 }
@@ -229,7 +251,7 @@ func (o *OSPF) srOriginate() {
 		}
 		items = append(items, item{fmt.Sprint(name, sc.area, sc.as), k, body})
 	}
-	info := ospfSRInfo{SRGB: []SRBlock{ps.Global}, Algos: []uint8{0}}
+	info := ospfSRInfo{SRGB: []SRBlock{ps.Global}, Defs: o.flexDefs()}
 	if ps.HasLocal {
 		info.SRLB = []SRBlock{ps.Local}
 	}
@@ -247,6 +269,7 @@ func (o *OSPF) srOriginate() {
 			continue
 		}
 		external = external || a.external()
+		info.Algos = append([]uint8{0}, o.srs.flex[id].active()...)
 		want[lsaKey{lsaOpaqueArea, ospfOpaqueID(ospfOpaqueRI, 0), o.rid, id}] = encodeOSPFRI(info)
 		for _, m := range maps_ {
 			if m.Prefix.Addr().Is4() {
@@ -278,12 +301,12 @@ func (o *OSPF) srOriginate() {
 		}
 		if i.p2p || i.p2mp {
 			put(fmt.Sprint("link ", i.ifc.Name, i.ifc.Addr, n.rid), ospfOpaqueLink, ospfSRScope{area: i.area},
-				encodeOSPFExtLink(ospfExtLink{Type: linkP2P, ID: n.rid, Data: data, SIDs: []srAdjSID{a}}))
+				encodeOSPFExtLink(ospfExtLink{Type: linkP2P, ID: n.rid, Data: data, SIDs: []srAdjSID{a}, Attr: o.flexAttrs(i)}))
 			return
 		}
 		l := links[i]
 		if l == nil {
-			l = &ospfExtLink{Type: linkTransit, ID: addrToU32(i.dr), Data: data}
+			l = &ospfExtLink{Type: linkTransit, ID: addrToU32(i.dr), Data: data, Attr: o.flexAttrs(i)}
 			links[i] = l
 			order = append(order, i)
 		}
@@ -359,7 +382,8 @@ func (o *OSPF) srAdjs() ([]srOwnAdj, map[srAdjKey]bool) {
 // srReadLSDB collects the opaque and summary LSAs of the others.
 func (o *OSPF) srReadLSDB() *ospfSRRead {
 	rd := &ospfSRRead{info: map[uint32]*ospfSRInfo{}, pfx: map[ospfSRKey]srPrefixSID{}, links: map[uint32][]ospfExtLink{},
-		maps: map[ospfSRScope][]srMapping{}, sums: map[ospfSRKey]uint32{}}
+		maps: map[ospfSRScope][]srMapping{}, sums: map[ospfSRKey]uint32{},
+		defs: map[ospfSRScope][]flexDef{}, flex: map[ospfSRKey]*ospfExtPrefix{}, exts: map[ospfSRKey]ospfExtMetric{}}
 	var keys []lsaKey
 	for k, l := range o.lsdb {
 		if k.Adv == o.rid || l.Age() == maxAge {
@@ -369,6 +393,15 @@ func (o *OSPF) srReadLSDB() *ospfSRRead {
 			if mask, m, ok := decodeSummaryLSA(l.body()); ok {
 				p := netip.PrefixFrom(u32ToAddr(k.ID&mask), maskBits(u32ToAddr(mask)))
 				rd.sums[ospfSRKey{ospfSRScope{area: k.Area, adv: k.Adv}, ospfRTInter, p}] = m
+			}
+		}
+		if k.Type == lsaExternal || k.Type == lsaNSSA {
+			if e, ok := decodeExternalLSA(l.body()); ok && o.flexOn() != nil {
+				sc, rt := ospfSRScope{as: true, adv: k.Adv}, uint8(ospfRTExt)
+				if k.Type == lsaNSSA {
+					sc, rt = ospfSRScope{area: k.Area, adv: k.Adv}, ospfRTNSSA
+				}
+				rd.exts[ospfSRKey{sc, rt, netip.PrefixFrom(u32ToAddr(k.ID&e.Mask), maskBits(u32ToAddr(e.Mask)))}] = ospfExtMetric{e.Metric, e.E2}
 			}
 		}
 		if isSROpaque(k) {
@@ -386,7 +419,15 @@ func (o *OSPF) srReadLSDB() *ospfSRRead {
 		switch uint8(k.ID >> 24) {
 		case ospfOpaqueRI:
 			i, err := decodeOSPFRI(body)
-			if err != nil || i.Algos == nil && i.SRGB == nil {
+			if err != nil {
+				continue
+			}
+			for _, d := range i.Defs {
+				if !slices.ContainsFunc(rd.defs[sc], func(x flexDef) bool { return x.Algo == d.Algo }) {
+					rd.defs[sc] = append(rd.defs[sc], d)
+				}
+			}
+			if i.Algos == nil && i.SRGB == nil {
 				continue
 			}
 			if rd.info[k.Adv] == nil {
@@ -412,6 +453,9 @@ func (o *OSPF) srReadLSDB() *ospfSRRead {
 					continue
 				}
 				seen[q] = true
+				if f := flexOnly(x); f != nil {
+					rd.flex[q] = f // flexalgo_ospf.go
+				}
 				// several SIDs of one algorithm in one advertisement: none counts (RFC 8665 5)
 				var sids []srPrefixSID
 				for _, s := range x.SIDs {
@@ -582,12 +626,13 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 	}
 	ps := o.srOn()
 	if ps == nil {
-		o.srs.read, o.srs.adjs = nil, nil
+		o.srs.read, o.srs.adjs, o.srs.flex = nil, nil, nil
 		o.sr.publish("ospf", nil, nil)
 		return
 	}
 	rd := o.srReadLSDB()
 	o.srs.read, o.srs.dirty = rd, true // what a border router passes on may change
+	o.srs.flex = o.flexCompute(rd)     // flexalgo_ospf.go
 	self := u32ToAddr(o.rid).String()
 	v := &srView{Proto: "ospf", Distance: o.cfg.routeDistance(true, false), Self: self, Nodes: map[string]*srNode{},
 		NbrNode: map[netip.Addr]string{}, Prefixes: map[netip.Prefix]*srPrefix{}}
@@ -623,7 +668,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 					n.SR, n.SRGB, n.SRLB, n.Algos = len(i.SRGB) > 0, i.SRGB, i.SRLB, i.Algos
 				}
 				if rid == o.rid {
-					n.SR, n.SRGB, n.Algos = true, []SRBlock{ps.Global}, []uint8{0}
+					n.SR, n.SRGB, n.Algos = true, []SRBlock{ps.Global}, append([]uint8{0}, o.srs.flex[id].active()...)
 					if ps.HasLocal {
 						n.SRLB = []SRBlock{ps.Local}
 					}
@@ -657,14 +702,6 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 			}
 		}
 	}
-	server := func(node string, pref uint8, ms []srMapping) {
-		for _, m := range ms {
-			m.Node, m.Pref = node, pref
-			if !slices.Contains(v.Mapping, m) {
-				v.Mapping = append(v.Mapping, m)
-			}
-		}
-	}
 	for sc, ms := range rd.maps {
 		if o.cfg.SR.IgnoreMap || !(reach[sc] || sc.as && o.asbrs[sc.adv] != nil) {
 			continue
@@ -673,18 +710,16 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 		if i := rd.info[sc.adv]; i != nil && i.Pref != nil {
 			pref = *i.Pref
 		}
-		server(u32ToAddr(sc.adv).String(), pref, ms)
+		v.addMapping(u32ToAddr(sc.adv).String(), pref, ms)
 	}
 	if o.cfg.SR.AdvertiseMap {
 		for _, m := range ps.Mapping {
 			if m.Prefix.Addr().Is4() {
-				server(self, srDefaultPreference, []srMapping{m})
+				v.addMapping(self, srDefaultPreference, []srMapping{m})
 			}
 		}
 	}
-	slices.SortFunc(v.Mapping, func(a, b srMapping) int {
-		return cmp.Or(cmp.Compare(a.Node, b.Node), a.Prefix.Addr().Compare(b.Prefix.Addr()), a.Prefix.Bits()-b.Prefix.Bits(), cmp.Compare(a.Index, b.Index))
-	})
+	v.sortMapping()
 	put := func(p netip.Prefix, pr *srPrefix) {
 		if len(pr.Adverts) > 0 || len(v.Mapping) > 0 {
 			v.Prefixes[p] = pr
@@ -734,6 +769,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 	}
 	adjs, keys := o.srAdjs()
 	v.Adjs, o.srs.adjs = adjs, adjs
+	o.flexView(v) // flexalgo_ospf.go
 	o.sr.publish("ospf", v, keys)
 }
 

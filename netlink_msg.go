@@ -73,8 +73,16 @@ func routeProto(p string) uint8 {
 		return 186
 	case "isis":
 		return 187
+	case "babel":
+		return 42 // RTPROT_BABEL
 	case "ospf", "ospf6", ospf6IPv4: // as FRR: one number for both versions
 		return 188
+	case "rip":
+		return 189
+	case "ripng":
+		return 190 // as FRR
+	case "eigrp", "eigrp6":
+		return 192
 	case "dhcp":
 		return 16 // RTPROT_DHCP
 	}
@@ -123,6 +131,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 	if table != rtTableMain {
 		body = rtattr(body, rtaTable, nlU32(table))
 	}
+	if typ == rtmNewRoute && behindLocal(r.Prefix, table) {
+		body = rtattr(body, rtaPriority, nlU32(1))
+	}
 	if r.Type != "" {
 		return body // a discard route has no next hop; the delete must name the type too
 	}
@@ -148,12 +159,25 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
 			}
 		}
+		if r.SID.IsValid() && r.SIDSrc.IsValid() { // srv6_msg.go
+			return srv6EncapAttrs(body, r.SIDSrc, r.SID)
+		}
 		if len(r.Labels) > 0 {
 			body = rtattr(body, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			body = rtattr(body, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(r.Labels)))
 		}
 	}
 	return body
+}
+
+// behindLocal: an IPv4 host route in a VRF's table gets a metric, so that it comes after
+// the route that makes the address the router's own. That one is in the same table, with
+// metric 0. While another route for the address is found first, the kernel does not take
+// the address for its own, and leaves out the subnet and broadcast routes of an interface
+// that gets it, silently and for good. (In the main table there is a table before it, and
+// IPv6 has metrics that do this.) A deletion without a metric matches any.
+func behindLocal(p netip.Prefix, table uint32) bool {
+	return p.IsSingleIP() && p.Addr().Is4() && table != rtTableMain
 }
 
 // routeType is the rtm_type of a static route's Type.
@@ -205,6 +229,9 @@ func multipathNHs(r *Route) []byte {
 		if len(p.Labels) > 0 {
 			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))
+		}
+		if p.SID.IsValid() && r.SIDSrc.IsValid() { // srv6_msg.go
+			attrs = srv6EncapAttrs(attrs, r.SIDSrc, p.SID)
 		}
 		h := make([]byte, 8)
 		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(attrs)))

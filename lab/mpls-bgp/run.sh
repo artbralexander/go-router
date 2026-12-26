@@ -27,11 +27,11 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -e EXTRA_PKGS="frr ethtool" -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here"/setup.sh "$here"/test.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"
 qemu="qemu-system-x86_64 -m 1536 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio"
 kvm=
@@ -54,7 +54,7 @@ expect eof
 X
   vm=$(basename "$root")-mplsbgpvm
   docker rm -f $vm >/dev/null 2>&1 || true
-  docker run -d --name $vm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+  docker run -d --name $vm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
     sh -c 'apk add -q qemu-system-x86_64 expect openssh-client sshpass >/dev/null && expect /work/shell.exp' >/dev/null
   echo "VM booting; when \"docker logs $vm\" shows SSH READY:"
   echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
@@ -70,7 +70,7 @@ expect {
 send "poweroff\r"
 sleep 3
 X
-docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== MPLS BGP VM TEST START/,$p'
 grep -q 'MPLS BGP VM TEST DONE passed=[0-9]* failed=0' "$work/out.txt"

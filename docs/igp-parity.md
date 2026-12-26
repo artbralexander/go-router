@@ -13,6 +13,8 @@ engineering. How the protocols work is in [routing.md](routing.md); every comman
 All three run in the default table and in VRFs, on both dataplanes, and take most changes
 in place.
 
+SRv6 in IS-IS (RFC 9352) is described in [srv6.md](srv6.md), with what is missing.
+
 ## Interoperability problems fixed
 
 Found while making this comparison, and fixed together with it or later. `lab/igpinterop` checks
@@ -44,6 +46,8 @@ have unit tests only.
 | IS-IS | The up/down bit of narrow prefixes was ignored; metrics above the RFC 5305 limits were used | Honoured; such links and prefixes are not used |
 | IS-IS | `no ip router isis` did nothing on an interface with another `isis ...` line | Stops IS-IS there and removes those lines |
 | IS-IS | CSNP ranges left gaps, and CSNPs and PSNPs did not fit links with an MTU below 1500 | Contiguous ranges, sized to the circuit |
+| IS-IS | A link's MTU was read only when IS-IS started on it: after a smaller one was set, padded hellos could not be sent, and the adjacency stayed down | Hellos follow the MTU |
+| IS-IS | After a cold restart, the second neighbor's copy of an old LSP could make this router purge its own LSP for up to half a second | The sequence number is raised at once, and the LSP stays; a neighbor that sends an old copy is sent the present one |
 | IS-IS (`lab/sr`) | No adjacency on a link with an MTU above 1500 with a neighbor that pads its hellos to the MTU (FRR): long LLC frames (type 0x8870) were dropped | They are received, and sent for a PDU that needs one |
 
 ## OSPFv2
@@ -89,10 +93,11 @@ have unit tests only.
 | Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | the same; on by default, `disable` | yes |
 | BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
-| Opaque LSAs | `capability opaque` | stored and flooded; the grace LSA and those of segment routing are originated | partial |
-| Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
+| Opaque LSAs | `capability opaque` | stored and flooded; the grace LSA and those of segment routing and traffic engineering are originated | partial |
+| Traffic engineering | `mpls-te` | `mpls traffic-eng area N`, with RSVP-TE tunnels, which FRR has not ([mpls-te.md](mpls-te.md)); `lab/te` | yes |
+| Inter-AS TE links, PCE | `mpls-te inter-as`, `pce` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes, with adjacency SIDs, a mapping server and LDP interworking |
-| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | yes for OSPFv2 (`fast-reroute per-prefix ti-lfa`); OSPFv3 has LFA only, because it has no SIDs. FRR has no LFA for OSPF |
+| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | yes for OSPFv2 (`fast-reroute per-prefix ti-lfa`); OSPFv3 has LFA only. FRR has no LFA for OSPF |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
@@ -109,6 +114,7 @@ have unit tests only.
 | Instances, VRFs | `router ospf6 [vrf NAME]` | `ipv6 router ospf N [vrf NAME]` | yes |
 | Interface activation | `ipv6 ospf6 area A` | `ipv6 ospf N area A` | yes |
 | Instance ID | `ipv6 ospf6 instance-id` | `ipv6 ospf N area A instance I` | yes |
+| Segment routing (MPLS, RFC 8666), extended LSAs (RFC 8362) | - | [`segment-routing mpls`](segment-routing.md#ospfv3), `extended-lsa only` | more than FRR |
 | Address families (RFC 5838), OSPFv3 for IPv4 | - | `router ospfv3 N`, `address-family ipv4\|ipv6 unicast [vrf NAME]` | more than FRR; [configuration](configuration.md#ospfv3-address-families) |
 | Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | yes (NBMA is more than FRR) |
 | Configured neighbors | `ipv6 ospf6 neighbor X` | `ipv6 ospf neighbor X [priority\|poll-interval\|cost]` | yes |
@@ -167,9 +173,10 @@ have unit tests only.
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
 | Graceful restart (RFC 8706) | not implemented | `nsf ietf`, helper on by default | yes, but for the SA bit |
 | Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: LFA and TI-LFA, no remote LFA (it needs targeted LDP sessions set up on demand) |
-| Traffic engineering | `mpls-te` | - | no |
+| Traffic engineering | `mpls-te` | `mpls traffic-eng level-1\|level-2` ([mpls-te.md](mpls-te.md)); `lab/te` | yes |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
-| SRv6, Flex-Algo | yes | - | no |
+| Flexible algorithms | `flex-algo N`, `affinity-map` | [the same](segment-routing.md#flexible-algorithms) | yes, and `prefix-metric` |
+| SRv6 | yes | - | no |
 | Clearing | `clear isis neighbor` | `clear isis *`, `clear isis neighbors [WHO]` | yes |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |

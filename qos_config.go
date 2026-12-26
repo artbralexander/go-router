@@ -50,7 +50,7 @@ type QoSMatch struct {
 	DSCP        []int  `json:"dscp,omitempty"`
 	Precedence  []int  `json:"precedence,omitempty"`
 	AccessGroup string `json:"access_group,omitempty"` // an IPv4 and/or IPv6 access list
-	Protocol    string `json:"protocol,omitempty"`     // ip or ipv6
+	Protocol    string `json:"protocol,omitempty"`     // ip, ipv6 or an application (nbar_config.go)
 	LengthMin   int    `json:"length_min,omitempty"`   // "match packet length min N max M"
 	LengthMax   int    `json:"length_max,omitempty"`
 	// qos_vlan.go
@@ -231,8 +231,10 @@ func validateQoSMatch(c *Config, cm *QoSClassMap, m QoSMatch) error {
 	}
 	switch m.Protocol {
 	case "", "ip", "ipv6":
-	default:
-		return fmt.Errorf("match protocol %q: ip or ipv6", m.Protocol)
+	default: // an application (nbar_config.go)
+		if err := nbarKnown(c, m.Protocol); err != nil {
+			return err
+		}
 	}
 	if m.LengthMin != 0 || m.LengthMax != 0 {
 		if m.LengthMin < 0 || m.LengthMax < 0 || m.LengthMin > 65535 || m.LengthMax > 65535 ||

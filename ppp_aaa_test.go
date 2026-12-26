@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -472,10 +473,21 @@ func (u *pppUser) send(p *radiusPacket, acct bool) *radiusPacket {
 	}
 	req, _ := parseRadius(b)
 	_, _ = c.Write(b)
-	_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	sent := time.Now()
+	_ = c.SetReadDeadline(sent.Add(20 * time.Second))
 	buf := make([]byte, 4096)
 	n, err := c.Read(buf)
 	if err != nil {
+		// seen once, in a whole race run on a loaded machine, and not explained: say what the
+		// router does meanwhile
+		b := make([]byte, 1<<20)
+		b = b[:runtime.Stack(b, true)]
+		for g := range strings.SplitSeq(string(b), "\n\n") {
+			if strings.Contains(g, "pppAAA") || strings.Contains(g, "radiusExchange") {
+				u.r.Log(g)
+			}
+		}
+		u.r.Logf("no answer for %s after %v: %v", u.name, time.Since(sent), err)
 		return nil
 	}
 	a, err := parseRadius(buf[:n])

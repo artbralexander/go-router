@@ -252,6 +252,17 @@ check "and carries large packets" png -s 4000 10.99.0.2
 check "nothing readable is on the cable" secured_since "$c0"
 check "the counters count" has r1 "show macsec interface e1" 'Received : [1-9][0-9]* packets ok'
 
+echo "== queues for received traffic on a secured port =="
+conf r1 "class-map match-any IQ" "match dscp ef" "policy-map INQ" "class IQ" "bandwidth 1000" "class class-default" "fair-queue" exit exit "interface e1" "service-policy input INQ"
+wait_for 20 "the queues are there" sh -c 'tc class show dev ifb-e1 | grep -q "4246:100 "'
+wait_for 10 "traffic passes" png 10.1.1.2
+check "large packets too" png -s 4000 10.1.1.2
+ip netns exec ns2 ping -Q 0xb8 -c10 -i0.1 -W1 10.1.1.1 >/dev/null 2>&1
+check "decrypted packets take the queue of their class" sh -c 'tc -s class show dev ifb-e1 | grep -A1 "4246:100 " | tee /dev/stderr | grep -Eq "Sent [0-9]+ bytes 1[0-9] pkt"'
+check "the port is still secured" secured r1 e1
+conf r1 "interface e1" "no service-policy input INQ" "no policy-map INQ" "no class-map match-any IQ"
+wait_for 10 "traffic passes without them" png 10.1.1.2
+
 echo "== intruders =="
 cat >/tmp/raw.py <<'P'
 import socket, sys, time

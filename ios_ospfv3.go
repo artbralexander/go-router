@@ -155,7 +155,7 @@ func addOSPFv3Grammar(g map[string]*cliNode) {
 		return kw("bfd", "BFD configuration commands",
 			kw("all-interfaces", "Enable BFD on all interfaces").set(func(b *iosB, _ []string) error { b.v3.cur.bfd = true; return nil }))
 	}
-	common := []string{"router-id", "auto-cost", "passive-interface", "timers", "max-metric", "graceful-restart", "log-adjacency-changes", "prefix-suppression"}
+	common := []string{"router-id", "auto-cost", "passive-interface", "timers", "max-metric", "graceful-restart", "log-adjacency-changes", "prefix-suppression", "extended-lsa", "segment-routing"}
 	family := func(fam string) *cliNode {
 		enter := func(b *iosB, t []string) error {
 			vrf := ""

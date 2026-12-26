@@ -803,7 +803,7 @@ func (o *OSPF) spf() {
 	o.sham.via = via         // before the RIB moves: what BGP takes over does not come back as an external
 	o.srPublish(tbl, routes) // before the RIB asks for labels (sr_ospf.go)
 	o.mrib.SetAttached("ospf", attached)
-	o.mrib.Replace("ospf", routes)
+	o.mrib.Replace("ospf", o.teAutoroute(tbl, routes)) // te_auto.go
 	if moved {
 		o.updateRedist()
 	}

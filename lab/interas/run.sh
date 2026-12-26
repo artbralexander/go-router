@@ -50,7 +50,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -e EXTRA_PKGS="frr ethtool jq" -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
   # only the raw image is booted
   find "$work/out" -type f ! -name bgprouter.raw -delete
 fi
@@ -60,7 +60,7 @@ docker run --rm -v "$src:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 g
   go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
 cp "${SCRIPTS:-$here/vm}"/*.sh "$work/files/" # SCRIPTS=DIR: another lab in the same VM (lab/shamlink/vm.sh)
 echo $list | tr ' ' '\n' > "$work/files/scenarios"
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 96M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"
 
 kvm= dev=
@@ -84,7 +84,7 @@ set timeout -1
 expect eof
 X
   docker rm -f $vm >/dev/null 2>&1 || true
-  docker run -d --name $vm $dev -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+  docker run -d --name $vm $dev -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
     sh -c 'apk add -q qemu-system-x86_64 expect openssh-client sshpass >/dev/null && expect /work/shell.exp' >/dev/null
   echo "VM booting; when \"docker logs $vm\" shows SSH READY:"
   echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
@@ -103,7 +103,7 @@ sleep 3
 X
 echo "running:$list ($([ -n "$kvm" ] && echo KVM || echo TCG))"
 docker rm -f $vm >/dev/null 2>&1 || true
-docker run --rm --name $vm $dev -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm --name $vm $dev -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== INTERAS VM TEST START/,$p'
 grep -q 'INTERAS VM TEST DONE passed=[0-9]* failed=0' "$work/out.txt"

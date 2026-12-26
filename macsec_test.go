@@ -622,8 +622,9 @@ func TestMACsecIPMTU(t *testing.T) {
 	defer ipMTUs.Store(nil)
 	links := map[string]ipMTULink{"eth1": {index: 7, mtu: 1500, up: true, addrs: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}}}
 	const attached = "192.0.2.0/24 scope link src 192.0.2.1"
+	const first = "192.0.2.0/24 dev eth1 proto kernel scope link src 192.0.2.1"
 	routes := map[string]string{"kernel": attached, "boot": "default via 192.0.2.9 table 1000001"}
-	same := attached
+	same := first
 	var did []string
 	var again []map[int]bool
 	k := &macsecIP{
@@ -636,7 +637,7 @@ func TestMACsecIPMTU(t *testing.T) {
 			} else if strings.Contains(s, "show exact 192") {
 				return []byte(same + "\n"), nil
 			} else if strings.Contains(s, "show exact") {
-				return []byte("one\n"), nil
+				return []byte("default via 192.0.2.9 dev eth1 proto boot\n"), nil
 			}
 			did = append(did, s)
 			return nil, nil
@@ -691,12 +692,18 @@ func TestMACsecIPMTU(t *testing.T) {
 	flaps++
 	k.sync([]string{"eth1"}, changes)
 	want("after a flap", set...)
-	// two interfaces in one subnet: the other's route is not touched
-	same += "\n" + attached
+	// two interfaces in one subnet: the other's route is not touched, and the order stays
+	const other = "192.0.2.0/24 dev eth2 proto kernel scope link src 192.0.2.5"
+	same = first + "\n" + other
 	flaps++
 	k.sync([]string{"eth1"}, changes)
-	want("subnet attached twice", set[0], set[2])
-	same = attached
+	want("subnet attached twice", set...)
+	same = other + "\n" + first
+	flaps++
+	k.sync([]string{"eth1"}, changes)
+	want("subnet attached twice, the other first", set[0], "ip -4 route append 192.0.2.0/24 scope link src 192.0.2.1 dev eth1 proto kernel mtu 1468",
+		"ip -4 route del 192.0.2.0/24 scope link src 192.0.2.1 dev eth1 proto kernel", set[2])
+	same = first
 	routes["kernel"] += " mtu 1468"
 	routes["boot"] += " mtu 1468"
 	k.sync(nil, nil)

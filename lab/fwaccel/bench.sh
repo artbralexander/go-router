@@ -148,7 +148,7 @@ for n in $SIZES; do
     res $b $n drop_cpu "$(awk -v b=$(( $1 - b0 )) -v t=$(( $2 - t0 )) 'BEGIN { printf "%.1f", 100*b/t }')"
     v=$(inns wan $PROBE cps 10.1.0.2:80 -t ${SECS}s -p 4 | awk '{print $2}')
     res $b $n cps "$v"
-    v=$(inns wan $PROBE rtt 10.1.0.2:7 -n 2000 -w 1s)
+    v=$(inns wan $PROBE rtt 10.1.0.2:7 -n 2000 -w 1s -lost 20)
     res $b $n rtt_p50_us "$(echo "$v" | awk '{print $4}')"
     res $b $n rtt_p99_us "$(echo "$v" | awk '{print $6}')"
     if [ $b = xdp ] || [ $b = xdpgeneric ]; then

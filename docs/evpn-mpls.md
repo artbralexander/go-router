@@ -82,7 +82,10 @@ bridge-domain 10
  member evpn-instance 10
 ```
 
-Segments of bridge domains are all-active. A segment is either in VNIs or in instances over MPLS: with a port in
+Segments are all-active, or [single-active](evpn-multihoming.md#single-active-segments) with
+`redundancy single-active`. If the daemon of the designated forwarder dies or stands still, its ports
+[stop forwarding for the segment](evpn-multihoming.md#when-the-daemon-dies-or-stands-still) before
+another PE takes over; with MPLS the hold times of LDP count too. A segment is either in VNIs or in instances over MPLS: with a port in
 a VNI it stays with VXLAN, and `show evpn es` says so for the other.
 
 ### Routing
@@ -300,6 +303,8 @@ How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 
 ## Limits
 
+- The port of a point-to-point service on a single-active segment stays open when its PE's
+  daemon dies. It joins two ports only, so nothing can loop, but frames of the site can still go in there.
 - PE addresses are IPv4. Hosts and VRFs have IPv4 and IPv6.
 - Transport uses one of several equal paths, and at most two labels.
 - No multicast routes (types 6 to 8): multicast is flooded.
@@ -322,7 +327,8 @@ How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 
 `bash lab/evpn-mpls/run.sh` (in the private Docker daemon) boots a VM whose kernel has MPLS,
 with three PEs and an FRR router between them that is also the route reflector. It
-counts flooded frames at every host, and measures flows while a link or a PE fails.
+counts flooded frames at every host, and measures flows while a link or a PE fails, and while the
+daemon of the forwarder is killed or stands still (all-active and single-active).
 
 `bash lab/evpnrtr/verify.sh` runs a point-to-point service between bgprouter and
 [freeRtr](http://www.freertr.org/), with frames both ways, and takes the service down and up from

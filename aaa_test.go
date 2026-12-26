@@ -404,15 +404,21 @@ func slicesContainsPrefix(list []string, p string) bool {
 
 // ---------------------------------------------------------------- method lists
 
+// aaaTestWait is how many seconds the tests wait for a server that is going to answer. The
+// servers are in the test's own process: on a loaded machine that stands still for seconds,
+// and with a timeout of one the answer was there and came too late. A test whose server does
+// not answer sets a short one.
+const aaaTestWait = 600
+
 func aaaTestConfig(f *aaaFakeServers, dead string) *Config {
 	ra := f.radius.LocalAddr().(*net.UDPAddr)
 	ta := f.tacacs.Addr().(*net.TCPAddr)
 	c := &Config{Web: &WebConfig{Username: "admin", Password: "localpw"}, AAA: &AAAConfig{
 		NewModel: true,
 		Radius: []RadiusServer{{Name: "dead", Address: dead, AuthPort: 9, Key: "testing123", Timeout: 1, Retransmit: -1},
-			{Name: "r1", Address: "127.0.0.1", AuthPort: ra.Port, AcctPort: ra.Port, Key: "testing123", Timeout: 1, Retransmit: -1}},
+			{Name: "r1", Address: "127.0.0.1", AuthPort: ra.Port, AcctPort: ra.Port, Key: "testing123", Timeout: aaaTestWait, Retransmit: -1}},
 		Tacacs: []TacacsServer{{Name: "deadt", Address: dead, Port: 9, Key: "testing123", Timeout: 1},
-			{Name: "t1", Address: "127.0.0.1", Port: ta.Port, Key: "testing123", Timeout: 1}},
+			{Name: "t1", Address: "127.0.0.1", Port: ta.Port, Key: "testing123", Timeout: aaaTestWait}},
 		Groups: []AAAGroup{{Name: "RAD", Type: "radius", Servers: []string{"dead", "r1"}},
 			{Name: "TAC", Type: "tacacs+", Servers: []string{"deadt", "t1"}},
 			{Name: "DOWN", Type: "tacacs+", Servers: []string{"deadt"}}},
@@ -471,6 +477,7 @@ func TestAAAMethodLists(t *testing.T) {
 	f.mu.Lock()
 	f.silent = true
 	f.mu.Unlock()
+	c.AAA.Radius[1].Timeout = 1
 	if r := login("default", "admin", "localpw"); !r.OK || r.Method != "local" {
 		t.Fatalf("silent servers, fallback to local: %+v", r)
 	}
@@ -493,6 +500,7 @@ func TestAAAMethodLists(t *testing.T) {
 	f.mu.Lock()
 	f.noMsgAut = false
 	f.mu.Unlock()
+	c.AAA.Radius[1].Timeout = aaaTestWait
 
 	// exec authorization through TACACS+: privilege from priv-lvl
 	q := aaaRequest{User: "bob", Port: "vty0", AuthMethod: "ssh"}

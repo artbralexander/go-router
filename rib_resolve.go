@@ -69,6 +69,7 @@ type resolved struct {
 	ok      bool
 	direct  bool     // on a connected network: hops is empty
 	ifindex int      // direct: the interface
+	shared  bool     // direct: the kernel, asked for the network, might take another interface
 	hops    []resHop // the gateways otherwise
 	metric  uint32   // IGP cost to the next hop
 	deep    bool     // not ok because the chain is too long
@@ -220,7 +221,7 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 	for _, r := range cover {
 		key := ribKey{x.m.name, r.Prefix}
 		if r.Proto == "connected" {
-			return resolved{ok: true, direct: true, ifindex: r.Ifindex, used: []ribKey{key}}
+			return resolved{ok: true, direct: true, ifindex: r.Ifindex, shared: r.shared, used: []ribKey{key}}
 		}
 		if r.Type != "" || r.Encap != "" && !(x.overlay && r.Encap == "vxlan") {
 			return resolved{}
@@ -235,6 +236,9 @@ func (x *resolver) hop(a netip.Addr, igp bool) resolved {
 		}
 		x.visited = append(x.visited, r.Prefix)
 		x.depth++
+		if igp {
+			r = x.m.teLabelled(r) // te_rib.go
+		}
 		for _, pa := range r.paths() {
 			x.path(&out, a, r, pa, igp)
 		}
@@ -258,6 +262,17 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 	h := resHop{PathNH: PathNH{Addr: pa.Addr, Ifindex: pa.Ifindex}, fec: r.Prefix, under: pa.Labels, onlink: r.Onlink, bgp: bgp, vni: r.VNI}
 	if pa.end != "" {
 		h.end, h.segs, h.under = pa.end, pa.Labels, nil
+	}
+	if f, ok := x.m.teTunnel(pa.Ifindex); ok { // te_rib.go
+		if !f.up() {
+			return
+		}
+		h.Addr, h.onlink = f.Tail, false
+		if a == f.Tail {
+			h.fec = netip.PrefixFrom(a, 32)
+		}
+		out.hops = append(out.hops, h)
+		return
 	}
 	switch {
 	case !pa.Addr.IsValid():
@@ -316,6 +331,11 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 // router on the way would get a label it does not know.
 func (m *MainRIB) labelHop(x resHop) (PathNH, bool) {
 	hop := x.PathNH
+	if f, ok := m.teTunnel(hop.Ifindex); ok { // te_rib.go
+		l, ok := m.teLabel(x.fec, f)
+		hop.Labels = append(slices.Clone(l), x.under...)
+		return hop, ok || len(x.under) == 0
+	}
 	bound := false
 	if hop.end != "" { // TI-LFA (igp_tilfa.go)
 		hop.Labels = x.segs
@@ -374,6 +394,9 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 			if p.Addr().Is6() && h.Addr.Is4() {
 				h.Ifindex = rs.ifindex
 				direct, onlink = false, true
+			} else if rs.shared && h.Ifindex == 0 {
+				h.Ifindex = rs.ifindex // else the kernel takes the interface that was there first
+				direct = false
 			}
 			if !first && vni != 0 {
 				continue
@@ -436,11 +459,14 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 // usable reports whether r can forward: a route that needs its next hop resolved
 // is usable once one of its next hops is reachable. Caller holds mu.
 func (m *MainRIB) usable(r *Route) bool {
-	if !r.needsResolve() {
+	if !r.needsResolve() && m.teUsable(r) {
 		return true
 	}
 	if r.Backup != nil && m.usable(r.Backup) {
 		return true // rib_pic.go
+	}
+	if !r.needsResolve() {
+		return false
 	}
 	for _, h := range r.paths() {
 		if m.resolvePath(r, h).ok {
@@ -521,7 +547,7 @@ func (m *MainRIB) Gateways(a netip.Addr, origin ribKey) ([]PathNH, []ribKey) {
 		if p.Ifindex == 0 && p.Addr.IsValid() {
 			p.Ifindex = m.resolve(p.Addr, nil, true).ifindex
 		}
-		if p.Ifindex != 0 {
+		if p, ok := m.teExpand(p); ok && p.Ifindex != 0 {
 			out = appendPath(out, p)
 		}
 	}

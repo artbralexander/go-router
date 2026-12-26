@@ -1,0 +1,8 @@
+# The kernel sends to the hosts of a subnet through the interface that got its address there
+# first: after a restart, another one (seed 18422 with the order of the connected routes).
+cfg: ip route 0.0.0.0 0.0.0.0 192.0.2.9
+cfg: interface lan0 / ip address 192.0.2.1 255.255.255.0
+cfg: interface lan1 / ip address 192.0.2.3 255.255.255.0
+cfg: interface lan0 / shutdown
+cfg: interface lan0 / no shutdown
+cfg: interface lan0 / ip address 10.1.0.1 255.255.255.0

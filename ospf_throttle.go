@@ -353,6 +353,7 @@ func (o *OSPF) runPending() {
 	if o.spfDirty && o.thr.spfReady(o.cfg.SPFThrottle, now) {
 		o.spfDirty = false
 		o.spf()
+		o.tes.dirty = true
 		o.thr.spfRan(o.cfg.SPFThrottle, now)
 	}
 	if o.table != nil && o.thr.summariesReady(now) {
@@ -360,6 +361,7 @@ func (o *OSPF) runPending() {
 		o.srs.dirty = true
 	}
 	o.srPending() // sr_ospf.go
+	o.tePending() // te_ospf.go
 	if o.cfg.SPFThrottle != nil || o.cfg.LSAThrottle != nil {
 		o.thr.arm(o.throttleWake)
 	}
@@ -403,7 +405,9 @@ func (o *OSPF6) runPending() {
 	if o.table != nil && o.thr.summariesReady(now) {
 		o.originateSummaries(o.areaList(), o.table, o.asbrs)
 		o.translateNSSA(o.areaList())
+		o.srs.dirty = true
 	}
+	o.srPending() // sr_ospf6.go
 	if o.cfg.SPFThrottle != nil || o.cfg.LSAThrottle != nil {
 		o.thr.arm(o.throttleWake)
 	}

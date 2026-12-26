@@ -130,6 +130,7 @@ func (r *l2tpRunner) Run(ctx context.Context) {
 }
 
 func (r *l2tpRunner) Close() {
+	r.goodbye() // igp_goodbye.go
 	r.eng.Close(time.Now())
 	r.sync(nil)
 }
@@ -376,7 +377,7 @@ func l2tpHostname(cfg *Config) string {
 // from a configured peer is dropped here (the cookie is the protection against a
 // forged source). With path MTU discovery the outer packets get the DF bit, which the
 // kernel's L2TP never sets: a router on the path then reports its MTU, and this router
-// fragments to it.
+// fragments to it. Kernels from 7.3 on refuse that rule; l2tp_df.go does it there.
 func l2tpNFT(plans []l2tpDPPlan) string {
 	const head = "table ip bgprouter_l2tp\ndelete table ip bgprouter_l2tp\n"
 	var pairs, locals, df []string

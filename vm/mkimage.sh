@@ -18,8 +18,7 @@ apk add --no-cache e2fsprogs dosfstools mtools syslinux strace qemu-img openssl 
 
 mkdir -p $R/etc/apk
 cp -r /etc/apk/keys $R/etc/apk/
-echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > $R/etc/apk/repositories
-echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repositories
+cp /etc/apk/repositories $R/etc/apk/repositories # the release of this container
 # linux-lts, not linux-virt: the virt kernel has no PPPoE. linux-firmware-none keeps out
 # the firmware blobs a virtual machine never loads.
 apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc \

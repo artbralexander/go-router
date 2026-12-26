@@ -20,6 +20,9 @@ const (
 	distEBGP      = 20
 	distOSPF      = 110
 	distISIS      = 115
+	distRIP       = 120
+	distEIGRP     = 90
+	distEIGRPExt  = 170
 	distIBGP      = 200
 	distDHCP      = 254
 )
@@ -40,6 +43,10 @@ type Route struct {
 	VNI    uint32   `json:"vni,omitempty"`
 	// Alt are extra equal-cost paths (ECMP); NextHop/Ifindex is the first path.
 	Alt []PathNH `json:"alt,omitempty"`
+	// SID is the SRv6 segment the packets are sent to (Encap "srv6", srv6_vrf.go); SIDSrc
+	// the outer source address, set when the route is programmed.
+	SID    netip.Addr `json:"sid,omitzero"`
+	SIDSrc netip.Addr `json:"-"`
 	// Type is "" for a route that forwards, or "blackhole", "unreachable" or
 	// "prohibit" for a static route that discards (static.go).
 	Type string `json:"type,omitempty"`
@@ -61,6 +68,7 @@ type Route struct {
 	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
 	overlay bool           // the next hop is a gateway in this VRF, which may be at another VTEP (evpn_gwip.go)
+	shared  bool           // connected: other interfaces have the subnet too (iface.go)
 	lu      bool           // a BGP labeled unicast route: a label switched path (label.go)
 	since   time.Time      // when this candidate last changed (not part of same())
 	ospf    *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
@@ -73,6 +81,7 @@ type PathNH struct {
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
+	SID     netip.Addr `json:"sid,omitzero"`        // see Route.SID
 	from    *Peer      // see Route.from
 	// end: Labels are the segments of a TI-LFA repair, which lead to this router. The
 	// label it expects for the prefix goes under them when the path is used (repairLabels).
@@ -81,7 +90,7 @@ type PathNH struct {
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, from: r.from, end: r.end}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, SID: r.SID, from: r.from, end: r.end}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -105,10 +114,10 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && r.SID == o.SID && r.SIDSrc == o.SIDSrc && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.end == o.end && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from && a.end == b.end
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.SID == b.SID && a.from == b.from && a.end == b.end
 		})
 }
 
@@ -167,18 +176,20 @@ type MainRIB struct {
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
 	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
-	srEnd   func(p netip.Prefix, node string) (uint32, bool) // the label the router at the end of a repair wants for p
-	srl     srLabelers                                       // LDP's and segment routing's, which labeler combines (sr_rib.go)
+	srEnd   func(p netip.Prefix, end string) (uint32, bool) // the label the router at the end of a repair wants for p
+	tunnels func() map[int]teForward                        // traffic engineering tunnels by ifindex (te_rib.go)
+	srl     srLabelers                                      // LDP's and segment routing's, which labeler combines (sr_rib.go)
 
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
 	// is called with mu held and locks that table)
-	deadIf map[int]bool
-	npic   int
-	deadNb map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
-	gone   atomic.Pointer[failedPaths]
-	onFail func()
-	reach  func(pe netip.Addr, mpls bool) bool
+	deadIf   map[int]bool
+	npic     int
+	deadNb   map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
+	gone     atomic.Pointer[failedPaths]
+	onFail   func()
+	reach    func(pe netip.Addr, mpls bool) bool
+	reachSID func(sid netip.Addr) bool // srv6_vrf.go
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu
@@ -198,6 +209,7 @@ type ribEntry struct {
 	// act is what forwards for sel: sel itself but for a failed route with a backup
 	// (rib_pic.go)
 	act *Route
+	lab *Route // act for packets with a label: another way around a tunnel (teLabelled)
 }
 
 func newMainRIB(fib FIB) *MainRIB {
@@ -292,7 +304,7 @@ func (m *MainRIB) Reassert(p netip.Prefix) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e := m.table[p]; e != nil && e.inst != nil && e.inst.Proto == "static" && e.inst.Ifindex != 0 && m.fib != nil {
-		if err := m.fib.Replace(e.inst); err != nil {
+		if err := m.program(e, e.inst, m.fib.Replace); err != nil {
 			m.logFIB(p, e.inst, err)
 			e.inst = nil
 		}
@@ -404,18 +416,19 @@ func (m *MainRIB) selectOne(p netip.Prefix) bool {
 	}
 	best := m.bestOf(e, "")
 	carrier := m.carrierOf(e, best) // pppoe_route.go
-	act := best
+	act, lab := best, (*Route)(nil)
 	if best != nil && best.guarded() {
 		act = m.livePaths(m.active(best)) // rib_pic.go
 		if carrier == best {
 			carrier = act
 		}
+		lab = m.teLabelled(act)
 	}
 	old := e.sel
 	m.setSelected(e, p, best)
 	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil) ||
-		best != nil && best.guarded() && !act.same(e.act)
-	e.carrier, e.act = carrier, act
+		best != nil && best.guarded() && (!act.same(e.act) || !lab.same(e.lab))
+	e.carrier, e.act, e.lab = carrier, act, lab
 	if changed && len(m.watched(p)) > 0 {
 		m.resGen++ // some resolution may come out differently now
 	}
@@ -455,6 +468,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE || want.Proto == protoIKEv2 || want.Proto == protoPPP || want.Proto == protoAccess || want.Proto == protoLISP || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
+	if want != nil {
+		want = m.teTails(want) // te_rib.go
+	}
 	overBGP := false
 	if want != nil && want.needsResolve() {
 		want, overBGP = m.resolveRoute(p, want)
@@ -463,7 +479,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want != nil && m.labeler != nil && !overBGP {
 		want = m.labelRoute(p, want)
 	}
-	want = want.fibRoute()
+	want = m.teRoute(want).fibRoute()
 	if want != nil && inst != nil && want.same(inst) {
 		return
 	}
@@ -486,7 +502,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 	// The kernel keys a route by table, prefix and metric, not by protocol: the replace
 	// swaps a route of another protocol in place, with no moment without a route.
-	if err := m.fib.Replace(want); err != nil {
+	if err := m.program(e, want, m.fib.Replace); err != nil {
 		if inst != nil && inst.Proto == want.Proto {
 			inst = nil
 		}
@@ -577,7 +593,9 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 			continue
 		}
 		for p, r := range m.selSet[proto] {
-			out[p] = *r
+			if !r.babelHeld() {
+				out[p] = *r
+			}
 		}
 		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
 			for p, r := range m.selSet[protoPPP] {
@@ -647,10 +665,14 @@ func (m *MainRIB) scanConnected() {
 	keep := m.connected
 	m.mu.Unlock()
 	set := map[netip.Prefix]*Route{}
-	for p, idx := range connectedPrefixes(keep) {
-		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected}
+	conn, shared := connectedShared(keep)
+	for p, idx := range conn {
+		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected, shared: shared[p]}
 	}
 	m.Replace("connected", set)
+	if table, _, ok := m.kernelTable(); ok && table != 0 && !grExiting.Load() {
+		orderConnected(execRunner, table, shared) // connected.go
+	}
 	m.mu.Lock()
 	if f, ok := m.fib.(interface{ refreshMapped() }); ok {
 		f.refreshMapped()

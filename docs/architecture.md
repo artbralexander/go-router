@@ -114,19 +114,32 @@ must not wait with them: the neighbors would take the router for dead.
   given, and the caller goes on when one takes long. For routes and labels it also goes on
   after waiting for 32 orders in the same second: a full table is computed while the kernel
   writes it. A refusal that comes late is reported to whoever gave the order, as an early one
-  is.
+  is. `order` marks what is urgent: it goes before orders about other things, though after 16 of
+  them one that is not urgent has its turn.
 
 | Protocol | What goes through it |
 |---|---|
 | All routing protocols | The routes the RIB writes to the kernel ([fib_late.go](../fib_late.go)) |
 | OSPF, OSPFv3, IS-IS, PIM, IGMP, MLD | Looking at interfaces, opening and closing sockets, group memberships ([late_iface.go](../late_iface.go)); PIM also the forwarding entries ([pim_late.go](../pim_late.go)) |
+| RIP, RIPng, EIGRP | Looking at interfaces, opening and closing sockets, EIGRP also the speed of links ([dv_iface.go](../dv_iface.go)) |
+| Babel | Interfaces, opening and closing sockets ([babel_late.go](../babel_late.go)) |
 | LDP | Interfaces, addresses, hello sockets, the label table ([ldp_late.go](../ldp_late.go)) |
+| Segment routing | The label table, in the kernel, the eBPF maps or VPP, which OSPF, IS-IS and LDP would otherwise wait for ([sr_late.go](../sr_late.go)) |
 | VRRP, HSRP | The checks of the interface once a second, and the subnets a message may come from (`fhrpWatch`) |
 | UDLD, CDP | Links, sockets, classifiers, and taking a port down or up |
 | MACsec key agreement | Links, classifiers, counters, the IP MTU ([macsec_late.go](../macsec_late.go)) |
 | IKE | The address of a tunnel source; routes, guards and MTUs have a goroutine of their own |
 | Tracked objects | The state of links |
+| LISP | The addresses of the locator interfaces, and the file with the nonces |
+| 802.1X supplicant | The state of the link, opening and closing the socket (`lateSupp`) |
 | BFD, spanning tree | The same idea with their own code |
+
+**No answer yet is not an answer.** Before the first one there is no last known answer, and
+the state is empty or incomplete without being so. Nothing may be decided from it that cannot
+be taken back: a graceful restart does not end while an interface is still being asked about
+(`asking`), a VRRP or HSRP group waits for its first look, IKE keeps a tunnel's address
+(`errNotYet`), and a track list with an object the kernel has not told about yet stays as it
+is, because `not` would make "up" of it.
 
 What it means for an operator: while the kernel is slow, a change of an interface (another
 address, another VRF, a link that went down without BFD) is noticed when the kernel answers.
@@ -143,6 +156,12 @@ What does wait, because the next step is wrong without it:
 **Routes on their way.** The queue of [fib_late.go](../fib_late.go) keeps the order of the writes
 for each prefix. A newer route takes the place of one that has not been written yet, so what
 waits is bounded by the size of the table, however often it changes: about two orders a prefix.
+Another route for a prefix that has one goes before the prefixes that have none yet: when a link
+fails while a full table is on its way to the kernel, the traffic that flows does not wait for it.
+Discard routes go first too, so that nothing leaks through a wider route that changes after
+them. The removal of a route keeps its place, because its packets may have to go to a wider or a
+narrower route that was ordered before: withdrawn while a full table is being written, it can stay
+until that is done.
 The RIB compares the next route with what it has ordered; everybody who needs to know what the
 kernel has gets that: the `*` of `show ip route`, `bgp suppress-fib-pending`, the guard routes of
 IPsec. The sweep of a graceful restart leaves a prefix alone from the moment its route is

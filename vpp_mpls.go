@@ -28,7 +28,12 @@ type vppMPLSWant struct {
 	// Kernel: hand the packet, label and all, to the kernel through the main
 	// table's door; its label table, written first, has the same entry.
 	Kernel bool
+	Next   bool // pop, and look up the label under it in the MPLS table
 }
+
+// vppOwnLabel is a label that ends in this router, such as its own SID: what is under it
+// is another label, for VPP to forward by, or a packet, which the kernel routes.
+var vppOwnLabel = []vppMPLSWant{{EOS: true, EOSProto: vppNHIP4, Kernel: true}, {EOS: false, Next: true}}
 
 // vppKernelLabel: both entries of a label go to the kernel.
 var vppKernelLabel = []vppMPLSWant{{EOS: true, EOSProto: vppNHIP4, Kernel: true}, {EOS: false, Kernel: true}}
@@ -44,6 +49,11 @@ func vppLabelRoutes(e *mplsFwdEntry, port func(int) (string, bool)) ([]vppMPLSWa
 	}
 	if len(e.Paths) == 0 {
 		return nil, "no next hop"
+	}
+	if p := e.Paths[0]; len(e.Paths) == 1 && !p.NextHop.IsValid() && len(p.Out) == 0 {
+		if name, _ := port(p.Ifindex); name == "lo" {
+			return vppOwnLabel, ""
+		}
 	}
 	var eos, neos []vppPathWant
 	proto := uint8(vppNHIP4)
@@ -168,6 +178,9 @@ func vppBuildMPLS(label uint32, ws []vppMPLSWant, swIf map[string]uint32, door f
 			}
 			p.TableID, p.Labels = 0, []uint32{label} // the same label: the kernel's entry
 			r.Paths = []vppPath{p}
+		}
+		if w.Next {
+			r.Paths = []vppPath{{SwIfIndex: vppNoIf, Proto: vppNHMPLS, NextHop: netip.IPv4Unspecified()}}
 		}
 		if w.Deag != 0 {
 			r.Paths = []vppPath{{SwIfIndex: vppNoIf, TableID: w.Deag, Proto: vppNHIP4, NextHop: netip.IPv4Unspecified()}}

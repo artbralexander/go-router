@@ -115,7 +115,7 @@ func TestDot1xKernelPort(t *testing.T) {
 	for p, vlan := range map[string]string{"1": "10", "2": "10", "3": "30"} {
 		sh("ip link add d1xp" + p + " type veth peer name d1xh" + p + " && ip link set d1xp" + p + " master d1xbr" +
 			// the far end belongs to a host in this test: the kernel must not speak there
-			" && ip link set d1xh" + p + " addrgenmode none" +
+			" && ip link set d1xh" + p + " addrgenmode none && sysctl -qw net.ipv6.conf.d1xh" + p + ".disable_ipv6=1" +
 			" && bridge vlan del dev d1xp" + p + " vid 1 && bridge vlan add dev d1xp" + p + " vid " + vlan + " pvid untagged" +
 			" && ip link set d1xp" + p + " up && ip link set d1xh" + p + " up")
 	}

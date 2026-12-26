@@ -115,8 +115,10 @@ func (m *MainRIB) pathForwards(r *Route, h PathNH) bool {
 		return m.reach == nil || m.reach(h.Addr, r.Encap == "mpls")
 	case "wireguard":
 		return true
+	case "srv6": // srv6_vrf.go
+		return m.reachSID == nil || m.reachSID(h.SID)
 	}
-	if h.Ifindex != 0 && m.deadIf[h.Ifindex] {
+	if h.Ifindex != 0 && (m.deadIf[h.Ifindex] || m.teDown(h)) {
 		return false
 	}
 	if !r.needsResolve() || !h.Addr.IsValid() {
@@ -152,8 +154,9 @@ func (m *MainRIB) active(r *Route) *Route {
 	if r == nil || r.Backup == nil || m.forwards(r) {
 		return r
 	}
-	if m.forwards(r.Backup) || !m.resolves(r) && m.resolves(r.Backup) {
-		return r.Backup
+	b := m.active(r.Backup) // an autoroute's own path may have a repair path (te_auto.go)
+	if m.forwards(b) || !m.resolves(r) && m.resolves(b) {
+		return b
 	}
 	return r
 }
@@ -161,7 +164,7 @@ func (m *MainRIB) active(r *Route) *Route {
 // resolves is usable without the backup.
 func (m *MainRIB) resolves(r *Route) bool {
 	if !r.needsResolve() {
-		return true
+		return m.teUsable(r)
 	}
 	return slices.ContainsFunc(r.paths(), func(h PathNH) bool { return m.resolvePath(r, h).ok })
 }
@@ -199,6 +202,7 @@ func (m *MainRIB) livePaths(r *Route) *Route {
 	}
 	cp := *r
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.from, cp.end, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].from, live[0].end, live[1:]
+	cp.SID = live[0].SID
 	return &cp
 }
 
@@ -243,7 +247,7 @@ func (m *MainRIB) switchover() int {
 				continue
 			}
 			e := m.table[p]
-			if act := m.livePaths(m.active(r)); !act.same(e.act) {
+			if act := m.livePaths(m.active(r)); !act.same(e.act) || !m.teLabelled(act).same(e.lab) {
 				todo = append(todo, p)
 			}
 		}

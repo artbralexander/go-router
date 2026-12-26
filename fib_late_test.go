@@ -648,3 +648,78 @@ func TestVPPRouteGoesWhileWritten(t *testing.T) {
 		t.Error("VPP still has the route")
 	}
 }
+
+// orderedKernel remembers in which order the kernel got its routes.
+type orderedKernel struct {
+	*kernelModel
+	mu  sync.Mutex
+	got []netip.Prefix
+}
+
+func (f *orderedKernel) Replace(r *Route) error {
+	f.wait()
+	f.mu.Lock()
+	f.got = append(f.got, r.Prefix)
+	f.mu.Unlock()
+	return f.kernelModel.Replace(r)
+}
+
+// A link fails while a large table is on its way to the kernel: the routes in use switch before
+// the new ones are written, also behind the wrappers of VPP and of a VRF. A new discard route
+// goes before the wider routes that change after it.
+func TestRIBSwitchoverGoesBeforeNewRoutes(t *testing.T) {
+	for name, wrap := range map[string]func(FIB) FIB{
+		"kernel": func(f FIB) FIB { return f },
+		"vpp":    func(f FIB) FIB { return &vppTeeFIB{inner: f, dp: newVPPDP()} },
+		"vrf":    func(f FIB) FIB { return &vrfFIB{inner: f, name: "red"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &orderedKernel{kernelModel: newKernelModel(t)}
+			m := newMainRIB(wrap(newLateFIB(f)))
+			defer m.Close()
+			m.Set(&Route{Prefix: pfx("192.0.2.0/24"), Proto: "connected", Ifindex: 1})
+			m.Set(&Route{Prefix: pfx("198.51.100.0/24"), Proto: "connected", Ifindex: 2})
+			const used, fresh = 50, 1000
+			for i := 0; i < used; i++ {
+				p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 1, byte(i), 0}), 24)
+				m.Set(&Route{Prefix: p, Proto: "ospf", Distance: 110, NextHop: ip("192.0.2.2"), Ifindex: 1, repair: true,
+					Backup: &Route{Prefix: p, Proto: "ospf", Distance: 110, NextHop: ip("198.51.100.2"), Ifindex: 2}})
+			}
+			m.flushFIB()
+			f.mu.Lock()
+			f.got = nil
+			f.mu.Unlock()
+			f.stick()
+			for i := 0; i < fresh; i++ {
+				m.Set(&Route{Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{11, byte(i >> 8), byte(i), 0}), 24), Proto: "ospf", Distance: 110, NextHop: ip("198.51.100.2"), Ifindex: 2})
+			}
+			guard := pfx("10.1.0.128/25")
+			m.Set(&Route{Prefix: guard, Proto: "static", Distance: 1, Type: "blackhole"})
+			if n := m.FailLink(1, true); n != used {
+				t.Fatalf("%d routes switched, want %d", n, used)
+			}
+			f.release()
+			m.flushFIB()
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			last := -1
+			for i, p := range f.got {
+				if p.Addr().As4()[0] == 10 {
+					if last < 0 || p == guard {
+						if (last < 0) != (p == guard) {
+							t.Error("the discard route does not come before the routes that change after it")
+						}
+					}
+					last = i
+				}
+			}
+			// one new route under way, and one after each lateAhead urgent ones
+			if most := used + used/lateAhead + 3; last < 0 || last > most {
+				t.Errorf("the last route in use was write %d, want at most %d", last, most)
+			}
+			if len(f.got) != used+fresh+1 {
+				t.Errorf("%d writes, want %d", len(f.got), used+fresh+1)
+			}
+		})
+	}
+}

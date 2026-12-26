@@ -168,7 +168,16 @@ func (c *cliCtx) fwAccelInterfaces(st *FWAccelStatus) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", i.Name, i.Flowtable, i.XDP, dash(i.InACL), dash(i.InACL6), i.Reason)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(st.Skips) > 0 {
+		fmt.Fprintln(c.out, "\nNot offloaded between members of the flowtable:")
+		for _, s := range st.Skips {
+			fmt.Fprintf(c.out, "  %s\n", s)
+		}
+	}
+	return nil
 }
 
 func (c *cliCtx) fwAccelStatistics(st *FWAccelStatus) error {

@@ -36,6 +36,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^password (.+)$`),            // BGP peer-session template (bgp_template.go)
 	regexp.MustCompile(`^tcp-ao \S+ \d+ \d+ (\S+)$`), // BGP peer-session template
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
+	regexp.MustCompile(`^authentication mode hmac-sha-256 (.+)$`), // EIGRP af-interface
 	regexp.MustCompile(`^ip msdp (?:vrf \S+ )?password peer \S+ (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
@@ -80,6 +81,7 @@ var secretLineRE = []*regexp.Regexp{
 	// AAA: radius dynamic-author (ios_dot1x.go)
 	regexp.MustCompile(`^client \S+ (?:vrf \S+ )?server-key (\S+)$`),
 	regexp.MustCompile(`^server-key (\S+)$`),
+	regexp.MustCompile(`^\d+ auth\S* .*?\bpassword (\S+)(?: .*)?$`), // policy-map type control (subscriber_config.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -89,6 +91,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(LDPNeighbor{}):      {"Password"},
 	reflect.TypeOf(MSDPPeer{}):         {"Password"},
 	reflect.TypeOf(TCPAOConfig{}):      {"Key"},
+	reflect.TypeOf(EIGRPIface{}):       {"Key"},
 	reflect.TypeOf(OSPFAuth{}):         {"Key"},
 	reflect.TypeOf(OSPFMD5Key{}):       {"Key"},
 	reflect.TypeOf(OSPF6Auth{}):        {"Key"},
@@ -124,6 +127,7 @@ var secretFields = map[reflect.Type][]string{
 
 	reflect.TypeOf(RadiusDynAuthor{}): {"Key"}, // AAA: dot1x_coa.go
 	reflect.TypeOf(RadiusDynClient{}): {"Key"},
+	reflect.TypeOf(ControlAction{}):   {"Password"}, // subscriber_config.go
 	reflect.TypeOf(L2TPClassConfig{}): {"Password"}, // l2tp-class (l2tp_config.go)
 	reflect.TypeOf(L2TPDigest{}):      {"Secret"},
 	reflect.TypeOf(L2TPCookie{}):      {"Value"},

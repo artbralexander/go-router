@@ -146,8 +146,10 @@ and mapping without filtering is useful on its own.
 
 With `ip nat hairpin` two subscribers reach each other by their outside addresses.
 
-Two limits, both from the kernel:
+Limits:
 
+- **No flowtable:** translated connections take the normal path with this option, because the
+  packets of a connection keep its mapping alive ([firewall-acceleration.md](firewall-acceleration.md#flowtable)).
 - **Endpoint-independent filtering works for the global table only**, not for statements with
   `vrf`. Mapping works in VRFs too.
 - The kernel chooses the outside port. When it reuses a port for another inside port of the

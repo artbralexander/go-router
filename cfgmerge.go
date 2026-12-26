@@ -83,7 +83,7 @@ func mergeCandidate(running, input string, cisco bool, ports func() ([]ifaceView
 		}
 	}
 	for _, l := range s.tree {
-		if len(l.children) > 0 && s.needsDefinition(l) {
+		if len(l.children) > 0 && s.needsDefinition(l) && !plainTunnel(l) {
 			bad = append(bad, lineError{l.text, "requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer"})
 		}
 	}

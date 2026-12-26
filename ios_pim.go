@@ -48,11 +48,11 @@ func pimMulticastRouting() *cliNode {
 		return nil
 	}
 	dist := func() *cliNode {
-		return kw("distributed", "Distributed switching (accepted for IOS configurations)").set(on)
+		return kw("distributed", "Distributed switching (accepted for IOS configurations)").set(on).many()
 	}
 	name := param("WORD", "VRF name", dist()).set(on).many()
 	name.vrfArg = true
-	return kw("multicast-routing", "Enable IP multicast forwarding", kw("vrf", "Multicast routing in a VRF", name), dist()).set(on)
+	return kw("multicast-routing", "Enable IP multicast forwarding", kw("vrf", "Multicast routing in a VRF", name), dist()).set(on).many() // each VRF has its line
 }
 
 func pimGlobal() *cliNode {

@@ -97,7 +97,8 @@ SCAVENGER share what VOICE leaves 50:5, and everything else shares the rest per 
 | `match dscp V...` | up to 8 DSCP values, by number (0-63) or name (`ef`, `af11`...`af43`, `cs1`...`cs7`, `default`), IPv4 and IPv6 |
 | `match precedence V...` | up to 8 IP precedence values (0-7, or `routine`, `priority`, `immediate`, `flash`, `flash-override`, `critical`, `internet`, `network`): the top 3 bits of the DSCP |
 | `match access-group name NAME`, `match access-group N` | packets an access list permits: the IPv4 standard or extended list and the IPv6 list of that name (both, when both exist). Entries are evaluated in order; a `deny` entry means "not this class" |
-| `match protocol ip`, `match protocol ipv6` | the IP version (NBAR application names are not supported) |
+| `match protocol ip`, `match protocol ipv6` | the IP version |
+| `match protocol APPLICATION` | connections of an application: `netflix`, `ssh`, one of your own (`ip nbar custom`), or `unknown` ([nbar.md](nbar.md)). The first packets of a connection are `unknown`. Not in the queues of an input policy, and not in `control-plane` |
 | `match packet length [min N] [max N]` | the IP packet length in bytes |
 | `match input-interface IF` | the interface the packet arrived on, also for a member of a VRF and in an output policy (which class of the uplink a LAN gets) |
 | `match vlan V...` | the VLANs of a trunk: numbers and ranges (`10 20-29`) |
@@ -209,25 +210,62 @@ An input policy with `shape`, `bandwidth`, `priority`, `fair-queue`, `random-det
 side, so the port's packets take a detour through an `ifb` device:
 
 ```
-eth0 receives -> tc redirect -> ifb-eth0 (the HTB or cake tree) -> routing as usual
+eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -> bridge, routing as usual
 ```
 
-- The queue is chosen before anything else has seen the packet: access lists see the
-  addresses on the wire, before NAT turns them back. Policing and marking of the same
-  policy happen after the queues.
+- The queue is chosen before routing and connection tracking: access lists of a class see the
+  addresses on the wire, before NAT turns them back, and `match dscp` sees the value that
+  arrived. Policing and marking of the same policy happen after the queues.
+- **All matches work except applications** (`match protocol netflix`, [nbar.md](nbar.md)):
+  an application is known to connection tracking, which comes later. In the queues of an input
+  policy such a class gets no packets; they go to the next class that matches. `police` and
+  `set` in the same class do work. `show policy-map interface` says so for the policy.
+- The class is chosen on the port's own ingress hook, as the last step there: the
+  [LAN guard](lan-guard.md), MACsec, private VLANs, NAT64, NPTv6 and the access lists of
+  [port access control](dot1x.md) and [subscribers](subscribers.md) have seen the packet before
+  it is queued. What waits in the queues has passed them.
+- The kernel needs nftables' `fwd` (module `nft_fwd_netdev`), which the VM image has. On a
+  kernel without it all received packets wait in the queue of `class-default`: the rate of a
+  `shape` around the classes, `police` and `set` still work, and `show policy-map interface`
+  gives the reason. A port with [port access control](dot1x.md) or
+  [subscriber sessions](subscribers.md) gets no queues there: its packets would pass by the
+  access lists of its hosts.
+- In `show policy-map interface` and `tc` the classes have the handle `4246:` (output: `4242:`).
 - Shaping what has already crossed the line works because senders slow down: set the
   rate a little below the line's, so that the queue builds here and not at the provider. It does
   not help against a flood that ignores losses.
 - The device is called `ifb-IF` (or `ifb-` and a number when the name is too long), is
-  hidden from `show interfaces`, and is removed with the policy. The redirect is written
-  last and removed first: when the queues cannot be built, traffic passes unshaped and
-  `show policy-map interface` gives the reason.
+  hidden from `show interfaces`, and is removed with the policy. The rule that sends packets
+  there is written last and removed first: when the queues cannot be built, traffic passes
+  unshaped and `show policy-map interface` gives the reason. Packets that wait in a queue
+  when the policy is removed are lost, others are not.
 - `ifb0` and `ifb1` in `show interfaces` are not the router's: the kernel module makes them
   when it is loaded. The VM image turns that off; elsewhere, set `options ifb numifbs=0` in
   `/etc/modprobe.d`.
 - Every packet the port receives goes through, also tagged frames and frames for a
   bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
-  acceleration) does not, and the flowtable is bypassed for that port.
+  acceleration) does not. The [flowtable](#next-to-a-flowtable) never takes them.
+
+## Next to a flowtable
+
+Connections in a [flowtable](firewall-acceleration.md) skip the rules that classify, police
+and mark. So an interface with a service policy stays out of the flowtable, and
+`show firewall acceleration` gives the reason (`service-policy output NAME: offloaded packets
+would not be classified, policed or marked`). Its connections take the normal path and cost
+more CPU time. Interfaces without a policy keep the flowtable between each other.
+
+Two kinds of policy need none of these rules, and their interface stays a member:
+
+- **Output, one queue for everything:** only `class class-default` with `shape`, with or
+  without `fair-queue`, as in the [home-router case](#the-home-router-case-a-wan-shaper-with-flow-queuing).
+  Offloaded packets pass the queue like all others. They are missing in the packet counter of
+  the class in `show policy-map interface`; the counters of the queue have them.
+- **Input, queues only** (`shape`, `bandwidth`, `priority`): the received packets come back
+  from the `ifb` device behind the point where the flowtable takes packets. The port's own
+  received traffic is therefore never offloaded.
+
+A policy that is attached, changed or removed loads the flowtable again, so it applies to
+connections that are already running.
 
 ## Speed of single users
 
@@ -259,7 +297,7 @@ and their order, the router accepts:
 | What | Matched by | Limit |
 |---|---|---|
 | established BGP, LDP and MSDP connections | both addresses and both ports | none |
-| neighbors of OSPF, OSPFv3, PIM, VRRP, HSRP, BFD and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
+| neighbors of OSPF, OSPFv3, RIP, RIPng, EIGRP, PIM, VRRP, HSRP, BFD, Babel and LDP hellos | the protocol or port, and the neighbor's address | 2000 packets/s per neighbor |
 | IPv6 neighbor solicitations and advertisements from the link | hop limit 255 | 1000 packets/s |
 
 What is above a limit takes the policy. The router reads the sessions and neighbors once
@@ -341,8 +379,12 @@ Classification is done once, by nftables, in the table `inet bgprouter_qos`:
   so access lists see the private addresses), matched by `oifname`;
 - **the control plane** in a chain on `input` at `mangle`, before the firewall's;
 - **input** in a chain on `prerouting` at `mangle`, matched by `iifname`;
-- **the queue of received packets** in a table `netdev bgprouter_ifb_N` on the ifb
-  device's egress hook, with the same class rules.
+- **the queue of received packets** in a table `netdev bgprouter_ifb_N` on the port's ingress
+  hook at priority -5, with the same class rules; `fwd` then hands the packet to the ifb. Not on
+  the ifb's egress hook: the kernel runs no netfilter hook of a device for a packet that `tc`
+  redirected there. The packets come back with tc and the ingress hook behind them, so all
+  that filters on that hook has a lower priority (subscribers -160, sessions -150, port access
+  control -10), and the flowtable, at 0, comes after.
 
 `match input-interface` in an output policy is `iifname`, except for members of a VRF:
 after a VRF's routing the packet's input device is the VRF, so a chain on `forward` notes
@@ -454,7 +496,7 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 | `class-map match-all`, `match-any` | yes |
 | `match any`, `dscp`, `precedence`, `access-group`, `protocol ip\|ipv6`, `packet length`, `not` | yes |
 | `match input-interface`, `match vlan`, `match cos` | yes; `cos` on input only |
-| `match protocol` with NBAR applications | no: there is no application recognition |
+| `match protocol` with applications | yes, with the router's own recognition: fewer applications than NBAR2 and no attributes (`match protocol attribute`) ([nbar.md](nbar.md)) |
 | `match qos-group`, `match class-map`, `match mpls experimental`, `match discard-class`, `match cos inner` | no; write the matches of a nested class-map in the class itself |
 | `bandwidth KBPS`, `percent`, `remaining percent` | yes |
 | `bandwidth remaining ratio` | no; `remaining percent` divides the same capacity |
@@ -479,6 +521,10 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 - **Policer bucket.** nftables' byte limiter keeps one second at the CIR in its bucket on
   top of `bc`, so after an idle period a policed class can send up to `CIR x 1 s + bc` at
   once. The long-term rate is the CIR. IOS's bucket is `bc` alone.
+- **Classes of received traffic share one queue.** With an input policy that has queues
+  for several classes, the received packets all wait in the queue of `class-default`: the
+  kernel does not show redirected packets to the hook that chooses the queue. The rate of the
+  `shape` around them, `police` and `set` work as configured.
 - `set precedence` writes the whole DSCP (`csP`), not only the three precedence bits.
 - `fair-queue cake` needs `sch_cake`, which the VM image's kernel has and the Docker
   lab's WSL2 kernel does not; there the queues are not installed and `show policy-map
@@ -518,6 +564,13 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
 ```
+
+`lab/qos-ingress.sh` counts received packets per class queue, IPv4 and IPv6: every kind of
+match, nested policies, a routed port, a trunk, a subinterface and a bridge port; the policy
+coming and going under traffic without loss; a port made again; and, with `FWD=no`, a kernel
+without nftables' `fwd`. In the VM image, with cake: `SCRIPT=qos-ingress.sh bash lab/qos-vm.sh`.
+The labs of port access control, subscribers, MACsec, private VLANs, NAT64, NPTv6 and EVPN over
+MPLS each have a section with input queues on their ports.
 
 `lab/qos-more.sh` has the rest: three-colour policers with a burst and a flood, the
 colours counted at the far end; `match cos`, `match vlan`, `set cos` with tagged frames
