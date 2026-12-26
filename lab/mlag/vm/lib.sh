@@ -3,6 +3,7 @@ pass=0; fail=0
 ok() { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 show_all() {
+  local r # drive.sh loops with a variable of this name
   cli show spanning-tree; bridge -d vlan show | head -60
   for r in a b; do echo "--- $r"; on $r 'bgprouter cli -c "show vpc" -c "show vpc history" -c "show spanning-tree" | tail -n 90; bridge -d vlan show | head -60'; done
 }
