@@ -43,7 +43,7 @@ teardown() {
 	for n in "${nodes[@]}"; do ip netns del "$n"; done
 	for n in "${lans[@]}"; do ip link del "$n"; done
 	nodes=() lans=() kind=() lines=() extra=() routes=() started=()
-	rm -rf /tmp/rx-* /run/bgp-* /etc/frr/r* /var/run/frr/r*
+	rm -rf /tmp/rx-* /tmp/mc-sent-* /run/bgp-* /etc/frr/r* /var/run/frr/r*
 	sleep 1
 }
 
@@ -95,6 +95,8 @@ more() { local a; a=$(got "$1"); sleep 1; [ "$(got "$1")" -gt $((a + 10)) ]; } #
 wire() { ip netns exec "$1" python3 /mc.py wire "$2" "$3" "${4:-4}"; } # NODE IF GROUP [SECONDS]
 val() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 once() { # NAME NODE IF GROUP: the link carries the stream, each packet once
+	# lost counts every packet the sender sent meanwhile. Too few packets and lost=0 is
+	# therefore a sender that was too slow (sent=, pause=), never a stream that paused.
 	local o; o=$(wire "$2" "$3" "$4" 5)
 	if [ "$(val "$o" packets)" -ge 80 ] && [ "$(val "$o" dup)" = 0 ] && [ "$(val "$o" lost)" = 0 ]; then ok "$1 ($o)"; else bad "$1" "$o"; fi
 }

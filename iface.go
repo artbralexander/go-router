@@ -178,7 +178,9 @@ func connectedShared(keep func(ifname string) bool) (out map[netip.Prefix]int, s
 			ones, _ := ipn.Mask.Size()
 			p := netip.PrefixFrom(ip, ones).Masked()
 			if had, ok := owner[p]; ok {
-				shared[p] = shared[p] || had != ifc.Name
+				if had != ifc.Name {
+					shared[p] = true
+				}
 				if !connectedBefore(ifc.Name, had) {
 					continue
 				}

@@ -92,6 +92,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			exclude(w, "hardware offload", "\"ip nat outside source\" translates in the kernel, which offloaded packets pass by")
 		}
 	}
+	if plan.HWOffload && len(f.subAll) > 0 {
+		plan.HWOffload = false
+		for _, n := range f.subAll {
+			exclude(n, "hardware offload", "ip subscriber: the kernel must see each packet of a session")
+		}
+	}
 	seen := map[string]bool{}
 	for _, ai := range f.AccelInterfaces {
 		if err := validIfname(ai.Name); err != nil {
@@ -110,6 +116,9 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable)
 			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
 				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
+			}
+			if why == "" && slices.Contains(f.subIfs, ai.Name) {
+				why = "ip subscriber: offloaded packets would pass by the programs of a VLAN's interface" // subscriber_config.go
 			}
 			if why != "" {
 				exclude(ai.Name, "flowtable", why)

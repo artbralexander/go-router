@@ -240,6 +240,10 @@ from the `linux` shell:
 | `show ip msdp peer A.B.C.D` | One peer |
 | `show ip msdp sa-cache` | Active sources: learned from peers, and our own (`local`); `joined` when this router has receivers for them |
 | `show ip msdp sa-cache A.B.C.D` | Those of one group or source |
+| `show mvpn` | [Multicast VPNs](mvpn.md): PE address, per VRF and address family its state or what is missing, notes, the other PEs, and the flows that cross the core with their direction and packets |
+| `show mvpn detail` | Also limits, active sources of other PEs, and per flow the receiving PEs with labels, transport labels and packets |
+| `show mvpn vrf NAME` | One VRF |
+| `show mvpn vrf NAME detail` | One VRF in detail |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information, with the memberships against the limit and how many were refused |
@@ -674,6 +678,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
 | `show bgp link-state link-state summary` | Neighbors with the family |
 | `show bgp link-state` | The same as `show bgp link-state link-state` |
+| `show bgp ipv4 mvpn`, `show bgp ipv6 mvpn` | Routes of [multicast VPNs](mvpn.md) (RFC 6514), written `[type][RD]...` with next hop, label and communities |
+| `show bgp ipv4 mvpn summary`, `show bgp ipv6 mvpn summary` | The neighbors of that address family |
 | `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
 | `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
 | `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
@@ -892,6 +898,16 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
+| `show mpls traffic-eng tunnels`, `show mpls traffic-eng tunnels IFNAME` | Traffic engineering tunnels that start here: state and the reason when down, path options, bandwidth, path with labels and backup, history; then the paths that pass or end here ([mpls-te.md](mpls-te.md#checking-it)) |
+| `show mpls traffic-eng tunnels brief` | One line per tunnel and path |
+| `show mpls traffic-eng topology` | The traffic engineering database of each OSPF area and IS-IS level: links with metrics, attribute flags and free bandwidth per priority |
+| `show mpls traffic-eng link-management`, `show mpls traffic-eng link-management bandwidth-allocation` | This router's links: what can be reserved, what is, flags, weight, backup tunnel, and why a link is not used |
+| `show ip explicit-paths` | The configured `ip explicit-path` lists |
+| `show ip rsvp interface` | RSVP per interface: bandwidth allocated and allowed |
+| `show ip rsvp neighbor` | RSVP neighbors: refresh reduction, hello state, when last heard |
+| `show ip rsvp sender`, `show ip rsvp reservation` | The paths (Path messages) and the reservations with labels (Resv messages) |
+| `show ip rsvp counters` | Messages by type, malformed and refused ones, timers |
+| `mpls traffic-eng reoptimize`, `mpls traffic-eng reoptimize TunnelN` | Look for better paths now |
 | `show segment-routing mpls state` | Segment routing: enabled, or `WAITING` for its label blocks and who holds labels in them; conflicts between SIDs; labels the kernel refused |
 | `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
 | `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels |
@@ -987,10 +1003,15 @@ See [lisp.md](lisp.md).
 | `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
 | `show ppp all` | [PPP users that method lists admit](aaa.md#ppp-users), of the PPPoE server and of L2TP: each server with its lists (or why nobody is admitted), sessions, the latest refused logins with the reason |
 | `show ppp interface WORD`, `show ppp username WORD` | Sessions in detail: line, MAC address or L2TP peer, who admitted the user, addresses, prefixes, routes, DNS, MTU, [speed](aaa.md#speed) and why it is not in force, time left, counters, accounting, ignored attributes |
+| `show subscriber session` | [Subscriber sessions](subscribers.md) (`ip subscriber`) and PPP users in one list: interface, host, user, address, time; hosts refused lately with the reason |
+| `show subscriber session detail` | Every session: addresses, routes, who admitted it, speed and access list, limits, counters, accounting, ignored attributes, notes |
+| `show subscriber session identifier mac-address H.H.H`, `show subscriber session identifier source-ip-address ADDRESS`, `show subscriber session identifier authenticated-username WORD` | The same of one host or user |
+| `show subscriber interface` | Interfaces with `ip subscriber`: closed, kept down or idle, what is missing, what of the configuration does nothing |
+| `clear subscriber session all`, `clear subscriber session interface WORD`, `clear subscriber session identifier mac-address H.H.H`, `clear subscriber session identifier source-ip-address ADDRESS`, `clear subscriber session identifier authenticated-username WORD`, `clear subscriber session identifier session-id WORD` | Ends sessions; refused hosts may try again at once |
 | `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show vpdn` | [L2TP version 2](l2tp.md): the groups, with the reason of one that does not run, refused tunnels, then tunnels and sessions |
 | `show vpdn tunnel` | Tunnels: IDs, the peer's name and address, our role (`LNS`, `LAC`), state, VRF, sessions, up time, group |
-| `show vpdn session` | Sessions: IDs, user and address (LNS), device or PPPoE session, state (`authenticating` until the user is accepted), up time |
+| `show vpdn session` | Sessions: IDs, user and address (LNS), device or PPPoE session, state (`connecting` until PPP runs, then `authenticating` until the user is accepted), up time |
 | `clear vpdn all`, `clear vpdn tunnel <1-65535>`, `clear vpdn tunnel <1-65535> session <1-65535>`, `clear vpdn username WORD` | Closes L2TP tunnels or sessions; `POST /api/vpdn/clear` |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far. For [`nat64 clat`, `ds-lite`, `map-e`, `nat64 map-t`](ipv4-over-ipv6.md#watching-it-work) and [`ipv6ip 6rd`](tunnels.md#6rd): both ends and where they were learned, or why the interface is down, and the translation counters |
 | `show tunnel 6rd`, `show tunnel 6rd WORD` | [6rd](tunnels.md#6rd) tunnels: source, 6rd prefix, common IPv4 bits, border relays and the prefix of this customer |
@@ -1380,6 +1401,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table (each entry with `owner` `ldp`, `vrf` or `bgp`, and for BGP `rd` and `not_installed`), `label_allocation`, `kernel` and `kernel_reason`, `label_space` (every label and its owner) and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local LDP label. Answers without LDP when BGP uses labels or `mpls bgp forwarding` is set (404 without any MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without any MPLS) |
+| `/api/mpls/traffic-eng` | Traffic engineering: tunnels, transit paths, links, explicit paths |
+| `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
+| `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
+| `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
 | `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
@@ -1393,6 +1418,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |
 | `/api/msdp` | MSDP peers and active sources; `?vrf=NAME` |
 | `POST /api/msdp/clear` | `?what=peer[&peer=A]` resets sessions, `?what=sa-cache` forgets the learned sources |
+| `/api/mvpn` | Multicast VPNs: `pe`, `core_interfaces`, `routes`, `held_routes`, and per VRF and family state, notes, labels, PEs, limits and flows with receivers and counters |
 | `/api/pim6` | As `/api/pim`, for IPv6 (PIM and MLD) |
 | `/api/pim6/rp-hash` | As `/api/pim/rp-hash`, for IPv6; the source can also be `embedded` |
 | `/api/pim6/rpf` | As `/api/pim/rpf`, for IPv6 |
@@ -1412,6 +1438,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, and `speed_problem` when the kernel did not take it |
+| `/api/subscribers` | [Subscriber sessions](subscribers.md): `interfaces` (`state` is `closed`, `down`, `absent` or `idle`, with `problem` and `notes`), `sessions`, `failures` (refused hosts, 32 at most), `logins_waiting`, `refused_hosts`, `session_limit`, `accounting` |
+| `/api/subscribers/clear` | `POST`, local socket only, with any of `?interface=IF`, `?host=MAC or address`, `?id=ID`, `?user=NAME`: ends the sessions that fit all, answers `{"cleared": N}` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
 | `/api/pki/crls` | The cache of revocation lists and OCSP answers (`show crypto pki crls`) |

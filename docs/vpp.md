@@ -273,6 +273,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames; port security and the [LAN guard](lan-guard.md) apply there unchanged |
 | `dot1x pae supplicant` | that port (reason `802.1X supplicant`) | the login uses packet sockets on the kernel's port ([dot1x.md](dot1x.md#the-router-logs-in-itself)) |
 | `authentication port-control auto` or `force-unauthorized` | that port, routed ones too (reason `port access control (802.1X, MAB)`) | the programs that open the port per MAC address are tc classifiers of the kernel, and the port must stay closed when the router is not running ([dot1x.md](dot1x.md)). With `auto` but neither `dot1x system-auth-control` nor `mab` nothing is closed, and VPP forwards |
+| `ip subscriber` | that port, or the parent port of a subinterface (reason `subscriber sessions (ip subscriber)`) | the programs that let single hosts in are tc classifiers of the kernel, and so are the queues per session ([subscribers.md](subscribers.md)) |
 | `macsec` | that port, routed ones too (reason `MACsec`) | VPP has no MACsec plugin; the kernel encrypts, and `tc` classifiers lead the traffic through it ([macsec.md](macsec.md)) |
 | Port mirroring, storm control, `udld port`, an explicit `cdp enable` | sources and destinations of a session; the port | tc classifiers and packet sockets on the kernel's interface ([switching.md](switching.md)). `cdp run` alone moves no port: VPP's ports announce the router and hear nobody |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
@@ -285,6 +286,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
+| `mpls traffic-eng tunnels` with a backend other than `vpp` | that port | as above. With `mpls forwarding backend vpp` the port stays in VPP: labels and tunnel routes are in its FIBs, and it hands RSVP messages to the host, those for other routers too (VPP punts IPv4 packets with options). Packets with options that Linux sends would be punted as well: a punt redirect per mirror sends them out of the port |
 | L2VPN and EVPN over MPLS: an `xconnect`, a `bridge-domain` member or the `member` of a `vpws context`, when VPP cannot forward that service | the attachment circuit's port (the parent of `PORT.N`) | the reason names what VPP lacks: L2TPv3 (the kernel's sessions carry it), `control-word`, an Ethernet segment, an anycast gateway, a subinterface ([Ethernet over MPLS](#ethernet-over-mpls)) |
 | LISP: an instance with an `eid-table` | the ports in the locator table and in the EID tables (reason `LISP (tunnels in the kernel)`) | the map cache is an eBPF map on kernel devices ([lisp.md](lisp.md#forwarding)); VPP's LISP plugin gives packets without a mapping only to its own control plane |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
@@ -576,6 +578,9 @@ With `mpls forwarding backend vpp`, VPP forwards pseudowires and VPLS ([l2vpn.md
 EVPN over MPLS and EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#with-the-vpp-dataplane)). The
 code is in [vpp_l2.go](../vpp_l2.go) (what VPP should have, and the writer) and
 [vpp_l2_dp.go](../vpp_l2_dp.go) (which service runs where, and the dataplane that the protocol engines see).
+
+[Multicast VPNs](mvpn.md#with-the-vpp-dataplane) always run in the kernel, as all multicast does;
+VPP passes their labels on ([vpp_mvpn.go](../vpp_mvpn.go)).
 
 **In VPP or in the kernel** is decided per service, from the configuration alone (`vppL2Homes`):
 

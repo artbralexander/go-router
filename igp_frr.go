@@ -165,6 +165,9 @@ func (f *FRRConfig) setTie(t FRRTie) {
 }
 
 func (f *FRRConfig) ties(level string) (out []lfaTie) {
+	if f == nil {
+		return nil
+	}
 	ts := slices.Clone(f.Ties)
 	slices.SortFunc(ts, func(a, b FRRTie) int { return a.Index - b.Index })
 	for _, t := range ts {

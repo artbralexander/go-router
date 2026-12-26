@@ -104,7 +104,18 @@ for h in in out dmz; do listen $h 80; listen $h 22; done
 listen out 5000
 nc -l -p 8080 -e true >/dev/null 2>&1 &   # a service on the router itself
 sleep 1
-tcp() { ip netns exec $1 nc -w 3 -z $2 $3; }
+# A listener takes one connection and starts again, so a probe right after another one can be
+# refused. A refusal comes at once and is tried again; what the firewall drops times out.
+tcp() {
+  local i t
+  for i in 1 2 3 4 5; do
+    t=$(date +%s)
+    ip netns exec $1 nc -w 3 -z $2 $3 && return 0
+    [ $(($(date +%s) - t)) -lt 2 ] || return 1
+    sleep 0.3
+  done
+  return 1
+}
 cli() { bgprouter cli "$@" 2>&1; }
 cfg() { { bgprouter cli -c "configure terminal" "$@" -c end; } >/tmp/cli.log 2>&1; }
 

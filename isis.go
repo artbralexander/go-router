@@ -122,6 +122,7 @@ type isisLevel struct {
 	spfRuns  int
 	auth     *ISISAuth
 	routes   map[netip.Prefix]*Route
+	auto     map[netip.Prefix]*Route // the same with traffic engineering tunnels (te_auto.go)
 	leakUp   map[netip.Prefix]uint32 // L1 routes the L2 LSP advertises
 	tree     map[isisNode]*isisVertex
 	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
@@ -179,6 +180,7 @@ type ISIS struct {
 	resolve  func(name, addr string) (*ifaceInfo, error)
 	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
 	ctx       context.Context

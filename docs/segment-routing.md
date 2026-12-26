@@ -233,7 +233,7 @@ performance-measurement
 | ` prefix-metric` | off | Prefixes of other areas and levels need a metric of the algorithm (the M flag), see below |
 | `affinity-map NAME bit-position N` (same place as `flex-algo`) | none | The bit (0-255) of an affinity. It must be the same on all routers; the name is local |
 | `isis affinity flex-algo`, `ip ospf affinity flex-algo` / `name NAME` (interface) | none | Affinities of the link |
-| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link |
+| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link for flexible algorithms; `mpls traffic-eng administrative-weight` is for [tunnels](mpls-te.md) only |
 | `srlg gid N` (interface) | none | Shared risk link group of the link |
 | `performance-measurement` / `interface IF` / `delay-measurement` / `advertise-delay N` | none | Delay of the link in microseconds. It is the value typed here: nothing is measured |
 | `address-family ipv4\|ipv6 algorithm N` in `connected-prefix-sid-map` | none | Prefix SIDs of the algorithm. The indexes share the global block with all others: every index is used once |

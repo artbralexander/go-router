@@ -212,6 +212,9 @@ func (g GREConfig) unitSpec() GREConfig {
 		g.Protection = "yes"
 	}
 	g.ProtectionShared = false
+	if g.Mode == modeMPLSTE { // the LSP changes in place (te_head.go)
+		return GREConfig{Mode: g.Mode, MTU: g.MTU}
+	}
 	return g
 }
 

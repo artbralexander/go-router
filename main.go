@@ -58,13 +58,16 @@ type Router struct {
 	webBind    atomic.Pointer[vrfBinder]    // the web UI's sockets (svc_vrf.go)
 	rstp       *RSTP
 	evpn       *EVPN
-	evpnMPLS   *EVPN   // the instances over MPLS (evpn_mpls_unit.go)
+	evpnMPLS   *EVPN // the instances over MPLS (evpn_mpls_unit.go)
+	mvpn       *mvpn // multicast VPNs (mvpn_unit.go)
+	mvPIMs     mvPIMs
 	l2share    l2Share // the dataplane of l2vpn and evpnMPLS (l2vpn_share.go)
 	ldp        *LDP
 	l2vpn      *L2VPN
 	mfwd       *mplsFwd    // the label table and the forwarding backend
 	labels     *labelSpace // the one MPLS label space (label_alloc.go)
 	sr         *SR         // segment routing (sr.go)
+	te         *TE         // traffic engineering (te.go)
 	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
 	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
 	// labels, BGP's label table
@@ -419,6 +422,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
+	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
+	r.te.attachRIB(r.mrib)
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -454,6 +459,10 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LISP == nil || cfg.LISP.Shutdown {
 		lispCleanupStale() // lisp_dp_linux.go
 	}
+	if len(subPorts(cfg)) == 0 {
+		subCleanupStale() // subscriber_linux.go
+	}
+	noteBoot()          // subscriber_state.go
 	tcCleanupStale(cfg) // mirroring, storm control, private VLANs, CDP and UDLD (tcprog_linux.go)
 	if runtime.GOOS == "linux" {
 		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
@@ -484,6 +493,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
+	bootFirst.Store(false)
 	r.gr.seal()       // every BGP instance of the startup has joined
 	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
 	r.live = true
@@ -647,7 +657,7 @@ func (r *Router) apiHandler() http.Handler {
 		if m == nil {
 			return
 		}
-		ifname := ifaceNamer()
+		ifname := ifaceNamer(m)
 		var out []routeView
 		for _, rt := range m.Selected() {
 			nameAlt(&rt)
@@ -660,7 +670,7 @@ func (r *Router) apiHandler() http.Handler {
 		if m == nil {
 			return
 		}
-		ifname := ifaceNamer()
+		ifname := ifaceNamer(m)
 		all := m.All()
 		for i := range all {
 			nameAlt(&all[i].Route)
@@ -840,7 +850,8 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	registerMACsecAPI(mux)   // macsec.go
-	registerDot1xAPI(mux)    // layer 2: port access control (dot1x_unit.go)
+	registerSubscriberAPI(mux)
+	registerDot1xAPI(mux) // layer 2: port access control (dot1x_unit.go)
 	registerSupplicantAPI(mux)
 	registerLANGuardAPI(mux) // layer 2: DHCP snooping, ARP inspection, IPv6 first hop security (languard.go)
 	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
@@ -934,6 +945,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerMSDPAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	r.registerSRAPI(mux) // segment routing (sr_unit.go)
+	r.registerTEAPI(mux) // traffic engineering (te_unit.go)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)
@@ -1031,6 +1043,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, st)
 	})
 	r.registerEVPNMPLSAPI(mux)
+	r.registerMVPNAPI(mux)
 	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)
@@ -1149,14 +1162,19 @@ func nameAlt(rt *Route) {
 	}
 }
 
-func ifaceNamer() func(Route) string {
+// ifaceNamer gives the interface of a route of m; one without an interface leaves through
+// that of its next hop's subnet.
+func ifaceNamer(m *MainRIB) func(Route) string {
 	names := map[int]string{}
 	if ifs, err := net.Interfaces(); err == nil {
 		for _, i := range ifs {
 			names[i.Index] = i.Name
 		}
 	}
-	conn := connectedPrefixes(nil)
+	m.mu.Lock()
+	keep := m.connected
+	m.mu.Unlock()
+	conn := connectedPrefixes(keep)
 	return func(rt Route) string {
 		idx := rt.Ifindex
 		if idx == 0 && rt.NextHop.IsValid() {

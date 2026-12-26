@@ -167,6 +167,11 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 			ifaces = append(ifaces, n)
 		}
 	}
+	for _, n := range c.teIfaces() { // traffic engineering's (te_config.go)
+		if !slices.Contains(ifaces, n) {
+			ifaces = append(ifaces, n)
+		}
+	}
 	for _, name := range ifaces {
 		b := m.ifBackend(name)
 		if b == mplsBackendLinux {
@@ -303,6 +308,39 @@ type mplsFwd struct {
 	newVPP func(*mplsAccelPlan) (mplsAccel, error)
 	popVRF func(label uint32, vrfIdx int, add bool) error // the kernel's VPN label
 	errs   []MPLSAccelError
+	// old are the labels a crashed process left in the kernel, until they are written
+	// again or swept
+	old map[uint32]bool
+}
+
+// mplsOldKept is how long the labels of a crashed process stay: neighbors that keep its
+// routes (graceful restart helpers) still send them.
+const mplsOldKept = 3 * time.Minute
+
+// adopt remembers what an earlier process left in the kernel's table.
+func (f *mplsFwd) adopt(labels []uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.old = map[uint32]bool{}
+	for _, l := range labels {
+		if f.entries[l] == nil {
+			f.old[l] = true
+		}
+	}
+}
+
+// sweep deletes the labels of an earlier process that nobody wrote again.
+func (f *mplsFwd) sweep() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, l := range slices.Sorted(maps.Keys(f.old)) {
+		if f.linux != nil && f.linux.Delete(l) == nil {
+			n++
+		}
+	}
+	f.old = nil
+	return n
 }
 
 func newMPLSFwd() *mplsFwd {
@@ -340,6 +378,7 @@ func (f *mplsFwd) replace(label uint32, paths []lfibPath) error {
 	if f.linux == nil {
 		return fmt.Errorf("no kernel MPLS table")
 	}
+	delete(f.old, label)
 	e := f.entries[label]
 	if err := f.linux.Replace(label, paths); err != nil {
 		// the kernel may still hold the old entry; the fast path must not
@@ -365,6 +404,7 @@ func (f *mplsFwd) delete(label uint32, ours func() bool) error {
 	if ours != nil && !ours() {
 		return nil
 	}
+	delete(f.old, label)
 	if e := f.entries[label]; e != nil {
 		f.unmap(e)
 		delete(f.entries, label)

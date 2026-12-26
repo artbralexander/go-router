@@ -239,7 +239,7 @@ Exported 2 packets to /var/lib/bgprouter/c1.pcap
 ## Debugging
 
 ```
-debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | crypto ikev2 | crypto ipsec | crypto gkm | ip pim | ip dhcp server | domain |
+debug {ip bgp | ip ospf | ipv6 ospf | isis | mpls ldp | mpls traffic-eng | ip rsvp | crypto ikev2 | crypto ipsec | crypto gkm | ip pim | ip dhcp server | domain |
        spanning-tree [bpdu] | lldp | cdp | udld | all}
 undebug {... | all}
 show debugging
@@ -257,6 +257,8 @@ level SUBSYSTEM debugging` ([system.md](system.md#logging)).
 | `ip ospf`, `ipv6 ospf` | Packets dropped and why, sends that failed, hello timer/mask/area mismatches |
 | `isis` | LSPs dropped (including authentication failures), sends that failed |
 | `mpls ldp` | Hellos that failed or were malformed, connection attempts, notifications |
+| `mpls traffic-eng` | Tunnels: paths found, signalled, up and down, and why |
+| `ip rsvp` | Every RSVP message sent and received: type, session, sender, neighbor; messages dropped and why |
 | `crypto ikev2` | IKEv2 messages sent and received: exchange, message ID, payload types and notifications; never contents or keys |
 | `crypto ipsec` | SAs given to and removed from the kernel: SPI, addresses, algorithms; never keys |
 | `crypto gkm` | G-IKEv2 messages of [GETVPN](getvpn.md) groups, as `crypto ikev2`; never contents or keys |

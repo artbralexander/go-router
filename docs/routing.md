@@ -40,10 +40,15 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
-  When several interfaces have the same subnet, routes through it leave by a port rather than
-  a loopback, and else by the interface whose name sorts first, whatever order they came up in.
-  Avoid such configurations all the same: packets to the subnet's own hosts follow the
-  kernel's route, which is that of the address set first.
+  <a id="one-subnet-on-two-interfaces"></a>When several interfaces of a table have the same
+  subnet (IOS refuses that), one of them carries it: a port rather than a loopback, and else the
+  interface whose name sorts first, whatever order they came up in. That holds for IPv4 and
+  IPv6, for every next hop in the subnet, and for the subnet's own hosts, a BGP neighbor say:
+  the router puts the kernel's connected routes in this order, because the kernel uses the
+  first of them. Avoid such configurations all the same. Hosts behind the other interface are
+  not reached, and an address on a second interface can move the traffic of a running router
+  to it: name the interface in the static route (`ip route 0.0.0.0 0.0.0.0 up0 192.0.2.9`), or
+  bridge two ports of one network ([layer2.md](layer2.md)).
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
 - **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol
@@ -1192,7 +1197,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering routers without taking part.
   It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
-  router information, extended prefix and extended link LSAs.
+  router information, extended prefix and extended link LSAs, and with
+  [traffic engineering](mpls-te.md) on, TE LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1260,7 +1266,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
+- Not implemented: demand circuits, multi-area adjacencies.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1774,6 +1780,7 @@ only), so it runs between bgprouters there.
 VRF's. The interface lines are the same as in the default table. The kernel keeps a multicast
 table per VRF (it needs `CONFIG_IP_MROUTE_MULTIPLE_TABLES`); its number is that of the
 VRF's routing table (`ip mroute show table N`). Traffic is never forwarded between VRFs.
+Between the sites of a VPN on different PEs it crosses the core with a [multicast VPN](mvpn.md).
 
 An `ip pim` line on an interface of a VRF **without** `ip multicast-routing vrf NAME` stays
 with the default instance, as in 0.3.0 and earlier, where it cannot forward to other interfaces; the

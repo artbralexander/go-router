@@ -45,6 +45,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"dot1xIOS":     "router-id 192.0.2.254\n" + dot1xIOSText, // port access control (dot1x_config_test.go)
 		"vpnUsers":     vpnUserConfig,                            // attributes and accounting of VPN users (vpn_user_test.go)
 		"pppAAA":       "router-id 192.0.2.1\n" + pppAAAText,     // method lists for PPP users (ppp_aaa_test.go)
+		"subscribers":  "router-id 192.0.2.1\n" + subTestText,    // subscriber sessions (subscriber_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg

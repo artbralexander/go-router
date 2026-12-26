@@ -403,6 +403,9 @@ func openSuppBackend() (suppBackend, error)   { return nil, errNotLinux } // dot
 func openMACsecBackend() (macsecBackend, error) { return nil, errNotLinux } // macsec_linux.go
 func macsecCleanupStale()                       {}
 
+func openSubKernel() (subKernel, error) { return nil, errNotLinux } // subscriber_linux.go
+func subCleanupStale()                  {}
+
 func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_linux.go
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }
@@ -417,6 +420,15 @@ func kernelIfName(int) (string, error)                       { return "", errors
 func kernelIfIndex(string) (int, error)                      { return 0, errors.ErrUnsupported }
 
 func vrfDeviceTables() map[string]uint32 { return nil } // vrf_number_linux.go
+
+// rsvp_linux.go
+type rsvpSockets struct{}
+
+func newRSVPSockets(*TE) *rsvpSockets              { return &rsvpSockets{} }
+func (*rsvpSockets) send(rsvpPacket) error         { return errNotLinux }
+func (*rsvpSockets) run(ctx context.Context) error { <-ctx.Done(); return nil }
+func (*rsvpSockets) close()                        {}
+func setTunnelCarrier(map[string]bool)             {}
 
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}

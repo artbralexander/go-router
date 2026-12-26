@@ -46,6 +46,8 @@ type Config struct {
 	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// SegmentRouting is "segment-routing ..." (sr_config.go)
 	SegmentRouting *SegmentRoutingConfig `json:"segment_routing,omitempty"`
+	// TE is "mpls traffic-eng", "ip rsvp" and "ip explicit-path" (te_config.go)
+	TE *TEConfig `json:"mpls_traffic_eng,omitempty"`
 	// PerfMeasure holds configured link delays, SRLG the shared risk link groups of
 	// interfaces (flexalgo_config.go)
 	PerfMeasure *PerfMeasureConfig `json:"performance_measurement,omitempty"`
@@ -150,6 +152,8 @@ type Config struct {
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
 	Dot1x *Dot1xConfig `json:"dot1x,omitempty"`
+	// subscriber sessions, "ip subscriber" (subscriber_config.go)
+	Subscribers *SubscriberConfig `json:"subscribers,omitempty"`
 	// the router as an 802.1X supplicant (dot1x_supp_config.go)
 	Supplicant *SupplicantConfig `json:"supplicant,omitempty"`
 	// MACsec with MKA (macsec_config.go)
@@ -449,6 +453,8 @@ type OSPFConfig struct {
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 	// SR is segment routing (sr_config.go).
 	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
@@ -518,7 +524,9 @@ type ISISConfig struct {
 	MetricStyle  string   `json:"metric_style,omitempty"`
 	Redistribute []string `json:"redistribute"`
 	// SR is segment routing (sr_config.go).
-	SR          *SRIGPConfig `json:"segment_routing,omitempty"`
+	SR *SRIGPConfig `json:"segment_routing,omitempty"`
+	// TE is traffic engineering (te_config.go).
+	TE          *TEIGPConfig `json:"mpls_traffic_eng,omitempty"`
 	FlexAlgoIGP              // flexalgo_config.go
 	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
@@ -865,7 +873,13 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateSR(); err != nil { // segment routing (sr_config.go)
 		return nil, err
 	}
+	if err := c.validateTE(); err != nil { // traffic engineering (te_config.go)
+		return nil, err
+	}
 	if err := c.validateVRFs(); err != nil {
+		return nil, err
+	}
+	if err := c.validateMVPN(); err != nil {
 		return nil, err
 	}
 	if err := c.validateWGMesh(); err != nil {
@@ -1033,6 +1047,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := validateSubscribers(c); err != nil { // subscriber_config.go
 		return err
 	}
 	if err := validateDot1x(c); err != nil { // layer 2: port access control (dot1x_config.go)

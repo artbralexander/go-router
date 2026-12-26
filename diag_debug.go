@@ -32,6 +32,8 @@ var debugTopics = []debugTopic{
 	{"ipv6 ospf", "OSPFv3 packets dropped, sends that failed, hello mismatches", []string{"ospf6", ospf6IPv4}},
 	{"isis", "IS-IS LSPs dropped, sends that failed", []string{"isis"}},
 	{"mpls ldp", "LDP hellos, connections and notifications", []string{"ldp"}},
+	{"mpls traffic-eng", "Traffic engineering tunnels, their paths and signalling failures", []string{"te"}},
+	{"ip rsvp", "RSVP messages sent and received", []string{"rsvp"}},
 	{"ip pim", "PIM packets that could not be parsed", []string{"pim"}},
 	{"ip dhcp server", "DHCP requests, and packets the relay did not forward", []string{"dhcp", "dhcp-relay"}},
 	{"domain", "DNS upstream failures", []string{"dns", "ddns"}},

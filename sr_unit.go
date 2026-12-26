@@ -99,6 +99,9 @@ func (r *Router) labelInstalled(label uint32) (lfibEntry, bool) {
 	if e, ok := r.sr.installed(label); ok {
 		return e, true
 	}
+	if e, ok := r.te.installed(label); ok {
+		return e, true
+	}
 	if l := r.ldp; l != nil {
 		return l.installed(label)
 	}

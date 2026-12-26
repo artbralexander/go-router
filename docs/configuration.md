@@ -1573,7 +1573,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls | link-state link-state
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1968,9 +1968,18 @@ vrf definition NAME
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
+ address-family ipv4 | ipv6        ! multicast VPN (mvpn.md), all off by default
+  mdt auto-discovery ingress-replication
+  mdt default ingress-replication
+  mdt overlay use-bgp [spt-only]   ! source trees only, with or without the word
+  mdt limit joins N                ! 1-10000 (1000) flows across the core, each direction
+  mdt limit sources N              ! 1-10000 (1000) active sources, each direction
+ exit-address-family
 ```
 
-[vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
+[vrf-vpn.md](vrf-vpn.md) explains how VRFs work, [mvpn.md](mvpn.md) multicast between the sites
+of a VPN. The three `mdt` lines, `ip multicast-routing vrf NAME` and `address-family ipv4 mvpn` in
+`router bgp` belong together; `show mvpn` says what is missing.
 
 Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
 `ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
@@ -2115,6 +2124,51 @@ A block that is not complete is not used, and `show isis flex-algo` or
 `ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
 `performance_measurement`, `srlg`, and `flex_algo` in the address families of
 `segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
+
+### MPLS traffic engineering
+
+```
+mpls traffic-eng tunnels                          ! off by default
+mpls traffic-eng reoptimize timers frequency 3600 ! seconds, the default; 0 never
+ip rsvp signalling hello                          ! find lost neighbors (4 hellos)
+ip rsvp signalling refresh interval 30000         ! ms, the default
+ip rsvp signalling refresh misses 4               ! the default
+ip rsvp signalling refresh reduction              ! RFC 2961
+ip explicit-path name south
+ index 10 next-address 10.0.2.3                   ! index is optional; also: next-address strict
+ index 20 next-address loose 192.0.2.9
+ index 30 exclude-address 10.0.7.1
+interface GigabitEthernet0/0
+ mpls traffic-eng tunnels                         ! tunnels may use the link
+ mpls traffic-eng administrative-weight 20        ! default: the IGP's metric
+ mpls traffic-eng attribute-flags 0x1
+ mpls traffic-eng backup-path Tunnel9             ! link protection
+ ip rsvp bandwidth 100000 50000                   ! kb/s in all [and per reservation]; default 75 %
+interface Tunnel1
+ ip unnumbered Loopback0
+ tunnel mode mpls traffic-eng
+ tunnel destination 192.0.2.4
+ tunnel mpls traffic-eng path-option 10 explicit name south lockdown
+ tunnel mpls traffic-eng path-option 20 dynamic
+ tunnel mpls traffic-eng bandwidth 20000
+ tunnel mpls traffic-eng priority 5 4             ! setup and hold, default 7 7
+ tunnel mpls traffic-eng affinity 0x1 mask 0xFF   ! default 0x0 mask 0xFFFF
+ tunnel mpls traffic-eng path-selection metric igp ! default: te
+ tunnel mpls traffic-eng autoroute announce
+ tunnel mpls traffic-eng autoroute metric relative -5 ! or: metric absolute 10
+ tunnel mpls traffic-eng record-route
+ tunnel mpls traffic-eng fast-reroute
+router ospf 1
+ mpls traffic-eng area 0
+ mpls traffic-eng router-id Loopback0             ! default: the OSPF router ID
+router isis
+ mpls traffic-eng level-2                         ! or level-1
+ mpls traffic-eng router-id Loopback0
+```
+
+Changes apply without resetting an adjacency; a tunnel moves without loss. In JSON:
+`mpls_traffic_eng`, at the top level, in a tunnel's `gre`, and under `ospf` and `isis`. [mpls-te.md](mpls-te.md)
+explains the commands, their limits and how to check a tunnel.
 
 ### LDP label allocation
 
@@ -5668,6 +5722,29 @@ interface eth2
  authentication port-control auto
  mab
  dot1x pae authenticator
+```
+
+Subscriber sessions ([subscribers.md](subscribers.md)): `policy-map type control NAME` with
+`class type control always event session-start` and in it
+`N authorize [aaa [list LIST] [password WORD]] identifier mac-address|remote-id|circuit-id|source-ip-address`;
+on interfaces `service-policy type control NAME` and `ip subscriber l2-connected|routed`, with
+`initiator dhcp` and `initiator unclassified mac-address|ip-address`. The interface is
+closed at once for every host that the servers do not admit, and for the router's own services
+on it:
+
+```
+aaa new-model
+aaa authorization network AUTHOR group radius
+aaa accounting network default start-stop group radius
+policy-map type control CUSTOMERS
+ class type control always event session-start
+  10 authorize aaa list AUTHOR password lanpass identifier mac-address
+interface eth1
+ ip address 10.20.0.1 255.255.255.0
+ service-policy type control CUSTOMERS
+ ip subscriber l2-connected
+  initiator dhcp
+  initiator unclassified mac-address
 ```
 
 MACsec ([macsec.md](macsec.md)): `key chain NAME macsec` with `key HEX` and in it
