@@ -51,11 +51,15 @@ func (s *SR) orderEnded(label uint32, sets bool, err error) {
 // deleteLabel orders a label out of the kernel, unless it is somebody else's by then: the
 // label space may have given it to LDP or a VPN since.
 func (s *SR) deleteLabel(l uint32) {
+	ours := func() bool {
+		o, held := s.labels.Owner(l)
+		return !held || strings.HasPrefix(o, "sr-")
+	}
 	err := s.dpw.do(l, false, func() error {
-		if o, held := s.labels.Owner(l); held && !strings.HasPrefix(o, "sr-") {
-			return nil
+		if d, ok := s.dp.(labelDeleter); ok {
+			return d.DeleteIf(l, ours)
 		}
-		return s.dp.Delete(l)
+		return s.dp.Delete(l) // a table of our own
 	})
 	if err != nil {
 		s.log.Warn("label delete", "label", l, "err", err)

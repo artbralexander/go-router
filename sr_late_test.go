@@ -194,7 +194,8 @@ func TestSRLateDeleteSparesNewOwner(t *testing.T) {
 	t.Parallel()
 	k := newStall(t)
 	s, f, a := testSR(newMainRIB(nil))
-	s.dp = stuckLabels{f, k, nil}
+	w := newMPLSFwd() // the one writer, for LDP too
+	s.dp = w.setLinux(stuckLabels{f, k, nil})
 	s.configure(testSRParams(), nil, nil)
 	key := srAdjKey{"isis", 3, "r2", false}
 	l, _ := s.adjLabel(key)
@@ -213,8 +214,11 @@ func TestSRLateDeleteSparesNewOwner(t *testing.T) {
 	if got, ok := a.Alloc("ldp"); !ok || got != l {
 		t.Fatalf("LDP got %d %v, want %d", got, ok, l)
 	}
-	f.Replace(l, []lfibPath{{NextHop: ip("10.0.0.9")}})
+	wrote := make(chan struct{})
+	go func() { defer close(wrote); _ = s.dp.Replace(l, []lfibPath{{NextHop: ip("10.0.0.9")}}) }()
+	time.Sleep(20 * time.Millisecond) // either order of the two must do
 	k.release()
+	<-wrote
 	s.dpw.flush()
 	if p, ok := f.get(l); !ok || p[0].NextHop != ip("10.0.0.9") {
 		t.Errorf("LDP's entry: %v %v", p, ok)

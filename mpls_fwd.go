@@ -323,7 +323,16 @@ func (f *mplsFwd) setLinux(dp mplsDataplane) mplsDataplane {
 type mplsFwdLDP struct{ f *mplsFwd }
 
 func (d mplsFwdLDP) Replace(label uint32, paths []lfibPath) error { return d.f.replace(label, paths) }
-func (d mplsFwdLDP) Delete(label uint32) error                    { return d.f.delete(label) }
+func (d mplsFwdLDP) Delete(label uint32) error                    { return d.f.delete(label, nil) }
+func (d mplsFwdLDP) DeleteIf(label uint32, ours func() bool) error {
+	return d.f.delete(label, ours)
+}
+
+// labelDeleter deletes a label if ours says so, asked when the table can be written: who
+// gets the label after that cannot have written it yet.
+type labelDeleter interface {
+	DeleteIf(label uint32, ours func() bool) error
+}
 
 func (f *mplsFwd) replace(label uint32, paths []lfibPath) error {
 	f.mu.Lock()
@@ -350,9 +359,12 @@ func (f *mplsFwd) replace(label uint32, paths []lfibPath) error {
 	return nil
 }
 
-func (f *mplsFwd) delete(label uint32) error {
+func (f *mplsFwd) delete(label uint32, ours func() bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ours != nil && !ours() {
+		return nil
+	}
 	if e := f.entries[label]; e != nil {
 		f.unmap(e)
 		delete(f.entries, label)
