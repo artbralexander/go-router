@@ -289,11 +289,8 @@ same "police 1 Mbit/s, IPv4 (bytes in 6 s)" 200000 1600000 tcp4
 same "police 1 Mbit/s, IPv6 (bytes in 6 s)" 200000 1600000 tcp6
 conf "interface lan0" "no service-policy input POLICE" "service-policy input SHAPED"
 sleep 2
-# which class a received packet gets is another matter (docs/qos.md, limits): here only
-# whether the packets go through the port's queues
-same "the queues for received traffic, IPv6" $N $((N + 50)) queued ifb-lan0 4242:10 "$V6"
-same "the queues for received traffic, IPv4" $N $((N + 50)) queued ifb-lan0 4242:10 10.2.0.2:9000
-echo "  ----  of $N IPv4 packets, $(queued ifb-lan0 4242:12 10.2.0.2:9000) were in the queue of their class"
+same "queue of a class for received traffic, IPv6" $N $((N + 50)) queued ifb-lan0 4246:110 "$V6"
+same "queue of a class for received traffic, IPv4" $N $((N + 50)) queued ifb-lan0 4246:120 10.2.0.2:9000
 conf "interface lan0" "no service-policy input SHAPED"
 
 echo "== policy routing =="

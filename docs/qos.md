@@ -230,6 +230,8 @@ eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -
   gives the reason. A port with [port access control](dot1x.md) or
   [subscriber sessions](subscribers.md) gets no queues there: its packets would pass by the
   access lists of its hosts.
+- What was in these queues does not meet the classes, `police` and `set` of the policy that a
+  [PPP user](aaa.md#speed) has for what he gets; his rate holds. `show ppp interface` says so.
 - In `show policy-map interface` and `tc` the classes have the handle `4246:` (output: `4242:`).
 - Shaping what has already crossed the line works because senders slow down: set the
   rate a little below the line's, so that the queue builds here and not at the provider. It does
@@ -260,9 +262,9 @@ Two kinds of policy need none of these rules, and their interface stays a member
   without `fair-queue`, as in the [home-router case](#the-home-router-case-a-wan-shaper-with-flow-queuing).
   Offloaded packets pass the queue like all others. They are missing in the packet counter of
   the class in `show policy-map interface`; the counters of the queue have them.
-- **Input, queues only** (`shape`, `bandwidth`, `priority`): the received packets come back
-  from the `ifb` device behind the point where the flowtable takes packets. The port's own
-  received traffic is therefore never offloaded.
+- **Input, queues only** (`shape`, `bandwidth`, `priority`): the packets go to the queues before
+  the flowtable would take them, and come back behind it. What the port receives is therefore
+  never offloaded.
 
 A policy that is attached, changed or removed loads the flowtable again, so it applies to
 connections that are already running.
@@ -521,10 +523,6 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 - **Policer bucket.** nftables' byte limiter keeps one second at the CIR in its bucket on
   top of `bc`, so after an idle period a policed class can send up to `CIR x 1 s + bc` at
   once. The long-term rate is the CIR. IOS's bucket is `bc` alone.
-- **Classes of received traffic share one queue.** With an input policy that has queues
-  for several classes, the received packets all wait in the queue of `class-default`: the
-  kernel does not show redirected packets to the hook that chooses the queue. The rate of the
-  `shape` around them, `police` and `set` work as configured.
 - `set precedence` writes the whole DSCP (`csP`), not only the three precedence bits.
 - `fair-queue cake` needs `sch_cake`, which the VM image's kernel has and the Docker
   lab's WSL2 kernel does not; there the queues are not installed and `show policy-map
