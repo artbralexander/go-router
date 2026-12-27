@@ -63,7 +63,7 @@ switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLAN
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
 srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp)
+vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, TI-LFA, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, home router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -498,7 +498,7 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp}; do
+  for l in ${2:-go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp}; do
     case $l in
       go) list+=("SCRIPT=kernel/gotests.sh bash lab/qos-vm.sh") ;;
       qos) list+=("bash lab/qos-vm.sh") ;;
@@ -514,6 +514,7 @@ s_vmkernel() {
       mvpn) list+=("bash lab/mvpn/run.sh") ;;
       shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
       sr-vm) list+=("bash lab/sr/run.sh") ;;
+      tilfa) list+=("bash lab/tilfa/run.sh") ;;
       flexalgo-vm) list+=("bash lab/flexalgo/run.sh") ;;
       te-vm) list+=("bash lab/te/run.sh") ;;
       ptp) list+=("bash lab/ptp/vm.sh") ;;

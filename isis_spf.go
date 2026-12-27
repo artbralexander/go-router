@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/binary"
+	"maps"
 	"math/bits"
 	"net/netip"
 	"sort"
+	"time"
 )
 
 type isisNodeInfo struct {
@@ -187,8 +189,9 @@ func (s *ISIS) spf(lv *isisLevel) {
 	s.srv6Learn(lv, nodes) // srv6_isis.go
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
+	var res6 isisSPFResult
 	if s.multiTopology() { // IPv6 has its own tree (isis_mt.go)
-		res6 := s.spfTree(lv, s.topoView(nodes, mtIPv6), mtIPv6)
+		res6 = s.spfTree(lv, s.topoView(nodes, mtIPv6), mtIPv6)
 		res.merge(res6)
 		lv.tree6 = res6.tree
 	}
@@ -210,13 +213,20 @@ func (s *ISIS) spf(lv *isisLevel) {
 			s.lv[1].dirty = true
 		}
 	}
-	s.srLevel(lv)   // sr_isis.go
-	s.flexLevel(lv) // flexalgo_isis.go
+	s.srLevel(lv)                                                   // sr_isis.go
+	s.flexLevel(lv)                                                 // flexalgo_isis.go
+	s.fastReroute(lv, 0, res.nodes, res.tree, res.ends, res.routes) // igp_lfa_proto.go: TI-LFA needs the SIDs
+	if res6.tree != nil {
+		s.fastReroute(lv, mtIPv6, res6.nodes, res6.tree, res6.ends, res.routes)
+	}
+	s.teAutoLevel(lv, res.nodes, res.tree, res.ends, res.routes) // te_auto.go: over the repair paths
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.
 type isisSPFResult struct {
+	nodes    map[isisNode]*isisNodeInfo
 	tree     map[isisNode]*isisVertex
+	ends     map[netip.Prefix]lfaEnds
 	routes   map[netip.Prefix]*Route
 	down     map[netip.Prefix]bool
 	leak     map[netip.Prefix]uint32
@@ -415,10 +425,7 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 			}
 		}
 	}
-	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
-	if mt == 0 {
-		s.teAutoLevel(lv, nodes, tree, ends, routes) // te_auto.go
-	}
+	res.nodes, res.ends = nodes, ends
 	return res
 }
 
@@ -477,23 +484,28 @@ func (s *ISIS) installRoutes() {
 	}
 	locators := s.flexLocRoutes(merged) // srv6_flex.go
 	s.tePublish()                       // te_isis.go
-	s.srPublish(merged)                 // before the RIB asks for labels (sr_isis.go)
-	s.summaryDiscards(merged)           // isis_summary.go
-	for n := 1; n <= 2; n++ {           // the same routes through tunnels (te_auto.go)
+	routes := maps.Clone(merged)
+	s.hold.keep(s.cfg.FastReroute.hold(), s.mrib.failures(), s.installed, routes, func(_ netip.Prefix, r *Route) uint32 { return r.Metric }, time.Now()) // igp_microloop.go
+	s.installed = maps.Clone(routes)
+	s.srPublish(merged, routes) // before the RIB asks for labels (sr_isis.go)
+	s.summaryDiscards(routes)   // isis_summary.go
+	for n := 1; n <= 2; n++ {   // the same routes through tunnels (te_auto.go)
 		if lv := s.lv[n]; lv != nil {
 			for p, r := range lv.auto {
 				if merged[p] == lv.routes[p] && merged[p] != nil {
-					merged[p] = r
+					routes[p] = r.teOver(routes[p])
 				}
 			}
 		}
 	}
-	for p, r := range locators { // last: they are no ordinary prefixes to the others above
-		if merged[p] == nil {
-			merged[p] = r
+	// last: they are no ordinary prefixes to the others above, and no failure of a link gives
+	// them a repair path or a wait, which would leave the algorithm's paths
+	for p, r := range locators {
+		if routes[p] == nil {
+			routes[p] = r
 		}
 	}
-	s.mrib.Replace("isis", merged)
+	s.mrib.Replace("isis", routes)
 }
 
 func sortedPrefixes(m map[netip.Prefix]*Route) []netip.Prefix {

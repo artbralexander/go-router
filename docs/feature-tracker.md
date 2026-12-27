@@ -66,6 +66,7 @@ unchanged. The change that finishes a feature updates its row here.
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart, summaries, distance | `router isis` | done (isis-parity) |
 | Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
 | OSPF, OSPFv3 and IS-IS act on a lost link at once, kernel and VPP | always on | done |
+| TI-LFA (RFC 9855) with MPLS labels for OSPFv2 and IS-IS, and microloop avoidance (RFC 8333) | `fast-reroute ti-lfa`, `fast-reroute per-prefix ti-lfa`, `microloop avoidance` | done (ti-lfa) |
 | Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
 | BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
@@ -331,7 +332,7 @@ These follow when what they build on is merged, in this order:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
+| TI-LFA with SRv6 (with MPLS labels it is done) | M | `srv6`, `ti-lfa` |
 | SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
 | Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 

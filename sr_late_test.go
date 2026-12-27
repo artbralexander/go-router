@@ -312,10 +312,11 @@ func TestSRRepairSparesFlexAlgo(t *testing.T) {
 	t.Parallel()
 	p := pfx("192.0.2.2/32")
 	v := srTestView()
-	v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}}
-	v.Flex = map[uint8]map[netip.Prefix]*srPrefix{128: {p: {Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 82, 10)}}}}
+	repair := &PathNH{Addr: ip("10.0.0.3"), Ifindex: 9}
+	v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 2, 10)}, Guard: true, Repair: repair}
+	v.Flex = map[uint8]map[netip.Prefix]*srPrefix{128: {p: {Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r2", 82, 10)}, Guard: true, Repair: repair}}}
 	res := srCompute(testSRParams(), []*srView{v}, nil, 1)
-	lfib := res.repaired(map[netip.Prefix]*Route{p: {Prefix: p, Proto: v.Proto, NextHop: ip("10.0.0.3"), Ifindex: 9}}, nil)
+	lfib := res.repaired(&failedPaths{ifs: map[int]bool{1: true}})
 	if e := lfib[16002]; len(e.Paths) != 1 || e.Paths[0].NextHop != ip("10.0.0.3") {
 		t.Errorf("16002 is not on the repair path: %+v", e)
 	}

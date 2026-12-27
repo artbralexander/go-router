@@ -749,8 +749,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
 | `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
-| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
-| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none. With [TI-LFA](routing.md#ti-lfa) also its segments, or why TI-LFA is not in use |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected, with segments; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |

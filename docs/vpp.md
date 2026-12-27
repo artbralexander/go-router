@@ -211,7 +211,8 @@ whether VPP runs or not:
   switch and VPP gets the new routes in batches like any others. VPP's own path preference is
   not used, because VPP would not learn of a BFD failure. With `bgp suppress-fib-pending`
   a route counts as installed when VPP has confirmed its batch.
-- **Fast reroute** of OSPF and IS-IS ([routing.md](routing.md#fast-reroute)) works the same way.
+- **Fast reroute** of OSPF and IS-IS ([routing.md](routing.md#fast-reroute)) works the same way,
+  and [TI-LFA](routing.md#ti-lfa) with it: VPP gets the repair as a route or label entry with up to 16 labels.
 - **Link state of the ports.** The mirror of a port keeps its carrier when the NIC loses its
   link. bgprouter subscribes to VPP's interface events (`want_interface_events`, on a
   connection of its own), and for an AF_PACKET port watches the kernel device behind it

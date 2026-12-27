@@ -536,6 +536,9 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 }
 
 func (o *OSPF6) spf() {
+	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left)+len(o.hold.ended) > 0 {
+		o.hold.farEnd(d, o.mrib, o.farEnds(), time.Now()) // igp_microloop.go
+	}
 	tbl := map[netip.Prefix]*route6{}
 	rtrs := map[uint32]*route6{}
 	offerRtr := func(rid uint32, r *route6) {
@@ -717,6 +720,12 @@ func (o *OSPF6) spf() {
 	o.discardRoutes(tbl, routes)                       // ospf6_opts.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
+	o.hold.keep(o.cfg.FastReroute.hold(), o.mrib.failures(), o.routes, routes, func(p netip.Prefix, _ *Route) uint32 {
+		if t := tbl[p]; t != nil {
+			return t.cost
+		}
+		return ^uint32(0)
+	}, time.Now()) // igp_microloop.go
 	o.routes = routes
 	moved := !maps.Equal(via, o.sham.via)
 	o.sham.via = via // before the RIB moves (ospf_area.go)

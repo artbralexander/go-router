@@ -168,12 +168,13 @@ other with segment routing.
   prefixes and the adjacency SIDs for IPv6 are advertised in the IPv6 topology (TLVs 237 and
   222) and follow its paths; the label blocks are the same for both. `multi-topology
   transition` advertises them in both forms.
-- **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
-  label for the same SID. The switch covers the packets this router puts the label on and
-  those that arrive with a prefix SID's label, in every forwarding backend;
-  `show mpls forwarding-table` shows the repair path while it is in use. A neighbor
-  without a label for the SID gets the packet without one, as on any path. Adjacency SIDs
-  are not repaired: they name the link that failed.
+- **[Fast reroute](routing.md#fast-reroute)**: a repair path to a neighbor uses that neighbor's
+  label for the same SID; with [TI-LFA](routing.md#ti-lfa) the labels of the segments come before
+  it. The switch covers the packets this router puts the label on and those that arrive with
+  a prefix SID's label, in every forwarding backend, also when other packets to the prefix
+  take a tunnel; `show mpls forwarding-table` shows the repair path while it is in use. A
+  neighbor without a label for the SID gets the packet without one, as on any path. Adjacency
+  SIDs are not repaired: they name the link that failed.
 - **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
   while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
   without `mpls ip` keeps its metric.
@@ -399,7 +400,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
   configuration with it is refused. A VRF's address family of `router ospfv3` ignores the
   command of its process.
-- No SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
+- No SR policies. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
   absolute label are read and not used.
 - Flexible algorithms: no fast reroute in an algorithm (it converges with SPF); no mapping
   server entries for one; no delay measurement; not over OSPF virtual or sham links. In

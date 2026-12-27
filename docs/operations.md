@@ -784,6 +784,9 @@ image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the t
 two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
 broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
 fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+Three more triangles (`ospf-fast`, `ospf6-fast`, `isis-fast`) have a bgprouter with
+[fast reroute and microloop avoidance](routing.md#microloop-avoidance) next to the one that stops:
+its route must be on the repair path at once and wait there, and at most 0.3 s may be lost.
 
 ## Sham link lab
 
@@ -1462,7 +1465,9 @@ with OSPFv2.
   stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
   must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
   and the lab counts the pings lost of packets the router labels and of packets that arrive
-  with a label. SKIP without MPLS in the kernel.
+  with a label. At the end the other neighbor stops being an alternate, and the same is done with
+  [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1547,6 +1552,9 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 |---|---|---|
 | A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
 | `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
+| `TI-LFA is configured but not used` | The reason follows on the same line | Usually `segment-routing mpls` is missing for the protocol, or the kernel has no MPLS |
+| `no repair path` although TI-LFA is on | `show isis segment-routing`: does every router on the way round have a label block, a node SID and adjacency SIDs? | Enable segment routing there and give each router its own index; two routers with the same prefix SID are not used as segments |
+| Traffic is lost a moment *after* the switch to the repair path | The other routers were slower than this one | `microloop avoidance protected`; a longer `rib-update-delay` if it happens when that ends |
 | Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
 | OSPF or IS-IS does not run on an interface, or its network is not advertised | `show ip ospf interface` or `show isis interface` says down; the log has `interface changed or gone` or `interface not ready` with `has no link` | The interface has no carrier or is shut down. A bridge or VLAN interface needs an active port. |
 | Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
@@ -1588,6 +1596,30 @@ Behind a switch almost all of the loss is BFD's detection time, which fast rerou
 shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
 update of the routes, which is little in a network of four routers. In one of the runs made while the
 lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
+
+## TI-LFA lab
+
+`bash lab/tilfa/run.sh` (`bash lab/test.sh vmkernel:tilfa`; `--keep`, `--shell` as for the
+inter-AS lab) runs in the VM, once with IS-IS and once with OSPFv2: a ring of one bgprouter
+and four FRR 10 routers in which no neighbor can be a loop-free alternate, with a second
+bgprouter behind it as PE. Two of the FRR routers wait two seconds before their SPF, so that
+a microloop shows. It measures one way, with a packet every 10 to 20 ms, a VPN that passes through the
+repairing router by label, and that router's own IPv4 and (IS-IS) IPv6 packets: loss of carrier without
+TI-LFA, with it, and with microloop avoidance too; then, still with it, a loss of carrier at the
+other end only, and a failure that only BFD notices. `isis` or `ospf` as an argument runs one
+protocol, `repeat=N` the last three failures N times. FRR's ospfd 10.2.1 can crash when it starts
+with an SPF delay of seconds and segment routing LSAs arrive before its first SPF, so the lab
+sets that delay after the network has converged.
+
+Measured there (traffic lost): about 2 s without TI-LFA, and the same with TI-LFA alone, because of
+the microloop; 0 to 20 ms with microloop avoidance as well. A loss of carrier at the other end
+only costs 0.05 to 0.8 s, until its link state arrives or BFD (3 x 300 ms) notices, and a failure
+that only BFD notices 0.6 to 0.9 s.
+
+The captures that count the packets are kept in memory, and one that dropped a packet fails the run.
+On the disk they once showed 3 to 11 s of loss that no router had: the disk of the VM waited for a
+busy host, `tcpdump` waited with its file, and the kernel dropped what it did not read. A failed
+check prints the changes in the routers' kernels and the times when the machine stood still.
 
 ## BGP options lab
 

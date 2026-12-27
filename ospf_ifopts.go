@@ -253,7 +253,11 @@ func addOSPFIfaceGrammar(g map[string]*cliNode) {
 	}
 	ospf := childNamed(childNamed(g[modeIf], "ip"), "ospf")
 	ospf.children = append(ospf.children,
-		frrIfNode(func(b *iosB, _ []string) *FRRIface { return &b.ospfIf(b.iface).FRRIface }),
+		frrIfNode(func(b *iosB, _ []string) *FRRIface { return &b.ospfIf(b.iface).FRRIface },
+			kw("ti-lfa", "Repair with segment routing", kw("disable", "Routes over the interface get no TI-LFA repair path").set(func(b *iosB, _ []string) error {
+				b.ospfIf(b.iface).NoTILFA = true
+				return nil
+			}))),
 		secs("retransmit-interval", "Time between retransmitting lost link state advertisements", func(i *OSPFIfaceConf, v int) { i.RetransmitInterval = v }),
 		secs("transmit-delay", "Link state transmit delay", func(i *OSPFIfaceConf, v int) { i.TransmitDelay = v }))
 	dead := childNamed(ospf, "dead-interval")

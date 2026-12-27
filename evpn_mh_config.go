@@ -497,7 +497,7 @@ func evpnInterfaceLines(p L2Port) (out []string) {
 // onlyBlocks: nothing but instances and segments is configured.
 func (e *EVPNConfig) onlyBlocks() bool {
 	return len(e.Instances)+len(e.Segments) > 0 && e.VTEP == "" && len(e.VNIs) == 0 &&
-		e.RouterID == "" && e.DelayRestore == nil && e.MACHold == nil
+		e.RouterID == "" && e.DelayRestore == nil && e.MACHold == nil && e.MACDuplication == nil && e.IPDuplication == nil
 }
 
 func renderEVPNGlobals(w func(int, string, ...any), e *EVPNConfig) {

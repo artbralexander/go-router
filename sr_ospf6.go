@@ -638,6 +638,7 @@ func (o *OSPF6) srPublish() {
 			continue // a discard route
 		}
 		pr := &srPrefix{Paths: r.paths(), Adverts: o.srAdverts(p, t)}
+		pr.guard(r)
 		if t.kind == r6Intra {
 			pr.Owners = attached[p]
 			slices.Sort(pr.Owners)

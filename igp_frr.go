@@ -6,14 +6,19 @@ package main
 //	router ospf 1 | ipv6 router ospf 1 | router ospfv3 1 / address-family
 //	 fast-reroute per-prefix enable [area A] prefix-priority low|high
 //	 fast-reroute per-prefix tie-break ATTRIBUTE [required] index N
+//	 fast-reroute per-prefix ti-lfa [area A [disable]]          (OSPFv2)
 //	 prefix-priority high route-map NAME
 //	router isis
 //	 fast-reroute per-prefix level-1|level-2 all|route-map NAME
 //	 fast-reroute tie-break level-1|level-2 ATTRIBUTE N
+//	 fast-reroute ti-lfa level-1|level-2 [maximum-metric N]
 //	interface eth0
 //	 ip ospf | ipv6 ospf | ospfv3 fast-reroute per-prefix candidate|protection disable
+//	 ip ospf fast-reroute per-prefix ti-lfa disable
 //	 isis fast-reroute candidate|protection level-1|level-2 disable
+//	 isis fast-reroute ti-lfa protection level-1|level-2 disable
 //
+// "ti-lfa" changes how the protected prefixes are repaired (igp_tilfa.go), not which.
 // Priority high protects host routes, or what the route-map permits; low protects every
 // route. IS-IS says so by level, OSPF by area.
 
@@ -35,6 +40,30 @@ type FRRConfig struct {
 	// Levels is IS-IS's: level-1, level-2 to "all" or "route-map NAME".
 	Levels map[string]string `json:"levels,omitempty"`
 	Ties   []FRRTie          `json:"tie_break,omitempty"`
+	// TILFA has the IS-IS levels that repair along the path after convergence.
+	TILFA map[string]*FRRTILFA `json:"ti_lfa_levels,omitempty"`
+	// TIAreas is OSPF's: by area ID, "" for every area; false takes an area out.
+	TIAreas map[string]bool `json:"ti_lfa_areas,omitempty"`
+	// Microloop is "microloop avoidance protected", the delay in milliseconds (0: 5 s)
+	// "microloop avoidance rib-update-delay" (igp_microloop.go).
+	Microloop      bool `json:"microloop_avoidance,omitempty"`
+	MicroloopDelay int  `json:"microloop_delay_ms,omitempty"`
+}
+
+// FRRTILFA is "fast-reroute ti-lfa" for a level.
+type FRRTILFA struct {
+	MaxMetric uint32 `json:"maximum_metric,omitempty"`
+}
+
+// tiArea reports whether an area uses TI-LFA.
+func (f *FRRConfig) tiArea(id uint32) bool {
+	if f == nil {
+		return false
+	}
+	if on, ok := f.TIAreas[u32ToAddr(id).String()]; ok {
+		return on
+	}
+	return f.TIAreas[""]
 }
 
 // FRRTie is one "tie-break" line; a lower index is looked at first.
@@ -49,6 +78,7 @@ type FRRTie struct {
 type FRRIface struct {
 	NoCandidate  bool `json:"fast_reroute_candidate_disable,omitempty"`  // never a repair path
 	NoProtection bool `json:"fast_reroute_protection_disable,omitempty"` // routes over it get none
+	NoTILFA      bool `json:"fast_reroute_ti_lfa_disable,omitempty"`     // routes over it get no TI-LFA
 }
 
 func (f FRRIface) lines() (out []string) {
@@ -58,6 +88,9 @@ func (f FRRIface) lines() (out []string) {
 	if f.NoProtection {
 		out = append(out, "fast-reroute per-prefix protection disable")
 	}
+	if f.NoTILFA {
+		out = append(out, "fast-reroute per-prefix ti-lfa disable")
+	}
 	return out
 }
 
@@ -66,6 +99,7 @@ func (f FRRIface) lines() (out []string) {
 type ISISFRR struct {
 	NoCandidate  []string `json:"candidate_disable,omitempty"`
 	NoProtection []string `json:"protection_disable,omitempty"`
+	NoTILFA      []string `json:"ti_lfa_protection_disable,omitempty"`
 }
 
 func (f *ISISFRR) lines() (out []string) {
@@ -78,6 +112,9 @@ func (f *ISISFRR) lines() (out []string) {
 	for _, l := range f.NoProtection {
 		out = append(out, "isis fast-reroute protection "+l+" disable")
 	}
+	for _, l := range f.NoTILFA {
+		out = append(out, "isis fast-reroute ti-lfa protection "+l+" disable")
+	}
 	return out
 }
 
@@ -87,7 +124,7 @@ func (f *ISISFRR) level(n int) FRRIface {
 		return FRRIface{}
 	}
 	l := fmt.Sprintf("level-%d", n)
-	return FRRIface{slices.Contains(f.NoCandidate, l), slices.Contains(f.NoProtection, l)}
+	return FRRIface{slices.Contains(f.NoCandidate, l), slices.Contains(f.NoProtection, l), slices.Contains(f.NoTILFA, l)}
 }
 
 var ospfFRRAttrs = []string{"broadcast-interface-disjoint", "downstream", "interface-disjoint", "lowest-metric", "node-protecting", "primary-path", "secondary-path"}
@@ -96,7 +133,7 @@ var ospfFRRAttrs = []string{"broadcast-interface-disjoint", "downstream", "inter
 var isisFRRAttrs = []string{"downstream", "lowest-backup-path-metric", "node-protecting", "primary-path", "secondary-path"}
 
 func (f *FRRConfig) empty() bool {
-	return f == nil || len(f.Areas) == 0 && len(f.Levels) == 0 && f.HighRouteMap == "" && len(f.Ties) == 0
+	return f == nil || len(f.Areas) == 0 && len(f.Levels) == 0 && f.HighRouteMap == "" && len(f.Ties) == 0 && len(f.TILFA) == 0 && len(f.TIAreas) == 0 && !f.Microloop && f.MicroloopDelay == 0
 }
 
 func (f *FRRConfig) routeMaps() (out []string) {
@@ -132,10 +169,23 @@ func (f *FRRConfig) validate(c *Config, proto string) error {
 			return fmt.Errorf("fast-reroute: bad level %q %q", l, what)
 		}
 	}
+	for l, t := range f.TILFA {
+		if proto != "isis" || l != "level-1" && l != "level-2" || t == nil || t.MaxMetric > 0xffffff {
+			return fmt.Errorf("fast-reroute ti-lfa: bad level %q", l)
+		}
+	}
+	for a, on := range f.TIAreas {
+		if ad, err := netip.ParseAddr(a); proto != "ospf" || a != "" && (err != nil || !ad.Is4()) || a == "" && !on {
+			return fmt.Errorf("fast-reroute per-prefix ti-lfa: bad area %q", a)
+		}
+	}
 	for _, rm := range f.routeMaps() {
 		if c.Policy == nil || c.Policy.RouteMaps[rm] == nil {
 			return fmt.Errorf("fast-reroute: route-map %q is not defined", rm)
 		}
+	}
+	if f.MicroloopDelay < 0 || f.MicroloopDelay > 60000 {
+		return fmt.Errorf("microloop avoidance rib-update-delay must be 1-60000 ms")
 	}
 	attrs := ospfFRRAttrs
 	if proto == "isis" {
@@ -239,6 +289,23 @@ func (f *FRRConfig) lines() (out []string) {
 	for _, l := range sortedKeys(f.Levels) {
 		out = append(out, "fast-reroute per-prefix "+l+" "+f.Levels[l])
 	}
+	for _, l := range sortedKeys(f.TILFA) {
+		s := "fast-reroute ti-lfa " + l
+		if m := f.TILFA[l].MaxMetric; m > 0 {
+			s += fmt.Sprintf(" maximum-metric %d", m)
+		}
+		out = append(out, s)
+	}
+	for _, a := range sortedKeys(f.TIAreas) {
+		s := "fast-reroute per-prefix ti-lfa"
+		if a != "" {
+			s += " area " + a
+		}
+		if !f.TIAreas[a] {
+			s += " disable"
+		}
+		out = append(out, s)
+	}
 	for _, t := range f.Ties {
 		if t.Level != "" {
 			out = append(out, fmt.Sprintf("fast-reroute tie-break %s %s %d", t.Level, t.Attr, t.Index))
@@ -249,6 +316,12 @@ func (f *FRRConfig) lines() (out []string) {
 			req = "required "
 		}
 		out = append(out, fmt.Sprintf("fast-reroute per-prefix tie-break %s %sindex %d", t.Attr, req, t.Index))
+	}
+	if f.Microloop {
+		out = append(out, "microloop avoidance protected")
+	}
+	if f.MicroloopDelay > 0 {
+		out = append(out, fmt.Sprintf("microloop avoidance rib-update-delay %d", f.MicroloopDelay))
 	}
 	if f.HighRouteMap != "" {
 		out = append(out, "prefix-priority high route-map "+f.HighRouteMap)
@@ -309,21 +382,26 @@ func addFRRGrammar(g map[string]*cliNode) {
 			}
 			ties = append(ties, kw(a, frrAttrHelp[a], kw("required", "Only such a repair path will do", index(6)), index(5)))
 		}
+		var ti []*cliNode
+		if m.mode == modeOSPF {
+			ti = append(ti, frrTINode(conf))
+		}
 		g[m.mode].children = append(g[m.mode].children,
 			kw("fast-reroute", "Loop-free alternates",
-				kw("per-prefix", "Repair path for each prefix",
+				kw("per-prefix", "Repair path for each prefix", append(ti,
 					kw("enable", "Compute repair paths",
 						kw("area", "One area", param("A.B.C.D", "OSPF area ID in IP address format", prio(6)),
 							param("<0-4294967295>", "OSPF area ID as a decimal value", prio(6))),
 						prio(4)),
-					kw("tie-break", "How to choose among several repair paths", ties...))),
+					kw("tie-break", "How to choose among several repair paths", ties...))...)),
+			frrMicroloopNode(conf),
 			kw("prefix-priority", "Priority of prefixes",
 				kw("high", "High priority", kw("route-map", "Prefixes a route-map permits",
 					param("WORD", "Route-map name").set(func(b *iosB, t []string) error { conf(b).HighRouteMap = t[3]; return nil }).key(3)))))
 	}
 
 	conf := frrConf(func(b *iosB) **FRRConfig { return &b.isis().FastReroute })
-	var per, ties []*cliNode
+	var per, ties, tis []*cliNode
 	for _, l := range isisLevelWords[:2] {
 		set := func(b *iosB, t []string) error {
 			f := conf(b)
@@ -344,10 +422,56 @@ func addFRRGrammar(g map[string]*cliNode) {
 			}).key(4)))
 		}
 		ties = append(ties, kw(l, help, as...))
+		tilfa := func(b *iosB, t []string) error {
+			f := conf(b)
+			if f.TILFA == nil {
+				f.TILFA = map[string]*FRRTILFA{}
+			}
+			f.TILFA[l] = &FRRTILFA{}
+			if len(t) > 4 {
+				f.TILFA[l].MaxMetric = uint32(atoi(t[4]))
+			}
+			return nil
+		}
+		tis = append(tis, kw(l, help, kw("maximum-metric", "Leave out repair paths with a higher metric",
+			param("<1-16777215>", "Metric").set(tilfa).key(3))).set(tilfa).key(3))
 	}
 	g[modeISIS].children = append(g[modeISIS].children, kw("fast-reroute", "Loop-free alternates",
 		kw("per-prefix", "Repair path for each prefix", per...),
-		kw("tie-break", "How to choose among several repair paths", ties...)))
+		kw("ti-lfa", "Repair along the path after convergence, with segment routing", tis...),
+		kw("tie-break", "How to choose among several repair paths", ties...)), frrMicroloopNode(conf))
+}
+
+func frrMicroloopNode(conf func(b *iosB) *FRRConfig) *cliNode {
+	return kw("microloop", "Loops while the network converges", kw("avoidance", "Stay on the repair path until the neighbors have converged",
+		kw("protected", "Prefixes with a repair path").set(func(b *iosB, _ []string) error { conf(b).Microloop = true; return nil }),
+		kw("rib-update-delay", "How long",
+			param("<1-60000>", "Milliseconds (5000)").set(func(b *iosB, t []string) error { conf(b).MicroloopDelay = atoi(t[3]); return nil }).key(3))))
+}
+
+// frrTINode is OSPFv2's "ti-lfa [area A [disable]]" under "fast-reroute per-prefix".
+func frrTINode(conf func(b *iosB) *FRRConfig) *cliNode {
+	set := func(b *iosB, t []string) error {
+		area := ""
+		if len(t) > 4 {
+			a, err := frrArea(t[4])
+			if err != nil {
+				return err
+			}
+			area = a
+		}
+		f := conf(b)
+		if f.TIAreas == nil {
+			f.TIAreas = map[string]bool{}
+		}
+		f.TIAreas[area] = len(t) < 6
+		return nil
+	}
+	area := func(name, help string) *cliNode {
+		return param(name, help, kw("disable", "Not in this area").set(set).key(5)).set(set).key(5)
+	}
+	return kw("ti-lfa", "Repair along the path after convergence, with segment routing",
+		kw("area", "One area", area("A.B.C.D", "OSPF area ID in IP address format"), area("<0-4294967295>", "OSPF area ID as a decimal value"))).set(set).key(3)
 }
 
 func frrConf(p func(b *iosB) **FRRConfig) func(b *iosB) *FRRConfig {
@@ -372,13 +496,13 @@ func frrArea(s string) (string, error) {
 }
 
 // frrIfNode is "fast-reroute" under the interface commands of OSPF.
-func frrIfNode(conf func(b *iosB, t []string) *FRRIface) *cliNode {
+func frrIfNode(conf func(b *iosB, t []string) *FRRIface, more ...*cliNode) *cliNode {
 	off := func(help string, f func(i *FRRIface)) *cliNode {
 		return kw("disable", help).set(func(b *iosB, t []string) error { f(conf(b, t)); return nil })
 	}
-	return kw("fast-reroute", "Loop-free alternates", kw("per-prefix", "Repair path for each prefix",
+	return kw("fast-reroute", "Loop-free alternates", kw("per-prefix", "Repair path for each prefix", append(more,
 		kw("candidate", "As a repair path", off("The interface is no repair path", func(i *FRRIface) { i.NoCandidate = true })),
-		kw("protection", "Of routes over the interface", off("Routes over the interface get no repair path", func(i *FRRIface) { i.NoProtection = true }))))
+		kw("protection", "Of routes over the interface", off("Routes over the interface get no repair path", func(i *FRRIface) { i.NoProtection = true })))...))
 }
 
 func isisFRRIfNode(ic func(b *iosB) *ISISIfaceConf) *cliNode {
@@ -400,5 +524,7 @@ func isisFRRIfNode(ic func(b *iosB) *ISISIfaceConf) *cliNode {
 	}
 	return kw("fast-reroute", "Loop-free alternates",
 		kw("candidate", "As a repair path", levels(func(f *ISISFRR) *[]string { return &f.NoCandidate }, "The interface is no repair path")...),
-		kw("protection", "Of routes over the interface", levels(func(f *ISISFRR) *[]string { return &f.NoProtection }, "Routes over the interface get no repair path")...))
+		kw("protection", "Of routes over the interface", levels(func(f *ISISFRR) *[]string { return &f.NoProtection }, "Routes over the interface get no repair path")...),
+		kw("ti-lfa", "Repair with segment routing", kw("protection", "Of routes over the interface",
+			levels(func(f *ISISFRR) *[]string { return &f.NoTILFA }, "Routes over the interface get no TI-LFA repair path")...)))
 }

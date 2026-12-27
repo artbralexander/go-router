@@ -587,6 +587,9 @@ func (c *areaRoute) better(cur *areaRoute) int {
 
 // spf recomputes the whole routing table (RFC 2328 section 16).
 func (o *OSPF) spf() {
+	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left)+len(o.hold.ended) > 0 {
+		o.hold.farEnd(d, o.mrib, o.farEnds(), time.Now()) // igp_microloop.go
+	}
 	tbl := map[netip.Prefix]*areaRoute{}
 	asbrs := map[uint32]*areaRoute{}
 	offer := func(r *areaRoute) {
@@ -788,6 +791,12 @@ func (o *OSPF) spf() {
 	o.discardRoutes(tbl, routes)                       // ospf_summary.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
+	o.hold.keep(o.cfg.FastReroute.hold(), o.mrib.failures(), o.routes, routes, func(p netip.Prefix, _ *Route) uint32 {
+		if t := tbl[p]; t != nil {
+			return t.cost
+		}
+		return ^uint32(0)
+	}, time.Now()) // igp_microloop.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	moved := !maps.Equal(via, o.sham.via)
