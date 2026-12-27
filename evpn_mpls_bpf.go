@@ -99,7 +99,7 @@ func evUniProgram(fdb, group, nh int) *bpfAsm {
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("found")
-	pwEncRest(a, evMaxLabels, false)
+	evEncRest(a)
 	return a
 }
 
@@ -124,7 +124,7 @@ func evWireProgram(group, nh int) *bpfAsm {
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("found")
-	pwEncRest(a, evMaxLabels, false)
+	evEncRest(a)
 	return a
 }
 
@@ -147,7 +147,7 @@ func evFloodProgram(tx, esitx int) *bpfAsm {
 	a.movK(r0, tcActShot)
 	a.exit()
 	a.label("found")
-	pwEncRest(a, evMaxLabels, false)
+	evEncRest(a)
 	return a
 }
 

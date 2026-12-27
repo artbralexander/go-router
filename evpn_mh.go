@@ -935,13 +935,13 @@ func (m *evpnMH) advertise(s *mhSeg) {
 		want[a.n] = true
 		if sig := fmt.Sprint(a.attrs.ExtCommunities, a.extra); s.sent[a.n] != sig {
 			s.sent[a.n] = sig
-			m.e.bgp.SetLocal(a.n, a.attrs, a.extra)
+			m.e.announce(a.n, a.attrs, a.extra)
 		}
 	}
 	for n := range s.sent {
 		if !want[n] {
 			delete(s.sent, n)
-			m.e.bgp.RemoveLocal(n)
+			m.e.retract(n)
 		}
 	}
 }
@@ -953,7 +953,7 @@ func (m *evpnMH) withdraw(s *mhSeg) {
 			r, _ := evpnFromKey(n.EVPN, nil)
 			if (r != nil && r.Type == evpnEthAD && r.EthTag == ethTagES) == first {
 				delete(s.sent, n)
-				m.e.bgp.RemoveLocal(n)
+				m.e.retract(n)
 			}
 		}
 	}

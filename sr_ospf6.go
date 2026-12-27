@@ -19,6 +19,7 @@ type ospf6SR struct {
 	dirty bool       // our SIDs may have to change
 	adjs  []srOwnAdj // as last published
 	read  *ospf6SRRead
+	locs  map[netip.Prefix]bool // SRv6 locators of others that this router routes to
 }
 
 // ospf6SRRead is what the extended LSAs of the others say.
@@ -40,6 +41,7 @@ type ospf6SRAdvert struct {
 type ext6Link struct {
 	router6Link
 	SIDs []srAdjSID
+	SRv6 []isisSID // srv6_ospf6.go
 }
 
 const lsa6RangeID = 1 << 31 // link state IDs from here on: the mapping server's LSAs
@@ -53,10 +55,10 @@ func (o *OSPF6) srOn() *srParams {
 
 // srLSA reports whether srOriginate looks after our LSA with key k.
 func (o *OSPF6) srLSA(k lsa6Key) bool {
-	if o.srOn() == nil {
+	if o.srOn() == nil && len(o.srv6Locators()) == 0 {
 		return false
 	}
-	return k.Type == lsa6RI || lsa6Extended(k.Type) && (!o.cfg.ExtendedOnly || k.Type == lsa6EIntraPfx && k.ID >= lsa6RangeID)
+	return k.Type == lsa6RI || k.Type == lsa6Locator || k.Type == lsa6LocatorAS || lsa6Extended(k.Type) && (!o.cfg.ExtendedOnly || k.Type == lsa6EIntraPfx && k.ID >= lsa6RangeID)
 }
 
 // ---------------------------------------------------------------- codec
@@ -186,11 +188,16 @@ func (o *OSPF6) srOwn(ps *srParams) map[netip.Prefix]ospfOwnSID {
 // srSubs returns what gives the items of our LSA with key k (of RFC 5340) their SIDs.
 func (o *OSPF6) srSubs(k lsa6Key, body []byte) e6Subs {
 	ps := o.srOn()
+	if k.Type == lsa6Router {
+		return e6Subs{link: func(l router6Link) (out []byte) {
+			if ps != nil {
+				out = o.srLinkSIDs(k.Scope, l)
+			}
+			return append(out, o.srv6LinkSIDs(k.Scope, l)...)
+		}}
+	}
 	if ps == nil {
 		return e6Subs{}
-	}
-	if k.Type == lsa6Router {
-		return e6Subs{link: func(l router6Link) []byte { return o.srLinkSIDs(k.Scope, l) }}
 	}
 	own := o.srOwn(ps)
 	// a border router passes on the SIDs of the prefixes it summarises; the penultimate
@@ -278,19 +285,26 @@ func (o *OSPF6) srLinkSIDs(area uint32, l router6Link) (out []byte) {
 	return out
 }
 
-// srOriginate brings the LSAs with our SIDs up to date.
+// srOriginate brings the LSAs with our SIDs up to date, for both data planes.
 func (o *OSPF6) srOriginate() {
-	ps := o.srOn()
-	if ps == nil {
+	ps, v6 := o.srOn(), len(o.srv6Locators()) > 0
+	if ps == nil && !v6 {
 		return // originateAll flushes them
 	}
 	want := map[lsa6Key][]byte{}
-	info := ospfSRInfo{Algos: []uint8{0}, SRGB: []SRBlock{ps.Global}}
-	if ps.HasLocal {
-		info.SRLB = []SRBlock{ps.Local}
+	info := ospfSRInfo{Algos: []uint8{0}}
+	if ps != nil {
+		info.SRGB = []SRBlock{ps.Global}
+		if ps.HasLocal {
+			info.SRLB = []SRBlock{ps.Local}
+		}
+	}
+	if v6 { // srv6_ospf6.go
+		info.SRv6, info.MSD = true, map[uint8]int{msdSRv6MaxSL: srv6MSD, msdSRv6MaxEndD: srv6MSD}
+		o.srv6LSAs(want)
 	}
 	var mapping []srMapping
-	if o.cfg.SR.AdvertiseMap {
+	if ps != nil && o.cfg.SR.AdvertiseMap {
 		for _, m := range ps.Mapping {
 			if m.Prefix.Addr().Is4() == o.v4 {
 				mapping = append(mapping, m)
@@ -334,14 +348,15 @@ func (o *OSPF6) srOriginate() {
 
 // srPending runs after origination and SPF: our SIDs depend on both.
 func (o *OSPF6) srPending() {
+	o.srv6Adjacencies() // srv6_ospf6.go
 	if !o.srs.dirty {
 		return
 	}
 	o.srs.dirty = false
+	o.srOriginate()
 	if o.srOn() == nil {
 		return
 	}
-	o.srOriginate()
 	if adjs, _ := o.srAdjs(); !slices.Equal(adjs, o.srs.adjs) && o.table != nil {
 		dirty := o.srs.dirty
 		o.srPublish() // a neighbor on a LAN that SPF does not see
@@ -441,6 +456,12 @@ func decodeE6Link(v []byte) (l ext6Link, ok bool) {
 	for _, s := range subs {
 		if a, is := decodeOSPF6AdjSID(s.t, s.v); is {
 			l.SIDs = append(l.SIDs, a)
+		}
+		if x, is := decodeOSPF6EndX(s.t, s.v); is {
+			if s.t == e6SubEndX {
+				x.Neighbor = u32ToAddr(l.NbrRouterID).String()
+			}
+			l.SRv6 = append(l.SRv6, x)
 		}
 	}
 	return l, ok

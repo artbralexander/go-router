@@ -13,7 +13,8 @@ engineering. How the protocols work is in [routing.md](routing.md); every comman
 All three run in the default table and in VRFs, on both dataplanes, and take most changes
 in place.
 
-SRv6 in IS-IS (RFC 9352) is described in [srv6.md](srv6.md), with what is missing.
+SRv6 in IS-IS (RFC 9352) and OSPFv3 (RFC 9513), which FRR has in IS-IS only, is described in
+[srv6.md](srv6.md), with what is missing.
 
 ## Interoperability problems fixed
 

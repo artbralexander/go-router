@@ -63,6 +63,7 @@ type OSPF6 struct {
 	vl                vlinks6   // ospf6_vlink.go
 	sr                *SR       // sr_ospf6.go
 	srs               ospf6SR
+	srv6              func() *srv6Node // srv6_ospf6.go; nil: no SRv6 in this instance
 
 	bfd       *BFD
 	ctx       context.Context

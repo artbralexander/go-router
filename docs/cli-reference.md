@@ -834,6 +834,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show ospfv3 segment-routing srv6 locators`, `show ipv6 ospf segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces in [OSPFv3](srv6.md#ospfv3), per area |
 | `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
@@ -883,13 +884,13 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
-| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
-| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn summary` | EVPN over MPLS or SRv6 ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels or SIDs, number of PEs and MACs, and why an instance is idle |
 | `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
 | `show l2vpn evpn evi <1-65535>` | One instance |
-| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label or SID, next hop and transport labels, or why it cannot be reached |
 | `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
-| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels or SIDs |
 | `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN
@@ -1429,6 +1430,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
+| `/api/ospf6/srv6` | SRv6 locators and SIDs in the OSPFv3 database, per area and router |
 | `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |

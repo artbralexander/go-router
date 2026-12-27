@@ -52,6 +52,18 @@ func (m *VRFs) srv6Import(n nlri, best *bgpPath) (sid netip.Addr, srv6 bool) {
 	return sid, true
 }
 
+// srv6ImportEVPN is srv6Import for the L3 service of an EVPN route.
+func (m *VRFs) srv6ImportEVPN(n nlri, best *bgpPath, field uint32, v6 bool) (sid netip.Addr, srv6 bool) {
+	sid, srv6, err := srv6FieldSID(best.Attrs, field, v6)
+	if err != nil {
+		m.log.Debug("EVPN route with an unusable SID", "route", n.String(), "err", err)
+	}
+	if err != nil || !srv6 || !best.src.peer.cfg.srv6VPN(famEVPN) {
+		return netip.Addr{}, srv6
+	}
+	return sid, true
+}
+
 // srv6Reach says why packets cannot be sent to a SID ("" when they can).
 func srv6Reach(global *MainRIB, st *srv6State, sid netip.Addr) string {
 	for _, l := range st.Locators {
@@ -174,12 +186,9 @@ func sidNet(sid netip.Addr, a *pathAttrs) netip.Prefix {
 	if !sid.IsValid() {
 		return netip.Prefix{}
 	}
-	bits := 128
-	if s, _ := a.srv6L3(); s.Block+s.Node >= 32 {
-		bits = min(s.Block+s.Node, 128)
-	}
-	p, _ := sid.Prefix(bits)
-	return p
+	s, _ := a.srv6L3()
+	s.SID = sid
+	return s.net()
 }
 
 // srv6Ref and srv6Unref count the imported routes per locator, for the border of the SR

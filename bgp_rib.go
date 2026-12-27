@@ -1241,7 +1241,7 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 			a = nil
 		}
 	} else if best != nil {
-		extra = best.extra
+		extra = evpnOutExtra(a, best)
 	}
 	if a == nil && isVPN(n.Fam) {
 		b.labelUnuse(n, s)
@@ -1394,7 +1394,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if fam == famEVPN && best.src == nil && !a.NextHop.IsValid() {
 		// a type 5 route with a VRF's MPLS label: our address, as in VPN routes
-		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() {
+		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() && len(best.Attrs.PrefixSID) == 0 {
 			return nil
 		}
 	}
@@ -1862,13 +1862,16 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.Labels = strconv.FormatUint(uint64(ls[0]), 10)
 		}
 	}
-	if svc, has := x.Attrs.srv6L3(); has { // srv6_bgp.go
+	if svc, has := x.Attrs.srv6L3(); has && n.Fam != famEVPN { // srv6_bgp.go
 		r.SIDBehavior = sidBehaviorName(svc.Behavior)
 		if sid, _, err := srv6RouteSID(x, n.Fam.is6p()); err == nil {
 			r.SID = sid.String()
 		} else {
 			r.SID = "unusable: " + err.Error()
 		}
+	}
+	if n.Fam == famEVPN {
+		r.evpnSIDs(n, x) // evpn_srv6.go
 	}
 	if !x.learned.IsZero() {
 		r.Age = time.Since(x.learned).Round(time.Second).String()

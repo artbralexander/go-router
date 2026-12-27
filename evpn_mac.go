@@ -242,7 +242,7 @@ func (e *EVPN) dropLocal(v *evpnVNI, mac string) {
 	}
 	delete(v.local, mac)
 	if l.sent != "" {
-		e.bgp.RemoveLocal(l.n)
+		e.retract(l.n)
 	}
 	if !l.esi.isZero() {
 		m, _ := net.ParseMAC(mac)
@@ -374,7 +374,7 @@ func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
 	}
 	if s := fmt.Sprint(l.esi, l.seq, l.sticky, l.active || l.esi.isZero()); s != l.sent {
 		l.n, l.sent = n, s
-		e.bgp.SetLocal(n, a, extra)
+		e.announce(n, a, extra)
 	}
 }
 

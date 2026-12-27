@@ -226,8 +226,8 @@ func (c *Config) settleBGPAFOptions() error {
 		for k, o := range n.AFOptions {
 			fam := canonFamily(k)
 			if fam == "evpn" && !vrf {
-				if o != (NeighborAFOptions{PeerType: o.PeerType}) || o.PeerType != "" && o.PeerType != peerFabricExternal {
-					return fmt.Errorf("%s: af_options: evpn has peer_type only, which is %s", where, peerFabricExternal)
+				if o != (NeighborAFOptions{PeerType: o.PeerType, SRv6: o.SRv6}) || o.PeerType != "" && o.PeerType != peerFabricExternal {
+					return fmt.Errorf("%s: af_options: evpn has encapsulation_srv6 and peer_type only, which is %s", where, peerFabricExternal)
 				}
 				out[fam] = o
 				continue
@@ -247,7 +247,7 @@ func (c *Config) settleBGPAFOptions() error {
 				return fmt.Errorf("%s: capability orf, dmzlink-bw and unsuppress-map apply to IPv4 and IPv6 unicast", where)
 			}
 			if o.SRv6 && slices.Contains(afoRouteFams, fam) {
-				return fmt.Errorf("%s: encapsulation-type srv6 applies to VPNv4 and VPNv6", where)
+				return fmt.Errorf("%s: encapsulation-type srv6 applies to VPNv4, VPNv6 and EVPN", where)
 			}
 			out[fam] = o
 		}

@@ -116,8 +116,10 @@ type Router struct {
 	bgpRef  atomic.Pointer[BGP]      // for readers outside stateMu
 	srv6    atomic.Pointer[srv6Node] // segment routing over IPv6 (srv6.go)
 	// who follows its state (srv6Changed)
-	srv6VRFs atomic.Pointer[VRFs]
-	srv6ISIS atomic.Pointer[ISIS]
+	srv6VRFs  atomic.Pointer[VRFs]
+	srv6ISIS  atomic.Pointer[ISIS]
+	srv6OSPF6 atomic.Pointer[OSPF6]
+	srv6EVPN  atomic.Pointer[evSRv6]
 	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
 	raIfaces atomic.Pointer[[]string]
 	cfgPath  string

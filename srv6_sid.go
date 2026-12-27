@@ -31,6 +31,10 @@ const (
 	sidEndDT6  uint16 = 18
 	sidEndDT4  uint16 = 19
 	sidEndDT46 uint16 = 20
+	sidEndDX2  uint16 = 21
+	sidEndDX2V uint16 = 22
+	sidEndDT2U uint16 = 23
+	sidEndDT2M uint16 = 24
 	sidUN      uint16 = 43 // End with NEXT-CSID
 	sidUNPSP   uint16 = 44
 	sidUA      uint16 = 52 // End.X with NEXT-CSID
@@ -39,6 +43,10 @@ const (
 	sidUDT6    uint16 = 62
 	sidUDT4    uint16 = 63
 	sidUDT46   uint16 = 64
+	sidUDX2    uint16 = 65
+	sidUDX2V   uint16 = 66
+	sidUDT2U   uint16 = 67
+	sidUDT2M   uint16 = 68
 	sidOpaque  uint16 = 0xffff
 )
 
@@ -46,12 +54,13 @@ var sidNames = map[uint16]string{
 	sidEnd: "End", 2: "End (PSP)", 3: "End (USP)", 4: "End (PSP, USP)",
 	sidEndX: "End.X", 6: "End.X (PSP)", 7: "End.X (USP)", 8: "End.X (PSP, USP)",
 	sidEndDX6: "End.DX6", sidEndDX4: "End.DX4", sidEndDT6: "End.DT6", sidEndDT4: "End.DT4", sidEndDT46: "End.DT46",
-	21: "End.DX2", 22: "End.DX2V", 23: "End.DT2U", 24: "End.DT2M",
+	sidEndDX2: "End.DX2", sidEndDX2V: "End.DX2V", sidEndDT2U: "End.DT2U", sidEndDT2M: "End.DT2M",
 	28: "End (USD)", 29: "End (PSP, USD)", 30: "End (USP, USD)", 31: "End (PSP, USP, USD)",
 	32: "End.X (USD)", 33: "End.X (PSP, USD)", 34: "End.X (USP, USD)", 35: "End.X (PSP, USP, USD)",
 	sidUN: "uN", sidUNPSP: "uN (PSP)", 45: "uN (USP)", 46: "uN (PSP, USP)", 47: "uN (USD)", 48: "uN (PSP, USD)", 49: "uN (USP, USD)", 50: "uN (PSP, USP, USD)",
 	sidUA: "uA", 53: "uA (PSP)", 54: "uA (USP)", 55: "uA (PSP, USP)", 56: "uA (USD)", 57: "uA (PSP, USD)", 58: "uA (USP, USD)", 59: "uA (PSP, USP, USD)",
 	sidUDX6: "uDX6", sidUDX4: "uDX4", sidUDT6: "uDT6", sidUDT4: "uDT4", sidUDT46: "uDT46",
+	sidUDX2: "uDX2", sidUDX2V: "uDX2V", sidUDT2U: "uDT2U", sidUDT2M: "uDT2M",
 	sidOpaque: "opaque",
 }
 
@@ -106,6 +115,12 @@ func (l srv6Loc) behavior(b uint16) uint16 {
 			return sidUDT6
 		case sidEndDT46:
 			return sidUDT46
+		case sidEndDX2:
+			return sidUDX2
+		case sidEndDT2U:
+			return sidUDT2U
+		case sidEndDT2M:
+			return sidUDT2M
 		}
 	}
 	return b
