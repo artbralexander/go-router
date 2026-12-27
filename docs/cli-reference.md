@@ -749,8 +749,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
 | `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
-| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
-| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none. With [TI-LFA](routing.md#ti-lfa) also its segments, or why TI-LFA is not in use |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected, with segments; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
@@ -834,6 +834,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show ospfv3 segment-routing srv6 locators`, `show ipv6 ospf segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces in [OSPFv3](srv6.md#ospfv3), per area |
 | `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
@@ -885,13 +886,13 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
-| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
-| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn summary` | EVPN over MPLS or SRv6 ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels or SIDs, number of PEs and MACs, and why an instance is idle |
 | `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
 | `show l2vpn evpn evi <1-65535>` | One instance |
-| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label or SID, next hop and transport labels, or why it cannot be reached |
 | `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
-| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels or SIDs |
 | `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
 
 ## L2VPN
@@ -1432,6 +1433,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
 | `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
+| `/api/ospf6/srv6` | SRv6 locators and SIDs in the OSPFv3 database, per area and router |
 | `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
@@ -1487,7 +1489,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
-| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, `speed_problem` when the kernel did not take it, and `speed_note` when some traffic does not meet all of it |
+| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, and `speed_problem` when the kernel did not take it |
 | `/api/subscribers` | [Subscriber sessions](subscribers.md): `interfaces` (`state` is `closed`, `down`, `absent` or `idle`, with `problem` and `notes`), `sessions`, `failures` (refused hosts, 32 at most), `logins_waiting`, `refused_hosts`, `session_limit`, `accounting` |
 | `/api/subscribers/clear` | `POST`, local socket only, with any of `?interface=IF`, `?host=MAC or address`, `?id=ID`, `?user=NAME`: ends the sessions that fit all, answers `{"cleared": N}` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |

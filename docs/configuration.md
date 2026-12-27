@@ -2371,6 +2371,9 @@ router isis
  segment-routing srv6 locator MAIN
  segment-routing srv6 locator FAST
 !
+ipv6 router ospf 1                             ! or router ospfv3 1
+ segment-routing srv6 locator MAIN
+!
 router bgp 65000
  address-family vpnv4
   neighbor 2001:db8:ffff::2 encapsulation-type srv6
@@ -3077,29 +3080,41 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 
 ## Fast reroute
 
-Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)), with
-the commands of IOS. Nothing is computed without the first line of each block.
+Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)),
+[TI-LFA](routing.md#ti-lfa) and [microloop avoidance](routing.md#microloop-avoidance), with the commands of IOS. Nothing is computed without the first line of each block.
 
 ```
 router ospf 1                    ! ipv6 router ospf N, router ospfv3 N and its address families the same
  fast-reroute per-prefix enable [area A] prefix-priority low|high
  fast-reroute per-prefix tie-break ATTRIBUTE [required] index 1-255
  prefix-priority high route-map NAME
+ fast-reroute per-prefix ti-lfa [area A [disable]]     ! router ospf N only
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000          ! milliseconds, default 5000
 !
 router isis
  fast-reroute per-prefix level-1|level-2 all|route-map NAME
  fast-reroute tie-break level-1|level-2 ATTRIBUTE 1-255
+ fast-reroute ti-lfa level-1|level-2 [maximum-metric 1-4294967295]
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000
 !
 interface eth1
  ip ospf fast-reroute per-prefix candidate disable     ! never a repair path
  ip ospf fast-reroute per-prefix protection disable    ! no repair paths for the routes over it
  ipv6 ospf fast-reroute per-prefix candidate|protection disable       ! also ospfv3 [N] [ipv4|ipv6]
  isis fast-reroute candidate|protection level-1|level-2 disable
+ ip ospf fast-reroute per-prefix ti-lfa disable        ! plain alternates only for the routes over it
+ isis fast-reroute ti-lfa protection level-1|level-2 disable
 ```
 
 - `prefix-priority low` protects every prefix. `high` protects only those with priority high: host
   routes (/32, /128), or what the route-map of `prefix-priority high` permits. A line with
   `area` replaces the general one for that area.
+- `ti-lfa` needs `segment-routing mpls` for the protocol and one of the lines that enable fast
+  reroute. With `area A` it is for that area only, or with `disable` not for that area.
+  `maximum-metric` refuses repair paths that cost more.
+- `microloop avoidance rib-update-delay` changes the delay; without `microloop avoidance protected` it does nothing.
 - `tie-break` lines replace the default order of the choice among several alternates. The
   lowest index is looked at first; each line keeps the alternates that have the attribute, if
   any has it. With `required` the others are out, even if none is left.
@@ -4449,14 +4464,15 @@ Without the last line this router must be the only gateway between the two sides
 multisite border-gateway` is the default. JSON: `evpn.multisite_site`; `vni` and `access_vfi` on an entry of
 `l2vpn.bridge_domains`. See [evpn-multisite.md](evpn-multisite.md).
 
-## EVPN over MPLS
+## EVPN over MPLS and SRv6
 
 ```
 l2vpn evpn
  router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
 !
 l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
- encapsulation mpls                     ! the default and the only one
+ encapsulation mpls                     ! the default; or srv6, then with a locator:
+ segment-routing srv6 locator MAIN      ! SIDs of this instance ("encapsulation srv6" only)
  rd ASN:NN                              ! default PE-address:instance
  route-target import|export|both ASN:NN ! default ASN:instance
  control-word                           ! off by default
@@ -4485,10 +4501,12 @@ l2vpn evpn ethernet-segment 2
 ```
 
 The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
-to every PE (LDP or BGP labels), or a direct link.
+to every PE (LDP or BGP labels), or a direct link. With `encapsulation srv6` they need
+`neighbor X encapsulation-type srv6` in that family, and the router [SRv6](#segment-routing-over-ipv6-srv6);
+see [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6). All instances of a router have the same encapsulation.
 
 JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
-`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`encapsulation`, `srv6_locator`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
 `interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
 `advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
 [evpn-mpls.md](evpn-mpls.md).

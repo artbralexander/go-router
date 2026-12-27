@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -318,6 +319,10 @@ var (
 	mhProcStart = time.Now()
 	mhLinks     mhLinkState
 	mhLinksMPLS mhLinkState // of the instances over MPLS
+
+	// The units of the router are being started. This may take longer than the start-up
+	// delay, which says nothing then.
+	routerStarting atomic.Bool
 )
 
 type mhLinkState struct {
@@ -354,7 +359,7 @@ func (l *mhLinkState) heldFor(c *Config, plan func(*Config) mhPlan) map[string]b
 		return nil
 	}
 	p := plan(c)
-	if time.Since(mhProcStart) >= time.Duration(p.Delay)*time.Second {
+	if p.Delay == 0 || !routerStarting.Load() && time.Since(mhProcStart) >= time.Duration(p.Delay)*time.Second {
 		return nil
 	}
 	out := map[string]bool{}

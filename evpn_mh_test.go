@@ -485,6 +485,8 @@ type mhRig struct {
 	clock time.Time
 	nodes map[string]*mhNode
 	off   map[string]bool // VTEPs whose sessions are down
+	src   *session        // of the routes; nil: any
+	step  func() bool     // what else moves; true: something did
 }
 
 const (
@@ -550,8 +552,12 @@ var mhTestESI = esiType3(hwaddr("44:38:39:ff:ff:01"), 1)
 // sync exchanges routes until nothing changes.
 func (r *mhRig) sync() {
 	r.t.Helper()
+	src := r.src
+	if src == nil {
+		src = &session{}
+	}
 	for i := 0; i < 50; i++ {
-		busy := false
+		busy := r.step != nil && r.step()
 		for _, from := range slices.Sorted(maps.Keys(r.nodes)) {
 			now := map[nlri]*bgpPath{}
 			f := r.nodes[from]
@@ -579,7 +585,7 @@ func (r *mhRig) sync() {
 					}
 				}
 				for n, p := range now {
-					sig := fmt.Sprint(p.Attrs.ExtCommunities, p.Attrs.PMSI, p.extra)
+					sig := fmt.Sprint(p.Attrs.ExtCommunities, p.Attrs.PMSI, p.Attrs.PrefixSID, p.extra)
 					if r.off[to] || seen[n] == sig {
 						continue
 					}
@@ -589,7 +595,7 @@ func (r *mhRig) sync() {
 					if err != nil {
 						r.t.Fatal(err)
 					}
-					tn.e.process(evpnEvent{ns[0], &bgpPath{src: &session{}, Attrs: p.Attrs, extra: extras[ns[0]]}})
+					tn.e.process(evpnEvent{ns[0], &bgpPath{src: src, Attrs: p.Attrs, extra: extras[ns[0]]}})
 					busy = true
 				}
 				tn.e.mh.run()

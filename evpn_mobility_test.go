@@ -294,3 +294,21 @@ func TestEVPNMobilityConfig(t *testing.T) {
 		t.Errorf("one MAC twice: %v", err)
 	}
 }
+
+// The limits belong into the block of all of EVPN, also when there are only instances: under
+// the block before it the saved configuration would not load.
+func TestEVPNDuplicationBesideInstances(t *testing.T) {
+	for _, line := range []string{"mac duplication limit 9 time 60", "ip duplication limit 9 time 60 freeze permanent"} {
+		c, err := parseIOS("router bgp 65001\nl2vpn evpn\n " + line + "\nl2vpn evpn instance 7 vlan-based\n rd 65001:100\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := renderIOS(c)
+		if !strings.Contains(out, "l2vpn evpn\n "+line+"\n") {
+			t.Errorf("%s is not in its block:\n%s", line, out)
+		}
+		if _, err := parseIOS(out); err != nil {
+			t.Errorf("%s: the saved configuration does not load: %v", line, err)
+		}
+	}
+}

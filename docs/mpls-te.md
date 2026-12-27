@@ -201,7 +201,8 @@ would not know the label under the tunnel's.
 
 **`autoroute announce`** (`te_auto.go`) leaves SPF alone. When an IGP hands its routes to the RIB,
 those whose path passes a tunnel's tail get the tunnel as next hop, with the plain route as backup
-(`Route.Backup`), which the RIB uses in the same moment the tunnel goes down. The tunnel is not
+(`Route.Backup`), which the RIB uses in the same moment the tunnel goes down. With
+[fast reroute](routing.md#fast-reroute) that route has its repair path as a backup of its own, for when both have failed. The tunnel is not
 advertised as a link. RSVP follows the TE database and explicit routes, never the RIB, so a
 tunnel cannot carry its own signalling. `TestTEAutorouteLoopFree` follows packets through random
 networks full of tunnels.

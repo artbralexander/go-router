@@ -258,8 +258,8 @@ func TestADRouteWithoutLabel(t *testing.T) {
 		n, extra := (&evpnRoute{Type: evpnEthAD, RD: rdIP(ip("10.0.0.2"), uint16(x.rd)), ESI: multisiteESI(5), Labels: []uint32{x.label}}).nlri()
 		r, ok := e.resolveES(n, &bgpPath{src: &session{}, extra: extra, Attrs: &pathAttrs{NextHop: ip("10.0.0.2"),
 			ExtCommunities: []uint64{routeTarget(65000, x.rt), l2AttrEC(gwFwd, 0), encapVXLAN()}}})
-		if ok != (x.want != 0) || r.vni != x.want || ok && r.flags != gwFwd {
-			t.Errorf("%+v: vni %d flags %d, %v", x, r.vni, r.flags, ok)
+		if ok != (x.want != 0) || r.vni != x.want || ok && r.role != gwFwd {
+			t.Errorf("%+v: vni %d flags %d, %v", x, r.vni, r.role, ok)
 		}
 	}
 }

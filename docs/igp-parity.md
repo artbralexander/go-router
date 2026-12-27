@@ -13,7 +13,8 @@ engineering. How the protocols work is in [routing.md](routing.md); every comman
 All three run in the default table and in VRFs, on both dataplanes, and take most changes
 in place.
 
-SRv6 in IS-IS (RFC 9352) is described in [srv6.md](srv6.md), with what is missing.
+SRv6 in IS-IS (RFC 9352) and OSPFv3 (RFC 9513), which FRR has in IS-IS only, is described in
+[srv6.md](srv6.md), with what is missing.
 
 ## Interoperability problems fixed
 
@@ -97,7 +98,7 @@ have unit tests only.
 | Traffic engineering | `mpls-te` | `mpls traffic-eng area N`, with RSVP-TE tunnels, which FRR has not ([mpls-te.md](mpls-te.md)); `lab/te` | yes |
 | Inter-AS TE links, PCE | `mpls-te inter-as`, `pce` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes, with adjacency SIDs, a mapping server and LDP interworking |
-| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | partial: no TI-LFA, which needs segment routing. FRR has no LFA for OSPF |
+| Fast reroute | `fast-reroute ti-lfa [node-protection]` | `fast-reroute per-prefix ...` (LFA, RFC 5286), OSPFv2 and OSPFv3 | yes for OSPFv2 (`fast-reroute per-prefix ti-lfa`); OSPFv3 has LFA only. FRR has no LFA for OSPF |
 | Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | the same; every change without the line | yes |
 | Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
@@ -172,7 +173,7 @@ have unit tests only.
 | BFD | `isis bfd [profile]` | `isis bfd` | partial: no profile per circuit |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
 | Graceful restart (RFC 8706) | not implemented | `nsf ietf`, helper on by default | yes, but for the SA bit |
-| Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: no remote LFA (it needs targeted LDP sessions set up on demand), no TI-LFA |
+| Fast reroute | LFA, remote LFA, TI-LFA | `fast-reroute per-prefix ...` (LFA) | partial: LFA and TI-LFA, no remote LFA (it needs targeted LDP sessions set up on demand) |
 | Traffic engineering | `mpls-te` | `mpls traffic-eng level-1\|level-2` ([mpls-te.md](mpls-te.md)); `lab/te` | yes |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
 | Flexible algorithms | `flex-algo N`, `affinity-map` | [the same](segment-routing.md#flexible-algorithms) | yes, and `prefix-metric` |

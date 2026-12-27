@@ -2,12 +2,18 @@ hostname rtr
 vrf def v1
  rd 65000:1
  exit
+int lo6
+ vrf for v1
+ ipv6 addr 2001:db8:f2::1 ffff:ffff:ffff:ffff::
+ exit
 router ospf6 1
  vrf v1
  router 192.0.2.2
  segrout 100 base 17000
  area 0 enable
  area 0 segrout
+ srv6 lo6
+ area 0 srv6
  exit
 int lo0
  vrf for v1

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // SRv6Status is /api/srv6.
@@ -104,6 +105,13 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 		}
 		reply(w, r.isis.SRv6Status())
 	})
+	mux.HandleFunc("GET /api/ospf6/srv6", func(w http.ResponseWriter, _ *http.Request) {
+		if r.ospf6 == nil {
+			http.Error(w, igpNotConfigured("ospf6", ""), http.StatusNotFound)
+			return
+		}
+		reply(w, r.ospf6.SRv6Status()) // srv6_ospf6.go
+	})
 }
 
 // ---------------------------------------------------------------- CLI
@@ -174,6 +182,8 @@ func (c *cliCtx) showSRv6SIDs() error {
 		switch {
 		case s.VRF != "":
 			ctx = "vrf " + s.VRF
+		case strings.HasPrefix(s.Owner, "evi:"): // the interface is a device of the EVPN dataplane
+			ctx = "evi " + strings.Split(s.Owner, ":")[1]
 		case s.Iface != "":
 			ctx = s.Iface + " " + s.Neighbor.String()
 		}

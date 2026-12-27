@@ -612,3 +612,15 @@ func (k *evpnMPLSKernel) SetKnown(string, net.HardwareAddr, bool) error         
 func (k *evpnMPLSKernel) SetFilter([]mhFilterPort, map[netip.Addr]uint32) error { return nil }
 func (k *evpnMPLSKernel) FilterDrops(port string) (uint64, uint64)              { return 0, k.ev.SplitDrops(port) }
 func (k *evpnMPLSKernel) DeleteVNI(*evpnVNI) error                              { return nil }
+
+// KeepNeighbors asks for an entry of each neighbor as a packet would do. Nothing waits for
+// the answer.
+func (d *linuxL2DP) KeepNeighbors(l []evNear) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	const ntfUse = 1
+	for _, h := range l {
+		_ = d.nl.request(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE,
+			rtattr(ndmsgFamily(syscall.AF_INET6, h.Ifindex, 0, ntfUse), ndaDst, h.Addr.WithZone("").AsSlice()))
+	}
+}

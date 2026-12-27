@@ -206,6 +206,8 @@ func (o *OSPF6) lsaText(l *lsa6) (out []string) {
 		pfxs(ps)
 	case lsa6RI:
 		out = append(out, ospfRIText(b)...)
+	case lsa6Locator, lsa6LocatorAS:
+		out = append(out, ospf6LocatorText(b)...)
 	default:
 		if !lsa6Extended(l.Type) {
 			p("Data: %x", b)
@@ -244,6 +246,9 @@ func ospfRIText(b []byte) (out []string) {
 	if i.Algos != nil {
 		p("Algorithms: %s", strings.Trim(fmt.Sprint(i.Algos), "[]"))
 	}
+	if i.SRv6 {
+		p("SRv6: supported")
+	}
 	if i.Pref != nil {
 		p("SRMS Preference: %d", *i.Pref)
 	}
@@ -264,6 +269,9 @@ func (o *OSPF6) extendedText(l *lsa6) (out []string) {
 				} else {
 					p("Adjacency SID: label %d, Local Interface ID: %d, Neighbor Router ID: %s", s.Label, k.IfaceID, u32ToAddr(k.NbrRouterID))
 				}
+			}
+			for _, s := range k.SRv6 {
+				p("SRv6 adjacency SID: %s %s, Local Interface ID: %d, Neighbor Router ID: %s", s.SID, s.Name, k.IfaceID, s.Neighbor)
 			}
 		case e6InterPfx, e6External, e6IntraPfx:
 			e, ok := parseE6Prefix(t.v)
@@ -363,7 +371,9 @@ func ospfv3MoreShow(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)
 			c.ospfv3Head(i)
 			writeShamLinks(c.out, i.ShamLinks, i.ShamRoutes)
 		})),
-		kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { // sr_ospf6.go
+		kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs",
+			kw("srv6", "Segment routing over IPv6",
+				kw("locators", "Locators and SIDs the routers announce").do(func(c *cliCtx, _ []string) error { return c.showOSPF6SRv6() }))).do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { // sr_ospf6.go
 			name := "ospf6"
 			if i.Family == "ipv4" {
 				name = ospf6IPv4

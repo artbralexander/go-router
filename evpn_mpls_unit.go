@@ -15,16 +15,17 @@ import (
 
 func (r *Router) evpnMPLSUnit() *unit {
 	type base struct {
-		PE  netip.Addr
-		ASN uint32
+		PE, ID netip.Addr
+		ASN    uint32
+		SRv6   bool
 	}
 	of := func(c *Config) *base {
 		if p, _ := planEVPNMPLS(c); p != nil {
-			return &base{p.PE, p.ASN}
+			return &base{p.PE, p.ID, p.ASN, p.SRv6}
 		}
 		return nil
 	}
-	return &unit{name: "evpn-mpls", class: classProtocol, deps: []string{"bgp"},
+	return &unit{name: "evpn-mpls", class: classProtocol, deps: []string{"bgp", "srv6"},
 		spec: func(c *Config) any {
 			p := runPlanEVPNMPLS(c)
 			if p == nil {
@@ -39,7 +40,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 		},
 		restart: func(old, new *Config) string {
 			if a, b := of(old), of(new); a == nil || b == nil || *a != *b {
-				return "the PE address or the AS changed"
+				return "the PE address, the AS or the encapsulation changed"
 			}
 			return ""
 		},
@@ -81,11 +82,15 @@ func (r *Router) evpnMPLSUnit() *unit {
 				return ch, func() { r.mrib.Unsubscribe(ch) }
 			}
 			e.mpls.core = r.evpnCore
+			if x := e.mpls.sr; x != nil {
+				e.mpls.core = func() []string { return nil } // the SR domain is the runtime's (srv6.go)
+				r.evpnOverSRv6(x)
+			}
 			e.mh.setPlan(planMHMPLS(c))
 			e.irb.plan, e.irb.local = planIRBMPLS(c), r.st.hosts
 			e.mobil = planMobility(c).limits()
 			e.mh.watch = (&leaseWatch{r: r, mpls: true}).end
-			e.mh.speaks = r.speaksMPLS()
+			e.mh.speaks, e.mh.starting = r.speaksMPLS(c), routerStarting.Load()
 			// opening the dataplane removed the bridges of an earlier one
 			if made, err := r.ensureSVIs(c); err != nil {
 				slog.Warn("evpn over mpls", "err", err)
@@ -98,6 +103,7 @@ func (r *Router) evpnMPLSUnit() *unit {
 			r.evpnMPLS = e
 			pairGateways(r.evpn, e)
 			r.onStop("evpn-mpls", func() {
+				r.srv6EVPN.Store(nil)
 				e.Withdraw(nil)
 				if next := r.target; next != nil {
 					if p, _ := planEVPNMPLS(next); p == nil {
@@ -172,7 +178,7 @@ func (r *Router) registerEVPNMPLSAPI(mux *apiMux) {
 	mux.HandleFunc("GET /api/evpn/mpls", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config()
 		if c.EVPN == nil || len(c.EVPN.Instances) == 0 {
-			http.Error(w, "evpn over mpls not configured", 404)
+			http.Error(w, "evpn over mpls or srv6 not configured", 404)
 			return
 		}
 		apiJSON(w, evpnMPLSStatus(r.evpnMPLS, c))
@@ -193,14 +199,14 @@ func l2vpnEVPNShowNode() *cliNode {
 	}
 	return kw("evpn", "EVPN",
 		esShowNode("ethernet-segment"), // cli_evpn_mh.go
-		kw("summary", "Summary of EVPN over MPLS").do(func(c *cliCtx, _ []string) error { return c.showEVPNSummary() }),
-		kw("evi", "EVPN instances over MPLS",
-			kw("all", "All instances", kw("detail", "Labels, PEs and counters").do(evi(0, true))).do(evi(0, false)),
-			kw("detail", "Labels, PEs and counters").do(evi(0, true)),
-			param("<1-65535>", "Instance", kw("detail", "Labels, PEs and counters").do(evi(-1, true))).do(evi(-1, false)),
+		kw("summary", "Summary of EVPN over MPLS or SRv6").do(func(c *cliCtx, _ []string) error { return c.showEVPNSummary() }),
+		kw("evi", "EVPN instances over MPLS or SRv6",
+			kw("all", "All instances", kw("detail", "Labels or SIDs, PEs and counters").do(evi(0, true))).do(evi(0, false)),
+			kw("detail", "Labels or SIDs, PEs and counters").do(evi(0, true)),
+			param("<1-65535>", "Instance", kw("detail", "Labels or SIDs, PEs and counters").do(evi(-1, true))).do(evi(-1, false)),
 		).do(evi(0, false)),
 		kw("vc", "Point-to-point services").do(func(c *cliCtx, _ []string) error { return c.showEVPNServices() }),
-		kw("mac", "MAC addresses of the instances over MPLS",
+		kw("mac", "MAC addresses of the instances over MPLS or SRv6",
 			kw("evi", "One instance", param("<1-65535>", "Instance").do(func(c *cliCtx, a []string) error { return c.showEVIMACs(atoi(a[0])) })),
 		).do(func(c *cliCtx, _ []string) error { return c.showEVIMACs(0) }),
 	)
@@ -210,13 +216,20 @@ func (c *cliCtx) withEVPNMPLS(f func(st *EVPNMPLSStatus)) error {
 	var st EVPNMPLSStatus
 	if err := c.get("/api/evpn/mpls", &st); err != nil {
 		if strings.Contains(err.Error(), "not configured") {
-			fmt.Fprintln(c.out, "% No EVPN instances over MPLS")
+			fmt.Fprintln(c.out, "% No EVPN instances over MPLS or SRv6")
 			return nil
 		}
 		return err
 	}
 	f(&st)
 	return nil
+}
+
+func labelOrSID(srv6 bool, label uint32, sid string) string {
+	if srv6 {
+		return orStr(sid, "-")
+	}
+	return strconv.Itoa(int(label))
 }
 
 func (c *cliCtx) showEVPNSummary() error {
@@ -233,8 +246,8 @@ func (c *cliCtx) showEVPNSummary() error {
 				pes[p.PE] = true
 			}
 		}
-		fmt.Fprintf(c.out, "L2VPN EVPN over MPLS\n  PE address: %s\n  EVPN Instances: %d (%d up)\n  Remote PEs: %d\n  MAC addresses: %d local, %d remote\n  Ethernet Segments: %d\n",
-			orStr(st.PE, "-"), len(st.Instances), up, len(pes), local, macs-local, len(st.Segments.Segments))
+		fmt.Fprintf(c.out, "L2VPN EVPN over %s\n  PE address: %s\n  EVPN Instances: %d (%d up)\n  Remote PEs: %d\n  MAC addresses: %d local, %d remote\n  Ethernet Segments: %d\n",
+			map[bool]string{true: "SRv6", false: "MPLS"}[st.Encap == evEncapSRv6], orStr(st.PE, "-"), len(st.Instances), up, len(pes), local, macs-local, len(st.Segments.Segments))
 		fmt.Fprintf(c.out, "  Core interfaces: %s\n", orStr(strings.Join(st.Core, ", "), "none"))
 		for _, k := range slices.Sorted(maps.Keys(st.Errors)) {
 			fmt.Fprintf(c.out, "%% %s: %s\n", k, st.Errors[k])
@@ -246,8 +259,10 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 	return c.withEVPNMPLS(func(st *EVPNMPLSStatus) {
 		found := false
 		w := c.tab()
+		srv6 := st.Encap == evEncapSRv6
 		if !detail {
-			fmt.Fprintln(w, "EVI\tBD\tState\tRD\tUnicast label\tFlood label\tPEs\tMACs")
+			what := map[bool]string{true: "SID", false: "label"}[srv6]
+			fmt.Fprintf(w, "EVI\tBD\tState\tRD\tUnicast %s\tFlood %s\tPEs\tMACs\n", what, what)
 		}
 		for _, i := range st.Instances {
 			if id != 0 && int(i.ID) != id {
@@ -263,7 +278,8 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 					fmt.Fprintf(w, "%d\t-\tup\t%s\t-\t-\t%d services\t-\n", i.ID, i.RD, len(i.Services))
 					continue
 				}
-				fmt.Fprintf(w, "%d\t%d\tup\t%s\t%d\t%d\t%d\t%d\n", i.ID, i.BridgeDomain, i.RD, i.Label, i.FloodLabel, len(i.Peers), len(i.MACs))
+				uni, bum := labelOrSID(srv6, i.Label, i.SID), labelOrSID(srv6, i.FloodLabel, i.FloodSID)
+				fmt.Fprintf(w, "%d\t%d\tup\t%s\t%s\t%s\t%d\t%d\n", i.ID, i.BridgeDomain, i.RD, uni, bum, len(i.Peers), len(i.MACs))
 				continue
 			}
 			fmt.Fprintf(c.out, "EVPN instance:       %d (%s)\n", i.ID, map[bool]string{true: "Point to Point", false: "VLAN Based"}[i.PointToPoint])
@@ -272,27 +288,32 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 				c.showServices(i.Services)
 				continue
 			}
-			fmt.Fprintf(c.out, "  State:             up\n  Encapsulation:     mpls\n  RD:                %s\n  Import-RTs:        %s\n  Export-RTs:        %s\n",
-				i.RD, strings.Join(i.ImportRT, " "), strings.Join(i.ExportRT, " "))
+			fmt.Fprintf(c.out, "  State:             up\n  Encapsulation:     %s\n  RD:                %s\n  Import-RTs:        %s\n  Export-RTs:        %s\n",
+				orStr(st.Encap, "mpls"), i.RD, strings.Join(i.ImportRT, " "), strings.Join(i.ExportRT, " "))
 			if i.PointToPoint {
 				fmt.Fprintf(c.out, "  Control-Word:      %s\n", map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord])
 				c.showServices(i.Services)
 				continue
 			}
-			fmt.Fprintf(c.out, "  Control-Word:      %s\n  Bridge Domain:     %d\n  Interfaces:        %s\n  Per-EVI Label:     %d (unicast), %d (flooded)\n",
-				map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord], i.BridgeDomain, orStr(strings.Join(i.Interfaces, ", "), "none"), i.Label, i.FloodLabel)
+			fmt.Fprintf(c.out, "  Control-Word:      %s\n  Bridge Domain:     %d\n  Interfaces:        %s\n  Per-EVI %s %s (unicast), %s (flooded)\n",
+				map[bool]string{true: "enabled", false: "disabled"}[i.ControlWord], i.BridgeDomain, orStr(strings.Join(i.Interfaces, ", "), "none"),
+				map[bool]string{true: "SID:      ", false: "Label:    "}[srv6], labelOrSID(srv6, i.Label, i.SID), labelOrSID(srv6, i.FloodLabel, i.FloodSID))
 			cnt := func(name string, x l2PWCounters) {
 				fmt.Fprintf(c.out, "  %-18s sent %s packets %s bytes, received %d packets %d bytes, dropped %d out %d in\n", name+":", x.sent(x.TxPackets), x.sent(x.TxBytes), x.RxPackets, x.RxBytes, x.TxDropped+x.TxNoNeigh, x.RxDropped)
 			}
 			cnt("Known unicast", i.Unicast)
 			cnt("Flooded", i.Flooded)
 			for _, p := range i.Peers {
-				fmt.Fprintf(c.out, "  PE %s: flood label %d", p.PE, p.Label)
+				fmt.Fprintf(c.out, "  PE %s: flood %s %s", p.PE, map[bool]string{true: "SID", false: "label"}[srv6], labelOrSID(srv6, p.Label, p.SID))
 				if p.ControlWord {
 					fmt.Fprint(c.out, ", control word")
 				}
 				if !p.Up {
 					fmt.Fprintf(c.out, ", down: %s\n", p.Reason)
+					continue
+				}
+				if srv6 {
+					fmt.Fprintf(c.out, ", via %s %s, %s packets sent\n", p.NextHop, p.Interface, p.Counters.sent(p.Counters.TxPackets))
 					continue
 				}
 				ls := []string{}
@@ -319,13 +340,13 @@ func (c *cliCtx) showEVI(id int, detail bool) error {
 func (c *cliCtx) showEVIMACs(id int) error {
 	return c.withEVPNMPLS(func(st *EVPNMPLSStatus) {
 		w := c.tab()
-		fmt.Fprintln(w, "MAC Address\tEVI\tBD\tESI\tSeq\tNext Hop(s)\tLabel(s)")
+		fmt.Fprintf(w, "MAC Address\tEVI\tBD\tESI\tSeq\tNext Hop(s)\t%s(s)\n", map[bool]string{true: "SID", false: "Label"}[st.Encap == evEncapSRv6])
 		for _, i := range st.Instances {
 			if id != 0 && int(i.ID) != id {
 				continue
 			}
 			for _, m := range i.MACs {
-				ls := []string{}
+				ls := slices.Clone(m.SIDs)
 				for _, l := range m.Labels {
 					ls = append(ls, strconv.Itoa(int(l)))
 				}

@@ -51,6 +51,8 @@ type evDataplane interface {
 	// SetSegments sets the split horizon and the flooding of the segments' ports.
 	SetSegments(ports []evESPort) error
 	SetLease(until time.Time) error
+	// KeepNeighbors has the kernel resolve the next routers toward SIDs (evpn_srv6.go).
+	KeepNeighbors(l []evNear)
 	// Close removes everything.
 	Close()
 }
@@ -114,6 +116,7 @@ type evGroup struct {
 
 type evpnMPLS struct {
 	e         *EVPN
+	sr        *evSRv6 // over SRv6 (evpn_srv6.go): the labels here are numbers for SIDs
 	dp        evDataplane
 	labels    interface{ Alloc() (uint32, bool) }
 	free      func(uint32)
@@ -130,7 +133,7 @@ type evpnMPLS struct {
 	bridges  map[int]l2BridgePlan
 	coreSet  []string
 	segments []evESPort
-	paths    map[netip.Addr]evPath // of this pass
+	paths    map[evPathKey]evPath // of this pass
 	errs     map[string]string
 
 	wires      map[uint32]*evWire // point-to-point services (evpn_vpws.go)
@@ -144,6 +147,16 @@ type evPath struct {
 	via  netip.Addr
 	push []uint32
 	why  string // not reachable
+	// over SRv6
+	svc  srv6Service
+	src  netip.Addr
+	outs []uint32
+}
+
+// evPathKey: over SRv6 each SID has a way of its own.
+type evPathKey struct {
+	pe    netip.Addr
+	label uint32
 }
 
 const (
@@ -152,6 +165,7 @@ const (
 	l2AttrC         = 4 // Layer 2 Attributes: control word wanted
 	ecL2Attr        = 0x0604
 	tunnelEncapMPLS = 10
+	evNoPath        = "no labelled path to the PE"
 )
 
 // fieldLabel reads the label out of a 3-octet label field, whose low 4 bits are not
@@ -218,13 +232,17 @@ func l2AttrFromEC(ecs []uint64) (flags, mtu uint16, ok bool) {
 
 // newEVPNMPLS makes the instance for a plan. dp also implements mhDataplane.
 func newEVPNMPLS(p *evMPLSPlan, b *BGP, dp evpnDataplane, ev evDataplane, labels labelOwnerView) *EVPN {
-	e := newEVPNEngine(&EVPNConfig{}, b, p.PE, p.PE, dp)
-	e.log = slog.With("proto", "evpn", "encapsulation", "mpls")
+	e := newEVPNEngine(&EVPNConfig{}, b, p.PE, p.ID, dp)
+	e.log = slog.With("proto", "evpn", "encapsulation", map[bool]string{true: evEncapSRv6, false: "mpls"}[p.SRv6])
 	m := &evpnMPLS{e: e, dp: ev, labels: labels, free: labels.Free, nhs: map[evNHKey]*evNexthop{}, groups: map[uint32]*evGroup{},
 		esi: map[esiID]uint32{}, names: map[string]bool{}, pws: map[string]l2PWPlan{}, bridges: map[int]l2BridgePlan{}, errs: map[string]string{},
 		wires: map[uint32]*evWire{}, wireRoutes: map[nlri]wireRoute{},
 		transport: func(netip.Addr) []PathNH { return nil }, core: func() []string { return nil }}
 	e.mpls = m
+	if p.SRv6 {
+		m.sr = newEVSRv6(m)
+		m.free = m.sr.release
+	}
 	e.mh.member = &mhLinksMPLS
 	for _, x := range p.EVIs {
 		m.add(x)
@@ -241,8 +259,8 @@ func (m *evpnMPLS) add(x evInstPlan) *evpnVNI {
 	v.mpls = &evInst{imets: map[nlri]*evImet{}, tx: map[netip.Addr]*evTx{}, esi: map[esiID]string{}}
 	m.apply(v, x)
 	var ok1, ok2 bool
-	v.mpls.uni, ok1 = m.labels.Alloc()
-	v.mpls.bum, ok2 = m.labels.Alloc()
+	v.mpls.uni, ok1 = m.alloc(evUse(x.ID, x.Loc, "unicast", sidEndDT2U))
+	v.mpls.bum, ok2 = m.alloc(evUse(x.ID, x.Loc, "flood", sidEndDT2M))
 	if !ok1 || !ok2 {
 		m.e.log.Error("no MPLS labels left: the instance cannot run", "evi", x.ID)
 		m.errs["labels of instance "+strconv.Itoa(int(x.ID))] = "none left"
@@ -284,7 +302,7 @@ func (m *evpnMPLS) start(v *evpnVNI) {
 		RxLabel: v.mpls.bum, Rx: pwRxValue{CW: x.CW}})
 	m.note("instance "+strconv.Itoa(int(v.vni)), m.e.dp.EnsureVNI(v, m.e.vtep))
 	m.e.log.Info("evpn instance up", "evi", v.vni, "rd", v.rd, "bridge-domain", x.Bridge, "label", v.mpls.uni, "flood-label", v.mpls.bum, "ports", v.ports)
-	m.e.bgp.SetLocal(m.e.imetNLRI(v), m.e.attrs(v, true), nil)
+	m.e.announce(m.e.imetNLRI(v), m.e.attrs(v, true), nil)
 }
 
 func (m *evpnMPLS) syncBridge(v *evpnVNI) {
@@ -314,6 +332,13 @@ func (m *evpnMPLS) setPW(p l2PWPlan) {
 		return
 	}
 	m.pws[p.Name] = p
+	m.putPW(p)
+}
+
+func (m *evpnMPLS) putPW(p l2PWPlan) {
+	if m.sr != nil {
+		defer m.sr.setRx(&p)() // when the device is there
+	}
 	m.note(p.Name, m.dp.SetPW(p))
 }
 
@@ -322,7 +347,8 @@ func evPlanEqual(a, b l2PWPlan) bool {
 }
 
 func pwTxEqual(a, b pwTxValue) bool {
-	return a.OutIf == b.OutIf && a.NextHop == b.NextHop && a.CW == b.CW && a.PushTCI == b.PushTCI && a.TTL == b.TTL && slices.Equal(a.Labels, b.Labels)
+	return a.OutIf == b.OutIf && a.NextHop == b.NextHop && a.CW == b.CW && a.PushTCI == b.PushTCI && a.TTL == b.TTL && slices.Equal(a.Labels, b.Labels) &&
+		a.SID == b.SID && a.Src == b.Src && slices.Equal(a.OutIfs, b.OutIfs)
 }
 
 func (m *evpnMPLS) delPW(name string) {
@@ -331,6 +357,9 @@ func (m *evpnMPLS) delPW(name string) {
 		delete(m.names, name)
 		delete(m.errs, name)
 		m.e.warn("remove "+name, m.dp.DelPW(name))
+		if m.sr != nil {
+			m.sr.delRx(name)
+		}
 	}
 }
 
@@ -368,7 +397,7 @@ func (m *evpnMPLS) remove(v *evpnVNI) {
 	for mac := range v.fdb { // synchronized entries on a segment's port
 		e.setFDB(v, mac, evpnFDB{})
 	}
-	e.bgp.RemoveLocal(e.imetNLRI(v))
+	e.retract(e.imetNLRI(v))
 	for _, n := range v.mpls.esi {
 		m.delPW(n)
 	}
@@ -402,7 +431,7 @@ func (e *EVPN) SetPlan(p *evMPLSPlan, mh mhPlan) {
 	for _, v := range e.sortedVNIs() {
 		x, ok := want[v.vni]
 		old := v.mpls.plan
-		if !ok || old.RD != x.RD || old.CW != x.CW || old.Bridge != x.Bridge || old.MTU != x.MTU || old.VPP != x.VPP || !slices.Equal(old.Exp, x.Exp) || !slices.Equal(old.Imp, x.Imp) {
+		if !ok || old.RD != x.RD || old.CW != x.CW || old.Loc != x.Loc || old.Bridge != x.Bridge || old.MTU != x.MTU || old.VPP != x.VPP || !slices.Equal(old.Exp, x.Exp) || !slices.Equal(old.Imp, x.Imp) {
 			// first the segments' routes that name the instance
 			for _, s := range e.mh.segs {
 				if s.Access[v.vni] != "" {
@@ -448,6 +477,9 @@ func (m *evpnMPLS) stop() {
 		m.free(l)
 		delete(m.esi, esi)
 	}
+	if m.sr != nil {
+		m.sr.stop()
+	}
 	m.dp.Close()
 }
 
@@ -467,11 +499,14 @@ func (m *evpnMPLS) tick() {
 	}
 	for n, p := range m.pws {
 		if m.errs[n] != "" {
-			m.note(n, m.dp.SetPW(p))
+			m.putPW(p)
 		}
 	}
 	m.setSegments()
 	m.flush()
+	if m.sr != nil {
+		m.sr.neighbors(true)
+	}
 }
 
 // ---------------------------------------------------------------- routes
@@ -500,7 +535,7 @@ func (m *evpnMPLS) importers(ecs []uint64) (out []uint32) {
 func (m *evpnMPLS) resolve(r *evpnRoute, best *bgpPath) []evpnProg {
 	a := best.Attrs
 	pe := a.NextHop.Unmap()
-	if !pe.Is4() || pe == m.e.vtep || !mplsEncap(a.ExtCommunities) {
+	if !m.usablePE(pe) || !mplsEncap(a.ExtCommunities) {
 		return nil
 	}
 	p := evpnProg{kind: r.Type, vtep: pe}
@@ -594,17 +629,17 @@ func (m *evpnMPLS) syncTx(v *evpnVNI, pe netip.Addr) {
 			i.tx[pe] = t
 			m.e.log.Info("remote pe added", "evi", v.vni, "pe", pe, "label", label)
 		}
-		path := m.path(pe)
+		path := m.path(pe, label)
 		if cw && i.plan.VPP {
 			path.why = orStr(path.why, vppPeerCWEr)
 		}
 		p := l2PWPlan{VPP: i.plan.VPP, Name: t.name, EV: evFloodTx, EVI: v.vni, Bridge: i.plan.Bridge, MTU: i.plan.MTU, Up: path.why == ""}
 		if p.Up {
-			p.Tx = path.encap(cw, label)
+			p.Tx = m.encap(path, cw, label)
 			p.ESITx = map[uint32]pwTxValue{}
 			for _, s := range m.e.mh.segs {
 				if l := m.peerESILabel(s.ESI, pe); l != 0 && s.Access[v.vni] != "" {
-					p.ESITx[uint32(s.ID)] = path.encap(cw, label, l)
+					p.ESITx[uint32(s.ID)] = m.encap(path, cw, label, l)
 				}
 			}
 		}
@@ -614,6 +649,17 @@ func (m *evpnMPLS) syncTx(v *evpnVNI, pe netip.Addr) {
 		t.plan, t.why, t.up = p, path.why, p.Up
 		m.setPW(p)
 	}
+}
+
+// via is the next router toward a PE, for show commands.
+func (m *evpnMPLS) via(tx pwTxValue, pe netip.Addr, label uint32) string {
+	if m.sr != nil {
+		if a := m.path(pe, label).via; a.IsValid() {
+			return a.String()
+		}
+		return "a direct link"
+	}
+	return tx.NextHop.String()
 }
 
 // peerESILabel is the label a PE of a segment wants on frames that come from it.
@@ -628,16 +674,39 @@ func (m *evpnMPLS) peerESILabel(esi esiID, pe netip.Addr) uint32 {
 
 // ---------------------------------------------------------------- transport
 
+func (m *evpnMPLS) encap(p evPath, cw bool, labels ...uint32) pwTxValue {
+	if m.sr != nil {
+		return m.sr.encap(p, labels)
+	}
+	return p.encap(cw, labels...)
+}
+
 func (p evPath) encap(cw bool, labels ...uint32) pwTxValue {
 	return pwTxValue{OutIf: uint32(p.out), NextHop: p.via, CW: cw, Labels: append(slices.Clone(p.push), labels...)}
 }
 
+// usablePE: the next hop of a route is another PE with this router's encapsulation.
+func (m *evpnMPLS) usablePE(pe netip.Addr) bool {
+	return pe.IsValid() && pe != m.e.vtep && pe.Is4() == (m.sr == nil)
+}
+
 // path is the way to a PE now; remembered for the pass in flush.
-func (m *evpnMPLS) path(pe netip.Addr) evPath {
-	if p, ok := m.paths[pe]; ok {
+func (m *evpnMPLS) path(pe netip.Addr, label uint32) evPath {
+	key := evPathKey{pe: pe}
+	if m.sr != nil {
+		key.label = label
+	}
+	if p, ok := m.paths[key]; ok {
 		return p
 	}
-	p := evPath{why: "no labelled path to the PE"}
+	if m.sr != nil {
+		p := m.sr.path(label)
+		if m.paths != nil {
+			m.paths[key] = p
+		}
+		return p
+	}
+	p := evPath{why: evNoPath}
 	for _, h := range m.transport(pe) {
 		if h.Ifindex == 0 || !h.Addr.Is4() {
 			continue
@@ -650,15 +719,46 @@ func (m *evpnMPLS) path(pe netip.Addr) evPath {
 		break
 	}
 	if m.paths != nil {
-		m.paths[pe] = p
+		m.paths[key] = p
 	}
 	return p
 }
 
+// reaches: there is a labelled path to every PE that has routes for what the segment
+// serves. LDP can take much longer than the IGP and BGP.
+func (m *evpnMPLS) reaches(s *mhSeg) bool {
+	ok := func(pe netip.Addr, label uint32) bool {
+		why := m.path(pe, label).why
+		return why == "" || m.sr == nil && why != evNoPath
+	}
+	for id := range s.Access {
+		if v := m.e.vnis[id]; v != nil {
+			for pe := range v.mpls.tx {
+				if label, _, _ := v.mpls.flood(pe); !ok(pe, label) {
+					return false
+				}
+			}
+		}
+		if w := m.wires[id]; w != nil {
+			picks, _ := m.pickWire(w)
+			for _, r := range picks {
+				if !ok(r.pe, r.label) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // flush follows the routing table.
 func (m *evpnMPLS) flush() {
-	m.paths = map[netip.Addr]evPath{}
+	m.paths = map[evPathKey]evPath{}
 	defer func() { m.paths = nil }()
+	if m.sr != nil {
+		clear(m.sr.near)
+		defer m.sr.neighbors(false)
+	}
 	for _, v := range m.e.sortedVNIs() {
 		for pe := range v.mpls.tx {
 			m.syncTx(v, pe)
@@ -703,7 +803,7 @@ func (m *evpnMPLS) unref(k evNHKey) {
 func (m *evpnMPLS) resolveNH(k evNHKey) {
 	h := m.nhs[k]
 	var val *pwTxValue
-	if p := m.path(k.pe); p.why == "" {
+	if p := m.path(k.pe, k.label); p.why == "" {
 		cw, vpp := false, false
 		if v := m.e.vnis[k.evi]; v != nil {
 			_, cw, _ = v.mpls.flood(k.pe)
@@ -712,7 +812,7 @@ func (m *evpnMPLS) resolveNH(k evNHKey) {
 			cw, vpp = m.wireCW(w, k), w.plan.VPP
 		}
 		if !cw || !vpp { // vppPeerCWEr
-			x := p.encap(cw, k.label)
+			x := m.encap(p, cw, k.label)
 			val = &x
 		}
 	}
@@ -860,8 +960,8 @@ func (m *evpnMPLS) segmentLabel(esi esiID) uint32 {
 	l := m.esi[esi]
 	if l == 0 {
 		var ok bool
-		if l, ok = m.labels.Alloc(); !ok {
-			m.e.log.Error("no MPLS label left for an ethernet segment: its broadcasts can return to it", "esi", esi)
+		if l, ok = m.alloc(evLabelUse{Owner: "es:" + esi.String(), Arg: m.segmentArg(esi)}); !ok {
+			m.e.log.Error("no label left for an ethernet segment: its broadcasts can return to it", "esi", esi)
 			return 0
 		}
 		m.esi[esi] = l
@@ -921,6 +1021,7 @@ func (m *evpnMPLS) setSegments() {
 type EVIPeerStatus struct {
 	PE          string       `json:"pe"`
 	Label       uint32       `json:"flood_label"`
+	SID         string       `json:"flood_sid,omitempty"`
 	ControlWord bool         `json:"control_word"`
 	Up          bool         `json:"up"`
 	Reason      string       `json:"reason,omitempty"`
@@ -938,6 +1039,7 @@ type EVIMACStatus struct {
 	Port   string   `json:"port,omitempty"`
 	PEs    []string `json:"pes,omitempty"`
 	Labels []uint32 `json:"labels,omitempty"`
+	SIDs   []string `json:"sids,omitempty"`
 	ESI    string   `json:"esi,omitempty"`
 	Seq    uint32   `json:"sequence"`
 	IPs    []string `json:"ips,omitempty"`
@@ -954,6 +1056,8 @@ type EVIStatus struct {
 	BridgeDomain int                `json:"bridge_domain,omitempty"`
 	Label        uint32             `json:"unicast_label,omitempty"`
 	FloodLabel   uint32             `json:"flood_label,omitempty"`
+	SID          string             `json:"unicast_sid,omitempty"`
+	FloodSID     string             `json:"flood_sid,omitempty"`
 	ControlWord  bool               `json:"control_word"`
 	Interfaces   []string           `json:"interfaces,omitempty"`
 	Peers        []EVIPeerStatus    `json:"peers,omitempty"`
@@ -967,6 +1071,7 @@ type EVIStatus struct {
 // EVPNMPLSStatus is /api/evpn/mpls.
 type EVPNMPLSStatus struct {
 	PE        string            `json:"pe,omitempty"`
+	Encap     string            `json:"encapsulation,omitempty"`
 	Core      []string          `json:"core_interfaces,omitempty"`
 	Instances []EVIStatus       `json:"instances"`
 	Segments  MHStatus          `json:"segments"`
@@ -974,12 +1079,15 @@ type EVPNMPLSStatus struct {
 	Errors    map[string]string `json:"errors,omitempty"`
 }
 
-func (e *EVPN) MPLSStatus() EVPNMPLSStatus {
-	st := EVPNMPLSStatus{Segments: e.MHStatus(), ESILabels: map[string]uint32{}}
+func (e *EVPN) MPLSStatus() (st EVPNMPLSStatus) {
+	st = EVPNMPLSStatus{Segments: e.MHStatus(), ESILabels: map[string]uint32{}}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.mpls
-	st.PE, st.Core, st.Errors = e.vtep.String(), slices.Clone(m.coreSet), maps.Clone(m.errs)
+	st.PE, st.Encap, st.Core, st.Errors = e.vtep.String(), "mpls", slices.Clone(m.coreSet), maps.Clone(m.errs)
+	if m.sr != nil {
+		defer m.sr.shown(&st)
+	}
 	for esi, l := range m.esi {
 		st.ESILabels[esi.String()] = l
 	}
@@ -992,16 +1100,16 @@ func (e *EVPN) MPLSStatus() EVPNMPLSStatus {
 		for _, rt := range i.plan.Exp {
 			x.ExportRT = append(x.ExportRT, extCommString(rt))
 		}
-		x.Unicast, _ = m.dp.Counters(evMainName(v.vni))
+		x.Unicast, _ = m.counters(evMainName(v.vni))
 		x.Unicast.addTx(i.gone)
 		for k, h := range m.nhs {
 			if k.evi == v.vni {
 				x.Unicast.addTx(m.dp.NexthopCounters(h.id))
 			}
 		}
-		x.Flooded, _ = m.dp.Counters(evFloodName(v.vni))
+		x.Flooded, _ = m.counters(evFloodName(v.vni))
 		for _, n := range i.esi {
-			c, _ := m.dp.Counters(n)
+			c, _ := m.counters(n)
 			x.Flooded.RxPackets, x.Flooded.RxBytes, x.Flooded.RxDropped = x.Flooded.RxPackets+c.RxPackets, x.Flooded.RxBytes+c.RxBytes, x.Flooded.RxDropped+c.RxDropped
 		}
 		for _, pe := range sortedAddrs(i.tx) {
@@ -1009,10 +1117,10 @@ func (e *EVPN) MPLSStatus() EVPNMPLSStatus {
 			label, cw, _ := i.flood(pe)
 			p := EVIPeerStatus{PE: pe.String(), Label: label, ControlWord: cw, Up: t.up, Reason: t.why, Device: t.name}
 			if t.up {
-				p.Transport = t.plan.Tx.Labels[:len(t.plan.Tx.Labels)-1]
-				p.Interface, p.NextHop = ifnameOf(int(t.plan.Tx.OutIf)), t.plan.Tx.NextHop.String()
+				p.Transport = t.plan.Tx.Labels[:max(len(t.plan.Tx.Labels)-1, 0)]
+				p.Interface, p.NextHop = ifnameOf(int(t.plan.Tx.OutIf)), m.via(t.plan.Tx, pe, label)
 			}
-			p.Counters, _ = m.dp.Counters(t.name)
+			p.Counters, _ = m.counters(t.name)
 			x.Flooded.addTx(p.Counters)
 			x.Peers = append(x.Peers, p)
 		}

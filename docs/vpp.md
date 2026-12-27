@@ -211,7 +211,8 @@ whether VPP runs or not:
   switch and VPP gets the new routes in batches like any others. VPP's own path preference is
   not used, because VPP would not learn of a BFD failure. With `bgp suppress-fib-pending`
   a route counts as installed when VPP has confirmed its batch.
-- **Fast reroute** of OSPF and IS-IS ([routing.md](routing.md#fast-reroute)) works the same way.
+- **Fast reroute** of OSPF and IS-IS ([routing.md](routing.md#fast-reroute)) works the same way,
+  and [TI-LFA](routing.md#ti-lfa) with it: VPP gets the repair as a route or label entry with up to 16 labels.
 - **Link state of the ports.** The mirror of a port keeps its carrier when the NIC loses its
   link. bgprouter subscribes to VPP's interface events (`want_interface_events`, on a
   connection of its own), and for an AF_PACKET port watches the kernel device behind it
@@ -291,6 +292,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `mpls traffic-eng tunnels` with a backend other than `vpp` | that port | as above. With `mpls forwarding backend vpp` the port stays in VPP: labels and tunnel routes are in its FIBs, and it hands RSVP messages to the host, those for other routers too (VPP punts IPv4 packets with options). Packets with options that Linux sends would be punted as well: a punt redirect per mirror sends them out of the port |
 | L2VPN and EVPN over MPLS: an `xconnect`, a `bridge-domain` member or the `member` of a `vpws context`, when VPP cannot forward that service | the attachment circuit's port (the parent of `PORT.N`) | the reason names what VPP lacks: L2TPv3 (the kernel's sessions carry it), `control-word`, an Ethernet segment, an anycast gateway, a subinterface, a bridge domain that joins a VNI or pseudowires to an instance ([evpn-multisite.md](evpn-multisite.md)) ([Ethernet over MPLS](#ethernet-over-mpls)) |
 | [SRv6](srv6.md): `segment-routing srv6` on an interface, or in an address family of a VRF | the ports of the SR domain (reason `SRv6 domain (segment-routing srv6: the kernel has the SIDs)`) and those of the VRF (`VRF NAME uses SRv6`) | VPP has no SID for both families of a VRF ([srv6.md](srv6.md#requirements-and-what-the-kernel-gets)) |
+| [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): `encapsulation srv6` in an instance | the ports of its bridge domain or service (reason `EVPN over SRv6: the kernel has the SIDs`) | the SIDs of a router are in one place, the kernel |
 | LISP: an instance with an `eid-table` | the ports in the locator table and in the EID tables (reason `LISP (tunnels in the kernel)`) | the map cache is an eBPF map on kernel devices ([lisp.md](lisp.md#forwarding)); VPP's LISP plugin gives packets without a mapping only to its own control plane |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |

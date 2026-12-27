@@ -59,6 +59,7 @@ type srv6SID struct {
 	Node     int          `json:"node_len"`
 	Func     int          `json:"func_len"`
 	Arg      int          `json:"arg_len"`
+	ArgVal   uint32       `json:"argument,omitempty"`  // of an ethernet segment (End.DT2M)
 	Algo     uint8        `json:"algorithm,omitempty"` // the flexible algorithm of its locator
 
 	Installed bool   `json:"installed"`
@@ -79,6 +80,15 @@ type srv6Adj struct {
 	Iface    string
 	Neighbor netip.Addr // link-local
 	Key      string     // names the neighbor, stable across restarts (its system ID)
+}
+
+// srv6L2 is a SID of a layer 2 service (evpn_srv6.go): the frames come out of a device.
+type srv6L2 struct {
+	Loc, Owner string
+	Behavior   uint16
+	Iface      string
+	ArgLen     int
+	Arg        uint32 // not 0: the SID with this argument, of the SID the same owner has
 }
 
 // srv6VRFWant is a VRF with a locator per address family ("" is none).
@@ -116,7 +126,8 @@ func srv6WantOf(c *Config) srv6Want {
 			w.VRFs = append(w.VRFs, srv6VRFWant{Name: v.Name, Table: v.tableID(), IP4: a, IP6: b})
 		}
 	}
-	if c.srMPLS() == nil { // else "show segment-routing mpls state" says so
+	w.Notes = append(w.Notes, c.srv6OSPF6Notes()...) // srv6_ospf6.go
+	if c.srMPLS() == nil {                           // else "show segment-routing mpls state" says so
 		w.Notes = append(w.Notes, c.flexUnmapped()...)
 	}
 	for _, i := range c.Interfaces {
@@ -209,8 +220,9 @@ type srv6Node struct {
 
 	mu      sync.Mutex
 	want    srv6Want
-	adjs    map[string][]srv6Adj                 // by who has them ("isis")
+	adjs    map[string][]srv6Adj                 // by who has them ("isis", "ospf6")
 	adjLoc  map[string][]string                  // the locators they get SIDs in
+	l2      map[string][]srv6L2                  // layer 2 services, by who has them
 	remote  map[string]map[netip.Prefix]struct{} // SIDs elsewhere in the domain, by who knows them
 	subs    map[int]func()
 	nsub    int
@@ -236,7 +248,7 @@ type srv6Node struct {
 
 func newSRv6(dp srv6Dataplane, alloc *srv6Alloc) *srv6Node {
 	return &srv6Node{dp: dp, alloc: alloc, log: slog.With("proto", "srv6"), kick: make(chan struct{}, 1),
-		adjs: map[string][]srv6Adj{}, adjLoc: map[string][]string{}, remote: map[string]map[netip.Prefix]struct{}{},
+		l2: map[string][]srv6L2{}, adjs: map[string][]srv6Adj{}, adjLoc: map[string][]string{}, remote: map[string]map[netip.Prefix]struct{}{},
 		subs: map[int]func(){}, written: map[netip.Prefix]srv6Route{}, owners: map[srv6AllocKey]bool{}, noted: map[string]bool{}, now: time.Now}
 }
 
@@ -271,6 +283,20 @@ func (s *srv6Node) setAdjacencies(who string, locators []string, l []srv6Adj) {
 	s.mu.Lock()
 	same := slices.Equal(s.adjs[who], l) && slices.Equal(s.adjLoc[who], locators)
 	s.adjs[who], s.adjLoc[who] = slices.Clone(l), slices.Clone(locators)
+	s.mu.Unlock()
+	if !same {
+		s.wake()
+	}
+}
+
+// setL2 replaces the SIDs of layer 2 services that who has. It never blocks on the kernel.
+func (s *srv6Node) setL2(who string, l []srv6L2) {
+	if s == nil || grExiting.Load() {
+		return
+	}
+	s.mu.Lock()
+	same := slices.Equal(s.l2[who], l)
+	s.l2[who] = l
 	s.mu.Unlock()
 	if !same {
 		s.wake()
@@ -333,8 +359,8 @@ func (s *srv6Node) Run(ctx context.Context) error {
 	}
 }
 
-// plan works out the local SIDs. links tells which interfaces exist.
-func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string][]string, links map[string]srv6Link) (out []srv6SID, problems []string) {
+// plan works out the local SIDs.
+func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string][]string, l2 map[string][]srv6L2) (out []srv6SID, problems []string) {
 	owners := map[srv6AllocKey]bool{}
 	missing := map[string]bool{}
 	loc := func(name, who string) (srv6Loc, bool) {
@@ -366,6 +392,10 @@ func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string
 			x.Match, x.Func = l.Prefix, 0
 		case sidUA:
 			x.Match, _ = a.Prefix(l.Prefix.Bits() + l.Func)
+		}
+		if x.ArgVal != 0 {
+			x.SID = sidPutBits(a, l.Prefix.Bits()+l.Func, x.Arg, x.ArgVal)
+			x.Match = netip.PrefixFrom(x.SID, 128)
 		}
 		out = append(out, x)
 	}
@@ -407,6 +437,13 @@ func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string
 			}
 		}
 	}
+	for _, who := range sortedKeys(l2) {
+		for _, x := range l2[who] {
+			if l, ok := loc(x.Loc, who); ok {
+				add(l, x.Owner, x.Behavior, srv6SID{Iface: x.Iface, Arg: x.ArgLen, ArgVal: x.Arg})
+			}
+		}
+	}
 	for k := range s.owners {
 		if !owners[k] {
 			s.alloc.release(k.loc, k.owner)
@@ -439,6 +476,14 @@ func (s srv6SID) routes(links map[string]srv6Link, dev int) ([]srv6Route, error)
 			r.Act.Block, r.Act.NodeFn = s.Block, s.Node+s.Func
 		}
 		return []srv6Route{{Dst: netip.PrefixFrom(s.endXVia(), 128), Oif: l.Index, Gateway: s.Neighbor}, r}, nil
+	case sidEndDX2, sidEndDT2U, sidEndDT2M, sidUDX2, sidUDT2U, sidUDT2M:
+		// Out of a device whose other end is the bridge or the customer's port. One that is
+		// down drops the frames.
+		l, ok := links[s.Iface]
+		if !ok {
+			return nil, fmt.Errorf("device %s does not exist", s.Iface)
+		}
+		r.Act = srv6Action{Action: seg6ActEndDX2, OutIf: l.Index}
 	default:
 		l, ok := links[s.VRF]
 		if !ok || !l.Up {
@@ -468,7 +513,7 @@ func (s *srv6Node) sync() {
 	}
 	s.endRestart()
 	w := s.want
-	adjs, adjLoc := maps.Clone(s.adjs), maps.Clone(s.adjLoc)
+	adjs, adjLoc, l2 := maps.Clone(s.adjs), maps.Clone(s.adjLoc), maps.Clone(s.l2)
 	var border []netip.Prefix
 	for _, m := range s.remote {
 		border = slices.AppendSeq(border, maps.Keys(m))
@@ -477,7 +522,7 @@ func (s *srv6Node) sync() {
 
 	links := s.dp.Links()
 	st := &srv6State{Source: w.Source, Locators: w.Locators, Domain: map[int]string{}, Links: w.Links}
-	st.SIDs, st.Problems = s.plan(w, adjs, adjLoc, links)
+	st.SIDs, st.Problems = s.plan(w, adjs, adjLoc, l2)
 	st.Problems = append(slices.Clone(w.Notes), st.Problems...)
 	mtu := 0
 	for _, n := range w.Domain {
@@ -765,6 +810,10 @@ func (r *Router) srv6Changed() {
 	if s := r.srv6ISIS.Load(); s != nil {
 		s.srv6Changed()
 	}
+	if o := r.srv6OSPF6.Load(); o != nil {
+		o.srv6Changed()
+	}
+	r.srv6EVPN.Load().wake()
 }
 
 // srv6Locators keeps the locators' own routes in the main table.

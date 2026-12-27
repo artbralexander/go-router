@@ -641,7 +641,7 @@ func (s *evpnMS) peer(a netip.Addr, vni uint32) (flags uint16, ok bool) {
 	m := s.e.mh
 	for n := range m.index[s.esi] {
 		if r := m.routes[n]; r.typ == evpnEthAD && r.vni == vni && r.vtep == a {
-			return r.flags & (3 | gwStarts), true
+			return r.role & (3 | gwStarts), true
 		}
 	}
 	return 0, false
@@ -677,7 +677,7 @@ func (s *evpnMS) run() (next time.Duration) {
 		s.ready, s.readyAt = true, now
 	}
 	synced = s.ready && soon(s.readyAt.Add(gwWait))
-	doubt := s.doubt.waits(s.e.mh, now, func(t time.Time) { soon(t) })
+	doubt := s.doubt.waits(s.e.mh, nil, now, func(t time.Time) { soon(t) })
 	cands, _ := s.e.mh.peersOf(s.esi)
 	s.meet(cands)
 	type change struct {

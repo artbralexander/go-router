@@ -11,7 +11,8 @@ import (
 // fast reroute, segment routing, summaries and redistribution work with those. Only what
 // goes to the RIB is changed, here: a route whose shortest path passes a tail gets the
 // tunnel, and keeps its own path as the backup, which the RIB takes the moment the tunnel
-// is down (rib_pic.go).
+// is down (rib_pic.go). That path may have a repair path of its own (igp_lfa.go), which is
+// taken when both have failed.
 //
 // Why this does not loop: the packet leaves the tunnel at the tail, and the tail is
 // closer to the destination than this router: the tunnel's metric is at least 1 and the
@@ -162,9 +163,8 @@ func teAutoroute(as []teAutoArea, routes map[netip.Prefix]*Route, ends func(neti
 			if len(via) == 0 {
 				break
 			}
-			plain, cp := *r, *r
-			plain.Backup = nil
-			cp.Backup, cp.repair, cp.Onlink, cp.Labels, cp.Alt = &plain, true, false, nil, nil // the RIB takes the backup when the tunnel is down
+			cp := *r
+			cp.Backup, cp.repair, cp.Onlink, cp.Labels, cp.Alt = r, true, false, nil, nil // the RIB takes the backup when the tunnel is down
 			for n, i := range via[:min(len(via), maxNextHops)] {
 				if t := a.tuns[i]; n == 0 {
 					cp.NextHop, cp.Ifindex = t.Tail, t.Index
@@ -180,6 +180,17 @@ func teAutoroute(as []teAutoArea, routes map[netip.Prefix]*Route, ends func(neti
 		}
 	}
 	return out
+}
+
+// teOver is r, a route through tunnels, over another path of its own: the one that
+// microloop avoidance keeps for now.
+func (r *Route) teOver(plain *Route) *Route {
+	if r.Backup == plain {
+		return r
+	}
+	cp := *r
+	cp.Backup = plain
+	return &cp
 }
 
 // ---- OSPFv2

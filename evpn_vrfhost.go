@@ -104,11 +104,11 @@ func (m *VRFs) followHosts(l *localHosts) {
 // sameSegment lists the other VTEPs of an imported host's Ethernet segment.
 func sameSegment(paths []*bgpPath, best *bgpPath) (out []*bgpPath) {
 	b := best.vpn
-	if b.ESI.isZero() || b.VNI == 0 && len(b.Labels) == 0 {
+	if b.ESI.isZero() || b.VNI == 0 && len(b.Labels) == 0 && !b.SID.IsValid() {
 		return nil
 	}
 	for _, x := range paths {
-		if x != best && x.vpn != nil && x.vpn.ESI == b.ESI && x.vpn.VNI == b.VNI && len(x.vpn.Labels) == len(b.Labels) && x.vpn.PE != b.PE &&
+		if x != best && x.vpn != nil && x.vpn.ESI == b.ESI && x.vpn.VNI == b.VNI && len(x.vpn.Labels) == len(b.Labels) && x.vpn.SID.IsValid() == b.SID.IsValid() && x.vpn.PE != b.PE &&
 			!slices.ContainsFunc(out, func(o *bgpPath) bool { return o.vpn.PE == x.vpn.PE }) {
 			out = append(out, x)
 		}

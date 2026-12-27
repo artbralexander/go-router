@@ -160,6 +160,7 @@ type evOps interface {
 	SetSegments(ports []evESPort) error
 	SplitDrops(port string) uint64
 	SetLease(until time.Time) error // evpn_lease.go
+	KeepNeighbors(l []evNear)
 	// SetGateway keeps the anycast gateway of an instance to this PE; no address: undo.
 	SetGateway(evi uint32, mac net.HardwareAddr, addrs []netip.Addr) error
 }

@@ -218,6 +218,8 @@ has a table for when something does not work.
 
 ## Limits and deviations
 
+- An instance with `encapsulation srv6` is not joined with anything: it stays idle in a bridge domain
+  that has a VNI or a VFI, and `show l2vpn evpn` says why. The VNI and the VFI go on.
 - **Route reflectors.** The gateways tell each other their roles in type 1 routes. FRR before 10.3 clears the
   label of these routes when it reflects them, which has the VNI: the gateway then finds the VNI by the
   route target. Give each VNI its own route targets (as by default), or two VNIs with the same ones are
