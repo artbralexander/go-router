@@ -238,7 +238,8 @@ eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -
   hidden from `show interfaces`, and is removed with the policy. The rule that sends packets
   there is written last and removed first: when the queues cannot be built, traffic passes
   unshaped and `show policy-map interface` gives the reason. Packets that wait in a queue
-  when the policy is removed are lost, others are not.
+  when the policy is removed or changed are lost, others are not: while the queues are made again,
+  which takes milliseconds, traffic passes unshaped.
 - `ifb0` and `ifb1` in `show interfaces` are not the router's: the kernel module makes them
   when it is loaded. The VM image turns that off; elsewhere, set `options ifb numifbs=0` in
   `/etc/modprobe.d`.

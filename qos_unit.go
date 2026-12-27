@@ -130,6 +130,11 @@ func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 		return
 	}
 	if ours[dev] {
+		if t.ingress() {
+			// a device drops what it gets while its root changes. The packets need not go there:
+			// they pass unshaped until applyIngress sends them to the new tree
+			rt.noDetour(dev, t.iface)
+		}
 		if err := qosDelRoot(dev); err != nil {
 			rt.fail(dev, err)
 			return

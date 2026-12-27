@@ -184,18 +184,23 @@ func qosUnredirect(iface string) {
 	}
 }
 
-// dropIFB takes an interface's detour away: what sends packets there first.
-func (rt *qosRuntime) dropIFB(dev, iface string) {
+// noDetour lets an interface's packets pass by its ifb.
+func (rt *qosRuntime) noDetour(dev, iface string) {
 	if err := qosNftLoad(qosIFBClear(iface)); err != nil {
 		slog.Debug("qos: no input queue table to remove", "interface", iface, "err", err)
 	}
 	qosUnredirect(iface)
+	delete(rt.selects, dev)
+}
+
+// dropIFB takes an interface's detour away: what sends packets there first.
+func (rt *qosRuntime) dropIFB(dev, iface string) {
+	rt.noDetour(dev, iface)
 	if _, err := qosIPRun("link", "del", "dev", dev); err != nil {
 		slog.Warn("qos: removing the input queues", "interface", iface, "err", err)
 	}
 	delete(rt.applied, dev)
 	delete(rt.plans, dev)
-	delete(rt.selects, dev)
 	delete(rt.notes, dev)
 }
 
