@@ -5,11 +5,11 @@
 #
 #   srv 10.20.0.2 (FreeRADIUS) -- bras acc --+-- sub1, sub2, sub3      PPPoE clients
 #   v1 203.0.113.2 -- (VRF CUST)       wan ----- c1 198.51.100.11      xl2tpd; users in CUST
-#   sh ppp.sh [SECTION...]    SECTIONS: pppoe l2tp speed dead
+#   sh ppp.sh [SECTION...]    SECTIONS: pppoe l2tp speed queued dead
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- pppoe l2tp speed dead
+[ $# -gt 0 ] || set -- pppoe l2tp speed queued dead
 SECTIONS="$*"
 . $M/lib.sh
 diag() {
@@ -79,6 +79,8 @@ rita Cleartext-Password := "ritas-own-10"
 polly Cleartext-Password := "pollys-own-11"
   Cisco-AVPair = "ip:sub-qos-policy-out=GOLD",
   Cisco-AVPair += "ip:sub-qos-policy-in=UP"
+pete Cleartext-Password := "petes-own-13"
+  Cisco-AVPair = "ip:sub-qos-policy-out=CUT"
 nopol Cleartext-Password := "nopols-own-12"
   Cisco-AVPair = "ip:sub-qos-policy-out=NONE"
 X
@@ -159,6 +161,16 @@ class-map match-any BULK
  match access-group name BULK
 ip access-list extended BULK
  permit tcp any eq 5002 any
+ permit udp any eq 5002 any
+ipv6 access-list BULK
+ permit udp any eq 5002 any
+policy-map CUT
+ class BULK
+  police 1000000
+  set dscp cs1
+policy-map LANIN
+ class class-default
+  shape average 50000000
 policy-map GOLD-QUEUES
  class BULK
   shape average 1000000
@@ -394,10 +406,57 @@ Cisco-AVPair = \"ip:sub-qos-policy-out=NONE\"" >/tmp/coa.out; check "CoA with an
   printf 'interface lan\n no service-policy output GOLD\n' | conf bras >/dev/null; sleep 2
   o=$(ip netns exec bras tc qdisc show | grep -c 'qdisc htb 4242:'); [ "$o" = 2 ] && ok "a service-policy elsewhere, and its end, leave the sessions alone" || bad "$o trees" "$(ip netns exec bras tc qdisc show)"
   hang sub1; hang sub2
-  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq_"
+  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq"
   xl rita ritas-own-10; wait_for 25 "L2TP: the same user" has c1 "10.9.3.1[0-3]" l2tp0
   ip netns exec bras nft list tables | grep -q "bgprouter_sq_vt1-" && ip netns exec bras tc qdisc show | grep -q 'htb 4242: dev vt1-' && ok "has her speed there too" || bad "L2TP speed" "$(ip netns exec bras nft list tables; ip netns exec bras tc qdisc show)"
   xstop
+fi
+
+# ---------------------------------------------------------------- a session behind a port with input queues
+# udp NAMESPACE ADDRESS LOW HIGH NAME [SERVER]: kbit/s that arrive of 4 Mbit/s from port 5002, over
+# 5 s after 2 s in which a burst passes
+udp() {
+  ip netns exec ${6:-srv} iperf3 -s -1 -p 5002 >/dev/null 2>&1 & sp=$!; sleep 1
+  k_=$(ip netns exec $1 timeout 20 iperf3 -c $2 -p 5002 -u -R -b 4M -l 1000 -O 2 -t 5 -f k 2>&1 | tee /tmp/udp.out | awk '/receiver/ {for (i = 2; i <= NF; i++) if ($i == "Kbits/sec") print int($(i-1))}')
+  kill $sp 2>/dev/null; wait $sp 2>/dev/null
+  [ -n "$k_" ] && [ $k_ -ge $3 ] && [ $k_ -le $4 ] && ok "$5: $k_ kbit/s" || bad "$5: ${k_:-no} kbit/s, not $3-$4" "$(cat /tmp/udp.out; xs bras show ppp all)"
+}
+marked() { ip netns exec $1 nft list table inet seen | awk -v f=$2 '$1 == f && /cs1/ {for (i = 1; i < NF; i++) if ($i == "packets") print $(i+1)}'; } # NAMESPACE ip|ip6
+rules() { # WHEN: what the two sessions' policies do, both families
+  for f_ in "ip 10.20.0.2 v4" "ip6 2001:db8:20::2 v6"; do
+    set -- "$1" $f_
+    udp sub2 $3 700 1100 "$1, $4: the queue of a class, 1 Mbit/s"
+    m_=$(marked sub1 $2)
+    udp sub1 $3 700 1100 "$1, $4: police in a class, 1 Mbit/s"
+    m_=$(($(marked sub1 $2) - m_)); [ $m_ -gt 300 ] && ok "$1, $4: set dscp ($m_ packets)" || bad "$1, $4: set dscp: $m_ packets have it"
+  done
+}
+if want queued; then
+  dial sub1 pete petes-own-13; wait_for 20 "a user whose policy polices and marks" has sub1 10.8.0.
+  dial sub2 polly pollys-own-11; wait_for 20 "a user whose policy has queues" has sub2 10.8.0.
+  for n in sub1 sub2; do
+    ip -n $n route add 10.20.0.0/24 dev p0
+    wait_for 20 "$n has IPv6" sh -c "ip -n $n -6 addr show dev p0 scope global | grep -q 2001:db8:42"
+    ip -n $n -6 route replace 2001:db8:20::/64 dev p0
+  done
+  ip netns exec sub1 nft 'table inet seen { chain c { type filter hook prerouting priority -300; iifname "p0" udp sport 5002 jump d; }; chain d { ip dscp cs1 counter; ip6 dscp cs1 counter; }; }' ||
+    bad "the counter loads"
+  rules "no input queues"
+  printf 'interface lan\n service-policy input LANIN\n' | conf bras >/dev/null
+  wait_for 15 "the uplink has queues for what it receives" sh -c "ip netns exec bras tc class show dev ifb-lan | grep -q 4246:"
+  rules "behind input queues"
+  printf 'policy-map CUT\n class BULK\n  police 2000000\n' | conf bras >/dev/null; sleep 2
+  udp sub1 10.20.0.2 1500 2200 "the session follows its policy, 2 Mbit/s"
+  hang sub1; hang sub2
+  printf 'interface lan\n no service-policy input LANIN\n' | conf bras >/dev/null
+  wait_for 15 "nothing is left" sh -c "! ip netns exec bras nft list tables | grep bgprouter_sq"
+  printf 'interface cust\n service-policy input LANIN\n' | conf bras >/dev/null
+  xl pete petes-own-13; wait_for 25 "L2TP into a VRF: the same user" has c1 "10.9.3.1[0-3]" l2tp0
+  ip -n c1 route replace 203.0.113.0/24 dev l2tp0
+  wait_for 15 "the VRF's port has queues for what it receives" sh -c "ip netns exec bras tc class show dev ifb-cust | grep -q 4246:"
+  udp c1 203.0.113.2 1500 2200 "behind them, in the VRF: police in a class, 2 Mbit/s" v1
+  xstop
+  printf 'interface cust\n no service-policy input LANIN\n' | conf bras >/dev/null
 fi
 
 # ---------------------------------------------------------------- the server does not answer

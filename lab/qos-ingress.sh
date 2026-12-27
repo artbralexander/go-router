@@ -316,6 +316,7 @@ for i in 1 2; do
 	cfg "interface wan0" "no service-policy input TOP"; sleep 1
 done
 wait $r4; wait $r6
+grep -h loss /tmp/run4 /tmp/run6 | sed 's/^/     /'
 check "none is lost, IPv4" grep -q ' 0% packet loss' /tmp/run4
 check "none is lost, IPv6" grep -q ' 0% packet loss' /tmp/run6
 

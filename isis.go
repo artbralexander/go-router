@@ -114,6 +114,7 @@ func nodeOf(s sysID, pn byte) isisNode {
 
 // isisLevel is the link-state database and results of one level.
 type isisLevel struct {
+	srv6Nets map[netip.Prefix]bool // locators of the other routers (srv6_isis.go)
 	n        int
 	lsdb     map[lspID]*isisLSP
 	seqs     map[lspID]uint32 // highest sequence number used for our own fragments
@@ -127,12 +128,13 @@ type isisLevel struct {
 	auto     map[netip.Prefix]*Route // the same with traffic engineering tunnels (te_auto.go)
 	leakUp   map[netip.Prefix]uint32 // L1 routes the L2 LSP advertises
 	tree     map[isisNode]*isisVertex
-	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
-	down     map[netip.Prefix]bool // routes learned with the up/down bit set
-	sr       *isisSRLevel          // segment routing (sr_isis.go)
-	flex     *flexArea             // flexible algorithms (flexalgo_isis.go)
-	flexFull bool                  // warned: too many SIDs for one prefix
-	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
+	attached bool                   // L1: a reachable router has the ATT bit; L2: another area is reachable
+	down     map[netip.Prefix]bool  // routes learned with the up/down bit set
+	sr       *isisSRLevel           // segment routing (sr_isis.go)
+	flex     *flexArea              // flexible algorithms (flexalgo_isis.go)
+	flexFull bool                   // warned: too many SIDs for one prefix
+	flexLocs map[netip.Prefix]uint8 // the algorithm of each locator (srv6_flex.go)
+	lfa      *lfaResult             // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
 	attached6 bool                     // L2: another area is reachable in it
@@ -155,16 +157,18 @@ type isisVertex struct {
 }
 
 type ISIS struct {
-	cfg      *ISISConfig
-	sys      sysID
-	area     []byte
-	hostname string
-	routerID netip.Addr
-	mrib     *MainRIB
-	log      *slog.Logger
-	vrf      string // "" for the default instance (igp_vrf.go)
-	rmask    uint8  // levels this router runs: 1 = L1, 2 = L2
-	style    string
+	installed map[netip.Prefix]*Route // as last given to the RIB
+	hold      frrHold                 // igp_microloop.go
+	cfg       *ISISConfig
+	sys       sysID
+	area      []byte
+	hostname  string
+	routerID  netip.Addr
+	mrib      *MainRIB
+	log       *slog.Logger
+	vrf       string // "" for the default instance (igp_vrf.go)
+	rmask     uint8  // levels this router runs: 1 = L1, 2 = L2
+	style     string
 
 	mu       sync.Mutex
 	circuits []*isisCircuit
@@ -185,6 +189,8 @@ type ISIS struct {
 	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
+	srv6      func() *srv6Node        // srv6_isis.go; nil in a VRF
+	locUnused map[netip.Prefix]string // locators without a route, and why (srv6_flex.go)
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	asking    bool             // the kernel has not answered yet about one of them

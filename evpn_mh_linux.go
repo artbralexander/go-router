@@ -44,6 +44,7 @@ type mhLinuxPort struct {
 	df    bool
 	vx    int
 	peers []uint32
+	mute  time.Time
 }
 
 func newLinuxMH() *linuxMH {
@@ -117,6 +118,7 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		}
 	}
 	var out []localMAC
+	there := map[string]bool{}
 	for _, m := range msgs {
 		if m.Header.Type != syscall.RTM_NEWNEIGH || len(m.Data) < 12 || m.Data[0] != syscall.AF_BRIDGE {
 			continue
@@ -125,9 +127,19 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		state := binary.NativeEndian.Uint16(m.Data[8:10])
 		attrs := parseAttrs(m.Data[12:])
 		mac, master := attrs[ndaLLAddr], attrs[ndaMaster]
-		if len(mac) != 6 || len(master) != 4 || int(binary.NativeEndian.Uint32(master)) != v.brIdx ||
-			idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 {
+		if len(mac) != 6 || len(master) != 4 || int(binary.NativeEndian.Uint32(master)) != v.brIdx {
 			continue
+		}
+		there[net.HardwareAddr(mac).String()] = true
+		if idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 {
+			continue
+		}
+		if _, known := ports[idx]; !known { // a pseudowire in the same bridge domain
+			if i, err := net.InterfaceByIndex(idx); err == nil && isPWPort(i.Name) {
+				ports[idx] = i.Name
+			} else {
+				ports[idx] = ""
+			}
 		}
 		l := localMAC{MAC: net.HardwareAddr(slices.Clone(mac)), Port: ports[idx], Ext: m.Data[10]&ntfExtLearned != 0}
 		if ci := attrs[ndaCacheInfo]; len(ci) >= 12 { // confirmed, used, updated
@@ -135,7 +147,7 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return append(out, lostFDB(v, there)...), nil
 }
 
 func (d *linuxEVPNDataplane) AddSegmentMAC(_ *evpnVNI, port string, mac net.HardwareAddr) error {
@@ -305,10 +317,14 @@ func (d *linuxEVPNDataplane) SetFilter(ports []mhFilterPort, peers map[netip.Add
 				errs = append(errs, bpfMapOp(bpfMapUpdate, m.peers, mhPeerKey(uint32(idx), mk), []byte{1, 0, 0, 0}))
 			}
 		}
-		if !had || old.df != p.DF || old.vx != vx {
-			val := mhPortValue(uint32(vx), p.DF)
+		if !had || old.df != p.DF || old.vx != vx || !old.mute.Equal(p.Mute) {
+			var mute uint64
+			if left := time.Until(p.Mute); !p.Mute.IsZero() && left > 0 {
+				mute = uint64(monotonicNS() + int64(left))
+			}
+			val := mhPortValue(uint32(vx), p.DF, mute)
 			if cur := d.portValue(idx); had && cur != nil {
-				copy(val[mhPortNotDF:], cur[mhPortNotDF:]) // keep the counters
+				copy(val[mhPortNotDF:mhPortMute], cur[mhPortNotDF:mhPortMute]) // keep the counters
 			}
 			errs = append(errs, bpfMapOp(bpfMapUpdate, m.ports, nlU32(uint32(idx)), val))
 		}
@@ -320,7 +336,7 @@ func (d *linuxEVPNDataplane) SetFilter(ports []mhFilterPort, peers map[netip.Add
 				_ = bpfMapOp(bpfMapDelete, m.peers, mhPeerKey(uint32(idx), mk), nil)
 			}
 		}
-		m.on[p.Port] = mhLinuxPort{idx, p.DF, vx, slices.Clone(p.Peers)}
+		m.on[p.Port] = mhLinuxPort{idx, p.DF, vx, slices.Clone(p.Peers), p.Mute}
 	}
 	for name, p := range m.on {
 		if !want[name] {

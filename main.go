@@ -62,6 +62,7 @@ type Router struct {
 	rstp       *RSTP
 	evpn       *EVPN
 	evpnMPLS   *EVPN // the instances over MPLS (evpn_mpls_unit.go)
+	gates      *bdGates
 	mvpn       *mvpn // multicast VPNs (mvpn_unit.go)
 	mvPIMs     mvPIMs
 	l2share    l2Share // the dataplane of l2vpn and evpnMPLS (l2vpn_share.go)
@@ -113,7 +114,13 @@ type Router struct {
 	// svcMu guards the service pointers that other services' goroutines read.
 	stateMu sync.RWMutex
 	svcMu   sync.Mutex
-	bgpRef  atomic.Pointer[BGP] // for readers outside stateMu
+	bgpRef  atomic.Pointer[BGP]      // for readers outside stateMu
+	srv6    atomic.Pointer[srv6Node] // segment routing over IPv6 (srv6.go)
+	// who follows its state (srv6Changed)
+	srv6VRFs  atomic.Pointer[VRFs]
+	srv6ISIS  atomic.Pointer[ISIS]
+	srv6OSPF6 atomic.Pointer[OSPF6]
+	srv6EVPN  atomic.Pointer[evSRv6]
 	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
 	raIfaces atomic.Pointer[[]string]
 	cfgPath  string
@@ -420,13 +427,14 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(), gates: newBDGates(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
 	r.te.attachRIB(r.mrib)
+	r.mrib.SetPolicies(r.sr.policyPaths) // srte.go
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -459,6 +467,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if cfg.LANGuard == nil {
 		guardCleanupStale() // languard_linux.go
 	}
+	srv6CleanupStale(cfg) // srv6_linux.go
 	if cfg.LISP == nil || cfg.LISP.Shutdown {
 		lispCleanupStale() // lisp_dp_linux.go
 	}
@@ -489,6 +498,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.rec.check = r.checkStarted
 	r.rec.settle = r.flushFIBs
 	r.target = cfg
+	routerStarting.Store(true) // evpn_mh_config.go
+	defer routerStarting.Store(false)
 	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
 		cancel()
 		r.wg.Wait()
@@ -496,6 +507,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
+	routerStarting.Store(false)
 	bootFirst.Store(false)
 	r.gr.seal()       // every BGP instance of the startup has joined
 	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
@@ -865,6 +877,9 @@ func (r *Router) apiHandler() http.Handler {
 	registerErrDisableAPI(mux)
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
+	registerCFMAPI(mux) // Ethernet OAM (cfm_run.go)
+	registerLinkOAMAPI(mux)
+	registerERPSAPI(mux)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)        // layer 2: port mirroring (span.go)
 	r.registerPTPAPI(mux)          // ptp_unit.go
@@ -879,6 +894,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerMonitoringAPI(mux)
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
+	r.registerSRv6API(mux)      // segment routing over IPv6 (cli_srv6.go)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
 	r.registerCryptoMapAPI(mux) // crypto maps (cmap_run.go)
 	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
@@ -1052,7 +1068,9 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, st)
 	})
 	r.registerEVPNMPLSAPI(mux)
+	r.registerMultisiteAPI(mux)
 	r.registerMVPNAPI(mux)
+	r.registerEVPNMcastAPI(mux)
 	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)
@@ -1089,6 +1107,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
 	r.l2tpAPI(mux)        // cli_l2tp.go
+	r.l2coreAPI(mux, js)  // l2vpn_xdp.go
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)

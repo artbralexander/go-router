@@ -22,6 +22,7 @@ func l2vpnShowNode() *cliNode {
 			kw("name", "One VFI",
 				param("WORD", "VFI name").do(func(c *cliCtx, a []string) error { return c.showL2VPNVFI(a[len(a)-1]) })),
 		).do(func(c *cliCtx, _ []string) error { return c.showL2VPNVFI("") }),
+		kw("core", "Hook of the decapsulation on each core interface").do(func(c *cliCtx, _ []string) error { return c.showL2VPNCore() }),
 		kw("mac", "MAC addresses learned in the bridge domains").do(func(c *cliCtx, _ []string) error { return c.showL2VPNMACs(0) }),
 	).do(func(c *cliCtx, _ []string) error { return c.showL2VPNSummary() })
 }

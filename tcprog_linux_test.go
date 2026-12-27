@@ -30,6 +30,10 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"cdp udld", snapMaps, snapProgs},
 		{"lisp", lispMaps[:], lispProgs},
 		{"MACsec", macsecMaps, macsecProgs},
+		{"Ethernet CFM", cfmMaps, cfmProgs},
+		{"OAM send", nil, oamProgs},
+		{"link OAM loopback", linkOAMMaps, linkOAMProgs},
+		{"ring protection", erpsMaps, erpsProgs},
 		{"subscribers", subMapDefs, subPrograms(1)},
 	} {
 		t.Run(set.name, func(t *testing.T) {

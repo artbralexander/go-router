@@ -61,8 +61,9 @@ In `configure terminal`:
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
 - `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
-  configured, because those lines turn multicast routing on by themselves; remove them
-  first.
+  configured in that table, because those lines turn multicast routing on by themselves; remove
+  them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
+  NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
   until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.
@@ -301,6 +302,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ethernet cfm alarm     ! Ethernet CFM defects (dot1agCfmFaultAlarm)
 snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
@@ -695,7 +697,8 @@ and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or br
 interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
-`spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
+`spanning-tree`, `storm-control`, `lldp`, `cdp`, `udld` and `ethernet` (which subinterfaces
+take too); `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
 prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
@@ -1337,9 +1340,18 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
-ip sla 16
- twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 16                                       ! between two MEPs of Ethernet CFM (ethernet-oam.md)
+ ethernet y1731 delay DMM domain CUSTOMER vlan 10 mpid 3 cos 5 source mpid 1
+  frame interval 100                            ! ms, default 1000
+  frame size 128                                ! octets, default 64
+  aggregate interval 60                         ! seconds, default 900
+  max-delay 1000                                ! ms, default 5000
+  clock sync                                    ! both clocks agree: one-way delay
 ip sla 17
+ ethernet y1731 loss SLM domain CUSTOMER vlan 10 mac-address 0200.0000.0001
+ip sla 18
+ twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 19
  twamp-light 192.0.2.10 862 reflector-mode stateful num-packets 50 interval 20   ! TWAMP Light or STAMP; or stateless
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
@@ -1373,7 +1385,9 @@ ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 r
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
-`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`,
+`ethernet` (`domain`, `vlan`, `port`, `service`, `mpid`, `mac`, `cos`, `source_mpid`, `frame_interval`,
+`frame_size`, `aggregate_interval`, `max_delay`, `clock_sync`);
 `ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
 `x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
 `ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
@@ -1636,7 +1650,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | l2vpn evpn | l2vpn vpls | link-state link-state
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | ipv4 mvpn | ipv6 mvpn | ipv4 sr-policy | ipv6 sr-policy | l2vpn evpn | l2vpn vpls | link-state link-state
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
@@ -1989,6 +2003,7 @@ route-map NAME permit|deny SEQ
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
  match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
+ set metric BANDWIDTH DELAY RELIABILITY LOAD MTU  ! for redistribution into EIGRP only
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -1996,6 +2011,7 @@ route-map NAME permit|deny SEQ
  set large-community GA:LD1:LD2... [additive] | set large-community none
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
  set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
+ set extcommunity color N                        ! for a segment routing policy
  set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
@@ -2051,7 +2067,13 @@ Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interf
 % Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
 ```
 
-Enter the addresses again after it. Entering the VRF the interface is already in changes
+Enter the addresses again after it.
+
+The `ip pim` and `ip igmp` lines go too, with a message, when the interface leaves a VRF that has
+`ip multicast-routing vrf NAME` for the default table, or for a VRF without that line, while
+multicast routing is off in the default table: they would turn it on there. Where it is on, they stay.
+
+Entering the VRF the interface is already in changes
 nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
 A configuration file or API upload is taken as written, with both the VRF and the
 addresses.
@@ -2154,6 +2176,44 @@ In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and 
 (there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### Segment routing policies
+
+```
+segment-routing traffic-eng                       ! needs segment-routing mpls to run
+ segment-list name VIA-P2
+  index 10 mpls label 16003                       ! a prefix, adjacency or binding SID
+  index 20 mpls adjacency 198.51.100.9            ! or the link to the neighbor with this address
+ policy TO-PE2
+  color 10 end-point ipv4 192.0.2.4               ! or ipv6; BGP routes with colour 10 and this next hop
+  binding-sid mpls 15001                          ! default: a dynamic label
+  shutdown                                        ! take it out of use
+  candidate-paths
+   preference 200                                 ! 1-65535, the highest valid one is used
+    explicit segment-list VIA-P2 weight 3         ! several lists share the traffic; default weight 1
+   preference 150
+    constraints
+     segments
+      algorithm 128                               ! the end point's SID of a flexible algorithm
+    dynamic
+   preference 100
+    dynamic                                       ! the end point's node SID
+     metric
+      type igp                                    ! te and delay only with an algorithm
+!
+route-map GOLD permit 10
+ set extcommunity color 10                        ! replaces the colour of the route
+router bgp 65000
+ address-family ipv4 sr-policy                    ! or ipv6: policies from a controller (SAFI 73)
+  neighbor 192.0.2.99 activate
+```
+
+A segment list has at most 12 segments; two policies cannot share a colour and end point, or a
+binding SID. A policy that cannot work (an unknown list, no valid path) loads and is shown as
+down with the reason, and its traffic takes the IGP's path. In JSON:
+`segment_routing.traffic_eng`, `extcommunity_color` in a route-map's `set`, and
+`ipv4-sr-policy` and `ipv6-sr-policy` in a neighbor's `families`. See
+[segment-routing.md](segment-routing.md#policies).
 
 #### Flexible algorithms
 
@@ -2337,6 +2397,54 @@ design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). 
 `forwarding_backend`, `forwarding_xdp_mode`, `forwarding_entries` and
 `interface_backends` (`[{"name": "eth3", "backend": "linux"}]`) in the `mpls` object.
 
+## Segment routing over IPv6 (SRv6)
+
+Off by default. [srv6.md](srv6.md) explains it, with a complete example and the security of
+the domain's border.
+
+```
+segment-routing srv6
+ encapsulation source-address 2001:db8:ffff::1
+ locators
+  locator MAIN
+   prefix fc00:0:1::/48 block-len 32 node-len 16 func-bits 16
+  locator MICRO
+   format usid-f3216
+   prefix fcbb:bb00:1::/48
+  locator FAST
+   algorithm 128                                  ! packets to it follow flexible algorithm 128
+   prefix fc00:80:1::/48 block-len 32 node-len 16
+!
+interface GigabitEthernet0/0
+ segment-routing srv6
+!
+router isis
+ flex-algo 128
+ segment-routing srv6 locator MAIN
+ segment-routing srv6 locator FAST
+!
+ipv6 router ospf 1                             ! or router ospfv3 1
+ segment-routing srv6 locator MAIN
+!
+router bgp 65000
+ address-family vpnv4
+  neighbor 2001:db8:ffff::2 encapsulation-type srv6
+ address-family ipv4 vrf red
+  segment-routing srv6 locator MAIN
+  segment-routing srv6 alloc mode per-vrf
+```
+
+- `segment-routing srv6` on an interface makes it part of the SR domain. Packets to SIDs are
+  accepted there only, and dropped at every other interface.
+- A locator that is named before it is defined is no error; `show segment-routing srv6
+  manager` lists it as a problem.
+- A locator with `algorithm N` (JSON: `algorithm`) is announced only while `router isis` takes part in the
+  [flexible algorithm](srv6.md#flexible-algorithms).
+- Two locators may not overlap, and the encapsulation source may not be inside a micro-SID
+  locator.
+- A VRF whose locator is missing, or whose SID is not in the kernel, is announced with its
+  MPLS label as before.
+
 ## L2VPN: pseudowires and VPLS
 
 Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS (RFC 4761, 4762, 6074) run over the
@@ -2346,6 +2454,7 @@ run over plain IP ([below](#l2tpv3-pseudowires)); VFIs with auto-discovery also 
 `router bgp`. The grammar follows IOS XE.
 
 ```
+l2vpn xdp-mode auto|native|generic      ! where received frames are taken off a core interface: in the driver or not (default auto; l2vpn.md)
 l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
 !
 pseudowire-class NAME                   ! settings shared by several pseudowires
@@ -2377,7 +2486,9 @@ l2vpn vfi context NAME                  ! a VPLS instance
 bridge-domain ID                        ! 1-16384: a learning bridge
  member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
  member vfi NAME                        ! at most one VFI
- member evpn-instance N                 ! or an EVPN instance over MPLS (evpn-mpls.md)
+ member access-vfi NAME                 ! the same VFI as a side of its own, next to a VNI
+ member evpn-instance N                 ! an EVPN instance over MPLS (evpn-mpls.md)
+ member vni VNI                         ! a VNI of EVPN over VXLAN, joined to the others (evpn-multisite.md)
  mac aging-time SECONDS                 ! 10-1000000, default 300
  no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
 !
@@ -3021,29 +3132,41 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 
 ## Fast reroute
 
-Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)), with
-the commands of IOS. Nothing is computed without the first line of each block.
+Loop-free alternates of OSPFv2, OSPFv3 and IS-IS ([routing.md](routing.md#fast-reroute)),
+[TI-LFA](routing.md#ti-lfa) and [microloop avoidance](routing.md#microloop-avoidance), with the commands of IOS. Nothing is computed without the first line of each block.
 
 ```
 router ospf 1                    ! ipv6 router ospf N, router ospfv3 N and its address families the same
  fast-reroute per-prefix enable [area A] prefix-priority low|high
  fast-reroute per-prefix tie-break ATTRIBUTE [required] index 1-255
  prefix-priority high route-map NAME
+ fast-reroute per-prefix ti-lfa [area A [disable]]     ! router ospf N only
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000          ! milliseconds, default 5000
 !
 router isis
  fast-reroute per-prefix level-1|level-2 all|route-map NAME
  fast-reroute tie-break level-1|level-2 ATTRIBUTE 1-255
+ fast-reroute ti-lfa level-1|level-2 [maximum-metric 1-4294967295]
+ microloop avoidance protected
+ microloop avoidance rib-update-delay 1-60000
 !
 interface eth1
  ip ospf fast-reroute per-prefix candidate disable     ! never a repair path
  ip ospf fast-reroute per-prefix protection disable    ! no repair paths for the routes over it
  ipv6 ospf fast-reroute per-prefix candidate|protection disable       ! also ospfv3 [N] [ipv4|ipv6]
  isis fast-reroute candidate|protection level-1|level-2 disable
+ ip ospf fast-reroute per-prefix ti-lfa disable        ! plain alternates only for the routes over it
+ isis fast-reroute ti-lfa protection level-1|level-2 disable
 ```
 
 - `prefix-priority low` protects every prefix. `high` protects only those with priority high: host
   routes (/32, /128), or what the route-map of `prefix-priority high` permits. A line with
   `area` replaces the general one for that area.
+- `ti-lfa` needs `segment-routing mpls` for the protocol and one of the lines that enable fast
+  reroute. With `area A` it is for that area only, or with `disable` not for that area.
+  `maximum-metric` refuses repair paths that cost more.
+- `microloop avoidance rib-update-delay` changes the delay; without `microloop avoidance protected` it does nothing.
 - `tie-break` lines replace the default order of the choice among several alternates. The
   lowest index is looked at first; each line keeps the alternates that have the attribute, if
   any has it. With `required` the others are out, even if none is left.
@@ -3145,6 +3268,8 @@ router rip                                   ! RIP for IPv4; nothing runs withou
  distance 90 10.0.0.2 0.0.0.0 10             ! what 10.0.0.2 advertises, of access list 10
  distribute-list 10 in eth0
  distribute-list prefix PL out
+ distribute-list gateway GW in               ! only from the neighbors that prefix list GW permits
+ distribute-list prefix PL gateway GW in eth0
  offset-list 10 in 3 eth0
  maximum-paths 4
  auto-summary                                ! off unless configured
@@ -4347,6 +4472,20 @@ JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
 `ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
 VNI. See [evpn-irb.md](evpn-irb.md).
 
+Multicast groups only to the VTEPs and ports that have receivers (off by default):
+
+```
+l2vpn evpn
+ vni 10100
+  multicast advertise enable|disable        ! also turns on IGMP and MLD snooping in the VNI
+  multicast router interface eth4           ! a multicast router there: it gets every group
+  multicast leave-sync-delay 2              ! 0-20 seconds, on Ethernet segments (default 2)
+  multicast group-limit 4096                ! per port, 1-65535 (default 4096)
+```
+
+JSON: `multicast` on the VNI, with `advertise`, `router_interfaces`, `leave_sync_delay` and
+`group_limit`. See [evpn-multicast.md](evpn-multicast.md).
+
 A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
 
 ```
@@ -4374,14 +4513,32 @@ JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`,
 `df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
 
-## EVPN over MPLS
+## Joining VXLAN to MPLS at layer 2
+
+```
+l2vpn evpn
+ vni 10100                              ! route targets toward the VTEPs; no "member interface"
+!
+bridge-domain 10
+ member vni 10100                       ! at most one
+ member evpn-instance 10                ! and/or "member vfi NAME" / "member access-vfi NAME"
+!
+evpn multisite border-gateway 100       ! 1-281474976710655: one of two or more gateways of this site
+```
+
+Without the last line this router must be the only gateway between the two sides; `no evpn
+multisite border-gateway` is the default. JSON: `evpn.multisite_site`; `vni` and `access_vfi` on an entry of
+`l2vpn.bridge_domains`. See [evpn-multisite.md](evpn-multisite.md).
+
+## EVPN over MPLS and SRv6
 
 ```
 l2vpn evpn
  router-id A.B.C.D|INTERFACE            ! PE address; default: l2vpn router-id, then the LDP router ID
 !
 l2vpn evpn instance 10 vlan-based       ! 1-65535, one bridge domain
- encapsulation mpls                     ! the default and the only one
+ encapsulation mpls                     ! the default; or srv6, then with a locator:
+ segment-routing srv6 locator MAIN      ! SIDs of this instance ("encapsulation srv6" only)
  rd ASN:NN                              ! default PE-address:instance
  route-target import|export|both ASN:NN ! default ASN:instance
  control-word                           ! off by default
@@ -4410,10 +4567,12 @@ l2vpn evpn ethernet-segment 2
 ```
 
 The BGP neighbors need `address-family l2vpn evpn` / `activate`, and the router a labelled path
-to every PE (LDP or BGP labels), or a direct link.
+to every PE (LDP or BGP labels), or a direct link. With `encapsulation srv6` they need
+`neighbor X encapsulation-type srv6` in that family, and the router [SRv6](#segment-routing-over-ipv6-srv6);
+see [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6). All instances of a router have the same encapsulation.
 
 JSON: `evpn.router_id`; `evpn.instances` with `id`, `rd`, `import_rt`, `export_rt`,
-`encapsulation`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
+`encapsulation`, `srv6_locator`, `control_word`, `point_to_point` and `services` (`name`, `target`, `source`,
 `interface`, `shutdown`); `redundancy` in `evpn.ethernet_segments`; `evpn_instance` on an entry of `l2vpn.bridge_domains`;
 `advertise_l2vpn_evpn` in a VRF's `bgp.af_options.ipv4` or `ipv6`. See
 [evpn-mpls.md](evpn-mpls.md).
@@ -5888,7 +6047,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|oam-remote-failure\|link-monitor-failure\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
@@ -5907,6 +6066,92 @@ interface eth1
  storm-control broadcast level pps 1k
  storm-control action shutdown
  udld port
+```
+
+[Ethernet OAM](ethernet-oam.md) watches an Ethernet service from end to end. In JSON it is
+`ethernet_cfm`:
+
+| Command | JSON |
+|---|---|
+| `ethernet cfm global`, `ethernet cfm ieee` | `enabled`, `ieee` |
+| `ethernet cfm domain NAME level 0-7`; in it `id null\|dns NAME\|mac H.H.H N`, `mep archive-hold-time MIN`, `mip auto-create [lower-mep-only]` | `domains[]`: `id`, `archive_hold_time`, `mip_auto_create` |
+| in a domain `service NAME\|vlan-id N\|vpn-id OUI:N\|icc CODE ID vlan V\|port\|bridge-domain N\|xconnect [direction down]` | `domains[].services[]` |
+| in a service `continuity-check`, `continuity-check interval 100ms\|1s\|10s\|1m\|10m`, `continuity-check loss-threshold N`, `continuity-check static rmep`, `mep mpid N`, `maximum meps N`, `mip auto-create [lower-mep-only\|none]`, `cos N` | the same |
+| on ports: `ethernet cfm mep domain D mpid N vlan V\|port\|service NAME`, `ethernet cfm mip level N [vlan LIST]` | `meps`, `mips` |
+| `ethernet cfm alarm notification KIND`, `ethernet cfm alarm delay\|reset MS` | `alarm` |
+| `ethernet cfm traceroute cache size N\|hold-time MIN` | `traceroute_cache_size`, `traceroute_cache_hold` |
+
+```
+ethernet cfm global
+ethernet cfm domain CUSTOMER level 5
+ service S10 vlan 10
+  continuity-check
+  continuity-check interval 1s
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ ethernet cfm mep domain CUSTOMER mpid 1 vlan 10
+```
+
+[Link OAM](ethernet-oam.md#link-oam) (802.3ah) on an interface is `ethernet_oam`, with one entry in `ports` per interface:
+
+| Command | JSON |
+|---|---|
+| `ethernet oam` | `enabled` |
+| `ethernet oam mode active\|passive` | `passive` |
+| `ethernet oam max-rate N`, `ethernet oam min-rate S`, `ethernet oam timeout S` | `max_rate`, `min_rate`, `timeout` |
+| `no ethernet oam link-monitor on` | `no_monitor` |
+| `ethernet oam link-monitor frame\|frame-period\|frame-seconds\|receive-crc window N`, `... threshold low N`, `... threshold high N\|none` | `frame`, `frame_period`, `frame_seconds`, `receive_crc`, each with `window`, `low`, `high` |
+| `ethernet oam link-monitor high-threshold action error-disable-interface` | `high_threshold_disable` |
+| `ethernet oam remote-failure critical-event\|dying-gasp\|link-fault action error-disable-interface` | `remote_failure_disable` |
+| `ethernet oam remote-loopback supported`, `ethernet oam remote-loopback timeout S` | `remote_loopback`, `remote_loopback_timeout` |
+
+```
+interface eth1
+ ethernet oam
+ ethernet oam link-monitor frame threshold high 100
+ ethernet oam link-monitor high-threshold action error-disable-interface
+ ethernet oam remote-failure dying-gasp action error-disable-interface
+```
+
+[Ring protection](ethernet-oam.md#ring-protection) (G.8032) is `ethernet_ring`. VLANs of the ring ports that no line names do not pass:
+
+| Command | JSON |
+|---|---|
+| `ethernet ring g8032 profile NAME`; in it `timer guard MS`, `timer hold-off S`, `timer wtr MIN`, `non-revertive` | `profiles[]`: `guard_ms`, `hold_off_ms`, `wtr_minutes`, `non_revertive` |
+| `ethernet ring g8032 RING`; in it `open-ring`, `tcn-propagation`, `exclusion-list vlan-ids LIST` | `rings[]`: `open_ring`, `tcn_propagation`, `exclusion_vlans` |
+| in a ring `port0 interface IF`, `port1 interface IF\|none`; below a port `monitor track N` | `port0`, `port1`: `interface`, `none`, `track` |
+| in a ring `instance N`; in it `description TEXT`, `profile NAME`, `rpl port0\|port1 owner\|neighbor`, `inclusion-list vlan-ids LIST` | `instances[]`: `description`, `profile`, `rpl_port`, `rpl_role`, `vlans` |
+| in an instance `aps-channel`; in it `vlan N`, `level N` | `aps_vlan`, `aps_level` |
+
+```
+ethernet ring g8032 METRO
+ port0 interface eth1
+ port1 interface eth2
+ instance 1
+  rpl port1 owner
+  inclusion-list vlan-ids 10,20
+  aps-channel
+   vlan 99
+```
+
+Multichassis port-channels, described in [vpc.md](vpc.md). Off by default:
+
+| Command | JSON |
+|---|---|
+| `vpc domain N` with `peer-keepalive destination A source B [vrf V] [interval MS] [timeout S]`, `key WORD`, `role priority N`, `system-mac H.H.H`, `system-priority N`, `delay restore S`, `[no] auto-recovery [reload-delay S]`, `peer-switch`, `peer-gateway`, `track N`, `[no] graceful consistency-check`, `dual-active exclude interface-vlan LIST`, `peer-link control-vlan N` | `vpc` |
+| on port-channels: `vpc N`; on the trunk between the routers: `vpc peer-link`; on switch ports: `vpc orphan-port suspend` | `l2.ports[].vpc`, `vpc_peer_link`, `vpc_orphan_suspend` |
+
+```
+interface po1
+ switchport access vlan 10
+ vpc 1
+interface po10
+ switchport mode trunk
+ vpc peer-link
+vpc domain 7
+ peer-keepalive destination 192.0.2.2 source 192.0.2.1
+ key a-long-shared-secret
 ```
 
 Protection against rogue hosts on switch and bridge-group ports, described in

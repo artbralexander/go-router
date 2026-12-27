@@ -402,7 +402,7 @@ func refusals(out string) (bad []string) {
 			continue
 		}
 		if strings.Contains(t, "differs from the saved one") || strings.Contains(t, "Uncommitted changes discarded") ||
-			strings.Contains(t, "removed from the routing process") || strings.Contains(t, "address(es) removed due to") {
+			strings.Contains(t, "removed from the routing process") || strings.Contains(t, " removed due to ") {
 			continue
 		}
 		bad = append(bad, t)
@@ -657,8 +657,7 @@ var diffKnown = []struct{ match, has, why string }{
 	{`docs/configuration\.md#\d+.*: |lab/mpls-bgp/gw\.cfg.*: (block "interface loop0"|interface loop0 /|order of|typed in differs|configured, removed)`, "interface loop0", "the interface loop0 of the original Linux naming is made outside the router"},
 	{`docs/dhcp\.md#\d+.*: (block "ipv6 dhcp pool|order of|typed in differs)`, "link-address", "bug: a DHCPv6 pool with a link-address needs its range first"},
 	{`docs/interas\.md#\d+.*: (block "|order of|typed in differs)`, "vrf definition", "bug: \"vrf definition\" with an rd needs router bgp, and its address family needs the VRF: only one order works"},
-	{`(docs/mvpn\.md#\d+|lab/mvpnrtr/pe\.cfg)(/\w+)?: (block "|order of|typed in differs)`, "ip multicast-routing vrf", "\"ip pim\" on an interface of a VRF that has no instance yet turns the default one on (docs/routing.md, Multicast in VRFs), and \"rd\" needs router bgp: enter \"ip multicast-routing vrf\" and \"router bgp\" first"},
-	{`lab/mvpnrtr/pe\.cfg: (removing everything|configured, removed|interface eth1 / vrf forwarding RED: removed)[^\n]*\n\s+running configuration:\n\s+\+ ip multicast-routing\n(\s+\+ !\n)?\s+unit pim runs only on the second\s*(CLI said:\s*)?$`, "ip pim sparse-mode", "\"no vrf forwarding\" leaves \"ip pim\" on the interface, now in the default table, where it turns multicast on"},
+	{`(docs/mvpn\.md#\d+|lab/mvpnrtr/pe\.cfg)(/\w+)?: (block "|order of|typed in differs|configured, removed)`, "ip multicast-routing vrf", "\"ip pim\" on an interface of a VRF that has no instance yet turns the default one on (docs/routing.md, Multicast in VRFs), and \"rd\" needs router bgp: enter \"ip multicast-routing vrf\" and \"router bgp\" first"},
 	{`key chain \S+ / key \d+: removed and typed again`, "", "bug: a key used by an interface cannot be typed again line by line"},
 	{`/ vrrp \d+ address-family ipv[46]: removed and typed again`, "", "bug: a VRRP group is refused until it has its address, so lines before that are lost"},
 	{`interface \d+\.\d+\.\d+\.\d+ / `, "", "an interface named by its address, from old JSON files, cannot be typed (TestDiffAddressSelectorCannotBeCreated)"},
@@ -924,7 +923,8 @@ func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
 			case c == b.children[li] && strings.Contains(b.text, "router ospf") && areaOptionsRE.MatchString(c.text):
 				gone = append(gone, c)
 				nb.children = append(nb.children, &cfgLine{text: areaOptionsRE.FindStringSubmatch(c.text)[1]})
-			case goesWith(b.children[li].text, c.text):
+			case goesWith(b.children[li].text, c.text), strings.HasPrefix(b.children[li].text, "vrf forwarding ") && isMulticastLine(c) &&
+				multicastOn(blocks, strings.Fields(b.children[li].text)[2]) && !multicastOn(blocks, ""):
 				gone = append(gone, c)
 			case nbr != nil && strings.HasPrefix(c.text, "address-family ") && !strings.Contains(c.text, " vrf "):
 				af := &cfgLine{text: c.text}
@@ -1035,6 +1035,38 @@ func TestDiffKnownStillThere(t *testing.T) {
 	for i, k := range diffKnown {
 		if !diffKnownUsed[i] {
 			t.Errorf("no longer there: %s\n  delete the rule %q", k.why, k.match)
+		}
+	}
+}
+
+// TestDocsCodeFences: every code block of the documentation is closed. After a lost fence,
+// text and examples change places: docExamples would skip every example that follows,
+// without a word.
+func TestDocsCodeFences(t *testing.T) {
+	needDocs(t)
+	files, _ := filepath.Glob("docs/*.md")
+	for _, f := range append(files, "README.md", "AGENTS.md") {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue // not in every build context
+		}
+		open := 0
+		for i, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+			switch {
+			case strings.HasPrefix(l, "```") && open == 0:
+				open = i + 1
+			case strings.HasPrefix(l, "```"):
+				if l != "```" {
+					t.Errorf("%s:%d: a code block starts inside the one of line %d", f, i+1, open)
+				}
+				open = 0
+			case open > 0 && strings.HasPrefix(l, "| `"):
+				t.Errorf("%s:%d: a table inside the code block of line %d: is its end missing?", f, i+1, open)
+				open = 0
+			}
+		}
+		if open > 0 {
+			t.Errorf("%s:%d: the code block has no end", f, open)
 		}
 	}
 }

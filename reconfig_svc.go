@@ -49,6 +49,8 @@ func (r *Router) bgpUnit() *unit {
 			// label table through the single writer (mpls_bgp.go)
 			r.labels.SetRange(c.mplsLabelRange())
 			b.SetLabelSpace(r.labels)
+			b.onSRPolicy = func(n nlri, c *srteBGPCand) { r.sr.setBGPPolicy(n.EVPN, c) } // bgp_srpolicy.go
+			r.onStop("bgp", r.sr.clearBGPPolicies)
 			lf := newBGPLFIB(r.mrib, mplsFwdLDP{r.mfwd})
 			r.bgpLFIBRef.Store(lf)
 			r.bgp = b
@@ -109,8 +111,11 @@ func (e *EVPN) Withdraw(keep []uint32) {
 		e.bgp.onEVPN = nil
 	}
 	e.bgp.mu.Unlock()
+	e.mcast.halt(keep)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.leaveGateways() // evpn_multisite.go
+	e.ms.stop()
 	e.mh.stopAdverts()
 	for _, v := range e.sortedVNIs() {
 		for m := range v.local {

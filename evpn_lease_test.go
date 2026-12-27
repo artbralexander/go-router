@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"net/netip"
 	"slices"
@@ -172,7 +173,7 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 			steps(50 * time.Millisecond)
 			r.off[vB], session = true, false // the neighbors give it up
 			r.sync()
-			steps(100 * time.Millisecond)
+			steps(mhLostMargin + 50*time.Millisecond)
 			r.wantForwarder("taken over", vA)
 			steps(c.stop - c.hold)
 			// it runs again, with the routes of before; its sessions come back later
@@ -234,14 +235,25 @@ func TestEVPNSpeaks(t *testing.T) {
 	r := &Router{bgp: b, ospf: o}
 	se.peer.est = s
 	n := &ospfNbr{state: nbrFull, last: now.Add(-time.Second)}
-	speaks := r.speaksVXLAN()
+	conf := &Config{OSPF: &OSPFConfig{}}
+	speaks := r.speaksVXLAN(conf)
 	igp := func(step string, want bool) {
 		t.Helper()
 		if got := speaks(now); got != want {
 			t.Errorf("%s: %v, want %v", step, got, want)
 		}
 	}
+	r.ospf = nil
+	igp("OSPF is configured, its unit has not started", false)
+	r.ospf = o
+	igp("OSPF does not run yet", false)
+	o.ctx, o.asking = context.Background(), true
+	igp("the kernel has not told of its interfaces", false)
+	o.asking = false
 	igp("OSPF without interfaces", true)
+	r.ospf = nil
+	igp("OSPF was removed", true)
+	r.ospf = o
 	o.ifaces = []*ospfIface{{passive: true}}
 	igp("a passive interface only", true)
 	i := &ospfIface{nbrs: map[netip.Addr]*ospfNbr{}}
@@ -443,5 +455,116 @@ func TestEVPNSingleActiveStartBeforeBGP(t *testing.T) {
 		r.nodes[vA].dp.dead = true
 		r.pass(80 * time.Second)
 		r.wantForwarder("nobody else, and no BGP", vB)
+	}
+}
+
+// A start so slow that the start-up delay is over before the segments are looked at for the
+// first time: BGP has only just begun all the same.
+func TestEVPNSlowStart(t *testing.T) {
+	for _, one := range []bool{true, false} {
+		r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: {Alg: dfAlgPref, Pref: 100, Single: one, Wait: 3}})
+		r.pass0(4 * time.Second)
+		b := r.nodes[vB].e
+		r.off[vB] = true
+		s := mhSegPlan{ID: 1, ESI: mhTestESI, Port: "po1", Members: []string{"m-" + vB}, Alg: dfAlgPref, Pref: 200, Single: one, Wait: 3,
+			Access: map[uint32]string{mhVNI: "po1"}}
+		b.mh.member, b.mh.starting = &mhLinkState{}, true
+		b.now = func() time.Time { return r.clock.Add(time.Since(time.Unix(1700000000, 0)) + time.Hour) } // the delay is over
+		b.mh.plan.Delay = 5
+		b.mh.setPlan(mhPlan{Segs: []mhSegPlan{s}, Delay: 5, Aging: 300})
+		b.mh.run()
+		if !r.nodes[vB].held(vB) {
+			t.Fatal("the server's link is up, and no BGP session is")
+		}
+		for i := 0; i < 20; i++ {
+			r.pass0(time.Second)
+		}
+		if !r.nodes[vB].held(vB) {
+			t.Error("20 s later there is still no session, but the link is up")
+		}
+		r.off[vB] = false
+		for i := 0; i < 8; i++ {
+			r.pass0(time.Second)
+		}
+		if r.nodes[vB].held(vB) || !b.mh.segs[0].df[mhVNI].DF {
+			t.Errorf("the session is there, held %v, %+v", r.nodes[vB].held(vB), b.mh.segs[0].df)
+		}
+	}
+	// the layer 2 unit, which runs first, leaves the links alone too
+	c := &Config{EVPN: &EVPNConfig{Segments: []EVPNSegment{{ID: 1, SystemMAC: "44:38:39:ff:ff:01"}}},
+		L2: &L2Config{Ports: []L2Port{{Name: "po1", EthernetSegment: 1}}}}
+	l := &mhLinkState{}
+	plan := func(*Config) mhPlan {
+		return mhPlan{Delay: 1, Segs: []mhSegPlan{{Members: []string{"eth1"}}}}
+	}
+	was := mhProcStart
+	defer func() { mhProcStart = was; routerStarting.Store(false) }()
+	mhProcStart = time.Now().Add(-time.Minute)
+	if c.hasSegments() {
+		if h := l.heldFor(c, plan); len(h) != 0 {
+			t.Errorf("held long after the start: %v", h)
+		}
+		routerStarting.Store(true)
+		if h := l.heldFor(c, plan); !h["eth1"] {
+			t.Error("not held while the router starts")
+		}
+	} else {
+		t.Error("no segments")
+	}
+}
+
+// The forwarder is busy and hears late of the VTEP that takes over: both count from what
+// they know, and the new one must not open before the other says that it has stopped.
+func TestEVPNHandoverToldLate(t *testing.T) {
+	for _, one := range []bool{true, false} {
+		r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{
+			vA: {Alg: dfAlgPref, Pref: 100, Single: one, Wait: 3}, vB: {Alg: dfAlgPref, Pref: 200, Single: one, Wait: 3}})
+		r.link(vB, "po1", false)
+		both := func(d time.Duration) {
+			t.Helper()
+			for ; d > 0; d -= 20 * time.Millisecond {
+				r.clock = r.clock.Add(20 * time.Millisecond)
+				n := 0
+				for _, v := range r.nodes {
+					if !v.frozen {
+						v.e.mh.run()
+					}
+					if len(v.e.mh.segs) > 0 && v.e.mh.segs[0].df[mhVNI].DF {
+						n++
+					}
+				}
+				if n > 1 {
+					t.Fatalf("single-active %v: two designated forwarders", one)
+				}
+				r.sync()
+			}
+		}
+		both(8 * time.Second)
+		r.nodes[vA].frozen = true // busy with something else
+		r.link(vB, "po1", true)
+		both(500 * time.Millisecond)
+		r.nodes[vA].frozen = false
+		r.sync()
+		both(6 * time.Second)
+		if !r.nodes[vB].e.mh.segs[0].df[mhVNI].DF {
+			t.Errorf("single-active %v: the new VTEP did not take over: %+v", one, r.nodes[vB].e.mh.segs[0].df)
+		}
+	}
+}
+
+// A forwarder that never stops saying so does not keep the role from the others for ever.
+func TestEVPNHandoverLimit(t *testing.T) {
+	r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
+	r.link(vB, "po1", false)
+	r.pass0(mhGainMargin)
+	r.nodes[vA].frozen = true
+	r.link(vB, "po1", true)
+	r.pass0(mhGainMargin + 100*time.Millisecond)
+	if d := r.nodes[vB].e.mh.segs[0].df[mhVNI]; d.DF {
+		t.Error("the other one still says that it forwards")
+	}
+	r.pass0(mhClaimMax)
+	if d := r.nodes[vB].e.mh.segs[0].df[mhVNI]; !d.DF {
+		t.Errorf("after the limit: %+v", d)
 	}
 }

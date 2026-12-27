@@ -82,6 +82,7 @@ type Config struct {
 	PPPoE             []PPPoEConfig   `json:"pppoe,omitempty"`
 	L2                *L2Config       `json:"l2,omitempty"`
 	L2VPN             *L2VPNConfig    `json:"l2vpn,omitempty"`
+	L2VPNXDP          string          `json:"l2vpn_xdp_mode,omitempty"` // l2vpn_xdp.go
 	Interfaces        []InterfaceConf `json:"interfaces,omitempty"`
 	Policy            *PolicyConfig   `json:"policy,omitempty"`
 	VRFs              []VRFConfig     `json:"vrfs,omitempty"`
@@ -128,8 +129,10 @@ type Config struct {
 	Macros           []CLIMacro `json:"macros,omitempty"`
 	MacroDescription string     `json:"macro_description,omitempty"`
 
-	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
-	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
+	Redundancy *HAConfig   `json:"redundancy,omitempty"`           // HA: conntrack sync, vrrp delay (ctsync.go)
+	VPC        *VPCDomain  `json:"vpc,omitempty"`                  // multichassis port-channels: vpc domain (mlag_config.go)
+	KeyChains  []KeyChain  `json:"key_chains,omitempty"`           // protocols area: key chain (keychain.go)
+	SRv6       *SRv6Config `json:"segment_routing_srv6,omitempty"` // segment-routing srv6 (srv6_config.go)
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"`  // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`      // services: sysctl NAME VALUE (sysctl.go)
@@ -154,8 +157,11 @@ type Config struct {
 	// layer 2: storm-control (storm.go), errdisable recovery (errdisable.go)
 	StormControl []StormControlConf `json:"storm_control,omitempty"`
 	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
-	CDP          *CDPConfig         `json:"cdp,omitempty"`  // cdp.go
-	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
+	CDP          *CDPConfig         `json:"cdp,omitempty"`           // cdp.go
+	UDLD         *UDLDConfig        `json:"udld,omitempty"`          // udld.go
+	ERPS         *ERPSConfig        `json:"ethernet_ring,omitempty"` // ring protection, G.8032 (erps.go)
+	LinkOAM      *LinkOAMConfig     `json:"ethernet_oam,omitempty"`  // Ethernet OAM: 802.3ah (linkoam.go)
+	CFM          *CFMConfig         `json:"ethernet_cfm,omitempty"`  // Ethernet OAM: connectivity fault management (cfm.go)
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
@@ -569,6 +575,7 @@ type ISISConfig struct {
 	FastReroute   *FRRConfig           `json:"fast_reroute,omitempty"`                      // igp_frr.go
 	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
 	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
+	SRv6Locators  []string             `json:"srv6_locators,omitempty"`                     // announced locators (srv6_isis.go)
 	ISISOptions                        // isis_opts.go
 }
 
@@ -651,6 +658,7 @@ type InterfaceConf struct {
 	// advertise and what is sent to it.
 	MDNSIn  []string `json:"mdns_in,omitempty"`
 	MDNSOut []string `json:"mdns_out,omitempty"`
+	SRv6    bool     `json:"segment_routing_srv6,omitempty"` // the interface is in the SRv6 domain (srv6_config.go)
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 	// interfaces area (iface_config.go): link settings, QinQ, unnumbered, proxy ARP/ND
@@ -810,6 +818,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateEVPNInstances(); err != nil { // EVPN over MPLS (evpn_mpls_config.go)
 		return nil, err
 	}
+	if err := c.validateMultisite(); err != nil { // evpn_multisite_config.go
+		return nil, err
+	}
 	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
 		return nil, err
 	}
@@ -904,10 +915,16 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateWGMesh(); err != nil {
 		return nil, err
 	}
+	if err := validateL2VPNXDP(&c); err != nil {
+		return nil, err
+	}
 	if err := c.validateL2VPN(); err != nil {
 		return nil, err
 	}
 	if err := c.validateMTU(); err != nil {
+		return nil, err
+	}
+	if err := c.validateVPC(); err != nil { // mlag_config.go
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
@@ -969,6 +986,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateSRv6(c); err != nil { // srv6_config.go
 		return err
 	}
 	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
@@ -1093,6 +1113,24 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.UDLD.validate(); err != nil {
+		return err
+	}
+	if c.ERPS != nil && c.ERPS.settle() {
+		c.ERPS = nil
+	}
+	if err := c.ERPS.validate(c); err != nil {
+		return err
+	}
+	if c.LinkOAM != nil && c.LinkOAM.settle() {
+		c.LinkOAM = nil
+	}
+	if err := c.LinkOAM.validate(); err != nil {
+		return err
+	}
+	if c.CFM != nil && c.CFM.empty() {
+		c.CFM = nil
+	}
+	if err := c.CFM.validate(c); err != nil { // Ethernet OAM (cfm.go)
 		return err
 	}
 	if err := validateStorm(c); err != nil { // layer 2: storm control (storm.go)

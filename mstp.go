@@ -189,6 +189,10 @@ type mstpPort struct {
 	version     int  // of the last BPDU received
 	t           []*mstpPT
 
+	adopt  map[int]int // states to start with, by instance (Adopt)
+	edgeOK bool
+	frozen bool // its information does not age (Freeze)
+
 	rx, tx uint64
 }
 
@@ -219,6 +223,8 @@ type mstpBridge struct {
 	names []string // sorted
 	now   func() time.Time
 	flush []mstpFlush // to flush when the states are written (applyKernel)
+	adopt map[string]stpAdopt
+	waits bool // something waits for a shared port to be blocked (allSynced)
 }
 
 func newMSTPBridge(name string, conf mstpConf, mac [6]byte, io stpTreeIO) *mstpBridge {
@@ -330,6 +336,8 @@ func (b *mstpBridge) AddPort(name string, conf mstpPortConf) {
 		b.names = append(b.names, name)
 		sort.Strings(b.names)
 		b.initPort(p)
+		p.adopt, p.edgeOK = b.adopt[name].states, b.adopt[name].edge
+		delete(b.adopt, name)
 	} else {
 		if conf.AdminEdge != p.conf.AdminEdge {
 			p.operEdge = conf.AdminEdge
@@ -366,8 +374,11 @@ func (b *mstpBridge) LinkChange(name string, up bool, speedMbps int, full bool) 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.ports[name]
-	if p == nil || p.linkUp == up && p.speed == speedMbps && p.full == full {
+	if p == nil || p.linkUp == up && p.speed == speedMbps && p.full == full && p.adopt == nil {
 		return
+	}
+	if !up {
+		p.adopt = nil
 	}
 	if p.speed != speedMbps {
 		p.speed = speedMbps
@@ -421,6 +432,15 @@ func (b *mstpBridge) refresh(p *mstpPort) {
 				pt.fdWhile = b.conf.Fwd
 			}
 			pt.reselect, pt.selected = true, false
+		}
+		if p.adopt != nil {
+			p.operEdge = p.operEdge && p.edgeOK
+			for i, pt := range p.t {
+				if p.adopt[b.trees[i].id] == kForwarding {
+					pt.learn, pt.forward, pt.wasFwd, pt.fdWhile, pt.kstate, pt.tc = true, true, true, 0, kForwarding, tcActive
+				}
+			}
+			p.adopt = nil
 		}
 		return
 	}
@@ -700,7 +720,9 @@ func (b *mstpBridge) Tick() {
 			dec(&pt.rrWhile)
 			dec(&pt.rbWhile)
 			dec(&pt.tcWhile)
-			dec(&pt.infoWhile)
+			if !p.frozen {
+				dec(&pt.infoWhile)
+			}
 			pt.disputeNow = false
 			if dec(&pt.disputeWhile); pt.disputeWhile == 0 {
 				pt.disputes = 0
@@ -733,6 +755,19 @@ func (b *mstpBridge) Tick() {
 
 // run executes the state machines until nothing changes, then transmits.
 func (b *mstpBridge) run() {
+	for range 4 { // again when something waited for a state that is written now
+		b.waits = false
+		b.settle()
+		if !b.applyKernel() || !b.waits {
+			break
+		}
+	}
+	for _, n := range b.names {
+		b.transmit(b.ports[n])
+	}
+}
+
+func (b *mstpBridge) settle() {
 	for iter := 0; iter < 1000; iter++ {
 		changed := false
 		for _, n := range b.names {
@@ -763,10 +798,6 @@ func (b *mstpBridge) run() {
 		}
 	}
 	b.rootGuard()
-	b.applyKernel()
-	for _, n := range b.names {
-		b.transmit(b.ports[n])
-	}
 }
 
 // rootGuard notes the ports that root guard holds back. A guarded port is never selected as
@@ -845,7 +876,7 @@ func (b *mstpBridge) updtRolesTree(i int) {
 	for _, n := range b.names {
 		p := b.ports[n]
 		pt := p.t[i]
-		if pt.infoIs != iReceived || p.conf.RootGuard || bytes.Equal(pt.portPV.desBr[2:], b.mac[:]) {
+		if pt.infoIs != iReceived || p.conf.PeerLink || p.conf.RootGuard || bytes.Equal(pt.portPV.desBr[2:], b.mac[:]) {
 			continue
 		}
 		if own := b.mac[:]; bytes.Equal(pt.portPV.rroot[2:], own) || bytes.Equal(pt.portPV.root[2:], own) {
@@ -860,6 +891,14 @@ func (b *mstpBridge) updtRolesTree(i int) {
 		}
 		if c := v.cmp(best); c < 0 || c == 0 && rp != nil && pt.id < rp.t[i].id {
 			best, rp = v, p
+		}
+	}
+	for _, p := range b.ports { // see rstpBridge.updtRolesTree
+		pt := p.t[i]
+		own := best
+		own.desBr, own.desPt = t.bid, pt.id
+		if p.conf.PeerLink && pt.infoIs == iReceived && pt.portPV.cmp(own) < 0 {
+			best, rp = pt.portPV, p
 		}
 	}
 	oldRoot, oldPort := t.rootPV, t.rootPort
@@ -923,7 +962,7 @@ func (b *mstpBridge) updtRolesTree(i int) {
 				pt.selRole, pt.updtInfo = rRoot, false
 			case d.cmp(pt.portPV) < 0:
 				pt.selRole, pt.updtInfo = rDesignated, true
-			case !bytes.Equal(pt.portPV.desBr[2:], b.mac[:]):
+			case !bytes.Equal(pt.portPV.desBr[2:], b.mac[:]) || p.conf.PeerLink:
 				pt.selRole, pt.updtInfo = rAlternate, false
 			default:
 				pt.selRole, pt.updtInfo = rBackup, false
@@ -987,6 +1026,12 @@ func (b *mstpBridge) allSynced(i int, self *mstpPT) bool {
 			ok = ok && (q == self || q.synced)
 		}
 	})
+	for n, p := range b.ports {
+		if q := p.t[i]; p.conf.Leg && q != self && !q.forward && !q.learn && (q.kstate == kForwarding || q.kstate == kLearning || stpBusy(b.io, n, b.trees[i].id)) {
+			b.waits = true // the other router's half may still forward
+			ok = false
+		}
+	}
 	return ok
 }
 
@@ -1322,9 +1367,8 @@ func (pt *mstpPT) flags() uint8 {
 }
 
 // applyKernel writes the states and flushes, in the order that rstpBridge.applyKernel explains.
-func (b *mstpBridge) applyKernel() {
-	b.setStates(false)
-	b.setStates(true)
+func (b *mstpBridge) applyKernel() bool {
+	changed := b.setStates(false) + b.setStates(true)
 	done := map[mstpFlush]bool{}
 	for _, f := range b.flush {
 		if !done[f] {
@@ -1333,6 +1377,7 @@ func (b *mstpBridge) applyKernel() {
 		}
 	}
 	b.flush = nil
+	return changed > 0
 }
 
 type mstpFlush struct {
@@ -1340,9 +1385,12 @@ type mstpFlush struct {
 	inst int
 }
 
-func (b *mstpBridge) setStates(forward bool) {
+func (b *mstpBridge) setStates(forward bool) (changed int) {
 	for _, n := range b.names {
 		p := b.ports[n]
+		if p.adopt != nil {
+			continue // it keeps what it has until its link is known
+		}
 		for i, pt := range p.t {
 			want := kBlocking
 			switch {
@@ -1360,9 +1408,11 @@ func (b *mstpBridge) setStates(forward bool) {
 				}
 				pt.kstate = want
 				b.io.SetState(p.name, b.trees[i].id, want)
+				changed++
 			}
 		}
 	}
+	return changed
 }
 
 // ---- status

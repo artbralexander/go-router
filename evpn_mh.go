@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
@@ -63,7 +64,8 @@ type mhDataplane interface {
 type mhFilterPort struct {
 	Port, VXLAN string
 	DF          bool
-	Peers       []uint32 // marks of the VTEPs that share the segment
+	Peers       []uint32  // marks of the VTEPs that share the segment
+	Mute        time.Time // no groups from this VTEP's own hosts before
 }
 
 type mhKey struct {
@@ -83,6 +85,7 @@ type mhRoute struct {
 	// the label is the one that keeps broadcasts of the segment off it (split horizon)
 	vnis  []uint32
 	label uint32
+	role  uint16 // type 1 per VNI: what the VTEP (evpnMH.role) or gateway (evpn_multisite.go) says that it is
 }
 
 // uses are the VNIs a route per VNI is for.
@@ -109,6 +112,8 @@ type mhSeg struct {
 	carrier time.Time // since when the port has one
 	fresh   bool      // the LACP state is of this carrier, not of the one before
 	waitEnd time.Time // no election before
+	mute    time.Time // no groups from this VTEP's hosts before (evpnMH.muted)
+	quiet   bool      // it was not up with others there
 	sent    map[nlri]string
 	df      map[uint32]mhDF
 	// the election (evpn_df.go, evpn_single.go)
@@ -158,6 +163,7 @@ type evpnMH struct {
 	// the lease (evpn_lease.go): watch says when the neighbors may give this router up
 	watch    func(time.Time) leaseEnd
 	speaks   func(since time.Time) bool // the routes of the others are here, and ours can be there
+	starting bool                       // made while the router starts: nothing is known yet
 	leaseEnd atomic.Pointer[leaseEnd]
 	leaseBad bool
 	hasSegs  atomic.Bool
@@ -311,6 +317,17 @@ func (m *evpnMH) usable(v *evpnVNI, r *evpnProg) bool {
 	return g != nil && len(g.vteps) > 0 && (!g.single || slices.Contains(g.vteps, r.vtep) || len(g.vteps) == 1)
 }
 
+// remoteFDB is the entry of a MAC that a route has.
+func (m *evpnMH) remoteFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
+	switch {
+	case r.esi.isZero():
+		return evpnFDB{kind: fdbVTEP, vtep: r.vtep, label: r.label}
+	case m.portOf(r.esi, v.vni) != "":
+		return evpnFDB{}
+	}
+	return m.segmentFDB(v, mac, r)
+}
+
 // segmentFDB is the entry of a MAC behind a segment of other VTEPs.
 func (m *evpnMH) segmentFDB(v *evpnVNI, mac string, r *evpnProg) evpnFDB {
 	g := m.groups[mhKey{r.esi, v.vni}]
@@ -404,6 +421,7 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 		return mhRoute{}, false
 	}
 	out := mhRoute{typ: r.Type, esi: r.ESI, vtep: vtep}
+	out.role, _, _ = l2AttrFromEC(a.ExtCommunities)
 	imports := func(v *evpnVNI) bool {
 		return slices.ContainsFunc(a.ExtCommunities, func(c uint64) bool { return isRouteTarget(c) && v.importRT[c] })
 	}
@@ -437,12 +455,35 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 			return out, true
 		}
 	default:
-		if v := e.vnis[r.label()]; v != nil && imports(v) {
+		if v := e.vniOfAD(r, a.ExtCommunities, imports); v != nil && imports(v) && (v.gw == nil || !mplsEncap(a.ExtCommunities)) {
 			out.vni = v.vni
 			return out, true
 		}
 	}
 	return mhRoute{}, false
+}
+
+// vniOfAD is the VNI a type 1 route is about: the one in its label field. FRR before 10.3 as
+// route reflector clears that field; then it is the VNI that imports the route targets, and
+// of several the one whose number is in the route distinguisher.
+func (e *EVPN) vniOfAD(r *evpnRoute, ecs []uint64, imports func(*evpnVNI) bool) (found *evpnVNI) {
+	if l := r.label(); l != 0 || mplsEncap(ecs) {
+		return e.vnis[l]
+	}
+	many := false
+	for _, v := range e.sortedVNIs() {
+		if !imports(v) {
+			continue
+		}
+		if binary.BigEndian.Uint16(r.RD[6:]) == uint16(v.vni) {
+			return v
+		}
+		many, found = found != nil, v
+	}
+	if many {
+		return nil
+	}
+	return found
 }
 
 // ---------------------------------------------------------------- the state machine
@@ -452,6 +493,11 @@ func (m *evpnMH) run() {
 	if !m.started {
 		return
 	}
+	// The other goroutines wake up as early as the one that renews: before they elect, announce or
+	// tell the other gateways anything, this router has to know that it stood still.
+	if old, now := m.leaseEnd.Load(), m.e.now(); old != nil && now.After(old.t) {
+		m.lapsed(now, old)
+	}
 	next := m.links()
 	changed := len(m.dirty) > 0
 	for esi := range m.dirty {
@@ -459,12 +505,14 @@ func (m *evpnMH) run() {
 	}
 	clear(m.dirty)
 	elected, flips, soon := m.elect()
-	if soon > 0 && (next == 0 || soon < next) {
-		next = soon
+	for _, d := range []time.Duration{soon, m.e.runGateways()} {
+		if d > 0 && (next == 0 || d < next) {
+			next = d
+		}
 	}
 	m.syncBlocks() // before the MACs move, and before a gained role is announced
 	m.flipped(flips)
-	if elected || changed {
+	if muted := m.muted(); elected || changed || muted {
 		m.syncFilter()
 	}
 	for _, s := range m.segs {
@@ -474,6 +522,8 @@ func (m *evpnMH) run() {
 	}
 	if m.e.mpls != nil {
 		m.e.mpls.syncWires()
+	} else {
+		m.e.mcast.setSegs(m.mcSegs())
 	}
 	if next > 0 {
 		if m.timer == nil {
@@ -499,14 +549,17 @@ func (m *evpnMH) links() (next time.Duration) {
 	}
 	delay := time.Duration(m.plan.Delay) * time.Second
 	m.member.Lock()
+	join := m.starting
 	if !m.member.set {
 		m.member.set = true
 		if m.member.until.IsZero() {
 			m.member.until = mhProcStart.Add(delay)
-			if delay > 0 && now.Before(m.member.until) {
-				m.joinAfterBGP(m.member.until)
-			}
+			join = join || now.Before(m.member.until)
 		}
+	}
+	if m.starting = false; join && delay > 0 {
+		// also after a start so slow that the delay is over: BGP has only just begun
+		m.joinAfterBGP(maxTime(m.member.until, now))
 	}
 	if m.lost && !lost {
 		m.member.until = now.Add(delay)
@@ -520,7 +573,7 @@ func (m *evpnMH) links() (next time.Duration) {
 		until = lim
 	}
 	m.lost = lost
-	why, still := "", m.still.waits(m, now, at)
+	why, still := "", m.still.waits(m, m.segs, now, at)
 	switch {
 	case len(m.segs) == 0:
 	case lost:
@@ -553,6 +606,9 @@ func (m *evpnMH) links() (next time.Duration) {
 		case up && !s.up:
 			s.up, s.since = true, now
 			s.waitEnd = now.Add(time.Duration(s.Wait) * time.Second)
+			if s.Single && !m.reaches(s) { // the link of another kind of segment is up only after m.still
+				s.doubt = mhDoubt{max(s.Wait, 1), now, now, now.Add(doubtMax)}
+			}
 			m.e.log.Info("ethernet segment up", "segment", s.ID, "esi", s.ESI, "port", s.Port)
 			m.dirty[s.ESI] = true
 		case !up && s.up:
@@ -560,9 +616,47 @@ func (m *evpnMH) links() (next time.Duration) {
 		}
 		if s.up {
 			at(s.waitEnd)
+		} else if !s.Single {
+			at(now.Add(mhMuteFor / 2)) // muted
 		}
 	}
 	return next
+}
+
+// The broadcasts and multicasts of this VTEP's own hosts go straight to an all-active
+// segment, and the other VTEPs of the segment drop their copies of them, as they know that
+// this one serves it. While the segment is not up here they do not: they serve it in this
+// one's place, and its port must stay quiet, also in the moment between the return of the
+// link and the arrival of the routes that say so. The time is short and moved while it is
+// needed, so a daemon that dies leaves no port muted.
+const (
+	mhMuteFor   = 10 * time.Second
+	mhMuteGrace = 250 * time.Millisecond // from the announcement until the others act on it
+)
+
+// muted sets until when each port is quiet, and reports whether the filter must be told.
+func (m *evpnMH) muted() (changed bool) {
+	now := m.e.now()
+	for _, s := range m.segs {
+		was := s.mute
+		_, others := m.peersOf(s.ESI)
+		switch {
+		case s.Single || len(others) == 0:
+			s.mute = time.Time{}
+		case !s.up:
+			if s.mute.Sub(now) <= mhMuteFor/2 {
+				s.mute = now.Add(mhMuteFor)
+			}
+			s.quiet = true
+		case s.quiet:
+			s.mute = now.Add(mhMuteGrace)
+		}
+		if s.up {
+			s.quiet = false
+		}
+		changed = changed || !s.mute.Equal(was)
+	}
+	return changed
 }
 
 // holdLinks takes the member links down (why not "") or gives them back.
@@ -639,7 +733,7 @@ func (m *evpnMH) releaseLinks() {
 	}
 }
 
-// leaveSegments hands the segments to the other VTEPs when the router stops. It comes
+// leaveSegments hands the segments, and the vPCs, to the other routers when the router stops. It comes
 // before BGP closes its sessions: with them go the routes that say who else can serve a
 // segment, and then the links would stay up, and with them the kernel's LACP, so that the
 // server goes on sending part of its frames to a router that forwards nothing.
@@ -648,6 +742,9 @@ func (r *Router) leaveSegments() {
 		if e != nil {
 			e.mh.leave()
 		}
+	}
+	if x := vpcRT.Load(); x != nil {
+		x.leave() // likewise the vPCs (mlag_run.go)
 	}
 }
 
@@ -797,7 +894,7 @@ func (m *evpnMH) peersOf(esi esiID) (cands []dfCandidate, all []netip.Addr) {
 // gateway come from the other VTEPs with this router's own address.
 func (m *evpnMH) setLearning(v *evpnVNI) {
 	off := len(m.segs) > 0 || m.e.irb.vni(v).Gateway
-	if was, known := m.learnOff[v.vni]; m.dp == nil || known && was == off {
+	if was, known := m.learnOff[v.vni]; m.dp == nil || known && was == off || v.gw != nil {
 		return
 	}
 	m.learnOff[v.vni] = off
@@ -831,7 +928,7 @@ func (m *evpnMH) syncFilter() {
 		}
 		for vni, port := range s.Access {
 			if v := m.e.vnis[vni]; v != nil {
-				ports = append(ports, mhFilterPort{port, v.vxlan, s.df[vni].DF, marks})
+				ports = append(ports, mhFilterPort{port, v.vxlan, s.df[vni].DF, marks, s.mute})
 			}
 		}
 	}
@@ -888,7 +985,11 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 			continue
 		}
 		if s.forwards(v.vni) || e.mpls != nil || s.AC { // evpn_single.go
-			add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
+			flags := m.role(s, v.vni)
+			if v.mpls != nil && v.mpls.plan.CW {
+				flags |= l2AttrC
+			}
+			add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, append(slices.Clone(v.exportRT), l2AttrEC(flags, 0)))
 		}
 		all := v.exportRT
 		if p := e.irb.vni(v); p.L3VNI|p.L3Label != 0 {
@@ -935,13 +1036,13 @@ func (m *evpnMH) advertise(s *mhSeg) {
 		want[a.n] = true
 		if sig := fmt.Sprint(a.attrs.ExtCommunities, a.extra); s.sent[a.n] != sig {
 			s.sent[a.n] = sig
-			m.e.bgp.SetLocal(a.n, a.attrs, a.extra)
+			m.e.announce(a.n, a.attrs, a.extra)
 		}
 	}
 	for n := range s.sent {
 		if !want[n] {
 			delete(s.sent, n)
-			m.e.bgp.RemoveLocal(n)
+			m.e.retract(n)
 		}
 	}
 }
@@ -953,7 +1054,7 @@ func (m *evpnMH) withdraw(s *mhSeg) {
 			r, _ := evpnFromKey(n.EVPN, nil)
 			if (r != nil && r.Type == evpnEthAD && r.EthTag == ethTagES) == first {
 				delete(s.sent, n)
-				m.e.bgp.RemoveLocal(n)
+				m.e.retract(n)
 			}
 		}
 	}
@@ -999,9 +1100,10 @@ type evpnBase struct {
 
 func evpnBaseOf(c *Config) evpnBase {
 	inVPP, _ := vppEVPN(c)
-	vnis := slices.Clone(c.EVPN.VNIs)
+	vnis := c.evpnVNIs()
 	for i := range vnis { // these change in place (evpn_irb.go)
 		vnis[i].StaticMACs = nil // evpn_mobility.go
+		vnis[i].Multicast = nil  // evpn_mcast.go
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}
 	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}

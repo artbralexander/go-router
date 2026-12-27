@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -92,8 +93,13 @@ func TestSessQoSCompile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "table", w.Nft, "table netdev bgprouter_sq_vt2-0 {", `type filter hook ingress device "vt2-0" priority -150; policy accept;`, `type filter hook egress device "vt2-0"`,
-		"meta protocol ip ip dscp 46 goto in_0", "meta protocol ip6 ip6 dscp 46", "limit rate over 125000 bytes/second", "limit rate over 625000 bytes/second", "tcp dport 443", "meta priority set 4242:", "qos|in|vt2-0|class-default|exceeded")
+	wantAll(t, "table", w.Nft, "table netdev bgprouter_sq_vt2-0 {", `type filter hook ingress device "vt2-0" priority -150; policy accept;`,
+		"meta protocol ip ip dscp 46 goto in_0", "meta protocol ip6 ip6 dscp 46", "limit rate over 125000 bytes/second", "limit rate over 625000 bytes/second", "qos|in|vt2-0|class-default|exceeded")
+	wantAll(t, "chains", w.Out, "  chain s_vt2-0 {", "tcp dport 443", "meta nfproto ipv6", "meta priority set 4242:", "goto s_vt2-0_0")
+	if strings.Contains(w.Nft, "egress") || strings.Contains(w.Out, "meta protocol") || strings.Contains(w.Out, "@") {
+		t.Errorf("%s\n%s", w.Nft, w.Out)
+	}
+	checkChains(t, "table inet x {\n"+w.Out+"}\n")
 	wantAll(t, "queues", w.TC, "qdisc replace dev vt2-0 root handle 4242: htb", "rate 20000000bit ceil 20000000bit", "fq_codel")
 	if s := w.Nft + w.TC; strings.Contains(s, "@") || strings.Contains(s, "nfproto") {
 		t.Error(s)
@@ -124,13 +130,16 @@ type sessKernel struct {
 	devs   map[string]bool
 	roots  map[string]string // device -> batch
 	tables map[string]bool
-	bad    string // a device that nothing can be loaded for
+	chains map[string]bool // of the table of all sessions; nil: there is none
+	elems  map[string]bool // the devices of its map
+	bad    string          // a device that nothing can be loaded for
 	calls  int
 }
 
 func (k *sessKernel) install(t *testing.T) {
-	a, b, c, d, e := qosTCRun, qosTCBatch, qosNftLoad, qosDevExists, sessNftTables
-	t.Cleanup(func() { qosTCRun, qosTCBatch, qosNftLoad, qosDevExists, sessNftTables = a, b, c, d, e })
+	a, b, c, d, e, f := qosTCRun, qosTCBatch, qosNftLoad, qosDevExists, sessNftTables, sessOutLeft
+	t.Cleanup(func() { qosTCRun, qosTCBatch, qosNftLoad, qosDevExists, sessNftTables, sessOutLeft = a, b, c, d, e, f })
+	sessOutLeft = func() bool { k.mu.Lock(); defer k.mu.Unlock(); return k.chains != nil }
 	qosDevExists = func(d string) bool { k.mu.Lock(); defer k.mu.Unlock(); return k.devs[d] }
 	sessNftTables = func() (out []string) {
 		k.mu.Lock()
@@ -145,9 +154,38 @@ func (k *sessKernel) install(t *testing.T) {
 		for d := range k.tables {
 			next[d] = true
 		}
+		chains, elems, in := maps.Clone(k.chains), maps.Clone(k.elems), false
 		for _, l := range strings.Split(s, "\n") {
 			f := strings.Fields(l)
 			switch {
+			case strings.HasPrefix(l, "table inet "+sessOutTable):
+				if in = strings.HasSuffix(l, "{"); chains == nil {
+					chains, elems = map[string]bool{}, map[string]bool{}
+				}
+			case l == "delete table inet "+sessOutTable:
+				if chains == nil {
+					return errors.New("nft: no such table")
+				}
+				chains, elems = nil, nil
+			case strings.HasPrefix(l, "delete chain ") || strings.HasPrefix(l, "flush chain "):
+				if !chains[f[4]] {
+					return errors.New("nft: no such chain " + f[4])
+				}
+				if f[0] == "delete" {
+					delete(chains, f[4])
+				}
+			case strings.Contains(l, " element inet "+sessOutTable+" sessions "):
+				d := strings.Trim(f[6], `"`)
+				if elems[d] == (f[0] == "add") || !chains["s_"+d] {
+					return errors.New("nft: element " + l)
+				}
+				if delete(elems, d); f[0] == "add" {
+					elems[d] = true
+				}
+			case in && strings.HasPrefix(l, "  chain "):
+				chains[f[1]] = true
+			case l == "}":
+				in = false
 			case len(f) > 2 && f[0] == "delete":
 				delete(next, strings.TrimPrefix(f[3], sessTable))
 			case len(f) == 4 && f[3] == "{":
@@ -158,7 +196,7 @@ func (k *sessKernel) install(t *testing.T) {
 				next[d] = true
 			}
 		}
-		k.tables = next
+		k.tables, k.chains, k.elems = next, chains, elems
 		return nil
 	}
 	qosTCBatch = func(lines []string) error {
@@ -198,10 +236,10 @@ func (k *sessKernel) install(t *testing.T) {
 	}
 }
 
-func (k *sessKernel) has(dev, rate string, table bool) bool {
+func (k *sessKernel) has(dev, rate string, rules bool) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return (rate == "" && k.roots[dev] == "" || rate != "" && strings.Contains(k.roots[dev], "ceil "+rate+"bit")) && k.tables[dev] == table
+	return (rate == "" && k.roots[dev] == "" || rate != "" && strings.Contains(k.roots[dev], "ceil "+rate+"bit")) && (k.tables[dev] || k.elems[dev]) == rules
 }
 
 func TestSessQoSKernel(t *testing.T) {
@@ -279,6 +317,62 @@ func TestSessQoSKernel(t *testing.T) {
 	if len(k.roots)+len(k.tables)+len(s.have) != 0 {
 		t.Errorf("left: %+v %v", k, s.have)
 	}
+}
+
+// What a session gets is ruled in one table for all sessions, on postrouting.
+func TestSessQoSOut(t *testing.T) {
+	k := &sessKernel{devs: map[string]bool{"ppp1": true, "ppp2": true, "vt1-0": true}, roots: map[string]string{}, tables: map[string]bool{},
+		chains: map[string]bool{"post": true, "s_ppp7": true}, elems: map[string]bool{"ppp7": true}} // left by a run that was killed
+	k.install(t)
+	pols := sessPolicies(qosCfg(t, sessQoSText+"policy-map CUT\n class VOICE\n  police 1000000\n class WEB\n  set dscp cs1\n"))
+	s := newSessQoS()
+	set := func(dev, pol string) {
+		w, err := sessBuild(pols, userSpeed{Out: speedHalf{Policy: pol}}, dev, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.set(dev, w)
+	}
+	check := func(what string, devs ...string) {
+		t.Helper()
+		if s.pass(); len(s.errs) != 0 || !slices.Equal(sortedKeys(k.elems), devs) {
+			t.Fatalf("%s: %v %+v", what, s.errs, k)
+		}
+		var want []string
+		for _, d := range devs {
+			want = append(want, sessChains(s.want[d].Out)...)
+		}
+		if len(devs) > 0 {
+			want = append(want, "post")
+		}
+		if slices.Sort(want); !slices.Equal(sortedKeys(k.chains), want) {
+			t.Errorf("%s: chains %v, not %v", what, sortedKeys(k.chains), want)
+		}
+	}
+	set("ppp1", "")
+	check("a session without rules, after a run that was killed")
+	set("ppp1", "CUT")
+	set("vt1-0", "GOLD")
+	check("two sessions", "ppp1", "vt1-0")
+	set("ppp1", "GOLD")
+	set("ppp2", "CUT")
+	check("another policy", "ppp1", "ppp2", "vt1-0")
+	k.bad = "ppp2" // its table for what he sends cannot be loaded: his old rules stay
+	s.set("ppp2", sessWant{Index: 1, Nft: "table netdev " + sessTable + "ppp2 {\n}\n"})
+	set("ppp1", "CUT")
+	if s.pass(); s.problem("ppp2") == "" || s.problem("ppp1") != "" || !k.elems["ppp2"] {
+		t.Errorf("%v %+v", s.errs, k)
+	}
+	k.bad = ""
+	check("it works again", "ppp1", "vt1-0")
+	s.set("ppp1", sessWant{})
+	s.set("vt1-0", sessWant{})
+	s.set("ppp2", sessWant{})
+	if check("all are gone"); k.chains != nil {
+		t.Errorf("%+v", k)
+	}
+	set("ppp1", "CUT")
+	check("and one more", "ppp1")
 }
 
 func TestPPPSpeed(t *testing.T) {

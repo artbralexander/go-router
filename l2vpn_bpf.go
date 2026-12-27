@@ -61,7 +61,7 @@ const (
 	pwTxBytes    = 40
 	pwTxNoNeigh  = 48
 	pwTxDropped  = 56
-	pwTxValueLen = 64
+	pwTxValueLen = 96 // the end is for SIDs (evpn_srv6_bpf.go)
 
 	// pwRxValue layout
 	pwRxIfindex  = 0
@@ -98,6 +98,9 @@ type pwTxValue struct {
 	CW      bool
 	PushTCI uint16 // 0: none
 	TTL     uint8
+	// SID: to this SID instead of labels, from Src, by one of OutIfs (evpn_srv6_bpf.go)
+	SID, Src netip.Addr
+	OutIfs   []uint32
 }
 
 func (v *pwTxValue) bytes() []byte {
@@ -127,6 +130,9 @@ func (v *pwTxValue) bytes() []byte {
 			lse |= 0x100 // bottom of stack
 		}
 		binary.BigEndian.PutUint32(b[pwTxLSE+4*i:], lse)
+	}
+	if v.SID.IsValid() {
+		v.srv6Bytes(b)
 	}
 	return b
 }

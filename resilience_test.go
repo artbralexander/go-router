@@ -141,6 +141,7 @@ func wireParsers() map[string]func([]byte) {
 		"babel":                   func(b []byte) { fuzzBabel(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
 		"application recognition": nbarFuzz, // nbar_test.go
+		"vpc":                     vpcFuzz,  // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
@@ -217,17 +218,51 @@ func wireParsers() map[string]func([]byte) {
 		"link state databases": lsFuzzDBs,
 		"bgp orf":              func(b []byte) { decodeORF(b, true); decodeORF(b, false); decodeORFCap(b) },
 		"bgp aigp":             func(b []byte) { decodeAIGP(b) },
-		"bgp update":           func(b []byte) { decodeUpdateAP(b, true, nil) },
-		"kernel route event":   func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
-		"kernel link event":    func(b []byte) { parseKernelEvent(rtmNewLink, b) },
-		"bgp update addpath":   func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
-		"dhcp":                 func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
+		"bgp prefix-sid": func(b []byte) { // srv6_bgp.go
+			checkPrefixSID(b)
+			a := &pathAttrs{PrefixSID: b}
+			if s, ok := a.srv6L3(); ok {
+				s.restore(0xfffff)
+				s.transpose()
+			}
+			a.stripSRv6()
+			srv6RouteSID(&bgpPath{Attrs: &pathAttrs{PrefixSID: b}, extra: mplsLabelField(5, true)}, false)
+		},
+		"isis srv6": func(b []byte) { // srv6_isis.go
+			for _, t := range []uint8{tlvSRv6Locator, tlvRouterCap, tlvExtISReach} {
+				(&isisSRv6Info{}).add([]tlv{{t, b}}, func(s sysID) string { return string(s[:]) })
+			}
+		},
+		"ospf3 srv6": func(b []byte) { // srv6_ospf6.go
+			decodeOSPF6Locators(b)
+			ospf6LocatorText(b)
+			decodeE6Link(append(make([]byte, 16), b...))
+			decodeOSPFRI(b)
+		},
+		"srv6 route":         func(b []byte) { parseSRv6Route(b) },
+		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
+		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
+		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
+		"dhcp":               func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go
+		"evpn igmp": func(b []byte) { mcParseFrame(b) },
+		"evpn nlri": func(b []byte) {
+			x := map[nlri][]byte{}
+			ns, _ := decodeEVPNNLRI(b, x)
+			for _, n := range ns {
+				if r, err := evpnFromKey(n.EVPN, x[n]); err == nil {
+					_ = r.String()
+				}
+			}
+		},
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
-		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
+		"ethernet oam": oamFuzz, // oam_msg_test.go
+		"link oam":     linkOAMFuzz,
+		"mdns":         func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
@@ -257,6 +292,8 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
+		"sr policy":           func(b []byte) { decodeSRPolicyAttr(b) },
+		"sr policy routes":    func(b []byte) { decodeSRPolicyNLRI(famSRPol4, b); decodeSRPolicyNLRI(famSRPol6, b) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
 		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
 		"conntrack":   func(b []byte) { parseCTEntry(b) },

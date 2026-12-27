@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // Segment routing with MPLS (RFC 8660): from what the IGPs know to labels. Each IGP
@@ -37,7 +38,10 @@ type srLink struct {
 	To       string   `json:"to"`
 	Metric   uint32   `json:"metric"`
 	Labels   []uint32 `json:"adjacency_sids,omitempty"`
-	Topology uint16   `json:"topology,omitempty"` // of IS-IS: 2 for the IPv6 topology's link (RFC 5120)
+	sids     []srAdjSID
+	Topology uint16 `json:"topology,omitempty"` // of IS-IS: 2 for the IPv6 topology's link (RFC 5120)
+	// Remote is the neighbor's address on the link, where the IGP tells it.
+	Remote netip.Addr `json:"remote_address,omitzero"`
 }
 
 // srOwnAdj is an adjacency SID of this router.
@@ -62,6 +66,17 @@ type srPrefix struct {
 	Local   bool     // attached to this router
 	Adverts []srAdvert
 	Owners  []string // the nodes that advertise the prefix as attached to them
+	Guard   bool     // under fast reroute: labelled packets leave a path that has failed at once
+	Repair  *PathNH  // and take this one when none is left; Labels and end are TI-LFA's
+}
+
+// guard takes over the repair path of a route under fast reroute.
+func (pr *srPrefix) guard(r *Route) {
+	pr.Guard = r.repair
+	if r.repair && r.Backup != nil {
+		h := r.Backup.paths()[0]
+		pr.Repair = &h
+	}
 }
 
 // srView is what one IGP knows. It never changes once published.
@@ -103,7 +118,12 @@ func explicitNullFor(p netip.Prefix) uint32 {
 // implicit null when it asked for penultimate hop popping. ok is false when the
 // neighbor does not run segment routing or has no room for the index.
 func (v *srView) out(p netip.Prefix, pr *srPrefix, i uint32, mapped bool, nh netip.Addr) (uint32, bool) {
-	n := v.Nodes[v.NbrNode[nh]]
+	return v.outNode(p, pr, i, mapped, v.NbrNode[nh])
+}
+
+// outNode is out for any router, by its node ID.
+func (v *srView) outNode(p netip.Prefix, pr *srPrefix, i uint32, mapped bool, node string) (uint32, bool) {
+	n := v.Nodes[node]
 	if n == nil || !n.SR || len(n.SRGB) == 0 {
 		return 0, false
 	}
@@ -173,12 +193,30 @@ type srSIDStatus struct {
 	Problem string       `json:"problem,omitempty"`
 	Flags   string       `json:"flags,omitempty"`
 	Paths   []lfibPath   `json:"paths,omitempty"`
+	Repair  *lfibPath    `json:"repair,omitempty"` // fast reroute, for packets that arrive with the label
+}
+
+// srUseKey is a prefix as one IGP knows it: OSPFv2 and an IPv4 instance of OSPFv3 may have
+// the same one, with other routers behind the same names.
+type srUseKey struct {
+	proto string
+	p     netip.Prefix
+}
+
+// srUse is the SID packets for a prefix go by.
+type srUse struct {
+	v      *srView
+	pr     *srPrefix
+	i      uint32
+	mapped bool
 }
 
 // srResult is the outcome of a computation; it never changes once stored.
 type srResult struct {
 	lfib      map[uint32]lfibEntry
 	labels    ldpLabels // prefix -> next hop (srNH) -> label to push
+	used      map[srUseKey]srUse
+	guard     map[uint32]*lfibPath // labels under fast reroute, with their repair path or nil
 	sids      []srSIDStatus
 	conflicts []string
 }
@@ -266,7 +304,7 @@ func (k srSIDKey) String() string {
 // neighbors without segment routing (RFC 8661 section 3), or nil. lo is the ifindex of
 // the loopback, where labels that end here are popped.
 func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr) (uint32, bool), lo int) *srResult {
-	res := &srResult{lfib: map[uint32]lfibEntry{}, labels: ldpLabels{}}
+	res := &srResult{lfib: map[uint32]lfibEntry{}, labels: ldpLabels{}, used: map[srUseKey]srUse{}, guard: map[uint32]*lfibPath{}}
 	if ps == nil {
 		return res
 	}
@@ -314,6 +352,9 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 		// the labels to push, for every neighbor: a static route or a backup path may use
 		// another one than the shortest path
 		if c.algo == 0 && used[key] == i && !c.pr.Local {
+			if k := (srUseKey{c.v.Proto, c.p}); res.used[k].v == nil {
+				res.used[k] = srUse{c.v, c.pr, i, c.mapped}
+			}
 			for nh := range c.v.NbrNode {
 				if nh.Is6() != c.p.Addr().Is6() {
 					continue
@@ -354,6 +395,10 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 		}
 		st.Paths = e.Paths
 		if len(e.Paths) > 0 {
+			if c.pr.Guard && !c.pr.Local && c.algo == 0 {
+				st.Repair = c.v.repair(c.p, c.pr, i, c.mapped, ldp)
+				res.guard[e.Label] = st.Repair
+			}
 			res.lfib[e.Label] = e
 		}
 		res.sids = append(res.sids, st)
@@ -365,6 +410,59 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 		}
 	}
 	return res
+}
+
+// repair is the repair path of a prefix for packets that carry its label. A neighbor gets
+// them as on any path: with its own label, LDP's, or none. The router at the end of TI-LFA's
+// segments must have a label for the prefix, or there is no repair: the packet would arrive
+// there without one, far from its way, and another label may be under it.
+func (v *srView) repair(p netip.Prefix, pr *srPrefix, i uint32, mapped bool, ldp rlabeler) *lfibPath {
+	h := pr.Repair
+	if h == nil {
+		return nil
+	}
+	np := &lfibPath{NextHop: h.Addr, Ifindex: h.Ifindex, Out: slices.Clone(h.Labels)}
+	var l uint32
+	var ok bool
+	if h.end != "" {
+		_, node, _ := strings.Cut(h.end, " ")
+		if l, ok = v.outNode(p, pr, i, mapped, node); !ok {
+			return nil
+		}
+	} else if l, ok = v.out(p, pr, i, mapped, srNH(*h)); !ok && ldp != nil {
+		l, ok = ldp(p, h.Addr.Unmap())
+	}
+	switch {
+	case !ok:
+		np.Untagged = true
+	case l != ldpImplicitNull:
+		np.Out = append(np.Out, l)
+	}
+	return np
+}
+
+// repaired is the label table with the paths that work: what the RIB does for the packets
+// this router labels itself (rib_pic.go).
+func (r *srResult) repaired(dead *failedPaths) map[uint32]lfibEntry {
+	if dead == nil || len(r.guard) == 0 {
+		return r.lfib
+	}
+	works := func(p lfibPath) bool { return !dead.has(p.NextHop, p.Ifindex) }
+	out := maps.Clone(r.lfib)
+	for l, rp := range r.guard {
+		e := out[l]
+		live := slices.DeleteFunc(slices.Clone(e.Paths), func(p lfibPath) bool { return !works(p) })
+		switch {
+		case len(live) == len(e.Paths):
+			continue
+		case len(live) > 0:
+			e.Paths = live
+		case rp != nil && works(*rp):
+			e.Paths = []lfibPath{*rp}
+		}
+		out[l] = e
+	}
+	return out
 }
 
 func (r *srResult) sameLabels(o *srResult) bool {

@@ -128,6 +128,7 @@ func (r *Router) startSNMP(c *Config) error {
 		snmpLinkHook.Store(nil)
 		snmpVRRPHook.Store(nil)
 		snmpStormHook.Store(nil)
+		snmpCFMHook.Store(nil)
 		snmpSLAHook.Store(nil)
 		r.mon.mu.Lock()
 		r.mon.snmp, r.mon.snmpBind = nil, nil
@@ -152,6 +153,8 @@ func (r *Router) startSNMP(c *Config) error {
 	snmpVRRPHook.Store(&vh)
 	sh := a.stormDetected
 	snmpStormHook.Store(&sh)
+	ch := a.cfmAlarm
+	snmpCFMHook.Store(&ch)
 	ih := a.slaReaction
 	snmpSLAHook.Store(&ih)
 	a.notify("coldstart", oidColdStart)
@@ -448,7 +451,11 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
 	snapVPPModes(c, set)  // CDP and UDLD (snap.go)
-	ptpVPPModes(c, set)   // PTP over Ethernet (ptp_config.go)
+	cfmVPPModes(c, set)   // Ethernet CFM (cfm_run.go)
+	linkOAMVPPModes(c, set)
+	erpsVPPModes(c, set)
+	vpcVPPModes(c, set) // multichassis port-channels (mlag_run.go)
+	ptpVPPModes(c, set) // PTP over Ethernet (ptp_config.go)
 	if c.Flow == nil {
 		return
 	}

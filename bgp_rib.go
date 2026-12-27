@@ -64,6 +64,8 @@ type vpnImport struct {
 	SrcVRF string
 	// ESI is the Ethernet segment of the host a MAC/IP route is about (evpn_vrfhost.go)
 	ESI esiID
+	// SID: the packets go to this SRv6 SID instead of a label (srv6_vrf.go)
+	SID netip.Addr
 	// Gateway is the address in the VRF that a type 5 route goes through (evpn_gwip.go)
 	Gateway netip.Addr
 }
@@ -194,6 +196,10 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
 	if n.Fam.flow() && !acceptsFlow(s, n, a) {
+		b.removePathID(n, s, id)
+		return
+	}
+	if !srv6Accept(s, n, a) { // srv6_bgp.go
 		b.removePathID(n, s, id)
 		return
 	}
@@ -853,7 +859,7 @@ func sameTunnel(x, y *bgpPath) bool {
 	if x.overlay() || y.overlay() {
 		return x.overlay() && y.overlay() && x.vpn.EBGP == y.vpn.EBGP && x.vpn.Gateway != y.vpn.Gateway
 	}
-	return !x.vpn.WireGuard && !y.vpn.WireGuard && x.vpn.VNI == y.vpn.VNI && x.vpn.EBGP == y.vpn.EBGP && x.vpn.PE != y.vpn.PE
+	return !x.vpn.WireGuard && !y.vpn.WireGuard && x.vpn.VNI == y.vpn.VNI && x.vpn.SID.IsValid() == y.vpn.SID.IsValid() && x.vpn.EBGP == y.vpn.EBGP && x.vpn.PE != y.vpn.PE
 }
 
 func (p *bgpPath) internal() bool {
@@ -990,6 +996,10 @@ func (b *BGP) recompute(n nlri) {
 		if b.onMVPN != nil {
 			b.onMVPN(n, best)
 		}
+	case famSRPol4, famSRPol6:
+		if b.onSRPolicy != nil {
+			b.onSRPolicy(n, b.srPolicyCandidate(n, best))
+		}
 	case famEVPN:
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
@@ -1016,7 +1026,7 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 	var alts []*bgpPath
 	for _, m := range multi {
 		if q := b.pathRoute(p, m); q != nil {
-			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels})
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels, SID: q.SID, Color: q.Color})
 			alts = append(alts, m)
 		}
 	}
@@ -1043,8 +1053,10 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 			r.NextHop, r.overlay = v.Gateway, true
 		} else if v.VNI != 0 {
 			r.Encap, r.VNI, r.Ifindex, r.Onlink = "vxlan", v.VNI, v.Ifindex, true
+		} else if v.SID.IsValid() {
+			r.Encap, r.SID = "srv6", v.SID // srv6_vrf.go
 		} else {
-			r.Encap, r.Labels = "mpls", v.Labels
+			r.Encap, r.Labels, r.Color = "mpls", v.Labels, routeColor(best.Attrs.ExtCommunities)
 		}
 		r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities) // ospf_pe.go
 		return r
@@ -1056,7 +1068,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best.src.peer.ibgp {
 		dist = b.distance(true)
 	}
-	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED, Color: routeColor(best.Attrs.ExtCommunities)}
 	if best.labeled() {
 		r.lu = true
 		label := readLabel(best.extra) >> 4
@@ -1233,7 +1245,7 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 			a = nil
 		}
 	} else if best != nil {
-		extra = best.extra
+		extra = evpnOutExtra(a, best)
 	}
 	if a == nil && isVPN(n.Fam) {
 		b.labelUnuse(n, s)
@@ -1326,6 +1338,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best.llgrStale() && !s.llgrPeer() {
 		return nil // long-lived stale routes only to neighbors that understand them (RFC 9494 4.5)
 	}
+	if isSRPolicy(best.NLRI.Fam) && !peerIBGP && !s.peer.confed {
+		return nil // policies stay inside the AS (RFC 9830 4.2.3)
+	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	if !dpathFamily(fam) {
@@ -1344,7 +1359,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
-		case famLS:
+		case famLS, famSRPol4, famSRPol6:
 			a.NextHop, a.LinkLocal = s.lsNextHop() // bgp_ls.go
 		case famRTC:
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
@@ -1379,14 +1394,14 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			} else if fam == famVPNv6 && s.peer.addr.Is6() && s.local6.IsValid() {
 				a.NextHop = s.local6
 			}
-			if !a.NextHop.IsValid() {
+			if !a.NextHop.IsValid() && len(best.Attrs.PrefixSID) == 0 { // srv6Out gives it one below
 				return nil
 			}
 		}
 	}
 	if fam == famEVPN && best.src == nil && !a.NextHop.IsValid() {
 		// a type 5 route with a VRF's MPLS label: our address, as in VPN routes
-		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() {
+		if a.NextHop, a.LinkLocal = s.local4, (netip.Addr{}); !a.NextHop.IsValid() && len(best.Attrs.PrefixSID) == 0 {
 			return nil
 		}
 	}
@@ -1407,6 +1422,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		} else {
 			a.LinkLocal = netip.Addr{}
 		}
+	}
+	if !b.srv6Out(s, best, a) { // srv6_bgp.go
+		return nil
 	}
 	if fam == famLS && !nhSelf {
 		a.LinkLocal = netip.Addr{} // means nothing on another link
@@ -1595,26 +1613,28 @@ type BGPNeighborStatus struct {
 }
 
 type BGPRouteStatus struct {
-	Validation string `json:"rpki,omitempty"`
-	ASPA       string `json:"aspa,omitempty"`             // AS path validation (aspa.go)
-	OTC        uint32 `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
-	Family     string `json:"family"`
-	Prefix     string `json:"prefix"`
-	Best       bool   `json:"best"`
-	Internal   bool   `json:"internal,omitempty"`
-	PeerID     string `json:"peer_router_id,omitempty"`
-	Age        string `json:"age,omitempty"`
-	NextHop    string `json:"next_hop"`
-	From       string `json:"from"`
-	ASPath     string `json:"as_path"`
-	Origin     string `json:"origin"`
-	MED        string `json:"med"`
-	LocalPref  string `json:"local_pref"`
-	ExtComm    string `json:"ext_communities,omitempty"`
-	Labels     string `json:"labels,omitempty"`
-	Weight     uint32 `json:"weight"`
-	Comm       string `json:"communities,omitempty"`
-	LargeComm  string `json:"large_communities,omitempty"`
+	Validation  string `json:"rpki,omitempty"`
+	ASPA        string `json:"aspa,omitempty"` // AS path validation (aspa.go)
+	SID         string `json:"sid,omitempty"`  // SRv6 SID (srv6_bgp.go)
+	SIDBehavior string `json:"sid_behavior,omitempty"`
+	OTC         uint32 `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
+	Family      string `json:"family"`
+	Prefix      string `json:"prefix"`
+	Best        bool   `json:"best"`
+	Internal    bool   `json:"internal,omitempty"`
+	PeerID      string `json:"peer_router_id,omitempty"`
+	Age         string `json:"age,omitempty"`
+	NextHop     string `json:"next_hop"`
+	From        string `json:"from"`
+	ASPath      string `json:"as_path"`
+	Origin      string `json:"origin"`
+	MED         string `json:"med"`
+	LocalPref   string `json:"local_pref"`
+	ExtComm     string `json:"ext_communities,omitempty"`
+	Labels      string `json:"labels,omitempty"`
+	Weight      uint32 `json:"weight"`
+	Comm        string `json:"communities,omitempty"`
+	LargeComm   string `json:"large_communities,omitempty"`
 	// Inaccessible: the next hop is unreachable, so the path takes no part in best
 	// path selection. IGPMetric is the metric of the route to the next hop.
 	Inaccessible bool   `json:"inaccessible,omitempty"`
@@ -1634,9 +1654,10 @@ type BGPRouteStatus struct {
 	Backup       bool    `json:"backup,omitempty"`
 	BestExternal bool    `json:"best_external,omitempty"`
 	Multipath    bool    `json:"multipath,omitempty"`
-	AIGP         *uint64 `json:"aigp,omitempty"`         // accumulated IGP metric (bgp_aigp.go)
-	DomainPath   string  `json:"domain_path,omitempty"`  // D-PATH: the domains it has left (evpn_border.go)
-	FIB          string  `json:"fib_suppress,omitempty"` // "pending" or "failed": not advertised (bgp_fibpending.go)
+	AIGP         *uint64 `json:"aigp,omitempty"`           // accumulated IGP metric (bgp_aigp.go)
+	DomainPath   string  `json:"domain_path,omitempty"`    // D-PATH: the domains it has left (evpn_border.go)
+	SRPolicy     bool    `json:"sr_policy_used,omitempty"` // a policy that is for this router (bgp_srpolicy.go)
+	FIB          string  `json:"fib_suppress,omitempty"`   // "pending" or "failed": not advertised (bgp_fibpending.go)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1772,6 +1793,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 				st.FIB = []string{"", "pending", "failed"}[d.fib]
 			}
 			st.Backup, st.BestExternal, st.Multipath = x == d.backup, x == d.ext, slices.Contains(d.multi, x)
+			st.SRPolicy = isSRPolicy(n.Fam) && x == d.best && x.src != nil && srPolicyForUs(x.Attrs, b.routerID)
 			out = append(out, st)
 		}
 	}
@@ -1838,6 +1860,8 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		}
 		if v.VNI != 0 {
 			r.Labels = strconv.FormatUint(uint64(v.VNI), 10)
+		} else if v.SID.IsValid() {
+			r.SID = v.SID.String()
 		} else if len(v.Labels) > 0 {
 			r.Labels = strconv.FormatUint(uint64(v.Labels[0]), 10)
 		}
@@ -1846,6 +1870,17 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		if ls := labelsFromField(x.extra); len(ls) > 0 {
 			r.Labels = strconv.FormatUint(uint64(ls[0]), 10)
 		}
+	}
+	if svc, has := x.Attrs.srv6L3(); has && n.Fam != famEVPN { // srv6_bgp.go
+		r.SIDBehavior = sidBehaviorName(svc.Behavior)
+		if sid, _, err := srv6RouteSID(x, n.Fam.is6p()); err == nil {
+			r.SID = sid.String()
+		} else {
+			r.SID = "unusable: " + err.Error()
+		}
+	}
+	if n.Fam == famEVPN {
+		r.evpnSIDs(n, x) // evpn_srv6.go
 	}
 	if !x.learned.IsZero() {
 		r.Age = time.Since(x.learned).Round(time.Second).String()

@@ -326,6 +326,8 @@ func (c *Config) flexUnmapped() (out []string) {
 // flexParams adds to the parameters of segment routing what flexible algorithms need: the
 // SIDs per algorithm and the attributes that are not an IGP's.
 func (c *Config) flexParams(p *srParams) {
+	l := c.flexLinks()
+	p.Delay, p.SRLG = l.Delay, l.SRLG
 	m := c.srMPLS()
 	if m == nil {
 		return
@@ -343,22 +345,37 @@ func (c *Config) flexParams(p *srParams) {
 		}
 	}
 	p.Dropped = append(p.Dropped, c.flexUnmapped()...)
+}
+
+// flexLinks are the attributes of links, by interface, that are configured outside the
+// IGPs. Both data planes of segment routing hand them to the IGPs.
+type flexLinks struct {
+	Delay map[string]uint32
+	SRLG  map[string][]uint32
+}
+
+func (l flexLinks) equal(o flexLinks) bool {
+	return maps.Equal(l.Delay, o.Delay) && maps.EqualFunc(l.SRLG, o.SRLG, slices.Equal[[]uint32])
+}
+
+func (c *Config) flexLinks() (l flexLinks) {
 	if c.PerfMeasure != nil {
 		for _, i := range c.PerfMeasure.Interfaces {
 			if i.Delay && i.AdvertiseDelay != nil {
-				if p.Delay == nil {
-					p.Delay = map[string]uint32{}
+				if l.Delay == nil {
+					l.Delay = map[string]uint32{}
 				}
-				p.Delay[i.Interface] = *i.AdvertiseDelay
+				l.Delay[i.Interface] = *i.AdvertiseDelay
 			}
 		}
 	}
-	for _, l := range c.SRLG {
-		if p.SRLG == nil {
-			p.SRLG = map[string][]uint32{}
+	for _, x := range c.SRLG {
+		if l.SRLG == nil {
+			l.SRLG = map[string][]uint32{}
 		}
-		p.SRLG[l.Interface] = l.Groups
+		l.SRLG[x.Interface] = x.Groups
 	}
+	return l
 }
 
 // flexStatus lists the SIDs per algorithm, IPv4's before IPv6's.

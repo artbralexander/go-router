@@ -43,6 +43,10 @@ type Route struct {
 	VNI    uint32   `json:"vni,omitempty"`
 	// Alt are extra equal-cost paths (ECMP); NextHop/Ifindex is the first path.
 	Alt []PathNH `json:"alt,omitempty"`
+	// SID is the SRv6 segment the packets are sent to (Encap "srv6", srv6_vrf.go); SIDSrc
+	// the outer source address, set when the route is programmed.
+	SID    netip.Addr `json:"sid,omitzero"`
+	SIDSrc netip.Addr `json:"-"`
 	// Type is "" for a route that forwards, or "blackhole", "unreachable" or
 	// "prohibit" for a static route that discards (static.go).
 	Type string `json:"type,omitempty"`
@@ -54,11 +58,15 @@ type Route struct {
 	// LeakFrom is the VRF a "leak" route came from (vrfleak.go): the origin-VRF
 	// marker that keeps it from being leaked again, shown by "show ip route vrf".
 	LeakFrom string `json:"leak_from,omitempty"`
+	// Color is the first path's colour: it takes the segment routing policy of that colour
+	// to its next hop, while there is one (srte_rib.go).
+	Color uint32 `json:"color,omitempty"`
 	// Backup is the route used while this one cannot forward (rib_pic.go). from is the
 	// neighbor that sent the route, set with "bgp additional-paths install" only.
 	Backup *Route `json:"backup,omitempty"`
 	from   *Peer
-	repair bool // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
+	end    string // see PathNH.end
+	repair bool   // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
 	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
 	wgPeer  netip.Addr     // signed site owning this prefix on the WireGuard device
@@ -76,12 +84,17 @@ type PathNH struct {
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
+	Color   uint32     `json:"color,omitempty"`     // see Route.Color
+	SID     netip.Addr `json:"sid,omitzero"`        // see Route.SID
 	from    *Peer      // see Route.from
+	// end: Labels are the segments of a TI-LFA repair, which lead to this router. The
+	// label it expects for the prefix goes under them when the path is used (repairLabels).
+	end string
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, from: r.from}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, SID: r.SID, Color: r.Color, from: r.from, end: r.end}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -104,11 +117,11 @@ func (r *Route) same(o *Route) bool {
 	return o != nil && r.Prefix == o.Prefix && r.NextHop == o.NextHop && r.Ifindex == o.Ifindex &&
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
-		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
-		r.from == o.from && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
+		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom && r.Color == o.Color &&
+		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && r.SID == o.SID && r.SIDSrc == o.SIDSrc && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.from == o.from && r.end == o.end && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.from == b.from
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.SID == b.SID && a.Color == b.Color && a.from == b.from && a.end == b.end
 		})
 }
 
@@ -166,18 +179,22 @@ type MainRIB struct {
 
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
-	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
-	tunnels func() map[int]teForward // traffic engineering tunnels by ifindex (te_rib.go)
-	srl     srLabelers               // LDP's and segment routing's, which labeler combines (sr_rib.go)
+	labeler  func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
+	srEnd    func(p netip.Prefix, end string) (uint32, bool) // the label the router at the end of a repair wants for p
+	policies func(color uint32, end netip.Addr) []PathNH     // segment routing policies (srte_rib.go)
+	tunnels  func() map[int]teForward                        // traffic engineering tunnels by ifindex (te_rib.go)
+	srl      srLabelers                                      // LDP's and segment routing's, which labeler combines (sr_rib.go)
 
 	// backup next hops (rib_pic.go): links known to be down, how many selected routes
 	// have a backup, and, in a VRF, whether the default table reaches a remote PE (it
 	// is called with mu held and locks that table)
 	deadIf   map[int]bool
 	npic     int
-	switched func()           // called, with mu held, when paths failed or came back: must not block (sr_rib.go)
 	deadNb   map[PathKey]bool // IGP neighbors BFD reported gone (FailNeighbor)
+	gone     atomic.Pointer[failedPaths]
+	onFail   func()
 	reach    func(pe netip.Addr, mpls bool) bool
+	reachSID func(sid netip.Addr) bool // srv6_vrf.go
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu
@@ -197,6 +214,7 @@ type ribEntry struct {
 	// act is what forwards for sel: sel itself but for a failed route with a backup
 	// (rib_pic.go)
 	act *Route
+	lab *Route // act for packets with a label: another way around a tunnel (teLabelled)
 }
 
 func newMainRIB(fib FIB) *MainRIB {
@@ -403,18 +421,19 @@ func (m *MainRIB) selectOne(p netip.Prefix) bool {
 	}
 	best := m.bestOf(e, "")
 	carrier := m.carrierOf(e, best) // pppoe_route.go
-	act := best
+	act, lab := best, (*Route)(nil)
 	if best != nil && best.guarded() {
 		act = m.livePaths(m.active(best)) // rib_pic.go
 		if carrier == best {
 			carrier = act
 		}
+		lab = m.teLabelled(act)
 	}
 	old := e.sel
 	m.setSelected(e, p, best)
 	changed := !(best == nil && old == nil) && (best == nil || !best.same(old)) || (carrier == nil) != (e.carrier == nil) ||
-		best != nil && best.guarded() && !act.same(e.act)
-	e.carrier, e.act = carrier, act
+		best != nil && best.guarded() && (!act.same(e.act) || !lab.same(e.lab))
+	e.carrier, e.act, e.lab = carrier, act, lab
 	if changed && len(m.watched(p)) > 0 {
 		m.resGen++ // some resolution may come out differently now
 	}
@@ -465,7 +484,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want != nil && m.labeler != nil && !overBGP {
 		want = m.labelRoute(p, want)
 	}
-	want = m.teRoute(want).fibRoute()
+	want = m.teRoute(want).fibRoute().plainColor()
 	if want != nil && inst != nil && want.same(inst) {
 		return
 	}
@@ -483,6 +502,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 				slog.Warn("fib delete failed", "prefix", p, "err", err)
 			}
 			e.inst = nil
+			if best != nil && best.Proto == "connected" {
+				m.connectedBack(p) // connected.go
+			}
 		}
 		return
 	}
@@ -545,6 +567,11 @@ func (m *MainRIB) All() []RIBEntry {
 			re.BackupActive = re.Selected && r.Backup != nil && m.active(r) != r
 			if re.FIB && r.Encap == "" && e.inst != nil && !re.BackupActive {
 				re.Labels, re.Alt = pushedLabels(r, e.inst)
+			}
+			if r.Backup != nil && r.Backup.end != "" { // show the whole stack
+				b := *r.Backup
+				h, _ := m.repairLabels(p, b.paths()[0])
+				b.Labels, re.Backup = h.Labels, &b
 			}
 			out = append(out, re)
 		}

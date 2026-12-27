@@ -32,12 +32,16 @@ import (
 // A gate that ran out is not opened just because the daemon runs again. Others may have
 // taken over, and the routes here are from before: the segments go through doubt first.
 //
+// The gateways between VXLAN and MPLS (evpn_multisite.go) are forwarders of the same kind,
+// for whole bridge domains, and go through the same gate.
+//
 // A planned stop needs neither: it takes the segments' links down first (leaveSegments).
 
 const (
 	// between the loss of the forwarder and taking over: its kernel empties the program
-	// array from a work queue, after the TCP sessions are closed
-	mhLostMargin = 50 * time.Millisecond
+	// array from a work queue, after the TCP sessions are closed: within a few milliseconds,
+	// but on a machine whose memory or disk is overloaded 100 ms were not enough
+	mhLostMargin = 150 * time.Millisecond
 	// without a neighbor that could give this router up
 	leaseMax = 3 * time.Minute
 	// a new gate, before the first renewal
@@ -304,8 +308,9 @@ func (m *evpnMH) lease(done <-chan struct{}) {
 
 // renew moves the end of the gate and returns when to do it again.
 func (m *evpnMH) renew(now time.Time) time.Duration {
-	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() {
+	if m.watch == nil || m.dp == nil || !m.hasSegs.Load() && !m.e.ms.leased.Load() {
 		m.leaseEnd.Store(nil)
+		m.e.ms.beat.Store(nil)
 		return time.Second
 	}
 	// What was sent is read before the look at the clock: a daemon that stops in between has
@@ -321,10 +326,18 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 		m.run()
 		m.e.mu.Unlock()
 	}
+	if s := m.e.ms; s.leased.Load() {
+		if b := s.beat.Load(); b != nil && now.Sub(*b) >= gwStill {
+			m.e.mu.Lock()
+			s.stood(now)
+			m.e.mu.Unlock()
+		}
+		s.beat.Store(&now)
+	}
 	m.leaseEnd.Store(&end)
 	if err := m.dp.SetLease(end.t); err != nil {
 		if !m.leaseBad {
-			m.e.log.Error("ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding", "err", err)
+			m.e.log.Error("evpn: the time until which this router may forward for segments and as a gateway cannot be set, so it stops", "err", err)
 		}
 		m.leaseBad = true
 	} else {
@@ -335,8 +348,9 @@ func (m *evpnMH) renew(now time.Time) time.Duration {
 
 // lapsed: the daemon stood still for longer than the neighbors wait. Caller holds EVPN.mu.
 func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
-	if m.lapseAt != old.t {
-		m.lapseAt = old.t
+	warn := m.lapseAt != old.t
+	m.lapseAt = old.t
+	if warn && len(m.segs) > 0 {
 		m.e.log.Warn("ethernet segments: this router stood still, its ports stopped forwarding for them", "expected", old.why,
 			"late", now.Sub(old.t).Round(time.Millisecond))
 	}
@@ -351,6 +365,7 @@ func (m *evpnMH) lapsed(now time.Time, old *leaseEnd) {
 			m.still = s.doubt
 		}
 	}
+	m.e.ms.lapse(now, old, warn)
 }
 
 // mhDoubt is a time in which this router does not know what the other VTEPs do: they may have
@@ -378,8 +393,10 @@ func (m *evpnMH) joinAfterBGP(after time.Time) {
 // adjacent tells whether an IGP that has interfaces to speak on has a neighbor that it heard
 // after since. The kernel's routes of before a restart carry this router's BGP sessions, but
 // the others have no route back to its address until the IGP is up: they do not count it as a
-// VTEP, and would go on forwarding beside it. used: there is such an interface.
+// VTEP, and would go on forwarding beside it. used: there is such an interface, or it is not
+// known yet.
 func (o *OSPF) adjacent(since time.Time) (used, ok bool) {
+	used = o.ctx == nil || o.asking
 	for _, i := range o.ifaces {
 		if i.passive || i.sham != nil {
 			continue
@@ -393,6 +410,7 @@ func (o *OSPF) adjacent(since time.Time) (used, ok bool) {
 }
 
 func (o *OSPF6) adjacent(since time.Time) (used, ok bool) {
+	used = o.ctx == nil || o.asking
 	for _, i := range o.ifaces {
 		if i.passive || i.virtual() {
 			continue
@@ -406,6 +424,7 @@ func (o *OSPF6) adjacent(since time.Time) (used, ok bool) {
 }
 
 func (s *ISIS) adjacent(since time.Time) (used, ok bool) {
+	used = s.ctx == nil || s.asking
 	for _, c := range s.circuits {
 		if c.passive {
 			continue
@@ -420,9 +439,16 @@ func (s *ISIS) adjacent(since time.Time) (used, ok bool) {
 
 // igpReady returns a function that tells whether one of the IGPs has a neighbor, or none is
 // in use. One that is busy has the answer of before.
-func (r *Router) igpReady() func(since time.Time) bool {
+// c is the configuration at the start: an IGP that has not begun yet is in use.
+func (r *Router) igpReady(c *Config) func(since time.Time) bool {
 	type answer struct{ used, ok bool }
-	last := map[string]answer{}
+	last, begun := map[string]answer{}, map[string]bool{}
+	conf := map[string]bool{"ospf": c.OSPF != nil, "ospfv3": c.ospf6In("", false) != nil, "ospfv3 ipv4": c.ospf6In("", true) != nil, "isis": c.ISIS != nil}
+	missing := func(name string) {
+		if delete(last, name); conf[name] && !begun[name] {
+			last[name] = answer{used: true}
+		}
+	}
 	return func(since time.Time) bool {
 		ask := func(name string, mu interface {
 			TryLock() bool
@@ -431,25 +457,25 @@ func (r *Router) igpReady() func(since time.Time) bool {
 			if mu.TryLock() {
 				used, ok := f(since)
 				mu.Unlock()
-				last[name] = answer{used, ok}
+				last[name], begun[name] = answer{used, ok}, true
 			}
 		}
 		if o := r.ospf; o != nil {
 			ask("ospf", &o.mu, o.adjacent)
 		} else {
-			delete(last, "ospf")
+			missing("ospf")
 		}
 		for name, o := range map[string]*OSPF6{"ospfv3": r.ospf6, "ospfv3 ipv4": r.ospf6v4} {
 			if o != nil {
 				ask(name, &o.mu, o.adjacent)
 			} else {
-				delete(last, name)
+				missing(name)
 			}
 		}
 		if s := r.isis; s != nil {
 			ask("isis", &s.mu, s.adjacent)
 		} else {
-			delete(last, "isis")
+			missing("isis")
 		}
 		used := false
 		for _, a := range last {
@@ -463,20 +489,20 @@ func (r *Router) igpReady() func(since time.Time) bool {
 }
 
 // speaksVXLAN tells whether the other VTEPs and this one know of each other by now.
-func (r *Router) speaksVXLAN() func(since time.Time) bool {
-	igp := r.igpReady()
+func (r *Router) speaksVXLAN(c *Config) func(since time.Time) bool {
+	igp := r.igpReady(c)
 	return func(since time.Time) bool { return r.bgp.speaksEVPN() && igp(since) }
 }
 
 // speaksMPLS: with labels it takes a label switched path too, and LDP comes up after the IGP.
 // An LDP that is busy has the answer of before.
-func (r *Router) speaksMPLS() func(since time.Time) bool {
-	last, igp := false, r.igpReady()
+func (r *Router) speaksMPLS(c *Config) func(since time.Time) bool {
+	last, igp := false, r.igpReady(c)
 	return func(since time.Time) bool {
 		if l := r.ldp; l == nil {
 			last = true // the labels come from BGP
 		} else if l.mu.TryLock() {
-			last = len(l.ifaces) == 0
+			last = l.ctx != nil && len(l.ifaces) == 0
 			for _, s := range l.sessions {
 				last = last || s.state == "operational"
 			}
@@ -486,11 +512,22 @@ func (r *Router) speaksMPLS() func(since time.Time) bool {
 	}
 }
 
-func (d *mhDoubt) waits(m *evpnMH, now time.Time, at func(time.Time)) bool {
+// reaches: this router can take over a segment from another VTEP, which is no use without a
+// way to the others that need it. If no other serves the segment there is nothing to lose.
+func (m *evpnMH) reaches(s *mhSeg) bool {
+	if m.e.mpls == nil {
+		return true
+	}
+	cands, _ := m.peersOf(s.ESI)
+	return len(cands) == 0 || m.e.mpls.reaches(s)
+}
+
+// waits is for segs: is the doubt still there?
+func (d *mhDoubt) waits(m *evpnMH, segs []*mhSeg, now time.Time, at func(time.Time)) bool {
 	if d.lim.IsZero() {
 		return false
 	}
-	if now.Before(d.lim) && !m.speaks(d.since) {
+	if now.Before(d.lim) && (!m.speaks(d.since) || slices.ContainsFunc(segs, func(s *mhSeg) bool { return !m.reaches(s) })) {
 		d.from = now
 	}
 	end := d.from.Add(time.Duration(d.wait) * time.Second)

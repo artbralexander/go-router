@@ -356,7 +356,7 @@ func (r *Router) delVPNPop(vrf string) {
 // one goroutine at a time.
 type bgpLFIB struct {
 	rib interface {
-		Transport(netip.Addr) []PathNH
+		TransportColor(netip.Addr, uint32) []PathNH
 	}
 	dp   mplsDataplane
 	mu   chan struct{} // guards state for Status
@@ -371,7 +371,9 @@ type bgpLFIBState struct {
 	reason  string // why not
 }
 
-func newBGPLFIB(rib interface{ Transport(netip.Addr) []PathNH }, dp mplsDataplane) *bgpLFIB {
+func newBGPLFIB(rib interface {
+	TransportColor(netip.Addr, uint32) []PathNH
+}, dp mplsDataplane) *bgpLFIB {
 	f := &bgpLFIB{rib: rib, dp: dp, mu: make(chan struct{}, 1), have: map[uint32]*bgpLFIBState{}}
 	return f
 }
@@ -381,9 +383,11 @@ func (f *bgpLFIB) unlock() { <-f.mu }
 
 // swapPaths resolves a binding: one path per way to its next hop, pushing the
 // transport labels toward it and then the label the route came with.
-func swapPaths(rib interface{ Transport(netip.Addr) []PathNH }, b bgpLocalLabel) []lfibPath {
+func swapPaths(rib interface {
+	TransportColor(netip.Addr, uint32) []PathNH
+}, b bgpLocalLabel) []lfibPath {
 	var out []lfibPath
-	for _, p := range rib.Transport(b.NH) {
+	for _, p := range rib.TransportColor(b.NH, b.Color) {
 		lp := lfibPath{NextHop: p.Addr, Ifindex: p.Ifindex}
 		lp.Out = append(slices.Clone(p.Labels), b.Out...)
 		out = append(out, lp)

@@ -48,8 +48,9 @@ ip sla schedule 3 life 3600 start-time now
 | TWAMP | `twamp ADDRESS [control-port P] [source-ip A] [source-port P] [num-packets N] [interval MS]` | At least one test packet comes back from a session with the TWAMP server at ADDRESS. See [below](#twamp-and-stamp) |
 | TWAMP Light, STAMP | `twamp-light ADDRESS PORT [source-ip A] [source-port P] [reflector-mode stateful\|stateless] [num-packets N] [interval MS]` | At least one test packet comes back from the reflector. See [below](#twamp-and-stamp) |
 | DNS | `dns NAME name-server A [source-ip A] [source-port P]` | The server answers with a record: `A` for a name, `PTR` when NAME is an address. An error code or an empty answer is `DNS query error` |
+| Ethernet delay and loss | `ethernet y1731 delay DMM\|loss SLM domain D vlan V\|port\|service NAME mpid N\|mac-address H.H.H [cos N] [source mpid N]` | At least one answer in the aggregate interval. No addresses, `frequency` or `timeout`: see [ethernet-oam.md](ethernet-oam.md#performance-measurement) |
 
-Every type works over IPv4 and IPv6, and in a VRF.
+Every type but the Ethernet ones works over IPv4 and IPv6, and in a VRF.
 
 Settings inside the operation (all optional):
 
@@ -399,6 +400,7 @@ track 11 list boolean or
 | `track N ip sla M state` | operation M's latest return code is `OK` |
 | `track N interface IF line-protocol` | the link exists, is administratively up and has carrier (`IFF_RUNNING`) |
 | `track N ip route P M reachability`, `track N ipv6 route P/L reachability` | the RIB (of the VRF named with `ip vrf NAME`, default the global table) has a selected route that covers all of the prefix: the prefix itself or a less specific one. Discard routes (`Null0`, `unreachable`, `prohibit`) do not count |
+| `track N ethernet cfm mep domain D service S [mpid M]` | remote MEP M is heard, its port is up and it reports no defect; without `mpid`, the service has a remote MEP and no defect ([ethernet-oam.md](ethernet-oam.md)) |
 | `track N list boolean and` | every `object M` is up (`object M not`: is down) |
 | `track N list boolean or` | at least one object is |
 
@@ -615,6 +617,10 @@ hop falls back to the VRF's table. The rules must come before the VRFs' `l3mdev`
 priority 1000; the configuration is rejected when `rule-priority` plus two per action
 would reach it and an interface with a policy is in a VRF. `set vrf` moves packets from the
 global table into a VRF (or between VRFs).
+
+**Flowtable.** Connections that leave through an interface with a policy are not offloaded,
+because their replies must meet the policy, nor those that come in there when the policy
+matches packet lengths or DSCP ([firewall-acceleration.md](firewall-acceleration.md#flowtable)).
 
 **Limits.** At most 255 forwarding actions (entries times families and VRFs of the
 interfaces that use them). `ip local policy` matches before the router's own routing

@@ -192,6 +192,9 @@ func extCommText(c uint64) string {
 	if t == 0 && st == 0x04 {
 		return fmt.Sprintf("LB:%d:%d (%.3f Mbps)", uint16(c>>32), uint32(c), math.Float32frombits(uint32(c))*8/1e6)
 	}
+	if c>>48 == ecColor {
+		return colorText(c) // srte_rib.go
+	}
 	if s := mvExtCommText(c); s != "" {
 		return s
 	}
@@ -289,24 +292,28 @@ type RouteMapMatch struct {
 }
 
 type RouteMapSet struct {
-	LocalPref           *uint32  `json:"local_preference,omitempty"`
-	Metric              string   `json:"metric,omitempty"` // N, +N or -N
-	Weight              *uint32  `json:"weight,omitempty"`
-	Origin              string   `json:"origin,omitempty"`
-	ASPathPrepend       []uint32 `json:"as_path_prepend,omitempty"`
-	PrependLastAS       int      `json:"as_path_prepend_last_as,omitempty"`
-	ASPathExclude       []uint32 `json:"as_path_exclude,omitempty"`
-	Community           []string `json:"community,omitempty"`
-	CommunityAdditive   bool     `json:"community_additive,omitempty"`
-	CommunityNone       bool     `json:"community_none,omitempty"`
-	CommListDelete      string   `json:"comm_list_delete,omitempty"`
-	LargeCommunity      []string `json:"large_community,omitempty"`
-	LargeAdditive       bool     `json:"large_community_additive,omitempty"`
-	LargeNone           bool     `json:"large_community_none,omitempty"`
-	LargeCommListDelete string   `json:"large_comm_list_delete,omitempty"`
-	ExtCommunityRT      []string `json:"extcommunity_rt,omitempty"`
-	ExtCommunitySoO     []string `json:"extcommunity_soo,omitempty"`
-	ExtBandwidth        uint32   `json:"extcommunity_bandwidth,omitempty"` // Mbit/s
+	LocalPref *uint32 `json:"local_preference,omitempty"`
+	Metric    string  `json:"metric,omitempty"` // N, +N or -N
+	// EIGRPMetric is "set metric BANDWIDTH DELAY RELIABILITY LOAD MTU": what redistributed
+	// routes get in EIGRP. Other protocols have no use for it.
+	EIGRPMetric         *EIGRPMetric `json:"eigrp_metric,omitempty"`
+	Weight              *uint32      `json:"weight,omitempty"`
+	Origin              string       `json:"origin,omitempty"`
+	ASPathPrepend       []uint32     `json:"as_path_prepend,omitempty"`
+	PrependLastAS       int          `json:"as_path_prepend_last_as,omitempty"`
+	ASPathExclude       []uint32     `json:"as_path_exclude,omitempty"`
+	Community           []string     `json:"community,omitempty"`
+	CommunityAdditive   bool         `json:"community_additive,omitempty"`
+	CommunityNone       bool         `json:"community_none,omitempty"`
+	CommListDelete      string       `json:"comm_list_delete,omitempty"`
+	LargeCommunity      []string     `json:"large_community,omitempty"`
+	LargeAdditive       bool         `json:"large_community_additive,omitempty"`
+	LargeNone           bool         `json:"large_community_none,omitempty"`
+	LargeCommListDelete string       `json:"large_comm_list_delete,omitempty"`
+	ExtCommunityRT      []string     `json:"extcommunity_rt,omitempty"`
+	ExtCommunitySoO     []string     `json:"extcommunity_soo,omitempty"`
+	ExtCommunityColor   uint32       `json:"extcommunity_color,omitempty"`     // RFC 9012: which segment routing policy (srte.go)
+	ExtBandwidth        uint32       `json:"extcommunity_bandwidth,omitempty"` // Mbit/s
 	// instead of a number: "cumulative" or "num-multipaths" (bgp_linkbw.go)
 	ExtBandwidthOf         string `json:"extcommunity_bandwidth_of,omitempty"`
 	ExtBandwidthTransitive bool   `json:"extcommunity_bandwidth_transitive,omitempty"`
@@ -547,6 +554,12 @@ func (p *routePolicy) compileEntry(name string, e RouteMapEntry) (*rmEntry, erro
 	case "", "macip", "multicast", "prefix", "ead", "es":
 	default:
 		return fail("evpn route-type must be ead, macip, multicast, es or prefix")
+	}
+	if err := s.EIGRPMetric.validate(); err != nil {
+		return fail("set metric: %v", err)
+	}
+	if s.EIGRPMetric != nil && s.Metric != "" {
+		return fail("set metric has one value or five, not both")
 	}
 	if s.Metric != "" {
 		v := s.Metric
@@ -811,9 +824,10 @@ type polRoute struct {
 	nhUnchanged bool // set ip next-hop unchanged
 	ebgpOut     bool // outbound to an eBGP peer: our AS is already first in the path
 
-	proto      string // source protocol of a redistributed route ("" = bgp)
-	tag        uint32 // route tag (match tag, set tag)
-	metricType string // set metric-type
+	proto      string       // source protocol of a redistributed route ("" = bgp)
+	tag        uint32       // route tag (match tag, set tag)
+	metricType string       // set metric-type
+	eigrp      *EIGRPMetric // set metric with five values
 	valid      pathValidation
 	// for the outbound "set extcommunity bandwidth cumulative|num-multipaths" and "set
 	// aigp-metric igp-metric"
@@ -913,6 +927,9 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 			a.MED = e.metric
 		}
 		a.HasMED = true
+	}
+	if s.EIGRPMetric != nil {
+		r.eigrp = s.EIGRPMetric
 	}
 	if s.Weight != nil {
 		r.weight = *s.Weight
@@ -1039,8 +1056,9 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	}
 	replaceSub(ecSubRT, e.rt)
 	replaceSub(ecSubSoO, e.soo)
-	s.setBandwidth(a, r, p.localAS) // bgp_linkbw.go
-	s.setAIGP(a, r)                 // bgp_aigp.go
+	setColor(a, s.ExtCommunityColor) // srte_rib.go
+	s.setBandwidth(a, r, p.localAS)  // bgp_linkbw.go
+	s.setAIGP(a, r)                  // bgp_aigp.go
 	if s.MPLSLabel {
 		a.mplsLabel = true // bgp_labels.go
 	}
@@ -1203,7 +1221,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		case "standard":
 			a.Communities = nil
 		case "extended":
-			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) { // these need their route targets and Layer2 Info
+			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) && !isSRPolicy(n.Fam) { // these need their route targets and Layer2 Info
 				a.ExtCommunities = nil
 			}
 		case "large":

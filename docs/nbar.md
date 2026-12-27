@@ -137,7 +137,7 @@ not looked at and counts as `unknown`; it is forwarded as always.
 | Limit | Value |
 |---|---|
 | Packets looked at per connection | the first 12, both directions together |
-| Packets per inside host | 200 per second (IPv6: per address) |
+| Packets per inside host | 200 per second (IPv6: per /64) |
 | Packets of all hosts | 3000 per second |
 | Connections with an unfinished opening | 4096, 64 per host (IPv6: per /64), 10 seconds |
 | Opening of one connection | 8 KB |

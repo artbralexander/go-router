@@ -127,7 +127,7 @@ func (e *EVPN) hostRoute(v *evpnVNI, n nlri, a netip.Addr, p *evpnProg) {
 func (e *EVPN) bestHost(v *evpnVNI, a netip.Addr) *evpnProg {
 	var best *evpnProg
 	for _, r := range v.hroutes[a] {
-		if !e.mh.usable(v, r) {
+		if !e.mh.usable(v, r) || v.gw != nil && v.gw.echo(v, r) {
 			continue
 		}
 		if l := v.local[r.mac]; l != nil && (l.esi != r.esi || l.esi.isZero()) {
@@ -245,7 +245,7 @@ func (e *EVPN) dropHost(v *evpnVNI, a netip.Addr, h *evpnHost) {
 	e.irb.known(v.vni, a, "")
 	delete(v.hosts, a)
 	if h.sent != "" {
-		e.bgp.RemoveLocal(h.n)
+		e.retract(h.n)
 	}
 	e.irb.local.set(e.irb.vni(v).VRF, a, false)
 }
@@ -283,10 +283,10 @@ func (e *EVPN) advertiseHost(v *evpnVNI, a netip.Addr, h *evpnHost) {
 	n, extra := r.nlri()
 	if s := fmt.Sprint(at.ExtCommunities, extra); s != h.sent || n != h.n {
 		if h.sent != "" && n != h.n {
-			e.bgp.RemoveLocal(h.n)
+			e.retract(h.n)
 		}
 		h.n, h.sent = n, s
-		e.bgp.SetLocal(n, at, extra)
+		e.announce(n, at, extra)
 	}
 }
 

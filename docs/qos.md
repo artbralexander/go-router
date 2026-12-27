@@ -238,13 +238,35 @@ eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -
   hidden from `show interfaces`, and is removed with the policy. The rule that sends packets
   there is written last and removed first: when the queues cannot be built, traffic passes
   unshaped and `show policy-map interface` gives the reason. Packets that wait in a queue
-  when the policy is removed are lost, others are not.
+  when the policy is removed or changed are lost, others are not: while the queues are made again,
+  which takes milliseconds, traffic passes unshaped.
 - `ifb0` and `ifb1` in `show interfaces` are not the router's: the kernel module makes them
   when it is loaded. The VM image turns that off; elsewhere, set `options ifb numifbs=0` in
   `/etc/modprobe.d`.
 - Every packet the port receives goes through, also tagged frames and frames for a
   bridge. What an eBPF or XDP fast path takes at the port (MPLS, NAT64 and XDP firewall
-  acceleration) does not, and the flowtable is bypassed for that port.
+  acceleration) does not. The [flowtable](#next-to-a-flowtable) never takes them.
+
+## Next to a flowtable
+
+Connections in a [flowtable](firewall-acceleration.md) skip the rules that classify, police
+and mark. So an interface with a service policy stays out of the flowtable, and
+`show firewall acceleration` gives the reason (`service-policy output NAME: offloaded packets
+would not be classified, policed or marked`). Its connections take the normal path and cost
+more CPU time. Interfaces without a policy keep the flowtable between each other.
+
+Two kinds of policy need none of these rules, and their interface stays a member:
+
+- **Output, one queue for everything:** only `class class-default` with `shape`, with or
+  without `fair-queue`, as in the [home-router case](#the-home-router-case-a-wan-shaper-with-flow-queuing).
+  Offloaded packets pass the queue like all others. They are missing in the packet counter of
+  the class in `show policy-map interface`; the counters of the queue have them.
+- **Input, queues only** (`shape`, `bandwidth`, `priority`): the packets go to the queues before
+  the flowtable would take them, and come back behind it. What the port receives is therefore
+  never offloaded.
+
+A policy that is attached, changed or removed loads the flowtable again, so it applies to
+connections that are already running.
 
 ## Speed of single users
 
@@ -253,8 +275,13 @@ rate for the device of the session. Such a policy uses the same commands; a `ser
 is not needed.
 
 How it works ([qos_session.go](../qos_session.go)): the queues are the same HTB tree under the handle `4242:`,
-on the session's device. Classification, policing and marking are in a table per session,
-`netdev bgprouter_sq_DEVICE`, whose chains hang on the ingress and egress hooks of that device. So
+on the session's device. Classification, policing and marking are nftables. For what the user sends
+there is a table per session, `netdev bgprouter_sq_DEVICE`, on the ingress hook of its device. For
+what he gets, all sessions share the table `inet bgprouter_sqout` on `postrouting`, after NAT: a map
+finds the chain `s_DEVICE` by the output device. The device's egress hook would be the obvious
+place, but the kernel skips it for packets that waited in the [queues for received
+traffic](#shaping-received-traffic) of a port. No packet to a session passes by `postrouting`,
+because its device is never in the flowtable. So
 a packet meets the rules of its own session only, however many there are. Policies are compiled
 once, and one worker applies the changes of many sessions in one `nft` and one `tc` call.
 

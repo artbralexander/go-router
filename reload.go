@@ -50,7 +50,7 @@ type reloadScheduler struct {
 }
 
 var reloads = &reloadScheduler{now: time.Now, after: time.AfterFunc, state: "/run/bgprouter/reload.json",
-	fire: func(reason string) error { return system.run(nil, "reboot") },
+	fire: func(reason string) error { linkOAMRT.gasp(); return system.run(nil, "reboot") },
 	check: func() error {
 		_, err := system.running()
 		if err != nil {

@@ -512,6 +512,10 @@ changes.
   or a duplicate address that went unnoticed before.
 - Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
   spread over both.
+- Two cases are fixed in which the bridge had no entry for a remote MAC although `show evpn mac` had
+  one, so that its frames were flooded until its route changed: when a static address here gave way to a static one
+  of another VTEP, and when the kernel removed the entry by itself, because it had been learned on a port that then
+  went down. Such an entry is written again now ([evpn.md](evpn.md)).
 
 ### Interfaces of VNIs
 
@@ -523,6 +527,19 @@ configuration changes.
   first.
 - Received type 2 routes with an IP address are still used for the MAC only, unless the VNI
   has one of the new lines of [evpn-irb.md](evpn-irb.md).
+
+### Multicast on Ethernet segments
+
+**Changed after 0.3.0**, for VTEPs with an Ethernet segment. Nothing in the configuration changes.
+
+- The kernel snoops IGMP and MLD in the bridge of a VNI as soon as something asks for groups there,
+  such as PIM on `br<VNI>` or a router behind a port. A segment's host reports its groups to one VTEP
+  only, so the other one, perhaps the designated forwarder, kept the groups from the segment. Ports
+  of segments now get every group, unless the VNI has the new
+  [selective multicast](evpn-multicast.md).
+- When the port-channel of a segment returns, the broadcasts and multicasts of this VTEP's own hosts
+  reach the segment through the other VTEPs until 250 ms after the announcement. The server got them
+  twice in that time.
 
 ### OSPF, OSPFv3 and IS-IS details
 
@@ -769,6 +786,22 @@ configured ([roles.md](roles.md)). With `privilege` lines that raise a command, 
 level lose the web UI and the HTTP API, through which the command's output could be read. An older
 release refuses a configuration with these lines: remove them before going back.
 
+### BGP Prefix-SID attribute
+
+The Prefix-SID attribute (RFC 8669, RFC 9252) is understood now. Before, it was passed on
+like any unknown attribute. No configuration changes, but routes that carry it are treated
+differently:
+
+- A VPN route with an SRv6 service is used, and accepted from a neighbor in another AS, only
+  with `neighbor X encapsulation-type srv6`. Earlier releases imported it with the label in
+  it, which is no MPLS label, and lost the packets.
+- The SRv6 services are removed when this router changes the next hop, since they describe
+  another router. Other parts of the attribute are passed on.
+- A malformed attribute no longer passes: the route is withdrawn (VPN and EVPN) or loses the
+  attribute.
+
+An interface called `srv6` cannot be configured while `segment-routing srv6` is on.
+
 ### Multicast: learned RPs, asserts and prunes
 
 **Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
@@ -805,6 +838,23 @@ router now helps a neighbor that restarts gracefully (RFC 8706), as IOS does. It
 adjacency of a neighbor whose hellos ask for it, for the neighbor's hold time. `nsf ietf helper
 disable` under `router isis` turns that off.
 
+### Configuration mode: refusals and lines typed again
+
+Saved configurations load as before. What is different at the keyboard:
+
+- Every refusal starts with `% `. Those about a value (`bad list "x"`, a bad route target) did
+  not, so a script that looks for `%` took them for accepted.
+- `macsec`, `ipv6 pim` and `ip multicast-routing` no longer remove the lines beside them that
+  begin with the same words, such as `macsec access-control should-secure`. `no ip
+  multicast-routing` and `no ipv6 multicast-routing` leave the VRFs' lines alone.
+- `no route-target both X` in an EVPN instance over MPLS and `no errdisable recovery cause all`
+  remove all the lines that the word stands for.
+- `l2vpn evpn` is not shown when there are only EVPN instances and Ethernet segments, which
+  have blocks of their own. An empty `l2vpn evpn` block no longer stays when the last one is
+  removed.
+- `no vrf forwarding` removes the interface's `ip pim` and `ip igmp` lines when multicast routing
+  runs in that VRF and not in the default table. They used to turn it on in the default table.
+
 ### Tables of VRFs without `table N`
 
 **Changed after 0.3.0.** Nothing is translated. VRFs are numbered as before at boot: 1001, 1002, ... in the
@@ -833,3 +883,14 @@ tunnel, crypto map, remote access session and GETVPN membership.
   later. Now the new SA takes over.
 - The first fix works on the router that answers a rekey, the second on the one whose own request stays
   unanswered. Either can be either end: upgrade both.
+
+### EVPN multihoming: starts and changes of the forwarder
+
+**Changed after 0.3.0.** Nothing is translated and no command changed.
+
+- A router whose start takes longer than `delay-restore` waits for BGP and the IGP before it serves its Ethernet
+  segments, as one that starts quickly did already. Over MPLS it also waits for labelled paths to the
+  other PEs if somebody else serves the segment. A minute is the limit, as before.
+- Type 1 routes per VNI or instance carry the Layer 2 Attributes community, which says who the designated
+  forwarder is. A new forwarder waits for it. An older release ignores the community and does not send it:
+  until all VTEPs of a segment are upgraded, a change of the forwarder is as it was.

@@ -141,13 +141,31 @@ a remote VTEP. Only the designated forwarder, one per segment and VNI, passes it
 server.
 
 A VTEP that takes the role from one that still runs waits 250 ms, so that the other can give it up
-first; broadcasts from the tunnels can be missing at the server for that moment.
+first; broadcasts from the tunnels can be missing at the server for that moment. If the other one is
+busy, 250 ms are not enough: the wait goes on, for up to 2 s more, until its type 1 route for the VNI no longer
+says that it is the forwarder. The route says it in the flags of the Layer 2 Attributes community
+(RFC 8214), after the port is open or shut:
+
+| Segment | The forwarder | The one that would be next | Others |
+|---|---|---|---|
+| single-active | P | B | none |
+| all-active | P and B | P | P |
+
+On an all-active segment RFC 8214 tells receivers to ignore B, so no other VTEP is misled. A VTEP of
+another vendor, or an older release, does not say it, and then the 250 ms are all there is.
 
 **Split horizon by local bias.** A broadcast from the server, or from another local port,
 goes from VTEP to VTEP too. A VTEP drops flooded frames toward the segment when they come
 from a VTEP that shares it: that one has served the segment itself. The forwarder's role
 does not matter here. A VTEP whose routes have all disappeared counts as one that shares the
 segment until it is heard of again, because its kernel may still flood what the server sends it.
+
+While a VTEP's port-channel is not up, the others serve the segment in its place, also with
+what that VTEP's own hosts send. When the port-channel returns, the others learn so from BGP
+a moment later. Until 250 ms after its announcement, the VTEP therefore keeps the broadcasts
+and multicasts of its own hosts from the segment; without this the server got them twice.
+The hold ends by itself after at most 10 s if the daemon dies. Unknown unicast is not held,
+and neither is anything in [EVPN over MPLS](evpn-mpls.md), which has a filter of its own.
 
 **The filter.** Both rules are a small eBPF program at the egress of the port-channel (tc,
 `bgpr_evpn_mh`, priority 7). It needs to know which VTEP a frame came from, which the
@@ -176,8 +194,15 @@ VTEP without any session serves its site in the end. It takes:
   neighbor without graceful restart. An established session alone is no proof: after a restart it can
   come up over routes that are still in the kernel while the neighbor cannot answer;
 - a neighbor of OSPF, OSPFv3 or IS-IS (one is enough), if one of them runs in the default table with
-  an interface that is not passive. Without it the others have no route to this VTEP, and do not count it;
-- over MPLS, an LDP session if LDP has interfaces.
+  an interface that is not passive. Without it the others have no route to this VTEP, and do not count it.
+  One that is configured and has not opened its interfaces yet counts as running;
+- over MPLS, an LDP session if LDP has interfaces, and, if another PE serves the segment, a labelled path to
+  every PE that has routes for the segment's instances. LDP can be ready seconds after the IGP, and
+  a forwarder without labels is a hole.
+
+This also holds if the start itself takes longer than `delay-restore`, as on an overloaded machine. The port
+of a single-active segment that comes up later, while another PE serves the segment and a labelled path is missing,
+stays blocked in the same way: until the paths have been there for the wait time, or for a minute and the wait time.
 
 So a VTEP whose IGP has no neighbor at all, because it runs only towards hosts for example, waits the
 minute at each start: make such interfaces passive. `delay-restore time 0` turns all of this off.
@@ -190,7 +215,7 @@ the designated forwarder may do ends by itself, without the daemon. Nothing has 
 
 | | The other VTEPs notice | This router's ports |
 |---|---|---|
-| The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 50 ms before it opens its own |
+| The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 150 ms before it opens its own |
 | The daemon stands still (stopped, starved of CPU, a paused VM, a deadlock) | When the first timer runs out: BGP hold time, BFD, the dead interval or hold time of OSPF and IS-IS, LDP with MPLS | They go on forwarding until shortly before that moment, then they are shut. A pause that no neighbor notices costs nothing |
 | The daemon is stopped or upgraded, also with BGP graceful restart | At once | The segments' links go down first, see above |
 
@@ -260,12 +285,13 @@ without spanning tree; its two uplinks are one broadcast domain.
   that does not know the flag, like FRR, spreads flows over all that do. (`access-driven` needs that
   route from everybody, so do not use it here with FRR in the fabric.)
 - **When the forwarder is lost** (its link, its uplink with core tracking, its power), the next in the
-  election opens its port, 50 ms after it has heard of it. It knows the site's MACs from the routes it had until then,
+  election opens its port, 150 ms after it has heard of it. It knows the site's MACs from the routes it had until then,
   puts them on its port and advertises them. To the site it sends one frame (RARP) from every host
   behind the tunnels and from the anycast gateway, so that the site's switch finds the
   new way without waiting for traffic.
 - **When a VTEP joins**, it stays blocked for `df-election wait-time`, in which the one in charge hears
-  of it and gives the role up; the winner then opens its port 250 ms after its routes say so.
+  of it and gives the role up; the winner then opens its port 250 ms after its routes say so, or when
+  the other's route says that it has stopped, if that is later (by 2 s at most).
   Both are there so that two VTEPs never forward at once. A non-revertive VTEP that finds
   nobody waits twice as long: first to hear of others, then for others to hear of it.
   Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens
@@ -337,7 +363,7 @@ Route-maps can match the new types: `match evpn route-type ead` and
 - **When the link of an all-active segment returns**, some of the server's broadcasts can come back to it
   for up to 300 ms: the server uses the link as soon as LACP agrees, and the other VTEPs hear a
   moment later that this one serves the segment again.
-- **FRR takes the role of a dead forwarder at once**, without the 50 ms: for a moment
+- **FRR takes the role of a dead forwarder at once**, without the 150 ms: for a moment
   broadcasts can reach the server from both.
 - A daemon that stands still while much is sent to it can be given up before the hold time: a
   bgprouter neighbor closes a session that takes no data for 30 s. With a longer hold time and

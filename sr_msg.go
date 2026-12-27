@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 )
@@ -343,6 +344,8 @@ type ospfSRInfo struct {
 	Algos []uint8
 	Pref  *uint8
 	Defs  []flexDef // flexible algorithms (flexalgo_ospf.go)
+	SRv6  bool      // srv6_ospf6.go
+	MSD   map[uint8]int
 }
 
 func ospfSRRange(t uint16, r SRBlock) []byte {
@@ -362,6 +365,16 @@ func encodeOSPFRI(i ospfSRInfo) []byte {
 	}
 	for _, d := range i.Defs {
 		b = append(b, ospfFlexDef(&d)...)
+	}
+	if i.SRv6 {
+		b = appendOTLV(b, riSRv6Caps, []byte{0, 0, 0, 0})
+	}
+	if len(i.MSD) > 0 {
+		var v []byte
+		for _, t := range slices.Sorted(maps.Keys(i.MSD)) {
+			v = append(v, t, byte(i.MSD[t]))
+		}
+		b = appendOTLV(b, riNodeMSD, v)
 	}
 	return b
 }
@@ -393,6 +406,15 @@ func decodeOSPFRI(b []byte) (i ospfSRInfo, err error) {
 			if len(t.v) == 4 && i.Pref == nil {
 				p := t.v[0]
 				i.Pref = &p
+			}
+		case riSRv6Caps:
+			i.SRv6 = i.SRv6 || len(t.v) >= 2
+		case riNodeMSD:
+			if i.MSD == nil { // the first one counts
+				i.MSD = map[uint8]int{}
+				for v := t.v; len(v) >= 2; v = v[2:] {
+					i.MSD[v[0]] = int(v[1])
+				}
 			}
 		case ospfTLVFAD:
 			if d, ok := decodeOSPFFlexDef(t.v); ok && !slices.ContainsFunc(i.Defs, func(x flexDef) bool { return x.Algo == d.Algo }) {

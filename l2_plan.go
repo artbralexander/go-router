@@ -44,6 +44,7 @@ type l2Link struct {
 	Primary     string
 	SysPrio     int
 	SysMAC      string // LACP system ID, all zeros for the bond's own MAC
+	PortKey     int    // LACP user port key (vpc number)
 	// bridges: multicast snooping and querier as the kernel has them
 	SnoopOff bool
 	Querier  bool
@@ -57,6 +58,7 @@ type l2State struct {
 	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
 	Held      map[string]bool              // member links EVPN multihoming keeps down (evpn_mh_config.go)
 	Fenced    map[string]int               // private VLAN ports that are guarded (pvlan.go)
+	Rings     map[string]int               // ring ports that are guarded, with their native VLAN (erps_run.go)
 	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
 	// UserSTPRefused: this kernel keeps the spanning tree to itself (a container)
 	UserSTPRefused bool
@@ -293,13 +295,20 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		if s := cfg.segmentOf(dev); s != nil && mode == "802.3ad" {
 			sysMAC = s.lacpMAC()
 		}
+		// both routers of a vPC domain are one LACP system, and the vPC's number is the key:
+		// links of two vPCs never become one bundle (mlag_config.go)
+		portKey := 0
+		if leg := cfg.vpcLegOf(dev); leg != nil && mode == "802.3ad" {
+			sysMAC, portKey = cfg.VPC.systemMAC(), leg.ID
+			sysPrio = orInt(cfg.VPC.SystemPriority, sysPrio)
+		}
 		if lk.SysMAC != "00:00:00:00:00:00" {
 			haveMAC = lk.SysMAC
 		}
 		// the mode, LACP settings and a removed primary or system ID need a new bond
 		if ok && lk.Kind == "bond" && (lk.BondMode != mode || (rate != "" && lk.LACPRate != rate) || lk.Hash != hash ||
 			sysPrio != 0 && lk.SysPrio != sysPrio || sysPrio == 0 && lk.SysPrio != 0 && lk.SysPrio != 65535 ||
-			lk.Primary != "" && ch.Primary == "" || haveMAC != "" && sysMAC == "") {
+			lk.Primary != "" && ch.Primary == "" || lk.PortKey != portKey || haveMAC != "" && sysMAC == "") {
 			run("ip", "link", "del", dev)
 			haveMAC = ""
 			dropped(dev)
@@ -323,6 +332,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			}
 			if sysPrio != 0 {
 				a = append(a, "ad_actor_sys_prio", strconv.Itoa(sysPrio))
+			}
+			if portKey != 0 {
+				a = append(a, "ad_user_port_key", strconv.Itoa(portKey))
 			}
 			if ch.MinLinks != 0 {
 				a = append(a, "min_links", strconv.Itoa(ch.MinLinks))
@@ -497,6 +509,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 
 	// ---- per-port VLANs, spanning-tree and isolation settings
+	rings := cfg.ERPS.ports()
 	for i := range l.Ports {
 		p := &l.Ports[i]
 		m := roles[p.Name]
@@ -511,6 +524,14 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			}
 			if p.pvlan() && (st.Fenced[p.Name] == 0 || st.Fenced[p.Name] != p.access()) {
 				want = nil // until the port's classifiers are in place (pvlan.go)
+			}
+			if rings[p.Name] {
+				if native, ok := st.Rings[p.Name]; !ok || native != nativeOf(want) {
+					want = nil // likewise (erps_run.go)
+				}
+			}
+			if cfg.VPC != nil {
+				delete(want, cfg.VPC.controlVLAN()) // the vpc peer link's own (mlag_config.go)
 			}
 			have := st.PortVLANs[p.Name]
 			var del []int

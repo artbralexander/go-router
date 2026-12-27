@@ -128,13 +128,13 @@ func addOSPF6OptsGrammar(g map[string]*cliNode) {
 			b.ospf6().ExtendedOnly = true
 			return nil
 		})),
-		kw("segment-routing", "Segment routing", srIGPNodes(func(b *iosB) *SRIGPConfig { // ios_sr.go
+		kw("segment-routing", "Segment routing", append(srIGPNodes(func(b *iosB) *SRIGPConfig { // ios_sr.go
 			o := b.ospf6()
 			if o.SR == nil {
 				o.SR = &SRIGPConfig{}
 			}
 			return o.SR
-		})...))
+		}), srv6LocatorNode("RFC 9513", func(b *iosB) *[]string { return &b.ospf6().SRv6Locators }))...))
 
 	ospf := childNamed(childNamed(g[modeIf], "ipv6"), "ospf")
 	ospf.children = append(ospf.children, ospf6IfOptNodes(2, func(b *iosB, _ []string) *OSPF6IfaceOpts { return &b.ospf6If(b.iface).OSPF6IfaceOpts })...)
@@ -179,6 +179,9 @@ func renderOSPF6Options(w func(depth int, f string, a ...any), o *OSPF6Options) 
 	}
 	if o.ExtendedOnly {
 		w(1, "extended-lsa only")
+	}
+	for _, n := range o.SRv6Locators { // srv6_ospf6.go
+		w(1, "segment-routing srv6 locator %s", n)
 	}
 	for _, l := range srIGPLines(o.SR) { // ios_sr.go
 		w(1, "%s", l)

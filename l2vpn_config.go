@@ -96,6 +96,10 @@ type BridgeDomainConfig struct {
 	VFI        string   `json:"vfi,omitempty"`
 	// EVPNInstance is the EVPN instance over MPLS of the bridge (evpn_mpls_config.go).
 	EVPNInstance int `json:"evpn_instance,omitempty"`
+	// VNI is a VNI of EVPN over VXLAN bridged with the rest; AccessVFI has the VFI as a side
+	// of its own (evpn_multisite_config.go).
+	VNI       uint32 `json:"vni,omitempty"`
+	AccessVFI bool   `json:"access_vfi,omitempty"`
 	// MACAging is the MAC address ageing time in seconds (default 300).
 	MACAging int `json:"mac_aging,omitempty"`
 	// NoMACWithdraw stops LDP MAC withdrawal (RFC 4762 section 6.1) when an

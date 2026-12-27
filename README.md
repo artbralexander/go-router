@@ -18,7 +18,9 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/gnmi.md](docs/gnmi.md) | gNMI over gRPC and TLS: Get, Set and Subscribe on the same YANG models |
 | [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
+| [docs/vpc.md](docs/vpc.md) | Multichassis port-channels (vPC): two routers as one LACP system to a switch or server, for plain VLANs |
 | [docs/switching.md](docs/switching.md) | Port mirroring and ERSPAN, storm control, err-disable recovery, private VLANs, CDP, UDLD, voice VLAN |
+| [docs/ethernet-oam.md](docs/ethernet-oam.md) | Ethernet OAM: connectivity fault management (802.1ag) with continuity checks, loopback and linktrace; delay and loss measurement (Y.1731); link OAM (802.3ah) with remote loopback; ring protection (G.8032) |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
 | [docs/subscribers.md](docs/subscribers.md) | Subscriber sessions on Ethernet (IPoE): RADIUS decides who gets in, with which address, speed, access list and limits, with accounting |
 | [docs/dot1x.md](docs/dot1x.md) | Port access control: 802.1X and MAC authentication with RADIUS, host modes, VLAN and access list from the server, CoA |
@@ -47,9 +49,10 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/interas.md](docs/interas.md) | Inter-AS MPLS VPNs: options A, B and C, BGP-only MPLS, side by side with IOS, status and the multi-AS VM lab |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
+| [docs/srv6.md](docs/srv6.md) | Segment routing over IPv6: locators, SIDs and micro-SIDs, L3VPN over SRv6, IS-IS and OSPFv3, the border of the SR domain |
 | [docs/mpls-bgp.md](docs/mpls-bgp.md) | MPLS with BGP labels: inter-AS options B and C, transit labels, BGP-only MPLS without LDP or IGP |
 | [docs/mpls-te.md](docs/mpls-te.md) | MPLS traffic engineering: RSVP-TE tunnels, the TE database in OSPF and IS-IS, fast reroute, limits |
-| [docs/segment-routing.md](docs/segment-routing.md) | Segment routing with MPLS (IS-IS, OSPFv2, OSPFv3): SIDs, label blocks, how it meets LDP, mapping server, limits |
+| [docs/segment-routing.md](docs/segment-routing.md) | Segment routing with MPLS (IS-IS, OSPFv2, OSPFv3): SIDs, label blocks, how it meets LDP, mapping server, flexible algorithms, policies, limits |
 | [docs/l2vpn.md](docs/l2vpn.md) | Ethernet pseudowires (EoMPLS) and VPLS: signalling, label blocks, the eBPF dataplane, limits |
 | [docs/l2tp.md](docs/l2tp.md) | L2TP version 2: remote access server (LNS), PPPoE sessions forwarded to another one (LAC), with IPsec |
 | [docs/l2vpn-interop.md](docs/l2vpn-interop.md) | L2VPN test results against Cisco IOS XE and between bgprouter PEs |
@@ -58,8 +61,10 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/evpn-irb.md](docs/evpn-irb.md) | EVPN gateways: distributed anycast gateway, host routes (symmetric IRB), ARP/ND suppression |
+| [docs/evpn-multicast.md](docs/evpn-multicast.md) | Selective multicast in EVPN (RFC 9251): IGMP and MLD proxy, groups only to VTEPs with receivers |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/evpn-mpls.md](docs/evpn-mpls.md) | EVPN over MPLS: bridge domains over an LDP or BGP labelled core, segments, type 5 routes and symmetric IRB |
+| [docs/evpn-multisite.md](docs/evpn-multisite.md) | A bridge domain on VXLAN, EVPN over MPLS and VPLS at once: gateways between them, two gateways without a loop, moving a VPLS to EVPN |
 | [docs/mvpn.md](docs/mvpn.md) | Multicast VPN: IPv4 and IPv6 multicast of VRFs over an MPLS core, with BGP (RFC 6514) and ingress replication |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
@@ -100,7 +105,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Multicast | PIM sparse mode (static RPs, bootstrap router, Auto-RP, anycast RP, MSDP, SSM, asserts, SPT switchover) with IGMPv2/v3, the same for IPv6 with MLD and embedded RPs, static groups, limits, static multicast routes and an IGMP/MLD proxy, in the default table and in VRFs, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd and pim6d. |
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
-| Segment routing | SR-MPLS in IS-IS (RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666): prefix, anycast and adjacency SIDs, mapping server and LDP interworking (RFC 8661), as transport for VPNs. Tested against FRR, freeRtr and Holo; see [docs/segment-routing.md](docs/segment-routing.md). |
+| Segment routing | SR-MPLS in IS-IS (RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666): prefix, anycast and adjacency SIDs, policies by colour (RFC 9256, and from BGP, RFC 9830), mapping server and LDP interworking (RFC 8661), as transport for VPNs. Tested against FRR, freeRtr and Holo; see [docs/segment-routing.md](docs/segment-routing.md). SRv6: locators, micro-SIDs, L3VPN (RFC 9252) and IS-IS (RFC 9352), with a closed border, tested against FRR; see [docs/srv6.md](docs/srv6.md). |
 | MPLS traffic engineering | RSVP-TE tunnels (RFC 3209) over a TE database in OSPFv2 (RFC 3630) and IS-IS (RFC 5305): bandwidth, priorities, affinities, explicit paths, make-before-break, `autoroute announce`, refresh reduction (RFC 2961), link protection (RFC 4090). Tested with FRR (TE database) and freeRtr (RSVP); see [docs/mpls-te.md](docs/mpls-te.md). |
 | L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. L2TPv3 pseudowires (RFC 3931, 4719) over plain IP, signalled or manual. See [docs/l2vpn.md](docs/l2vpn.md). |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication), MAC mobility. All-active multihoming (Ethernet segments, types 1 and 4) with FRR-compatible designated forwarder election. Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |

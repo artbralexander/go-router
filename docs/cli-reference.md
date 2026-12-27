@@ -190,6 +190,25 @@ from the `linux` shell:
 | `show udld WORD` | One port |
 | `show udld neighbors` | Neighbors of every port |
 | `udld reset` | Bring the ports up again that UDLD shut down |
+| `show ethernet cfm maintenance-points local`, `show ethernet cfm maintenance-points local detail` | MEPs and MIPs of this router, their defects, or why one does not run ([ethernet-oam.md](ethernet-oam.md)) |
+| `show ethernet cfm maintenance-points remote`, `show ethernet cfm maintenance-points remote detail`, `show ethernet cfm maintenance-points remote detail mpid <1-8191>` | Remote MEPs: address, port and interface state, RDI, age |
+| `show ethernet cfm domain` | Domains and their services |
+| `show ethernet cfm errors` | Lost, wrong and cross-connected continuity checks |
+| `show ethernet cfm statistics` | Frames per maintenance point |
+| `show ethernet cfm traceroute-cache` | Results of earlier traceroutes |
+| `show ethernet oam summary` | Link OAM (802.3ah): the other end of each link, its abilities, the state ([ethernet-oam.md](ethernet-oam.md#link-oam)) |
+| `show ethernet oam discovery`, `show ethernet oam discovery interface WORD`, `show ethernet oam statistics`, `show ethernet oam statistics interface WORD`, `show ethernet oam status`, `show ethernet oam status interface WORD` | Both ends of a link; OAMPDU counters and events; settings and thresholds |
+| `ethernet oam remote-loopback start\|stop interface IF` | Let the other end of the link send everything back: **the link carries no traffic until `stop`** |
+| `ethernet oam remote-loopback test interface IF [count <1-10000> [size <60-1514>]]` | Frames that come back during the loopback |
+| `clear ethernet oam statistics [interface IF]` | Counters and events of link OAM |
+| `show ethernet ring g8032 brief`, `show ethernet ring g8032 brief WORD`, `show ethernet ring g8032 brief WORD instance <1-64>`, `show ethernet ring g8032 status`, `show ethernet ring g8032 status WORD`, `show ethernet ring g8032 status WORD instance <1-64>`, `show ethernet ring g8032 statistics`, `show ethernet ring g8032 statistics WORD`, `show ethernet ring g8032 statistics WORD instance <1-64>` | [Ring protection](ethernet-oam.md#ring-protection): state and ports of each instance; timers and VLANs; counters |
+| `show ethernet ring g8032 profile`, `show ethernet ring g8032 profile WORD` | Timer profiles |
+| `ethernet ring g8032 force-switch\|manual-switch WORD instance <1-64> port0\|port1` | Close a ring port of this node instead of the protection link |
+| `ethernet ring g8032 clear WORD instance <1-64>` | End that, or go back to normal without waiting |
+| `clear ethernet ring g8032 statistics [WORD [instance <1-64>]]` | Counters of the rings |
+| `clear ethernet cfm errors [domain WORD]`, `clear ethernet cfm maintenance-points remote [domain WORD]`, `clear ethernet cfm statistics\|traceroute-cache` | Forget errors, remote MEPs, counters or traceroutes |
+| `ping ethernet mpid <1-8191>\|H.H.H\|multicast domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [repeat N] [size N] [timeout N] [interval N]` | CFM loopback |
+| `traceroute ethernet mpid <1-8191>\|H.H.H domain WORD vlan <1-4094>\|port\|service NAME [source <1-8191>] [ttl N] [timeout N]` | CFM linktrace |
 | `show monitor` | Port mirroring sessions: sources, destinations, why one is down ([switching.md](switching.md#port-mirroring)) |
 | `show monitor detail` | With the copied and failed frames of each destination, and what else arrived there and was dropped |
 | `show monitor session <1-66>`, `show monitor session <1-66> detail` | One session |
@@ -201,6 +220,14 @@ from the `linux` shell:
 | `show storm-control broadcast`, `show storm-control multicast`, `show storm-control unicast` | One kind of traffic |
 | `show storm-control WORD` | One port |
 | `show storm-control WORD broadcast`, `show storm-control WORD multicast`, `show storm-control WORD unicast` | One port, one kind of traffic |
+| `show vpc`, `show vpc brief` | Multichassis port-channels: state, role, the paths to the other router, and each vPC with the reason when it is down ([vpc.md](vpc.md#looking-at-it)) |
+| `show vpc <1-1023>` | One vPC |
+| `show vpc role` | Role, priority and address of both routers |
+| `show vpc peer-keepalive` | The two paths to the other router: when it was last heard, addresses, timers |
+| `show vpc consistency-parameters global` | Settings that must be alike on both routers, side by side ([vpc.md](vpc.md#settings-that-must-be-alike)) |
+| `show vpc consistency-parameters vpc <1-1023>`, `show vpc consistency-parameters interface WORD` | Those of one vPC |
+| `show vpc orphan-ports` | Switch ports that lead to this router only |
+| `show vpc history` | The last events, with their time |
 | `show errdisable recovery` | Which causes recover by themselves, and the time left per port ([switching.md](switching.md#err-disabled-ports)) |
 | `show interfaces status err-disabled` | Err-disabled ports, with the cause |
 | `clear errdisable interface WORD` | Bring an err-disabled port up |
@@ -274,7 +301,7 @@ from the `linux` shell:
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
-| `show ip route A.B.C.D` | Network in the routing table (longest match) |
+| `show ip route A.B.C.D` | Network in the routing table (longest match), with every next hop of a multipath route. For a route with a colour also the [segment routing policy](segment-routing.md#policies) that its packets take, or that they take the IGP path |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |
 | `show ip route repair-paths`, `show ip route repair-paths PREFIX` | Routes with a repair path (`Backup via ...`, `in use` while it forwards): from [fast reroute](routing.md#fast-reroute) or [BGP](routing.md#backup-paths-pic); one prefix, or the longest match of an address |
@@ -685,6 +712,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state` | The same as `show bgp link-state link-state` |
 | `show bgp ipv4 mvpn`, `show bgp ipv6 mvpn` | Routes of [multicast VPNs](mvpn.md) (RFC 6514), written `[type][RD]...` with next hop, label and communities |
 | `show bgp ipv4 mvpn summary`, `show bgp ipv6 mvpn summary` | The neighbors of that address family |
+| `show bgp ipv4 sr-policy`, `show bgp ipv6 sr-policy` | [Segment routing policies](segment-routing.md#policies-from-bgp) (SAFI 73), written `[discriminator][color][end point]`, and whether each is for this router |
+| `show bgp ipv4 sr-policy summary`, `show bgp ipv6 sr-policy summary` | The neighbors of that address family |
 | `show bgp link-state link-state neighbors` | The neighbors in full, as `show bgp neighbors` |
 | `show bgp link-state link-state neighbors A.B.C.D` | One neighbor by IPv4 address |
 | `show bgp link-state link-state neighbors A.B.C.D routes` | Link-state routes learned from the neighbor (after inbound policy) |
@@ -728,6 +757,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip eigrp topology all-links`, `show ip eigrp topology active` | Also the paths that are not feasible; only the routes that are being computed, with the neighbors they wait for |
 | `show ip eigrp topology A.B.C.D`, `show ip eigrp topology A.B.C.D/M` | Every path of one destination with its metric components and external data |
 | `show ip eigrp interfaces`, `show ip eigrp interfaces detail`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show eigrp address-family ipv4 neighbors`, `show eigrp address-family ipv6 vrf NAME 100 topology` | The commands `neighbors`, `topology`, `interfaces` and `traffic` in the spelling of named mode, with an optional VRF and AS |
 | `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
 | `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
 | `show ipv6 eigrp neighbors detail`, `show ipv6 eigrp interfaces detail`, `show ipv6 eigrp topology all-links`, `show ipv6 eigrp topology active`, `show ipv6 eigrp topology X:X::X`, `show ipv6 eigrp topology X:X::X/M` | The detailed forms, as for IPv4 |
@@ -748,8 +778,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
 | `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
-| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none |
-| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected; time of the computation |
+| `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none. With [TI-LFA](routing.md#ti-lfa) also its segments, or why TI-LFA is not in use |
+| `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected, with segments; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
 | `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
 | `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
@@ -833,13 +863,15 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis database level-2` | Level-2 database |
 | `show isis database level-2 detail` | Decoded LSP contents |
 | `show isis topology` | SPF tree of each level |
+| `show ospfv3 segment-routing srv6 locators`, `show ipv6 ospf segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces in [OSPFv3](srv6.md#ospfv3), per area |
+| `show isis segment-routing srv6 locators` | SRv6 locators, End and End.X SIDs each router announces |
 | `show isis fast-reroute`, `show isis fast-reroute PREFIX`, `show isis fast-reroute prefix-summary` | Repair paths per level, as for `show ip ospf fast-reroute` |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
 | `show isis segment-routing` | Segment routing in IS-IS: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `show isis flex-algo`, `show isis flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show isis topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
-| `show isis rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
+| `show isis rib flex-algo <128-255>` | The algorithm's prefix SIDs and [SRv6 locators](srv6.md#flexible-algorithms): metric, index, origin, next hops, and why a locator has no route |
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -872,6 +904,8 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
 | `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped, how long the ports would stay open if the daemon stood still and why (`lease_ms`, `lease_reason` in `/api/evpn/es`) |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
+| `show evpn multisite` | Bridge domains that join a VNI to MPLS ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
+| `show evpn multisite mac` | Their MAC addresses, the side each is on, mobility number, sticky and duplicate addresses |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
 | `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
@@ -881,14 +915,18 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
-| `show l2vpn evpn summary` | EVPN over MPLS ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
-| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels, number of PEs and MACs, and why an instance is idle |
+| `show l2vpn evpn summary` | EVPN over MPLS or SRv6 ([evpn-mpls.md](evpn-mpls.md)): PE address, instances, remote PEs, MAC addresses, core interfaces, dataplane errors |
+| `show l2vpn evpn evi` | One line per instance: bridge domain, state, RD, labels or SIDs, number of PEs and MACs, and why an instance is idle |
 | `show l2vpn evpn evi all` | The same as `show l2vpn evpn evi` |
 | `show l2vpn evpn evi <1-65535>` | One instance |
-| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label, next hop and transport labels, or why it cannot be reached |
+| `show l2vpn evpn evi detail`, `show l2vpn evpn evi all detail`, `show l2vpn evpn evi <1-65535> detail` | Route targets, control word, interfaces, counters, and per PE the flood label or SID, next hop and transport labels, or why it cannot be reached |
 | `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
-| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels |
+| `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels or SIDs |
 | `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
+| `show l2vpn evpn multicast` | Selective multicast ([evpn-multicast.md](evpn-multicast.md)): per VNI its state, and the groups with the ports and VTEPs that have receivers |
+| `show l2vpn evpn multicast vni <1-16777215>` | One VNI |
+| `show l2vpn evpn multicast detail`, `show l2vpn evpn multicast vni <1-16777215> detail` | Also the ports, multicast routers, what each VTEP gets and why, and frame counters |
+| `clear l2vpn evpn multicast`, `clear l2vpn evpn multicast vni <1-16777215>` | Forgets the hosts' groups and asks for them again; multicast is flooded until they have answered |
 
 ## L2VPN
 
@@ -909,6 +947,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `clear l2tp all`, `clear l2tp remote ip A.B.C.D` | Closes the control connections, with their sessions; they are opened again after a second. `POST /api/l2tp/clear` |
 | `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
 | `show l2vpn vfi name WORD` | One VFI |
+| `show l2vpn core` | Per core interface the hook that takes pseudowire and EVPN frames off it (`native`: in the driver, `generic`, `tc`), the driver, and why this one ([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)). Reads `/api/l2vpn/core` |
 | `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
 | `show bridge-domain` | Per bridge domain: Linux device, MAC ageing, MAC withdrawal, attachment circuits up/down, the VFI and its pseudowires |
 | `show bridge-domain <1-16384>` | One bridge domain |
@@ -920,8 +959,12 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 |---|---|
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
+| `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, problems |
+| `show segment-routing srv6 locator` | SRv6 locators of this router, their flexible algorithm and their state |
+| `show segment-routing srv6 locator WORD` | One locator |
+| `show segment-routing srv6 sid` | Local SIDs: behavior, VRF or neighbor, packets, errors, and why one is not installed |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
-| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj` ([segment routing](segment-routing.md): its two blocks as ranges, and adjacency SIDs) |
+| `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj`, `sr-policy` ([segment routing](segment-routing.md): its two blocks as ranges, adjacency SIDs, and binding SIDs outside of the local block) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use; with `mpls ldp label` set, the allocation filter first (JSON `label_allocation`) |
@@ -942,6 +985,9 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
 | `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels |
 | `show segment-routing mpls mapping-server ipv4`, `show segment-routing mpls mapping-server ipv6` | Mapping server entries, configured and received |
+| `show segment-routing traffic-eng policy`, `show segment-routing traffic-eng policy all` | [Segment routing policies](segment-routing.md#policies): up or down with the reason and since when, binding SID, candidate paths of the configuration and of BGP with their labels, the next hops in use |
+| `show segment-routing traffic-eng policy name WORD` | One policy |
+| `show segment-routing traffic-eng policy summary` | One line per policy |
 | `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain`, an attachment circuit `VPP, bridge-domain N` or `VPP, point-to-point service`. Ethernet over MPLS: the tunnels, labels and MAC addresses in VPP, the labels handed to the kernel, and what VPP refused |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
@@ -1082,7 +1128,7 @@ See [lisp.md](lisp.md).
 | `clear ipv6 dhcp binding *\|X:X::X\|X:X::X/M` | Forgets DHCPv6 leases: all, one address, or one delegated prefix, whose route is removed at once (the router that held it gets NoBinding at its next renewal and asks again); `POST /api/dhcp6/clear` |
 | `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
-| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
+| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons; below it, the connections between members that are not offloaded, and why |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
 | `show firewall acceleration flows` | Connections offloaded to the flowtable (software or hardware) with their tuples and counters |
 | `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
@@ -1374,8 +1420,15 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/lldp` | LLDP neighbors |
 | `/api/cdp`, `POST /api/cdp/clear?what=table\|counters` | `show cdp ...`: `interval`, `holdtime`, counters, `ports`, `neighbors`; clear (local socket) |
 | `/api/udld`, `POST /api/udld/reset` | `show udld`: per port `mode`, `state`, `phase`, `neighbors` with their `echo` lists; `udld reset` (local socket) |
+| `/api/cfm`, `POST /api/cfm/clear?what=errors\|remote\|statistics\|traceroute-cache[&domain=]` | `show ethernet cfm ...`: `domains`, `points`, `remote`, `errors`, `traceroute_cache`; clear (local socket) |
+| `/api/link-oam`, `POST /api/link-oam/clear[?interface=]` | `show ethernet oam ...`: per port `state`, `local`, `remote`, `counters`, `monitors`, `events`; clear (local socket) |
+| `POST /api/link-oam/loopback` | `ethernet oam remote-loopback` (local socket). Body: `interface`, `action` (`start`, `stop`, `test`), for a test `count` and `size`; answers `sent`, `received`, `bad` |
+| `/api/ethernet-ring` | `show ethernet ring g8032 ...`: `rings[]` with `note` (why it does not run), `blocked_vlans`, and per instance `state`, `role`, timers, counters and `ports` |
+| `POST /api/ethernet-ring/command` | `ethernet ring g8032 ...` and `clear ethernet ring g8032 statistics` (local socket). Body: `ring`, `instance`, `action` (`force-switch`, `manual-switch`, `clear`, `clear-statistics`), `port` (`port0`, `port1`) |
+| `POST /api/cfm/ping`, `POST /api/cfm/traceroute` | `ping ethernet` (a line of JSON per answer) and `traceroute ethernet` (local socket). Body: `domain`, `service`, `vlan` or `port`, `mpid` or `mac`, `source_mpid`, `repeat`, `size`, `timeout`, `interval`, `ttl` |
 | `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
 | `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
+| `/api/vpc` | `show vpc`: `state`, `reason`, `role`, `peer_link`, `peer_keepalive`, `session`, `vpcs`, `orphan_ports`, `spanning_tree`, `peer_switch`, `peer_gateway`, `track`, `consistency` (per setting `type`, `vpc`, `local`, `peer`, `consistent`), `events`; 404 without a domain |
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
@@ -1422,6 +1475,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
+| `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
+| `/api/ospf6/srv6` | SRv6 locators and SIDs in the OSPFv3 database, per area and router |
+| `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
 | `/api/bfd` | BFD sessions and counters |
@@ -1442,14 +1498,19 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
 | `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
 | `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
-| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
+| `/api/segment-routing/policies` | Segment routing policies: state, reason, binding SID, candidate paths and segment lists as labels, next hops; `bgp_paths_over_limit` |
+| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes, SRv6 `locators`; there with SRv6 alone too) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/multisite` | Bridge domains that join a VNI to MPLS: role, sides, MAC addresses, warnings |
 | `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
+| `/api/evpn/multicast` | Selective multicast per VNI: state and reason, ports, VTEPs, groups, frame counters |
+| `POST /api/evpn/multicast/clear?vni=N` | Forgets the hosts' groups and asks again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
+| `/api/l2vpn/core` | `mode` (`auto`, `native`, `generic`) and `ports`: `interface`, `hook` (`xdp-native`, `xdp-generic`, `tc`), `driver`, `reason`. Also with EVPN over MPLS alone; `ports` is empty when nothing decapsulates in the kernel |
 | `/api/l2vpn` | Pseudowires (labels or L2TPv3 session, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes, L2TPv3 control connections (`l2tp_tunnels`) and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
 | `/api/pim/rpf` | `?address=A[&vrf=NAME]`: interface, neighbor and route used for RPF toward an address |

@@ -63,7 +63,7 @@ func kernelInstance(l *L2Status, b BridgeStatus) stpInstanceStatus {
 		Hello: b.HelloTime, MaxAge: b.MaxAge, ForwardDelay: b.ForwardDelay,
 		RootHello: b.HelloTime, RootMaxAge: b.MaxAge, RootForwardDelay: b.ForwardDelay, TCActive: b.TCN, Ports: []stpPortStatus{}}
 	for _, p := range l.Ports {
-		if p.Bridge != b.Name {
+		if p.Bridge != b.Name || p.Ring {
 			continue
 		}
 		if p.PortID == b.RootPort && b.RootPort != 0 {

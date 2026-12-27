@@ -317,7 +317,7 @@ func TestOSPFGracefulRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			l := newOSPFLab(t)
-			r2 := l.router("r2", "2.2.2.2", OSPFConfig{},
+			r2 := l.router("r2", "2.2.2.2", OSPFConfig{IGPOptions: IGPOptions{FastReroute: microloopOn()}},
 				labIf{seg: "s", addr: "10.0.0.2/24", cost: 10, bcast: tc.bcast}, labIf{addr: "10.2.2.2/32", loop: true})
 			eventually(t, 5*time.Second, "r2 interfaces up", func() bool { return len(r2.Status().Interfaces) == 2 })
 			gr := &OSPFGRConfig{Restart: true, GracePeriod: 30}
@@ -334,6 +334,7 @@ func TestOSPFGracefulRestart(t *testing.T) {
 			pre := r2.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
 			r2.mu.Unlock()
 
+			defer noFailure(t, r2.mrib)()
 			if n := r1.graceStop(gr.period(), graceReasonRestart, time.Second); n != 1 {
 				t.Fatalf("grace LSAs sent on %d interfaces", n)
 			}
@@ -487,7 +488,7 @@ func grSubLab6(t *testing.T, base *ospf6Lab) (*ospf6Lab, context.CancelFunc) {
 func TestOSPF6GracefulRestart(t *testing.T) {
 	t.Parallel()
 	l := newOSPF6Lab(t)
-	r2 := l.router("r2", "2.2.2.2", OSPF6Config{},
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{IGPOptions: IGPOptions{FastReroute: microloopOn()}},
 		labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10}, labIf6{addr: "2001:db8:2::2/128", loop: true})
 	eventually(t, 5*time.Second, "r2 up", func() bool { return len(r2.Status().Interfaces) == 2 })
 	gr := &OSPFGRConfig{Restart: true, GracePeriod: 30}
@@ -499,6 +500,7 @@ func TestOSPF6GracefulRestart(t *testing.T) {
 	r1 := mk(l1)
 	ospf6WantRoute(t, r2, "2001:db8:1::1/128", 10)
 	ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
+	defer noFailure(t, r2.mrib)()
 	if n := r1.graceStop(gr.period(), graceReasonRestart, time.Second); n != 1 {
 		t.Fatalf("grace LSAs sent on %d interfaces", n)
 	}

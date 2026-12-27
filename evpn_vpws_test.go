@@ -29,8 +29,13 @@ func evWireSeg(s mhSegPlan, single bool, w evWirePlan) mhPlan {
 }
 
 func (r *evRig) wires(pe string, mh mhPlan, ws ...evWirePlan) {
-	p := evTestPlan(pe, mhVNI)
-	p.Wires = ws
+	p := r.plan(pe, mhVNI)
+	p.Wires = slices.Clone(ws)
+	if r.sr != nil {
+		for i := range p.Wires {
+			p.Wires[i].Loc = "MAIN"
+		}
+	}
 	r.nodes[pe].e.SetPlan(p, mh)
 	r.nodes[pe].seen = map[string]map[nlri]string{} // ReplayEVPN
 }
@@ -180,8 +185,10 @@ func TestEVPNVPWSBasic(t *testing.T) {
 	}
 }
 
-func TestEVPNVPWSAllActive(t *testing.T) {
-	r := newEVRig(t, []string{vA, vB, vC}, nil)
+func TestEVPNVPWSAllActive(t *testing.T) { evTestWireAllActive(t, false) }
+
+func evTestWireAllActive(t *testing.T, srv6 bool) {
+	r := newEVRigOver(t, srv6, []string{vA, vB, vC}, nil)
 	for _, pe := range []string{vA, vB} {
 		w := evTestWire(pe, "x", 100, 200, "po1.7")
 		r.wires(pe, evWireSeg(prefSeg(100), false, w), w)
@@ -201,7 +208,7 @@ func TestEVPNVPWSAllActive(t *testing.T) {
 	// only the route of the whole segment is withdrawn
 	m := r.nodes[vC].e
 	for n, x := range m.mh.routes {
-		if x.vni == 0 && x.typ == evpnEthAD && x.vtep == ip(vB) {
+		if x.vni == 0 && x.typ == evpnEthAD && x.vtep == r.addr(vB) {
 			m.process(evpnEvent{n, nil})
 		}
 	}
@@ -209,8 +216,10 @@ func TestEVPNVPWSAllActive(t *testing.T) {
 	r.wantFar("B's route per segment withdrawn", vC, "w2", vA+" po1.7")
 }
 
-func TestEVPNVPWSSingleActive(t *testing.T) {
-	r := newEVRig(t, []string{vA, vB, vC}, nil)
+func TestEVPNVPWSSingleActive(t *testing.T) { evTestWireSingleActive(t, false) }
+
+func evTestWireSingleActive(t *testing.T, srv6 bool) {
+	r := newEVRigOver(t, srv6, []string{vA, vB, vC}, nil)
 	pes := []string{vA, vB}
 	for i, pe := range pes {
 		w := evTestWire(pe, "x", 100, 200, "po1")
@@ -222,7 +231,7 @@ func TestEVPNVPWSSingleActive(t *testing.T) {
 	r.poll(4 * time.Second)
 	flags := func(pe string) uint16 {
 		for _, x := range r.nodes[vC].e.mpls.wireRoutes {
-			if x.pe == ip(pe) {
+			if x.pe == r.addr(pe) {
 				return x.flags
 			}
 		}
@@ -235,7 +244,7 @@ func TestEVPNVPWSSingleActive(t *testing.T) {
 	r.wantFar("A is primary", vA, "po1", vC+" w2")
 	r.wantFar("B is standby", vB, "po1")
 	st := r.nodes[vB].e.MPLSStatus()
-	if s := st.Instances[len(st.Instances)-1].Services[0]; s.Role != "backup" || s.Reason != "standby: "+vA+" is the designated forwarder" {
+	if s := st.Instances[len(st.Instances)-1].Services[0]; s.Role != "backup" || s.Reason != "standby: "+r.addr(vA).String()+" is the designated forwarder" {
 		t.Errorf("%+v", s)
 	}
 	r.link(vA, "po1", false)
@@ -256,25 +265,27 @@ func TestEVPNVPWSSingleActive(t *testing.T) {
 	esi := esiID(mhTestESI)
 	base := wireRoute{esi: esi, tag: 100, label: 500, flags: l2AttrP, mtu: 1500, rts: c.Imp}
 	x, y := base, base
-	x.pe, x.seq, y.pe, y.seq = ip(vB), 5, ip("10.0.0.9"), 9
+	x.pe, x.seq, y.pe, y.seq = r.addr(vB), 5, r.addr("10.0.0.9"), 9
 	m.wireRoutes = map[nlri]wireRoute{{Fam: famEVPN, EVPN: "x"}: x, {Fam: famEVPN, EVPN: "y"}: y}
 	idx := map[nlri]bool{}
 	for i, pe := range []string{vB, "10.0.0.9"} {
 		n := nlri{Fam: famEVPN, EVPN: fmt.Sprint(i)}
-		m.e.mh.routes[n] = mhRoute{typ: evpnEthAD, esi: esi, vtep: ip(pe), single: true}
+		m.e.mh.routes[n] = mhRoute{typ: evpnEthAD, esi: esi, vtep: r.addr(pe), single: true}
 		idx[n] = true
 	}
 	m.e.mh.index[esi] = idx
-	if l, why := m.pickWire(m.wires[c.ID]); len(l) != 1 || l[0].pe != ip("10.0.0.9") {
+	if l, why := m.pickWire(m.wires[c.ID]); len(l) != 1 || l[0].pe != r.addr("10.0.0.9") {
 		t.Errorf("%v %s", l, why)
 	}
 }
 
 // Whatever happens in whatever order, the end is that of a fresh start.
-func TestEVPNVPWSAnyOrder(t *testing.T) {
+func TestEVPNVPWSAnyOrder(t *testing.T) { evTestWireAnyOrder(t, false) }
+
+func evTestWireAnyOrder(t *testing.T, srv6 bool) {
 	for seed := range int64(30) {
 		rnd := rand.New(rand.NewSource(seed))
-		r := newEVRig(t, []string{vA, vB, vC}, nil)
+		r := newEVRigOver(t, srv6, []string{vA, vB, vC}, nil)
 		single := seed%2 == 0
 		on := map[string]bool{}
 		plan := func(pe string) {

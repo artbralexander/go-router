@@ -380,8 +380,15 @@ diagnostics of each suite. The exit status tells three things apart:
 | `LAB_SEED` | the random tests and suites | The seed; every failure prints the one to repeat it with |
 | `LAB_ITER`, `LAB_STEPS` | `stateful`, `kernel`, the parser mutations | How many sequences or messages, and how long |
 | `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a sixth of them |
-| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
+| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped\|TestNoOverwrite'` | Every configuration command instead of a sample; `bash lab/test.sh sweep` sets it |
+| `LAB_SWEEP_JOBS` | the full sweep | How many processes share it (default: one per CPU, at most 6) |
 | `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
+
+`bash lab/test.sh sweep` types every configuration command, not a tenth of them as the unit
+suite does. Run it after a change to the grammar or the rendering. It reports only what no rule
+explains: a new finding is either a bug, or needs a line in `sweepKnown`, `keepKnown` or
+`overwriteRules` that says why it is meant to be so. A rule in `sweepKnown` that matches nothing
+any more fails too.
 
 The sweep of the configuration grammar knows two kinds of behaviour that IOS does not have.
 They are deliberate for now, and worth knowing at the keyboard:
@@ -569,9 +576,16 @@ the refusal and runs on nftables. [lab/fwaccel/vm.sh](../lab/fwaccel/vm.sh) runs
 script in the VM image under QEMU, whose kernel has the flowtable; `--bench` runs the
 benchmarks instead.
 
+`--hooks` (both scripts; `bash lab/test.sh firewall:hooks`) runs
+[lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): service policies, policy routing, zone
+policies, access lists, NAT, sFlow and connection counters are each measured with the same
+connection under plain nftables and with the flowtable. `LOST with the flowtable` means that
+the feature does not see offloaded packets: its interfaces must be excluded in
+[fwaccel.go](../fwaccel.go). Add every feature that works on each packet in a netfilter hook.
+
 ```sh
 docker build -t bgplab-gorouter . && bash lab/fwaccel/verify.sh   # in your private daemon
-bash lab/fwaccel/vm.sh [--bench]                                   # needs vm/out/bgprouter.raw
+bash lab/fwaccel/vm.sh [--bench|--hooks]                           # needs vm/out/bgprouter.raw
 ```
 
 The XDP program's kernel tests need root:
@@ -665,6 +679,44 @@ and returns. `--section go,frr,go6,frr6,single,crash,crashall` picks parts, `KEE
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
+## Multichassis port-channels
+
+`bash lab/mlag/verify.sh` (`bash lab/test.sh interop:mlag`) runs two routers with a
+[vPC domain](vpc.md), a server and an upstream host with an LACP bond to both, and a host on each router
+alone. It counts every flooded frame at every host and what numbered UDP flows lose or get twice while
+cables, the peer link, the keepalive path, a router or a daemon fail and return; a leg that returns while
+the other daemon is dead or frozen; and a wrong key. Sections: `links`, `peerlink`, `router`, `daemon`,
+`config`. `KEEP=1` leaves it up, `BIN=` uses another static binary.
+
+`bash lab/mlag/vm.sh` (`bash lab/test.sh rstp:vpc`) is the part with a spanning tree, which user space can run
+only in the first network namespace: three virtual machines, two with a vPC domain and one with a bundle to both
+and a cable to each beside it. In the modes `rstp`, `mst` and `rapid-pvst` it counts every broadcast at every host, and what
+pings lose, while cables, the peer link, a daemon and a router fail and return, with `peer-switch` too, and looks at
+routers with different modes. `MODES=mst` runs one, and `PART=switch REPEAT=5` only the failure of the peer link with `peer-switch`, five times. `PART=daemon` does so with the restarts of a daemon, `PART=legs` with the cables of the vPC.
+
+| What you see | Meaning and what to do |
+|---|---|
+| `show vpc`: *State: idle* | The reason is behind it: something is missing (`key`, `peer-keepalive`, the peer link or its trunk mode) or `spanning-tree mode stp` is configured. The port-channels are ordinary ones then |
+| *has another "key"* in `show vpc peer-keepalive`, `vpc: hello refused` (WARN) | The keys differ. Type `key` again on one router |
+| *waiting for the other router* | It was not heard since the start. After `auto-recovery reload-delay` (240 s) this router carries on alone, unless `no auto-recovery` |
+| *... differs (A, the other router: B)* as the reason of a vPC, *the routers are not configured alike* | A setting that must be alike is not: `show vpc consistency-parameters`. The secondary keeps such vPCs closed until both have the same value |
+| Half of the packets to the gateway cross the peer link | `peer-gateway` on both routers; `show vpc` counts the addresses it routes for |
+| A vPC is down: *track is down, and the other router carries it* | `show track`: the object that `track N` of the domain names |
+| *peer-switch has no effect* | Both routers need it, with the same spanning tree priorities |
+| *the peer link does not carry VLANs ... of vpc N* | Allow them on the peer link: frames that have to take it are lost |
+| *the kernel keeps its own spanning tree, which knows nothing of the other router* | The spanning tree could not run in user space, so the vPCs stay closed: see [layer2.md](layer2.md#spanning-tree). Repair that, or remove the spanning tree |
+| *Multicast: all of it goes to every vPC* | Normal for four and a half minutes after the routers met. If it stays: there is no session |
+| *delay restore, N s left* | Normal after a start or a return of the peer link |
+| *the other router's daemon does not answer, but its kernel does: nothing changes until it is back* | That router forwards without its daemon. Look at it: `rc-service bgprouter status` and its log. A leg of this router that fails and returns stays closed meanwhile |
+| *closed for frames until both routers agree again* under *Peer-link* | After a time alone. It ends with the session. If it does not: *Session* says why there is none |
+| *Session: down* with the peer link *alive* | TCP port 3782 does not pass in the control VLAN, or the keys differ |
+| *no link* or *LACP has no partner yet* | The cable, or LACP is not active on the device's port. A device whose other link is up uses only one bundle: both links must be in one LACP port-channel there |
+| *the routers have different system-macs* | The domain numbers or `system-mac` differ: the device uses the links to one router only |
+| *the peer-keepalive path is down* | Traffic goes on. Repair it before the peer link fails too |
+| `VLAN 4094 is reserved for the vpc peer link` | Use another VLAN there, or `peer-link control-vlan N` on both routers |
+| `vpc: the peer link cannot be used yet` (WARN) | `err` says why: the port-channel does not exist, or the kernel refused a classifier (it needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT`) |
+| `vpc N is closed: ...`, `the other router is gone ...`, `the peer link is lost ...` (INFO) | State changes; `show vpc history` keeps the last ones |
+
 ## EVPN gateway lab
 
 `bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -673,6 +725,15 @@ routes, moving hosts, ARP suppression, a central gateway, a server on two VTEPs,
 addresses, a network behind a moving host, a static MAC and a VTEP that fails. Sections:
 `gateway`, `routes`, `moves`, `silent`, `suppression`, `central`, `segment`, `gatewayip`, `static`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
 as above. See [evpn-irb.md](evpn-irb.md#lab).
+
+## EVPN multicast lab
+
+`bash lab/evpnmcast/verify.sh` (about 15 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:evpnmcast`; Linux 6.4) runs selective multicast between three
+bgprouter VTEPs, an FRR one without it and a route reflector: who gets which group, IGMPv2, IGMPv3
+and MLD, a multihomed host, failures, a dead and a frozen daemon, turning it off and on under
+traffic, and PIM on the VNI. Sections and what is measured:
+[evpn-multicast.md](evpn-multicast.md#lab). `KEEP=1` as above.
 
 ## EVPN border gateway lab
 
@@ -770,6 +831,9 @@ image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the t
 two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
 broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
 fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+Three more triangles (`ospf-fast`, `ospf6-fast`, `isis-fast`) have a bgprouter with
+[fast reroute and microloop avoidance](routing.md#microloop-avoidance) next to the one that stops:
+its route must be on the repair path at once and wait there, and at most 0.3 s may be lost.
 
 ## Sham link lab
 
@@ -1215,6 +1279,20 @@ its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that as
 voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
 removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
 
+### Ethernet OAM lab
+
+`bash lab/ethernetoam/verify.sh` (or `bash lab/test.sh containers:ethernetoam`): three routers in
+a row with two CFM domains, in one container. Continuity checks, what tshark reads in them,
+loopback and linktrace through the router in between; a customer's port that goes down, a link
+that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
+crashed, a restarted and a stopped daemon. `y1731.sh` measures a link with a delay and a loss that
+the lab sets, and compares. `oam.sh` runs link OAM with a remote loopback on a routed link and between
+two switches, and kills the daemon that sends the frames back. `erps.sh` runs a ring of four switches
+with a sub-ring: how long traffic stops when a link fails and comes back, switches by the operator, crashed and
+restarted daemons, wrong configurations; a watcher counts frames all the time, so that a loop of a moment is
+found too. Name a script to run only that one:
+`bash lab/ethernetoam/verify.sh y1731`.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -1440,14 +1518,23 @@ with OSPFv2.
   prefix and adjacency SIDs, an external prefix, traffic with the labels on the wire (with
   MPLS in the kernel), a link failure, a new index. freeRtr sends OSPFv2's sub-TLV numbers in
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
-  of the RFC less independently than Holo does.
+  of the RFC less independently than Holo does. freeRtr also announces an SRv6 locator (RFC
+  9513), which the lab reads and sends to.
+- `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
+  in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
+  what is passed on. Control plane only, so any kernel will do.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
   stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
   must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
   and the lab counts the pings lost of packets the router labels and of packets that arrive
-  with a label. SKIP without MPLS in the kernel.
+  with a label. At the end the other neighbor stops being an alternate, and the same is done with
+  [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel. Its section on
+  [policies](segment-routing.md#policies) has FRR's BGP as the source of coloured routes: which
+  packets go through which router and with which labels, a binding SID, weights, a stack
+  deeper than the fast path pushes, a policy that goes down with its link and comes back.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1494,6 +1581,26 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
 
+## SRv6 lab
+
+`bash lab/test.sh srv6` boots a small VM with the kernel of the VM image (QEMU; the WSL2
+kernel has no SRv6) and runs [SRv6](srv6.md) between two bgprouters, a bgprouter without
+SIDs in the middle and FRR 10.2, each in a network namespace: IS-IS and L3VPN both ways,
+packets on the wire, MTU, ECMP, routing headers, micro-SIDs, multi-topology, a graceful restart with
+measured loss, the attempts to get into a VRF
+from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
+`bash lab/srv6/vm.sh flex.sh`) has five bgprouters with
+[locators of a flexible algorithm](srv6.md#flexible-algorithms): which way the packets of each VRF
+take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
+[EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) between three PEs: it counts broadcasts at every host of an
+instance with a server on two PEs, routes between subnets, joins two ports, sends frames to the SIDs
+from inside and outside the domain, and changes a locator. `lab/srv6/ospf6.sh` has SRv6 in
+[OSPFv3](srv6.md#ospfv3) over FRR, which only floods the LSAs, and a border router between two
+areas: VPN traffic, the border, a crash, a planned restart, failures and changes. Then `TestSRv6Kernel` runs as root in the
+same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
+`vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
+[VPP](vpp.md).
+
 ## BGP unnumbered lab
 
 `bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
@@ -1512,6 +1619,9 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 |---|---|---|
 | A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
 | `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
+| `TI-LFA is configured but not used` | The reason follows on the same line | Usually `segment-routing mpls` is missing for the protocol, or the kernel has no MPLS |
+| `no repair path` although TI-LFA is on | `show isis segment-routing`: does every router on the way round have a label block, a node SID and adjacency SIDs? | Enable segment routing there and give each router its own index; two routers with the same prefix SID are not used as segments |
+| Traffic is lost a moment *after* the switch to the repair path | The other routers were slower than this one | `microloop avoidance protected`; a longer `rib-update-delay` if it happens when that ends |
 | Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
 | OSPF or IS-IS does not run on an interface, or its network is not advertised | `show ip ospf interface` or `show isis interface` says down; the log has `interface changed or gone` or `interface not ready` with `has no link` | The interface has no carrier or is shut down. A bridge or VLAN interface needs an active port. |
 | Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
@@ -1553,6 +1663,30 @@ Behind a switch almost all of the loss is BFD's detection time, which fast rerou
 shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
 update of the routes, which is little in a network of four routers. In one of the runs made while the
 lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
+
+## TI-LFA lab
+
+`bash lab/tilfa/run.sh` (`bash lab/test.sh vmkernel:tilfa`; `--keep`, `--shell` as for the
+inter-AS lab) runs in the VM, once with IS-IS and once with OSPFv2: a ring of one bgprouter
+and four FRR 10 routers in which no neighbor can be a loop-free alternate, with a second
+bgprouter behind it as PE. Two of the FRR routers wait two seconds before their SPF, so that
+a microloop shows. It measures one way, with a packet every 10 to 20 ms, a VPN that passes through the
+repairing router by label, and that router's own IPv4 and (IS-IS) IPv6 packets: loss of carrier without
+TI-LFA, with it, and with microloop avoidance too; then, still with it, a loss of carrier at the
+other end only, and a failure that only BFD notices. `isis` or `ospf` as an argument runs one
+protocol, `repeat=N` the last three failures N times. FRR's ospfd 10.2.1 can crash when it starts
+with an SPF delay of seconds and segment routing LSAs arrive before its first SPF, so the lab
+sets that delay after the network has converged.
+
+Measured there (traffic lost): about 2 s without TI-LFA, and the same with TI-LFA alone, because of
+the microloop; 0 to 20 ms with microloop avoidance as well. A loss of carrier at the other end
+only costs 0.05 to 0.8 s, until its link state arrives or BFD (3 x 300 ms) notices, and a failure
+that only BFD notices 0.6 to 0.9 s.
+
+The captures that count the packets are kept in memory, and one that dropped a packet fails the run.
+On the disk they once showed 3 to 11 s of loss that no router had: the disk of the VM waited for a
+busy host, `tcpdump` waited with its file, and the kernel dropped what it did not read. A failed
+check prints the changes in the routers' kernels and the times when the machine stood still.
 
 ## BGP options lab
 
@@ -1632,6 +1766,10 @@ Log lines (all start with `l2vpn:`):
 | `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
 | `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
 | `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2vpn: decapsulation in the driver` | INFO | A core interface takes pseudowire and EVPN frames in its driver's XDP hook |
+| `l2vpn: the driver does not take the decapsulation, the generic hook has it` | WARN | `l2vpn xdp-mode native` is configured and the driver refused, with its error. Slower, nothing is lost |
+| `l2vpn: decapsulation moves to the generic hook` | WARN | A pseudowire's device cannot take frames from a driver; all core interfaces use the generic hook now |
+| `l2vpn: frames decapsulated in the driver do not arrive` | WARN | The counters rise and the pseudowire's device receives nothing. `l2vpn xdp-mode generic` helps; report the driver |
 | `l2tp: control connection up` / `down` | INFO | L2TPv3, with `path` (local and remote address, VRF) and the reason |
 | `l2tp: control socket` | WARN | The socket of a peer cannot be opened (no route, address missing); tried again every 3 seconds |
 | `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
@@ -1711,6 +1849,26 @@ lines of [multihoming](evpn-multihoming.md).
 kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
+
+## Gateways between VXLAN and MPLS
+
+Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
+
+| Symptom | What to check |
+|---|---|
+| A bridge domain is `idle` | The reason is on the line: the VNI has no block in `l2vpn evpn`, the instance or the VFI is not complete |
+| `Role: standby`, `waiting for a BGP session and its routes` | No session with the `l2vpn evpn` family is up, or a neighbor has not sent End-of-RIB (at most 30 seconds) |
+| `Role: standby` on every gateway | `Elected gateway` must be the same on all. `taking over from X, which still forwards`: X has not said yet that it stopped; look there |
+| `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
+| `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
+| `role of this gateway` changes, `this router stood still` in the log | The daemon did not run for longer than the BGP hold time or BFD allows: an overloaded or paused machine. The gateway left its bridge domains, and comes back like after a start. Longer timers (`neighbor X timers`) tolerate longer pauses |
+| Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
+| Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
+| An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is, on both sides, as long as `mac duplication limit` says (180 seconds by default). `clear evpn dup-addr` ends that at once |
+| A pseudowire is down with `the peer is in the EVPN instance of the bridge domain` | Normal: the two PEs use EVPN between them |
+
+Log lines: `evpn multisite: role of this gateway`, `vni joins its bridge domain`, `vni leaves its
+bridge domain`.
 
 ## Multicast VPN
 
@@ -1847,10 +2005,18 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
 | `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
+| A route with a colour does not take its policy | `show segment-routing traffic-eng policy`: down with a reason, or no policy with this colour **and** the route's next hop as end point (`show ip bgp PREFIX`: `Color:N` and the next hop; `next-hop-self` on the way changes it). IPv6 without a VPN label does not take a policy with an IPv4 end point |
+| A policy is up and its traffic is lost | A label behind the first one is wrong or gone: only the first segment is checked. Compare the list with `show segment-routing mpls connected-prefix-sid-map ipv4`; adjacency SIDs given as labels change with a restart, name the link with `mpls adjacency` |
+| A policy from BGP is in `show bgp ipv4 sr-policy` and not in use | `For this router: no`: the controller must send a route target `ROUTER-ID:0`, or `NO_ADVERTISE` and no route target. With `yes`, the policy's candidate path has a reason |
 | Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |
 | With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
+| Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
+| VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
+| A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
+| An EVPN instance over SRv6 is up, but a PE is missing or gets no frames | `show l2vpn evpn evi N detail`: no PE at all means that `encapsulation-type srv6` is missing for the neighbor in `address-family l2vpn evpn`, or the route targets differ; a reason beside the PE is about the way to its SID. If only large frames are lost, the core MTU is below 1554. Spanning tree and CDP frames never cross. See [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6) |
+| Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
 
@@ -2180,6 +2346,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
 | Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| After a start the links of Ethernet segments stay down: `ethernet segments: member links held down`, `waiting until BGP with EVPN routes and the IGP have been up` | Something that the others need is missing: `show bgp l2vpn evpn summary`, a neighbor of the IGP, and over MPLS the LDP session and a labelled path to every PE (`show l2vpn evpn`). After a minute the router serves the segments anyway. See [evpn-multihoming.md](evpn-multihoming.md#how-it-works) |
 | Log line `ethernet segments: this router stood still, its ports stopped forwarding for them` | The daemon did not run for longer than a neighbor waits (`expected` names the timer, `late` says by how much): a paused or migrated VM, no CPU, or a deadlock. Another VTEP has taken over meanwhile, and this one joins the election again by itself. If it comes again: look at the host's load, and use a longer BGP hold time or BFD interval ([why](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)). |
 | Log line `ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding` | The kernel refused an eBPF map operation (the error says why). The ports stay shut, and another VTEP should forward: give it the role with a higher `df-election preference`, and restart this daemon. |
 | Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |
@@ -2187,6 +2354,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |
 | Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
 | Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
+| A device in a VNI stopped receiving a multicast group after `multicast advertise enable` | It does not report the group with IGMP or MLD: `show l2vpn evpn multicast` does not list it on its port. Make it join, or use `multicast router interface` for its port ([evpn-multicast.md](evpn-multicast.md)). |
+| `show l2vpn evpn multicast` says `flooding` | The reason is beside it: a kernel before Linux 6.4, no BGP session yet, more groups than the limit, or the daemon stood still. Nothing is lost, groups only go to every VTEP. |
+| Every VTEP is `selective`, but the groups of other VTEPs are missing and their receivers get nothing | The route reflector drops EVPN route types 6 to 8 (FRR does). `show bgp l2vpn evpn` on the reflector must list them. |
 | Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>`, `net.ipv4.conf.all.rp_filter` not 0 (on the L3VNI's bridge, which has no address, loose mode drops too), or a VTEP without the VRF's `redistribute connected`. |
 | Hosts reach their gateway, but no other VNI, perhaps only in IPv6 | Forwarding is off: configure `ip routing` and `ipv6 unicast-routing`. An EVPN gateway does not turn it on. |
 | Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s (with `freeze permanent` only clearing helps). |
@@ -2287,9 +2457,25 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
-| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) or link OAM (`oam-remote-failure`, `link-monitor-failure`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
+| `show vpc` says *idle*, or a vPC does not come up | See [Multichassis port-channels](#multichassis-port-channels) |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `CFM: remote MEP down, its continuity checks stopped` (WARN) | The remote MEP was heard and is not any more: the path from it is broken, or its device restarted. `traceroute ethernet mpid N ...` shows how far the frames get |
+| `CFM: a continuity check does not belong here reason=...` (WARN) | Another service name, interval, MEP ID or level at the other end, or two services that are connected by mistake (`Cross-connected`). `show ethernet cfm errors` has the details |
+| `CFM: a configured remote MEP is missing` (WARN) | `continuity-check static rmep` is set and a MEP of `mep mpid` was never heard |
+| `CFM: fault alarm defect=D` (WARN), `CFM: fault cleared` | See the [table of defects](ethernet-oam.md#defects-and-alarms) |
+| An Ethernet SLA operation says `No connection` | The detail names the reason: no such domain or MEP here, or no continuity check from the MEP ID was heard yet (use `mac-address` if the other end sends none). The result comes at the end of the aggregate interval, 15 minutes by default |
+| A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
+| `link oam: session down why=...` (WARN), `link oam: remote failure` (WARN) | The other end fell silent, or says what is wrong with it: `show ethernet oam statistics` has the events. `active send local` in `show ethernet oam summary` means that nobody answers: link OAM is off there, or both ends are passive (`passive wait`) |
+| `link oam: errors on the link` (WARN) | The port receives damaged frames: cable, plug or transceiver, or a duplex mismatch. `link oam: the other end reports errors` is the same for the frames this router sends |
+| `ring protection: state Protection` (WARN) | A link of the ring has failed: `show ethernet ring g8032 status` on the nodes; `F` in `brief` marks the port |
+| `ring protection not fully in effect; the ports concerned carry no traffic` (WARN) | The kernel refused a program or a VLAN, `err` has the reason. It is tried again every few seconds |
+| A VLAN does not pass a ring, or only on one node | It is in no instance's `inclusion-list` there: `show ethernet ring g8032 status` lists VLANs that do not pass, and why a ring or an instance does not run |
+| A ring stays in `Pending` | The owner's wait-to-restore timer runs (5 minutes by default), the ring is `non-revertive`, or no node is `rpl ... owner`. Or its messages get lost: the VLAN of the `aps-channel` must be on every ring port of every node, with the same `level` |
+| `another node owns the ring protection link` | Two nodes have `rpl ... owner`. Each blocks its port, so the ring is cut in two: leave one |
+| A port carries no traffic, `show ethernet oam discovery` says *this port sends back what it receives* | The other end started a remote loopback. It ends there, or here with `no ethernet oam remote-loopback supported` |
+| `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
 | The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |

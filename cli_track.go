@@ -65,6 +65,7 @@ func (c *cliCtx) showIPSLAStats(only int, details bool) error {
 			fmt.Fprintf(c.out, "Latest error: %s\n", s.Detail)
 		}
 		c.slaJitterText(s.Latest, details)
+		c.slaLossText(s.Type, s.Latest)
 		c.slaPathText(s.Path)
 		fmt.Fprintf(c.out, "Number of successes: %d\n", s.Successes)
 		fmt.Fprintf(c.out, "Number of failures: %d\n", s.Failures)
@@ -118,6 +119,12 @@ func trackWhat(t TrackStatus) (kind, instance, param string) {
 			return "ipv6 route", inst, "reachability"
 		}
 		return "ip route", inst, "reachability"
+	case "ethernet-cfm":
+		inst := "domain " + t.CFMDomain + " service " + t.CFMService
+		if t.CFMMPID != 0 {
+			return "ethernet cfm mep", inst, "mpid " + strconv.Itoa(t.CFMMPID)
+		}
+		return "ethernet cfm mep", inst, ""
 	case "list":
 		return "list", "", "boolean " + t.ListOp
 	}
@@ -155,6 +162,8 @@ func (c *cliCtx) showTrack(only int) error {
 		switch t.Type {
 		case "interface":
 			state = "Line protocol"
+		case "ethernet-cfm":
+			state = "Continuity"
 		case "ip-sla":
 			if t.SLAMode == "state" {
 				state = "State"

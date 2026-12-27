@@ -207,6 +207,7 @@ func (o *OSPF6) shutdown() {
 		o.detach(i)
 	}
 	o.grShutdown()        // ospf6_gr.go
+	o.srv6Drop()          // srv6_ospf6.go
 	o.sr.detach(o.name()) // sr.go
 	o.mu.Unlock()
 	o.mrib.FlushFamily("ospf6", o.v4)
@@ -306,6 +307,7 @@ func (s *ISIS) shutdown() {
 	for _, c := range slices.Clone(s.circuits) {
 		s.closeCircuit(c)
 	}
+	s.srv6Drop() // srv6_isis.go
 	s.mu.Unlock()
 	s.sr.detach("isis") // sr.go
 	s.te.detach("isis") // te.go
@@ -405,6 +407,11 @@ func (r *Router) ospf6Unit(name string, field **OSPF6, v4 bool) *unit {
 			warnPEInDefault(name, cfg.PE, len(cfg.shams()) > 0)
 			o, err := newOSPF6(cfg, c.ospf6RouterID("", v4), r.mrib)
 			if err == nil {
+				if !v4 {
+					o.srv6 = r.srv6.Load // srv6_ospf6.go
+					r.srv6OSPF6.Store(o)
+					r.onStop(name, func() { r.srv6OSPF6.Store(nil) })
+				}
 				o.sr = r.sr // segment routing (sr_ospf6.go)
 				o.srAttach()
 			}
@@ -425,6 +432,9 @@ func (r *Router) isisUnit() *unit {
 			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
 			s, err := newISIS(c.ISIS, c.routerID, r.mrib)
 			if err == nil {
+				s.srv6 = r.srv6.Load // srv6_isis.go
+				r.srv6ISIS.Store(s)
+				r.onStop("isis", func() { r.srv6ISIS.Store(nil) })
 				s.sr = r.sr // segment routing (sr_isis.go)
 				s.srAttach()
 				s.te = r.te // traffic engineering (te_isis.go)

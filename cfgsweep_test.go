@@ -1,13 +1,19 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -26,7 +32,7 @@ import (
 // that no longer occurs (delete it).
 //
 // The regular suite sweeps one command in sweepStride; `LAB_SWEEP=all go test -run
-// TestSweepGrammar .` (bash lab/test.sh config) sweeps all of them.
+// TestSweepGrammar .` (bash lab/test.sh sweep) sweeps all of them, in parallel processes.
 const sweepStride = 10
 
 const sweepBase = `router-id 1.1.1.1
@@ -92,6 +98,9 @@ func sampleParam(n *cliNode) string {
 		return "65001:100"
 	case "LINE":
 		return "sweep text"
+	}
+	if n.word == "WORD" && (strings.HasPrefix(help, "vlan ids") || strings.HasPrefix(help, "bridge group numbers")) {
+		return "10"
 	}
 	if strings.Contains(help, "process id") {
 		return "1" // one OSPF process, shown as 1 whatever number was typed
@@ -254,12 +263,8 @@ func firstLine(d string) string {
 	return strings.Join(out, " / ")
 }
 
-func TestSweepGrammar(t *testing.T) {
-	cmds := sweepCommands()
-	if len(cmds) < 1500 {
-		t.Fatalf("only %d commands found in the grammar", len(cmds))
-	}
-	full := os.Getenv("LAB_SWEEP") == "all"
+// sweepRun sweeps the commands that take picks, by their place in the list.
+func sweepRun(t *testing.T, cmds []sweepCmd, take func(i int) bool) (found map[string]string, ran int) {
 	// each mode starts from the router that has entered it and left again: the block
 	// the entry created is not what the command under test did
 	reset := func(c sweepCmd) (*modelRig, routerState) {
@@ -272,10 +277,9 @@ func TestSweepGrammar(t *testing.T) {
 	var g *modelRig
 	var base routerState
 	mode := "none"
-	found := map[string]string{}
-	ran, accepted := 0, 0
-	for _, c := range cmds {
-		if !sweepPick(c.name) {
+	found = map[string]string{}
+	for i, c := range cmds {
+		if !take(i) {
 			continue
 		}
 		if c.mode != mode {
@@ -290,6 +294,76 @@ func TestSweepGrammar(t *testing.T) {
 		if dirty || base.diff(g.state()) != "" {
 			g, base = reset(c)
 		}
+	}
+	return found, ran
+}
+
+// sweepResult is what one part of a parallel sweep found.
+type sweepResult struct {
+	Found map[string]string
+	Ran   int
+}
+
+// sweepParts sweeps every command in jobs processes: the routers of one process share
+// package state, so they cannot run side by side in it. Each process is this test binary
+// with LAB_SWEEP_PART, and writes its result to a file.
+func sweepParts(t *testing.T, jobs int) (map[string]string, int) {
+	dir, found, ran := t.TempDir(), map[string]string{}, 0
+	outs, errs := make([][]byte, jobs), make([]error, jobs)
+	var wg sync.WaitGroup
+	for i := range jobs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c := exec.Command(os.Args[0], "-test.run=^TestSweepGrammar$", "-test.timeout=60m")
+			c.Env = append(os.Environ(), fmt.Sprintf("LAB_SWEEP_PART=%d/%d", i, jobs), "LAB_SWEEP_OUT="+filepath.Join(dir, strconv.Itoa(i)))
+			outs[i], errs[i] = c.CombinedOutput()
+		}()
+	}
+	wg.Wait()
+	for i := range jobs {
+		var r sweepResult
+		b, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(i)))
+		if err == nil {
+			err = json.Unmarshal(b, &r)
+		}
+		if err != nil || errs[i] != nil {
+			t.Errorf("part %d of %d failed: %v %v\n%s", i, jobs, errs[i], err, outs[i][max(0, len(outs[i])-4000):])
+		}
+		maps.Copy(found, r.Found)
+		ran += r.Ran
+	}
+	return found, ran
+}
+
+func TestSweepGrammar(t *testing.T) {
+	cmds := sweepCommands()
+	if len(cmds) < 1500 {
+		t.Fatalf("only %d commands found in the grammar", len(cmds))
+	}
+	if p := os.Getenv("LAB_SWEEP_PART"); p != "" { // a process of sweepParts
+		var i, n int
+		if _, err := fmt.Sscanf(p, "%d/%d", &i, &n); err != nil {
+			t.Fatal(err)
+		}
+		var r sweepResult
+		r.Found, r.Ran = sweepRun(t, cmds, func(k int) bool { return k%n == i })
+		b, _ := json.Marshal(r)
+		if err := os.WriteFile(os.Getenv("LAB_SWEEP_OUT"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	full := os.Getenv("LAB_SWEEP") == "all"
+	var found map[string]string
+	var ran int
+	if full {
+		found, ran = sweepParts(t, max(1, envInt("LAB_SWEEP_JOBS", min(6, runtime.NumCPU()))))
+		if ran != len(cmds) {
+			t.Errorf("%d of %d commands swept", ran, len(cmds))
+		}
+	} else {
+		found, ran = sweepRun(t, cmds, func(i int) bool { return sweepPick(cmds[i].name) })
 	}
 	used := make([]int, len(sweepKnown))
 	known := 0
@@ -309,11 +383,6 @@ next:
 	for i, k := range sweepKnown {
 		if used[i] == 0 && full {
 			t.Errorf("sweepKnown rule %q matches nothing any more: delete it", k.match)
-		}
-	}
-	for _, f := range found {
-		if !strings.HasPrefix(f, "ACCEPTED-INVISIBLE") {
-			accepted++
 		}
 	}
 	t.Logf("%d of %d commands swept, %d findings (%d known)", ran, len(cmds), len(found), known)
@@ -369,11 +438,14 @@ var sweepKnown = []struct{ match, why string }{
 	// accepted, and the router is as before
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-pw-class: (encapsulation mpls|protocol l2tpv3)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-vpdn: l2tp tunnel authentication$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(isis|ospf)-flex-algo: metric-type (igp|igp-metric)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(router-(ospf|isis|ospfv3|ospfv3-af)|rtr): segment-routing prefix-sid-map receive$`, "the default"},
+	{`^NO-LEAVES crypto-map-fail-close: activate`, "no activate is a setting of its own: traffic passes in clear without a key"},
+	{`^NO-LEAVES config-macro: LINE`, "the lines of a macro are text, also one that begins with no; macro name NAME enters all of them again"},
 	{`^ACCEPTED-INVISIBLE config: (ip igmp snooping|ipv6 pim (vrf \S+ )?rp embedded)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: authentication (port-control force-authorized|control-direction both|host-mode single-host|violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},
-	{`^ACCEPTED-INVISIBLE config-if: switchport trunk allowed vlan (add|remove|except)`, "changes a list that the sample port does not have"},
-	{`^ACCEPTED-INVISIBLE config: (ip|ipv6) access-list resequence`, "an action, not a setting"},
 	{`^ACCEPTED-INVISIBLE config-if: ipv6 address autoconfig`, "says nothing on a port that is not the WAN; older configurations have it, so it is not refused"},
 	{`^NO-REFUSED config-if: (ip ospf authentication null|(ip|ipv6) ospf network broadcast)`, "the default, not shown, so nothing to remove"},
 	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
@@ -385,15 +457,139 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
-	{`^ACCEPTED-INVISIBLE config-ip-sla[a-zA-Z-]*: history (filter none|lives-kept <0-2>)`, "the default (the sample is 0)"},
+	{`^ACCEPTED-INVISIBLE config-ip-sla[a-zA-Z0-9-]*: history (filter none|lives-kept <0-2>)`, "the default (the sample is 0)"},
 	{`^ACCEPTED-INVISIBLE config-router-ospf: (ospf abr-type cisco|compatible rfc1583)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip nat settings support mapping outside`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-if: ethernet oam (link-monitor (on|\S+ threshold high none)|mode active)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-vpc-domain: (auto-recovery|graceful consistency-check)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: l2vpn xdp-mode auto$`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(if|rtr-rip|router-rip(-af)?): (ip split-horizon$|split-horizon|validate-update-source)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(if: ip(v6)?|router-eigrp-af-if:) (split-horizon|next-hop-self)( eigrp|$)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
+	{`^ACCEPTED-INVISIBLE config-mon-erspan-(src|dst): shutdown`, "the default: \"no shutdown\" starts the session"},
+	{`^ACCEPTED-INVISIBLE config: (cdp advertise-v2|ip dhcp snooping verify mac-address|crypto ikev2 fragmentation|fhrp version vrrp v3)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: spanning-tree vlan WORD$`, "the default: takes \"no spanning-tree vlan\" back"},
+	{`^ACCEPTED-INVISIBLE config-router-lisp: locator-table default`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-ptp-port: delay-mechanism e2e$`, "the default"},
+	{`^NO-LEAVES config-if: babel split-horizon`, "\"no babel split-horizon\" is a setting of its own: without a line the kind of link decides"},
+	{`^ACCEPTED-INVISIBLE config-if: (macsec access-control must-secure|standby version <1-2>)`, "the default (the sample is version 1)"},
+	{`^ACCEPTED-INVISIBLE config-mka-policy: (confidentiality-offset <0-0>|macsec-cipher-suite gcm-aes-128)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(dhcp-guard: device-role client|nd-raguard: device-role host)`, "the default"},
+	{`^ACCEPTED-INVISIBLE (config-server-tacacs: login-type ascii|config-red: config sync source vrrp-master|cfg-call-home-profile: active|cfg-crypto-trans: mode tunnel|config-pw-class: status|config-bdomain: mac withdrawal)`, "the default"},
+	// the word and its "no" are two settings beside a default; "default COMMAND" goes back to it
+	{`^NO-LEAVES config-(pw-class|vfi): control-word`, "\"no control-word\" (never use it) is a setting of its own"},
+	{`^NO-LEAVES config-if: cdp enable`, "\"no cdp enable\" is a setting of its own"},
+	{`^NO-LEAVES config-if: standby ip A.B.C.D secondary`, "a secondary address starts the group, whose first address is then learned: \"standby 0 ip\""},
 	// a setting of a service that is off (open question, docs/operations.md)
 	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},
 	{`^ACCEPTED-INVISIBLE config: ip ssh `, "documented: without \"ip ssh server\" the SSH lines do nothing"},
+}
+
+// TestSweepDefaultsTakeBack: a line that is accepted and not shown because it is the
+// default (sweepKnown) must still do something: take back the other value.
+func TestSweepDefaultsTakeBack(t *testing.T) {
+	for _, c := range []struct{ enter, other, def string }{
+		{"monitor session 22 type erspan-source", "no shutdown", "shutdown"},
+		{"monitor session 22 type erspan-destination", "no shutdown", "shutdown"},
+		{"", "no cdp advertise-v2", "cdp advertise-v2"},
+		{"", "no ip dhcp snooping verify mac-address", "ip dhcp snooping verify mac-address"},
+		{"", "crypto ikev2 fragmentation mtu 1300", "crypto ikev2 fragmentation"},
+		{"", "no crypto ikev2 fragmentation", "crypto ikev2 fragmentation"},
+		{"", "fhrp version vrrp v2", "fhrp version vrrp v3"},
+		{"interface eth1", "macsec access-control should-secure", "macsec access-control must-secure"},
+		{"interface eth1", "standby version 2", "standby version 1"},
+		{"router lisp", "locator-table vrf X1", "locator-table default"},
+		{"", "no spanning-tree vlan 10", "spanning-tree vlan 10"},
+		{"mka policy X1", "macsec-cipher-suite gcm-aes-256", "macsec-cipher-suite gcm-aes-128"},
+		{"ipv6 dhcp guard policy X1", "device-role server", "device-role client"},
+		{"ipv6 nd raguard policy X1", "device-role router", "device-role host"},
+		{"tacacs server X1", "login-type pap", "login-type ascii"},
+		{"redundancy", "config sync source local", "config sync source vrrp-master"},
+		{"call-home / profile X1", "no active", "active"},
+		{"crypto ipsec transform-set X1 esp-gcm", "mode transport", "mode tunnel"},
+		{"pseudowire-class X1", "no status", "status"},
+		{"bridge-domain 5462", "no mac withdrawal", "mac withdrawal"},
+	} {
+		g := newModelRig(t, sweepBase)
+		var enter []string
+		if c.enter != "" {
+			enter = strings.Split(c.enter, " / ")
+		}
+		enterLines := func(lines ...string) string {
+			if bad := refusals(g.session(t, append(append([]string{}, enter...), append(lines, "end")...)...)); len(bad) > 0 {
+				t.Errorf("%s / %v: %s", c.enter, lines, bad[0])
+			}
+			return g.state().running
+		}
+		other := enterLines(c.other)
+		if !strings.Contains(other, c.other+"\n") {
+			t.Errorf("%s: %q is not shown", c.enter, c.other)
+		}
+		if got := enterLines(c.def); strings.Contains(got, c.other+"\n") {
+			t.Errorf("%s: %q does not take %q back", c.enter, c.def, c.other)
+		}
+		if got := enterLines(c.def, c.other, c.def); strings.Contains(got, c.other+"\n") {
+			t.Errorf("%s: %q, %q, %q in one session is not the last one", c.enter, c.def, c.other, c.def)
+		}
+		if got := enterLines(c.other, c.def, c.other); got != other {
+			t.Errorf("%s: %q, %q, %q in one session is not the last one", c.enter, c.other, c.def, c.other)
+		}
+	}
+}
+
+// TestSweepFixes: what the full sweep found that an operator would have lost.
+func TestSweepFixes(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		lines []string // typed in one session
+		has   []string
+		not   []string
+	}{
+		{"options stay beside the word", []string{"interface eth1", "macsec access-control should-secure", "macsec replay-protection window-size 64", "macsec",
+			"ipv6 pim dr-priority 7", "ipv6 pim hello-interval 20", "ipv6 pim bsr border", "ipv6 pim"},
+			[]string{"macsec access-control should-secure", "macsec replay-protection window-size 64", " macsec\n", "ipv6 pim dr-priority 7", "ipv6 pim hello-interval 20", "ipv6 pim bsr border"}, nil},
+		{"no ipv6 pim is taken back", []string{"interface eth1", "ipv6 pim dr-priority 7", "no ipv6 pim", "ipv6 pim"}, nil, []string{"no ipv6 pim"}},
+		{"multicast routing in a VRF", []string{"ip multicast-routing vrf X1 distributed", "ip multicast-routing", "no ip multicast-routing"},
+			[]string{"ip multicast-routing vrf X1\n"}, []string{"ip multicast-routing\n"}},
+		{"IPv6 multicast routing in a VRF", []string{"ipv6 multicast-routing vrf X1", "ipv6 multicast-routing", "no ipv6 multicast-routing"},
+			[]string{"ipv6 multicast-routing vrf X1\n"}, []string{"ipv6 multicast-routing\n"}},
+		{"route-target both", []string{"l2vpn evpn instance 5 vlan-based", "route-target import 65001:9", "route-target both 65001:100", "no route-target both 65001:100"},
+			[]string{"route-target import 65001:9"}, []string{"65001:100"}},
+		{"every errdisable cause", []string{"errdisable recovery cause all", "errdisable recovery interval 60", "no errdisable recovery cause all"},
+			[]string{"errdisable recovery interval 60"}, []string{"recovery cause"}},
+		{"EVPN instance", []string{"l2vpn evpn instance 5 vlan-based", "exit", "no l2vpn evpn instance 5 vlan-based"}, nil, []string{"l2vpn evpn"}},
+		{"EVPN settings stay", []string{"l2vpn evpn", "router-id 192.0.2.1", "exit", "l2vpn evpn instance 5 vlan-based", "exit", "no l2vpn evpn instance 5 vlan-based"},
+			[]string{"l2vpn evpn\n router-id 192.0.2.1"}, []string{"instance"}},
+		{"a tunnel's settings before the tunnel", []string{"interface Tunnel7", "ip address 192.0.2.1 255.255.255.252", "ip nat outside", "exit",
+			"interface Tunnel7", "tunnel source 10.9.8.1", "tunnel destination 10.9.8.7"},
+			[]string{" ip address 192.0.2.1 255.255.255.252\n", " ip nat outside\n", "tunnel destination 10.9.8.7"}, nil},
+		{"MAP rule line by line", []string{"nat64 map-t domain 1", "forwarding-mapping-rule 1", "ipv6-prefix 2001:db8:200::/48", "ipv4-prefix 198.51.100.7/32",
+			"port-parameters share-ratio 16 start-port 1024", "ea-bits 0", "psid 5"}, []string{"ea-bits 0\n  psid 5"}, nil},
+		{"a bridge domain's gateway", []string{"interface BDI10", "ip address 192.0.2.1 255.255.255.0", "fabric forwarding mode anycast-gateway"},
+			[]string{"fabric forwarding mode anycast-gateway"}, nil},
+	} {
+		g := newModelRig(t, sweepBase, "eth1", "l2bd10")
+		out := g.session(t, append(append([]string{}, c.lines...), "end")...)
+		if bad := refusals(out); len(bad) > 0 {
+			t.Errorf("%s: %s", c.name, bad[0])
+		}
+		got := g.state().running
+		for _, l := range c.has {
+			if !strings.Contains(got, l) {
+				t.Errorf("%s: %q is missing", c.name, l)
+			}
+		}
+		for _, l := range c.not {
+			if strings.Contains(got, l) {
+				t.Errorf("%s: %q is still there", c.name, l)
+			}
+		}
+	}
+	// a refusal starts with "%", also when it is about a value and not about the grammar
+	g := newModelRig(t, sweepBase)
+	if out := g.session(t, "ip dhcp snooping vlan X1", "end"); len(refusals(out)) != 1 {
+		t.Errorf("no refusal in %q", out)
+	}
 }

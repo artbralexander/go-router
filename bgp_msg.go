@@ -122,6 +122,10 @@ func (f afiSafi) String() string {
 		return "ipv4-mvpn"
 	case famMVPN6:
 		return "ipv6-mvpn"
+	case famSRPol4:
+		return "ipv4-sr-policy"
+	case famSRPol6:
+		return "ipv6-sr-policy"
 	}
 	return fmt.Sprintf("afi%d/safi%d", f.afi(), f.safi())
 }
@@ -152,6 +156,10 @@ func parseFamily(s string) (afiSafi, error) {
 		return famMVPN4, nil
 	case "ipv6-mvpn":
 		return famMVPN6, nil
+	case "ipv4-sr-policy":
+		return famSRPol4, nil
+	case "ipv6-sr-policy":
+		return famSRPol6, nil
 	case "vpnv4", "ipv4-vpn":
 		return famVPNv4, nil
 	case "vpnv6", "ipv6-vpn":
@@ -204,6 +212,9 @@ func (n nlri) String() string {
 	if isMVPN(n.Fam) {
 		return mvKeyString(n)
 	}
+	if isSRPolicy(n.Fam) {
+		return srPolicyKeyString(n) // bgp_srpolicy.go
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -223,7 +234,7 @@ func nlriLess(a, b nlri) bool {
 	if a.Fam.flow() {
 		return a.Flow < b.Flow
 	}
-	if a.Fam == famEVPN || a.Fam == famVPLS || a.Fam == famLS || isMVPN(a.Fam) {
+	if a.Fam == famEVPN || a.Fam == famVPLS || a.Fam == famLS || isMVPN(a.Fam) || isSRPolicy(a.Fam) {
 		return a.EVPN < b.EVPN
 	}
 	if a.RD != b.RD {
@@ -332,6 +343,8 @@ type bgpOpenMsg struct {
 	Roles []uint8
 	// ExtNextHop offers IPv4 unicast with an IPv6 next hop (RFC 8950).
 	ExtNextHop bool
+	// ExtNextHopVPN offers the same for VPNv4 (srv6_bgp.go).
+	ExtNextHopVPN bool
 }
 
 const capExtNextHop = 5
@@ -429,8 +442,15 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	for _, r := range o.Roles {
 		caps = append(caps, capRole, 1, r)
 	}
+	var ext []byte
 	if o.ExtNextHop {
-		caps = append(caps, capExtNextHop, 6, 0, 1, 0, 1, 0, 2)
+		ext = append(ext, 0, 1, 0, 1, 0, 2)
+	}
+	if o.ExtNextHopVPN {
+		ext = append(ext, 0, 1, 0, 128, 0, 2)
+	}
+	if len(ext) > 0 {
+		caps = append(append(caps, capExtNextHop, byte(len(ext))), ext...)
 	}
 	if o.MDNS {
 		caps = append(caps, mdnsCap, byte(len(mdnsVersion)))
@@ -647,6 +667,9 @@ type pathAttrs struct {
 	OTC        uint32
 	HasOTC     bool
 	OTCPartial bool // it came with the Partial bit
+	// PrefixSID is the BGP Prefix-SID attribute (RFC 8669, 9252), kept raw (srv6_bgp.go).
+	PrefixSID        []byte
+	PrefixSIDPartial bool
 	// AIGP is the accumulated IGP metric (bgp_aigp.go); aigpSet marks one a route-map set,
 	// never on the wire.
 	AIGP    uint64
@@ -674,6 +697,7 @@ func (a *pathAttrs) clone() *pathAttrs {
 	c.LargeCommunities = append([]largeComm(nil), a.LargeCommunities...)
 	c.PMSI = append([]byte(nil), a.PMSI...)
 	c.TunnelEncap = append([]byte(nil), a.TunnelEncap...)
+	c.PrefixSID = append([]byte(nil), a.PrefixSID...)
 	c.ClusterList = append([]netip.Addr(nil), a.ClusterList...)
 	c.LinkState = append([]byte(nil), a.LinkState...)
 	c.Unknown = append([]rawAttr(nil), a.Unknown...)
@@ -859,7 +883,7 @@ var attrNames = map[uint8]string{
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
 	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
-	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP", attrLinkState: "BGP_LS", attrDPath: "D_PATH",
+	attrOTC: "ONLY_TO_CUSTOMER", attrAIGP: "AIGP", attrPrefixSID: "PREFIX_SID", attrLinkState: "BGP_LS", attrDPath: "D_PATH",
 }
 
 func attrName(t uint8) string {
@@ -953,6 +977,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 		return decodeVPLSNLRI(b, labels)
 	case famMVPN4, famMVPN6:
 		return decodeMVPNNLRI(fam, b)
+	case famSRPol4, famSRPol6:
+		return decodeSRPolicyNLRI(fam, b)
 	case famVPNv4, famVPNv6:
 		return decodeVPNNLRI(fam, b, labels)
 	}
@@ -1026,6 +1052,7 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 		as4Path  []asSegment // AS4_PATH and AS4_AGGREGATOR from an OLD neighbor
 		havePath bool
 		as4Agg   []byte
+		badSID   error // PREFIX_SID: a malformed SRv6 service (srv6_bgp.go)
 	)
 	for len(attrBytes) > 0 {
 		// An attribute that does not fit in the attributes field: what follows it
@@ -1216,6 +1243,14 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			} else {
 				a.AIGP, a.HasAIGP = v, has
 			}
+		case attrPrefixSID: // srv6_bgp.go
+			if service, err := checkPrefixSID(v); flags&(flagOptional|flagTransitive) != flagOptional|flagTransitive || err != nil && !service {
+				discard() // RFC 8669 section 6
+			} else if err != nil {
+				badSID = err
+			} else {
+				a.PrefixSID, a.PrefixSIDPartial = append([]byte(nil), v...), flags&flagPartial != 0
+			}
 		case attrDPath: // evpn_border.go
 			if !validDPath(v) {
 				withdraw("D_PATH is malformed")
@@ -1327,6 +1362,15 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	if !as4 && seen[attrASPath] {
 		as4Received(a, as4Path, havePath, as4Agg, seen[attrAggregator])
 	}
+	if badSID != nil {
+		// RFC 9252 section 7: the route cannot be used without it. A route that has no use
+		// for it, on the Internet say, only loses the attribute.
+		if r := u.MPReach; r != nil && (isVPN(r.Fam) || r.Fam == famEVPN) {
+			withdraw("PREFIX_SID: " + badSID.Error())
+		} else {
+			u.Discarded = append(u.Discarded, attrPrefixSID)
+		}
+	}
 	// a missing well-known mandatory attribute: treat-as-withdraw (section 3.d)
 	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
 		for _, t := range []uint8{attrOrigin, attrASPath} {
@@ -1337,6 +1381,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	}
 	if len(a.DPath) > 0 && (len(u.NLRI) > 0 || u.MPReach != nil && !dpathFamily(u.MPReach.Fam)) {
 		withdraw("D_PATH does not belong to this address family")
+	}
+	if u.MPReach != nil && isSRPolicy(u.MPReach.Fam) && len(u.MPReach.NLRI) > 0 {
+		if why := checkSRPolicy(a); why != "" { // bgp_srpolicy.go
+			withdraw(why)
+		}
 	}
 	if len(u.NLRI) > 0 && !seen[attrNextHop] {
 		withdraw("NEXT_HOP is missing")
@@ -1454,8 +1503,9 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
 	}
 	b = appendTunnelEncap(b, a)
-	b = appendAIGP(b, a) // bgp_aigp.go
-	b = appendOTC(b, a)  // bgp_role.go
+	b = appendAIGP(b, a)      // bgp_aigp.go
+	b = appendOTC(b, a)       // bgp_role.go
+	b = appendPrefixSID(b, a) // srv6_bgp.go
 	b = appendLinkState(b, a)
 	b = appendDPath(b, a) // evpn_border.go
 	for _, u := range a.Unknown {
@@ -1508,6 +1558,9 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 	}
 	if isMVPN(n.Fam) {
 		return append(b, n.EVPN...)
+	}
+	if isSRPolicy(n.Fam) {
+		return appendSRPolicyNLRI(b, n)
 	}
 	if isVPN(n.Fam) {
 		return appendVPNNLRI(b, n, label)

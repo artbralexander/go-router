@@ -40,7 +40,7 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN: all host routes of a segment move when its Ethernet A-D route goes | automatic ([evpn-multihoming.md](evpn-multihoming.md#how-it-works)) | done |
 | EVPN gateway address in type 5 routes (RFC 9136) | `export-gateway-ip`, `enable-resolve-overlay-index` ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)) | done; ESI as overlay index not |
 | EVPN border gateways, layer 3: between VXLAN fabrics, and VXLAN to MPLS VPN, with D-PATH (RFC 10039) | `peer-type fabric-external`, `import ... re-originate`, `domain identifier` ([vrf-vpn.md](vrf-vpn.md#border-gateways)) | done for layer 3; stretched VNIs, stitching route targets and L3VNIs that differ not |
-| EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs; the limits also over MPLS |
+| EVPN static (sticky) MACs, limits of duplicate detection | `mac-address static`, `mac\|ip duplication` ([evpn.md](evpn.md#static-mac-addresses)) | done for VNIs, also joined to MPLS or VPLS in a bridge domain; the limits also over MPLS; no static MACs in an MPLS instance without a VNI |
 | EVPN single-active segments; HRW, lowest-preference, non-revertive and access-driven election (RFC 8584, RFC 9785) | `redundancy single-active`, `df-election ...` ([evpn-multihoming.md](evpn-multihoming.md#single-active-segments)) | done; FRR cannot share such a segment |
 | EVPN segments: a forwarder whose daemon dies or stands still stops forwarding before another takes over, VXLAN and MPLS | automatic ([evpn-multihoming.md](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)) | done; FRR as the other VTEP takes over without the safety margin |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | done |
@@ -56,9 +56,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng ([rip.md](rip.md)); not RFC 2091 demand circuits | `router rip`, `ipv6 router rip` | done |
+| RIPv2 and RIPng ([rip.md](rip.md)); open: triggered RIP (RFC 2091), `metric transparent`, SHA authentication (RFC 4822), several RIPng processes per table | `router rip`, `ipv6 router rip` | done |
 | Babel ([babel.md](babel.md)); not RFC 9079, source-specific routing: the routing table and VPP's are keyed by destination alone | `router babel`, `babel enable` (no Cisco equivalent) | done |
-| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); not nonstop forwarding, leak maps, several processes per table | `router eigrp` | done |
+| EIGRP (RFC 7868), classic and named mode ([eigrp.md](eigrp.md)); open: nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads | `router eigrp` | done |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, `filter-list`, NSSA options, virtual links, point-to-multipoint and NBMA, prefix suppression, timers, PE settings and sham links in address families | `router ospfv3` | done |
 | OSPFv3 demand circuits and flood reduction (DoNotAge LSAs), `manet` networks, IPsec authentication (RFC 4552) | `ospfv3 demand-circuit`, `flood-reduction`, `authentication ipsec` | not planned: IPsec on the link does the last |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, TTL security, `max-lsa`, `redistribute maximum-prefix`, `max-metric` options, `database-filter`, `shutdown`, key chains on virtual links | `router ospf` | done (ospf2-parity) |
@@ -66,16 +66,23 @@ unchanged. The change that finishes a feature updates its row here.
 | IS-IS: multi-topology, `clear isis`, SPF back-off, purge originator, LDP sync, graceful restart, summaries, distance | `router isis` | done (isis-parity) |
 | Fast reroute: LFA (RFC 5286) for OSPFv2, OSPFv3 and IS-IS, kernel and VPP | `fast-reroute per-prefix` | done |
 | OSPF, OSPFv3 and IS-IS act on a lost link at once, kernel and VPP | always on | done |
+| TI-LFA (RFC 9855) with MPLS labels for OSPFv2 and IS-IS, and microloop avoidance (RFC 8333) | `fast-reroute ti-lfa`, `fast-reroute per-prefix ti-lfa`, `microloop avoidance` | done (ti-lfa) |
 | Remote LFA (RFC 7490) | `fast-reroute per-prefix remote-lfa tunnel mpls-ldp` | not planned: it needs targeted LDP sessions opened on demand toward the repair node and a label stack; TI-LFA covers every case it does without them |
 | BGP PIC: backup path installed in the forwarding table | `bgp additional-paths install` | done |
 | BGP outbound route filtering (RFC 5292) | `neighbor X capability orf prefix-list` | done |
 | BGP `network ... backdoor`, `table-map`, `unsuppress-map`, best external, AIGP | the same | done |
 | BGP slow peer detection, `bgp suppress-fib-pending` (wait for the FIB) | `neighbor X slow-peer` | done |
 | BGP link bandwidth and weighted multipath: check what exists, complete it | `bgp dmzlink-bw` | done |
-| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs are being built on branch `sr-more` |
-| Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: SRv6 locators, fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
-| SR policies | `segment-routing traffic-eng` | wave 3 |
-| SRv6 | `segment-routing srv6` | wave 3 |
+| Segment routing (MPLS) for OSPF, IS-IS and BGP | `segment-routing mpls` | done for IS-IS, OSPFv2 and OSPFv3 (RFC 8666, with extended LSAs beside the others or alone; left out: flexible algorithms and BGP link state for OSPFv3); BGP prefix SIDs (RFC 8669): open, not started |
+| Flexible algorithms (RFC 9350) in IS-IS and OSPFv2 with MPLS: definitions, election, delay, TE and IGP metric, affinities, SRLG, prefix metric between areas. Left out: fast reroute per algorithm, measured delay, ASBR metric (FAAM), BGP link state (RFC 9351) | `flex-algo N` | done |
+| SR policies (RFC 9256) with explicit segment lists, dynamic paths by node SID or flexible algorithm, binding SIDs, steering of BGP, VPN and labeled unicast routes by colour, policies received and reflected in BGP (RFC 9830). Left out: originating them in BGP, null end point, `steering invalid drop`, segment types other than labels, SRv6 | `segment-routing traffic-eng` | done |
+| SRv6: locators, micro-SIDs, L3VPN (RFC 9252), IS-IS (RFC 9352), locators of flexible algorithms (RFC 9350), closed border ([srv6.md](srv6.md)) | `segment-routing srv6` | done |
+| EVPN over SRv6 (RFC 9252, RFC 9819): bridge domains, segments, symmetric IRB, type 5, EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#evpn-over-srv6)) | `encapsulation srv6` in `l2vpn evpn instance N` | done; not tested with another PE implementation; spanning tree and CDP frames do not cross (the kernel's End.DX2 drops 802.3 frames) |
+| SRv6 in OSPFv3 (RFC 9513) ([srv6.md](srv6.md#ospfv3)) | `segment-routing srv6 locator NAME` in `ipv6 router ospf`, `router ospfv3` | done; no flexible algorithms in OSPFv3; reading locators and End SIDs is tested with freeRtr, which does not read those of others |
+| SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
+| SRv6: locators announced by an IGP in a VRF ([srv6.md](srv6.md#what-is-missing)) | - | open; the default instance announces them |
+| SRv6: flexible algorithms in OSPFv3 | - | open; use IS-IS |
+| SRv6 in BGP link state (RFC 9514), SR policies and TI-LFA with SIDs | - | open |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
@@ -97,10 +104,12 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN over MPLS: types 1 to 5 with labels, segments, symmetric IRB | `l2vpn evpn instance N vlan-based` ([evpn-mpls.md](evpn-mpls.md)) | done; not tested with another PE implementation |
 | EVPN-VPWS (RFC 8214), single- and all-active | `l2vpn evpn instance N point-to-point`, `vpws context` | done; single-homed service tested with freeRtr |
 | Ethernet over MPLS forwarded in VPP: EVPN over MPLS, EVPN-VPWS, pseudowires and VPLS; what VPP cannot do (control word, Ethernet segments, anycast gateways) stays in the kernel per service, with its reason in `show dataplane` | `mpls forwarding backend vpp` ([vpp.md](vpp.md#ethernet-over-mpls)) | done |
+| Decapsulation of pseudowires and EVPN over MPLS in the network card's driver (native XDP), chosen per interface by itself | `l2vpn xdp-mode`, `show l2vpn core` ([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)) | done; not measured on a physical card |
+| One bridge domain on EVPN over VXLAN, EVPN over MPLS and VPLS: a VPLS that moves to EVPN PE by PE (RFC 8560), gateways between a VXLAN fabric and an MPLS network or a VPLS; with two gateways one forwards | `member vni`, `member evpn-instance`, `member vfi` in `bridge-domain`, `evpn multisite border-gateway` ([evpn-multisite.md](evpn-multisite.md)) | done; single-active only; in the kernel, also with `dataplane vpp`; tested with FRR as VTEP, route reflector and LDP neighbor, the traffic of pseudowires with bgprouter PEs (FRR has no dataplane for them on Linux) |
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
 | Multicast VPN, IPv4 and IPv6: BGP (RFC 6514), ingress replication, source trees | `mdt`, `address-family ipv4 mvpn` ([mvpn.md](mvpn.md)) | done |
-| Multicast VPN with GRE (draft-rosen); EVPN multicast | `mdt default A.B.C.D` | wave 3 |
+| Multicast VPN with GRE (draft-rosen) | `mdt default A.B.C.D` | open, not started |
 
 ## Gateway redundancy
 
@@ -121,8 +130,10 @@ unchanged. The change that finishes a feature updates its row here.
 | Private VLANs | `private-vlan` | done: [switching.md](switching.md#private-vlans). Not isolated and promiscuous trunk ports |
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
-| Multichassis port-channel without EVPN | vPC, StackWise Virtual | wave 5: EVPN multihoming does this already for ports in VNIs |
-| Ethernet CFM, link OAM, ERPS | `ethernet cfm` | wave 4 |
+| Multichassis port-channel without EVPN | `vpc domain`, `vpc N`, `vpc peer-link` | done, with spanning tree, `peer-switch`, `peer-gateway`, `track`, `show vpc consistency-parameters` and shared IGMP and MLD snooping: [vpc.md](vpc.md). |
+| Ethernet CFM | `ethernet cfm` | done: [ethernet-oam.md](ethernet-oam.md#connectivity-fault-management). Not intervals below 100 ms, AIS, LCK |
+| Link OAM (802.3ah) | `ethernet oam` | done: [ethernet-oam.md](ethernet-oam.md#link-oam). Not variable retrieval |
+| ERPS | `ethernet ring g8032` | done: [ethernet-oam.md](ethernet-oam.md#ring-protection). Not a virtual channel for sub-rings |
 | VTP | `vtp` | no: a wrong revision deletes the VLANs of a whole network |
 
 ## Security and VPN
@@ -144,7 +155,7 @@ unchanged. The change that finishes a feature updates its row here.
 | GETVPN | `crypto gkm` | done: [getvpn.md](getvpn.md), key server and member with G-IKEv2 (RFC 9838), unicast rekey, fail-close; no GDOI, no cooperative key servers, no anti-replay and no GCM; interoperability untested |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Application recognition | NBAR: `ip nbar protocol-discovery`, `ip nbar custom`, `match protocol` | done: [nbar.md](nbar.md), an own recogniser (server names in TLS, QUIC and HTTP, openings, ports) for statistics, QoS and policy routing; no NBAR2 protocol packs or attributes |
-| Intrusion detection | Snort | wave 5: needs signatures kept up to date; by connecting to Suricata, with no engine of our own |
+| Intrusion detection | `utd`, Snort | not started, measured: by connecting to Suricata, with no engine of our own. Alpine 3.25 has 8.0.8, with NFQUEUE and AF_PACKET. Its package needs Python only for `suricata-update` and helper scripts. The libraries from apk and only the binary and its configuration out of the package add 32 MiB to the image (9 MiB compressed), and it runs. Memory while idle, on 2 cores: 315 MB without rules, 477 MB with 22,216 rules of ET Open (severity Major or Critical, confidence High), 603 MB with 35,571 (Major or Critical), 709 MB with all 53,291; loading takes 40 to 101 s. Lower memory limits are not measured, nor is throughput |
 
 ## Services, QoS and NAT
 
@@ -183,7 +194,7 @@ when the work starts. The other plans are proposals too, until then.
 | [464XLAT, customer side](#464xlat-customer-side-clat) | done | M | - |
 | [Captive portal](#captive-portal-for-guest-networks) | later | M | decision |
 | [IPoE subscriber sessions with RADIUS policy](#ipoe-subscriber-sessions-with-radius-policy) | done | XL | - |
-| [Y.1731 performance measurement](#y1731-performance-measurement) | wave 4, after Ethernet CFM | M | hardware, third-party software |
+| [Y.1731 performance measurement](#y1731-performance-measurement) | done ([ethernet-oam.md](ethernet-oam.md#performance-measurement)), with time stamps in software | M | hardware for exact times |
 | [Application hosting](#application-hosting) | wave 5 | L | decision, third-party software |
 
 Size: S is one protocol message exchange or a few commands; M a feature like VRRP; L one
@@ -296,16 +307,13 @@ Runs containers on the router, for small services next to the network. Off by de
 
 Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
 IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
-[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)), and so is selective multicast with
+route types 6 to 8 ([evpn-multicast.md](evpn-multicast.md)). In the order of work:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
-| EVPN over VXLAN and EVPN over MPLS stitched at layer 2: a gateway has one bridge domain on both, so that a VLAN and its subnet reach from a VXLAN fabric into an MPLS network. It passes type 2 and 3 routes on with its own next hop and with the VNI or label of the other side, translates the route targets, never floods a frame back to the side it came from, and lets a MAC address move between the sides. Two gateways for one domain: one forwarder for flooded frames, and no loop. Built together with the VPLS interworking, which needs the same parts (split horizon between sides, one forwarder). What can run in VPP is to be found out; the rest stays in the kernel with its reason in `show dataplane`. IOS XE commands to be looked up; layer 3 is the border gateway row below | L | EVPN over MPLS, border gateways |
 | VNIs between sites: border gateways that pass type 2 routes on between two fabrics (type 5 routes are done, also from VXLAN to an MPLS VPN), route targets for stitching, and an L3VNI that differs between the fabrics | L | - |
-| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
-| Multicast underlay instead of ingress replication | M | multicast branch |
-| EVPN over SRv6 (RFC 9252) | L | `srv6`, EVPN over MPLS |
+| Multicast underlay instead of ingress replication (type 3 with a PIM tunnel) | M | open, not started |
 
 ### Building since 2026-12-23, and what follows
 
@@ -314,11 +322,9 @@ of their wave:
 
 | Feature | Branch |
 |---|---|
-| Segment routing with MPLS: OSPFv3, BGP prefix SIDs, SR policies | sr-more |
-| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352), then OSPFv3 (RFC 9513) | srv6 |
+| SRv6: locators and SIDs, VPNv4 and VPNv6 over SRv6 (RFC 9252), IS-IS (RFC 9352); then EVPN and OSPFv3 (RFC 9513) | srv6, srv6-more |
 | Multichassis port-channel (vPC) without EVPN | mlag |
 | Ethernet CFM, Y.1731, link OAM, ERPS | ethernet-oam |
-| VPLS and EVPN interworking; EVPN over VXLAN and MPLS stitched at layer 2 | evpn-interwork |
 | Fast reroute with segment routing (TI-LFA) | ti-lfa |
 | Multicast in the EVPN overlay | evpn-mcast |
 
@@ -326,14 +332,17 @@ These follow when what they build on is merged, in this order:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
-| TI-LFA, with MPLS labels and with SRv6 | L | `segment-routing`, `srv6`, fast reroute |
-| SR policies with colour and explicit paths, automatic steering of BGP routes, SR policies by BGP (RFC 9256, RFC 9830) | L | `segment-routing`, `srv6` |
-| Flex-Algo (RFC 9350) with SRv6 locators; with MPLS it is done | S | `srv6` |
+| Joining EVPN over SRv6 to VXLAN and VPLS in a bridge domain (over MPLS it is done) | M | `srv6`, `evpn-interwork` |
+| TI-LFA with SRv6 (with MPLS labels it is done) | M | `srv6`, `ti-lfa` |
+| SR policies with SRv6 segment lists; with MPLS they are done | M | `srv6` |
 | Link-state attributes for segment routing in BGP: RFC 9085 is done; RFC 9514 (SRv6) and OSPFv3 are open | S | `segment-routing`, `srv6`, `bgp-ls` |
 
 ## Known defects next to these features
 
-None at the moment.
+- EVPN over MPLS lab, `crash` section: the check "single-active, pe1 stands still for 30 s: at most 600 lost" failed once in 14
+  runs, with 636 (3.2 s at 200 a second; 210 to 290 is usual). It is the
+  [known extra interruption](evpn-multihoming.md#when-the-daemon-dies-or-stands-still) of up to one keepalive interval
+  with several BGP sessions, 3 s there, and the handover back. The check allows a little less than the worst case.
 
 ## 802.1X extras
 

@@ -522,7 +522,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			return struct {
 				L2    *L2Config
 				Ifacs []InterfaceConf
-			}{c.L2, ics}
+				Rings map[string]bool // ports of ring protection (erps_run.go)
+			}{c.L2, ics, c.ERPS.ports()}
 		},
 		drift: r.l2Drift,
 		start: r.startL2}) // l2_keeper.go
@@ -622,6 +623,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
 	add(ldpSync)
 
+	add(r.srv6Unit(vrfDevices)) // before BGP and IS-IS, which announce its SIDs (srv6.go)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {
@@ -656,10 +659,13 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return struct {
 				E   evpnBase
+				GW  []gwPlan
+				S   uint64
 				MH  mhPlan
 				IRB irbPlan
 				Mob mobilityPlan
-			}{evpnBaseOf(c), planMH(c), planIRB(c), planMobility(c)}
+				Mc  mcPlan
+			}{evpnBaseOf(c), planGateways(c), c.EVPN.Site, planMH(c), planIRB(c), planMobility(c), planMcast(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -670,9 +676,12 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		update: func(_, c *Config) error {
 			if r.evpn != nil {
+				r.evpn.SetGateways(planGateways(c), c.EVPN.Site)
+				pairGateways(r.evpn, r.evpnMPLS)
 				r.evpn.SetMH(planMH(c))
 				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
 				r.evpn.SetMobility(planMobility(c))
+				r.evpn.SetMcast(planMcast(c))
 				r.bgp.ReplayEVPN()
 			}
 			return nil
@@ -692,7 +701,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			var e *EVPN
 			if err == nil {
-				e, err = newEVPN(c.EVPN, r.bgp, c.routerID, dp)
+				cfg := *c.EVPN
+				cfg.VNIs = c.evpnVNIs()
+				e, err = newEVPN(&cfg, r.bgp, c.routerID, dp)
 			}
 			if err != nil {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
@@ -700,8 +711,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
 			e.mobil = planMobility(c)
+			e.mcast.plan, e.mcast.toRouter = planMcast(c), r.mcToPIM
 			e.mh.watch = (&leaseWatch{r: r}).end
-			e.mh.speaks = r.speaksVXLAN()
+			e.mh.speaks, e.mh.starting = r.speaksVXLAN(c), routerStarting.Load()
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -712,7 +724,10 @@ func (r *Router) units(old, target *Config) []*unit {
 					}
 				}
 			}
+			r.shareEVPN(e, r.evpnMPLS)
+			e.SetGateways(planGateways(c), c.EVPN.Site)
 			r.evpn = e
+			pairGateways(e, r.evpnMPLS)
 			r.onStop("evpn", func() {
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
@@ -785,12 +800,14 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
 	add(ldpAlloc)
 
+	add(r.l2vpnXDPUnit())
+
 	// L2VPN: pseudowires and VPLS over the MPLS core, and L2TPv3 pseudowires over IP,
 	// which need neither MPLS nor LDP. Restarted with LDP or BGP, updated in place
 	// otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
-			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() || c.evpnBridgesOnly() {
+			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() && !c.vniBridges() || c.evpnBridgesOnly() {
 				return nil
 			}
 			return l2vpnSpecOf(c)
@@ -804,6 +821,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn dataplane: %w", err))
 			}
 			l := newL2VPN(c, r.ldp, r.bgp, r.mrib, dp, slog.Default().With("proto", "l2vpn"))
+			l.gates = r.gates
+			l.gates.attach(l.Kick)
 			r.l2vpn = l
 			r.onStop("l2vpn", func() {
 				if l.bgp != nil {
@@ -1020,6 +1039,7 @@ func firewallSpec(c *Config) any {
 		On     bool
 		Script string
 		Err    string
+		QoS    any // what service policies keep from the flowtable (qos_offload.go)
 		NAT    any
 		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
 	}{On: c.Firewall != nil}
@@ -1029,6 +1049,9 @@ func firewallSpec(c *Config) any {
 			s.Err = err.Error()
 		}
 		s.NAT = c.Firewall
+		if a := c.Firewall.Acceleration; a != nil && a.Flowtable {
+			s.QoS = qosNoOffload(c)
+		}
 		if nbarActive(c) {
 			s.NBAR = nbarNoOffload(c)
 		}
@@ -1459,8 +1482,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
 	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
+	add(r.vpcUnit())                // layer 2: multichassis port-channels (mlag_run.go)
 	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
 	add(r.stormUnit())              // layer 2: storm control (storm.go)
+	add(r.erpsUnit())               // Ethernet ring protection, before spanning tree looks at the ports again (erps_run.go)
+	add(r.linkOAMUnit())            // Ethernet OAM: 802.3ah (linkoam_run.go)
+	add(r.cfmUnit())                // Ethernet OAM: connectivity fault management (cfm_run.go)
 	add(r.snapUnit())               // layer 2: CDP and UDLD (snap.go)
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)

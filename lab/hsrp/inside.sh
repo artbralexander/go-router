@@ -60,8 +60,18 @@ for i in 1 2; do
 	ns r$i sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 done
 for a in 198.51.100.1/32 198.51.100.2/32 2001:db8:99::1/128; do ip -n inet addr add $a dev lo; done
-for net in 192.0.2.0/24 203.0.113.0/24; do ip -n inet route add $net nexthop via 10.0.1.1 nexthop via 10.0.2.1; done
-ip -n inet -6 route add 2001:db8:1::/64 nexthop via 2001:db8:91::1 nexthop via 2001:db8:92::1
+# The way back of the packets. "inet" stands for the routers upstream, which send nothing to a
+# router that left or whose link is down. The kernel would: it chooses the way by a hash with a
+# random seed per boot, and a router that has stopped keeps its addresses.
+way_back() { # both|r2
+	v4="nexthop via 10.0.1.1 nexthop via 10.0.2.1" v6="nexthop via 2001:db8:91::1 nexthop via 2001:db8:92::1"
+	[ "$1" = both ] || v4="via 10.0.2.1" v6="via 2001:db8:92::1"
+	for net in 192.0.2.0/24 203.0.113.0/24; do ip -n inet route replace $net $v4; done
+	ip -n inet -6 route del 2001:db8:1::/64 2>/dev/null
+	ip -n inet -6 route add 2001:db8:1::/64 $v6
+}
+ns inet sh -c 'for d in all up1 up2; do for v in 4 6; do echo 1 >/proc/sys/net/ipv$v/conf/$d/ignore_routes_with_linkdown; done; done'
+way_back both
 
 vrfdef= member= inv=
 if [ -n "$vrf" ]; then
@@ -188,6 +198,7 @@ check "one ARP answer for each request" [ "$(arps)" = 2 ]
 hold election
 
 echo "== planned stop: r1 resigns =="
+way_back r2
 flow h1 198.51.100.1
 flow h2 198.51.100.1
 kill -TERM $pid_r1; wait $pid_r1 2>/dev/null
@@ -206,6 +217,7 @@ start r1
 wait_for 10 "r1 hears r2" is r2 1 Active
 sleep 2
 check "r1 waits for its preempt delay" is r2 1 Active
+way_back both
 flow h1 198.51.100.1
 wait_for 15 "r1 preempts after the delay" is r1 1 Active
 wait_for 10 "r2 is standby again" is r2 1 Standby

@@ -543,6 +543,7 @@ func l2InterfaceLines(p L2Port) []string {
 	if p.NoLLDPRx {
 		out = append(out, "no lldp receive")
 	}
+	out = append(out, vpcInterfaceLines(p)...) // mlag_config.go
 	return append(out, evpnInterfaceLines(p)...)
 }
 

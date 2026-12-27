@@ -25,6 +25,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
 // OSPF6Options are the settings of an OSPFv3 instance that "ipv6 router ospf" and "router
@@ -34,6 +35,7 @@ type OSPF6Options struct {
 	Discard           *OSPFDiscard      `json:"discard_route,omitempty"`
 	PrefixSuppression bool              `json:"prefix_suppression,omitempty"`
 	SR                *SRIGPConfig      `json:"segment_routing,omitempty"`   // sr_ospf6.go
+	SRv6Locators      []string          `json:"srv6_locators,omitempty"`     // announced locators (srv6_ospf6.go)
 	ExtendedOnly      bool              `json:"extended_lsa_only,omitempty"` // ospf6_ext.go
 }
 
@@ -46,6 +48,10 @@ func (o OSPF6Options) under(a OSPF6Options) OSPF6Options {
 	}
 	o.PrefixSuppression = o.PrefixSuppression || a.PrefixSuppression
 	o.ExtendedOnly = o.ExtendedOnly || a.ExtendedOnly
+	o.SRv6Locators = slices.Clone(o.SRv6Locators)
+	for _, n := range a.SRv6Locators {
+		o.SRv6Locators = appendUnique(o.SRv6Locators, n)
+	}
 	if o.SR == nil || a.SR == nil {
 		o.SR = cmp.Or(o.SR, a.SR)
 	} else {

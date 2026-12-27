@@ -24,6 +24,7 @@ type srSpec struct {
 	Delay          *PerfMeasureConfig
 	SRLG           []LinkSRLG
 	Unmapped       []string // affinities without a bit, to report
+	TE             *SRTEConfig
 }
 
 func (r *Router) srSpec(c *Config) any {
@@ -36,7 +37,7 @@ func (r *Router) srSpec(c *Config) any {
 		vrfs[c.VRFs[i].Name] = c.VRFs[i].labelID()
 	}
 	return srSpec{C: m, Wanted: c.srWanted(), Global: c.srLabelConflicts(m.global(), vrfs), Local: c.srLabelConflicts(m.local(), vrfs),
-		ExplicitNullLo: c.MPLS != nil && c.MPLS.ExplicitNull, Delay: c.PerfMeasure, SRLG: c.SRLG, Unmapped: c.flexUnmapped()}
+		ExplicitNullLo: c.MPLS != nil && c.MPLS.ExplicitNull, Delay: c.PerfMeasure, SRLG: c.SRLG, Unmapped: c.flexUnmapped(), TE: c.srTE()}
 }
 
 // srUnit runs segment routing. Everything about it changes in place: the IGPs send new
@@ -55,7 +56,8 @@ func (r *Router) srUnit() *unit {
 		}
 		r.sr.noPush.Store(!r.mplsOn.Load())
 		p := compileSR(s.C)
-		c.flexParams(p) // flexalgo_config.go
+		c.flexParams(p)                     // flexalgo_config.go
+		r.sr.setPolicies(compileSRTE(s.TE)) // srte.go
 		r.sr.configure(p, s.Global, s.Local)
 	}
 	return &unit{name: "segment-routing", class: classUpdate, deps: []string{"mpls-kernel"}, spec: r.srSpec,
@@ -148,7 +150,16 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 	slices.SortFunc(st.Interfaces, func(a, b MPLSIfStatus) int { return cmp.Compare(a.Name, b.Name) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for l, e := range s.res.Load().lfib {
+	table := maps.Clone(s.res.Load().lfib)
+	for l, e := range s.lfib { // the binding SIDs of policies (srte.go)
+		if e.Proto == labelOwnerSRPolicy {
+			if table == nil {
+				table = map[uint32]lfibEntry{}
+			}
+			table[l] = e
+		}
+	}
+	for l, e := range table {
 		if x, ok := s.lfib[l]; ok { // as written: a repair path while a link has failed
 			e = x
 		}
@@ -300,8 +311,15 @@ func srFailures(failed map[uint32]string) []string {
 }
 
 func (r *Router) registerSRAPI(mux *apiMux) {
+	mux.HandleFunc("/api/segment-routing/policies", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(r.srPolicies()) // cli_srte.go
+	})
 	mux.HandleFunc("/api/segment-routing", func(w http.ResponseWriter, _ *http.Request) {
 		st := r.sr.Status()
+		if r.isis != nil {
+			st.addSRv6Flex(r.isis.FlexStatus()) // srv6_flex.go
+		}
 		names := map[int]string{}
 		for i := range st.SIDs {
 			for j := range st.SIDs[i].Paths {

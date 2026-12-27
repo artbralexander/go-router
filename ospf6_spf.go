@@ -326,6 +326,7 @@ func (o *OSPF6) originateAll() {
 		if la := o.vlinkAddr(a); la.IsValid() { // where the far ends of virtual links send to
 			pfxs = append(pfxs, pfx6{Prefix: netip.PrefixFrom(la, la.BitLen()), Opts: ospf6PfxLA})
 		}
+		pfxs = append(pfxs, o.srv6Prefixes()...) // srv6_ospf6.go
 		var flags uint8
 		if o.endOfVLink(a) {
 			flags |= 0x04 // V
@@ -535,6 +536,9 @@ func (o *OSPF6) spfArea(a *ospf6Area) *tree6 {
 }
 
 func (o *OSPF6) spf() {
+	if d := o.cfg.FastReroute.hold(); d > 0 || len(o.hold.left)+len(o.hold.ended) > 0 {
+		o.hold.farEnd(d, o.mrib, o.farEnds(), time.Now()) // igp_microloop.go
+	}
 	tbl := map[netip.Prefix]*route6{}
 	rtrs := map[uint32]*route6{}
 	offerRtr := func(rid uint32, r *route6) {
@@ -677,6 +681,7 @@ func (o *OSPF6) spf() {
 			}
 		}
 	}
+	o.srv6Routes(tbl, rtrs) // srv6_ospf6.go
 	o.table, o.asbrs = tbl, rtrs
 	routes := map[netip.Prefix]*Route{}
 	attached, via := map[netip.Prefix]*Route{}, map[netip.Prefix]bool{} // ospf_sham.go
@@ -715,6 +720,12 @@ func (o *OSPF6) spf() {
 	o.discardRoutes(tbl, routes)                       // ospf6_opts.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
+	o.hold.keep(o.cfg.FastReroute.hold(), o.mrib.failures(), o.routes, routes, func(p netip.Prefix, _ *Route) uint32 {
+		if t := tbl[p]; t != nil {
+			return t.cost
+		}
+		return ^uint32(0)
+	}, time.Now()) // igp_microloop.go
 	o.routes = routes
 	moved := !maps.Equal(via, o.sham.via)
 	o.sham.via = via // before the RIB moves (ospf_area.go)
@@ -852,7 +863,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				put(o.defaultPfx(), def)
 			}
 			for p, r := range tbl {
-				if r.area == t.id || r.leadsInto(t.id) || covered[p] || ((t.stub || t.nssa) && t.noSummary) {
+				if r.area == t.id || r.leadsInto(t.id) || covered[p] || o.srv6Announces(p) || ((t.stub || t.nssa) && t.noSummary) {
 					continue
 				}
 				if (r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0)) && o.summaryAllowed(p, o.areas[r.area], t) {
@@ -977,6 +988,8 @@ func lsa6TypeName(t uint16) string {
 		return "Intra-Area-Prefix"
 	case lsa6RI:
 		return "Router-Information"
+	case lsa6Locator, lsa6LocatorAS:
+		return "SRv6-Locator"
 	}
 	if lsa6Extended(t) {
 		return "E-" + lsa6TypeName(lsa6BaseType(t))

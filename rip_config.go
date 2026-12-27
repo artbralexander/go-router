@@ -60,10 +60,12 @@ type RIPDistance struct {
 	List     string `json:"list,omitempty"`
 }
 
-// DistributeList is "distribute-list ACL|prefix NAME in|out [IF]".
+// DistributeList is "distribute-list ACL|prefix NAME in|out [IF]", for RIP also "... [prefix
+// NAME] gateway NAME in [IF]": updates of the neighbors a prefix list permits.
 type DistributeList struct {
 	List      string `json:"list,omitempty"`        // a standard access list
 	Prefix    string `json:"prefix_list,omitempty"` // or a prefix list
+	Gateway   string `json:"gateway,omitempty"`     // a prefix list for the sender's address
 	Out       bool   `json:"out,omitempty"`
 	Interface string `json:"interface,omitempty"`
 }
@@ -296,6 +298,12 @@ func (r *RIPConfig) validate(ng bool, c *Config) error {
 		}
 	}
 	for _, l := range r.DistributeLists {
+		if l.Gateway != "" {
+			if ng || l.Out || l.List != "" {
+				return fmt.Errorf("distribute-list gateway is for incoming updates of RIP for IPv4, alone or with a prefix list")
+			}
+			continue
+		}
 		if (l.List == "") == (l.Prefix == "") || ng && l.List != "" {
 			return fmt.Errorf("distribute-list needs an access list (IPv4) or a prefix list")
 		}
@@ -492,8 +500,10 @@ func (r *ripRun) aclPermits(name string, a netip.Addr) bool { return aclPermitsN
 func (r *ripRun) policyRefs() []string {
 	out := r.Conf.routeMaps()
 	for _, l := range r.Conf.DistributeLists {
-		if l.Prefix != "" {
-			out = append(out, l.Prefix)
+		for _, n := range []string{l.Prefix, l.Gateway} {
+			if n != "" {
+				out = append(out, n)
+			}
 		}
 	}
 	return out

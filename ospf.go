@@ -47,6 +47,7 @@ const (
 )
 
 type OSPF struct {
+	hold frrHold    // igp_microloop.go
 	lfa  *lfaResult // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 	cfg  *OSPFConfig
 	rid  uint32
@@ -790,6 +791,11 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 		// LSA stays the same when it returns at once or with another address
 		o.dirty, o.spfDirty = true, true
 		o.bfdSync(n)
+		// nothing has failed when we help it restart (full), or in 2-Way when another router is
+		// the designated one now (farEnds)
+		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) && (st != nbrTwoWay || o.shouldAdj(n)) {
+			o.hold.lost(PathKey{n.addr, n.ifc.ifc.Index}, o.cfg.FastReroute.hold(), o.mrib, time.Now()) // igp_microloop.go
+		}
 	}
 }
 

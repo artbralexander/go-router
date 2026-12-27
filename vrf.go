@@ -69,7 +69,8 @@ type VRF struct {
 type importedRoute struct {
 	prefix netip.Prefix
 	pe     netip.Addr
-	rmac   string // non-empty for EVPN (holds a router MAC reference)
+	rmac   string       // non-empty for EVPN (holds a router MAC reference)
+	sidNet netip.Prefix // SRv6: the locator of its SID (srv6_vrf.go)
 }
 
 type leakEvent struct {
@@ -112,6 +113,9 @@ type VRFs struct {
 	// localBest is called after best path changes of VRF BGP instances were
 	// processed: local leaking follows attribute changes (vrfleak_bgp.go)
 	localBest atomic.Pointer[func()]
+
+	sidNets map[netip.Prefix]int // guarded by mu (srv6_vrf.go)
+	srv6    func() *srv6Node     // the SRv6 runtime (srv6_vrf.go); nil in tests without it
 }
 
 func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *VRFs {
@@ -290,7 +294,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		withdraw()
 		return
 	}
-	r.a.HasLocalPref = false
+	r.a.HasLocalPref, r.a.PrefixSID = false, nil
 	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
 	if v.p.vpn && !toVPN {
@@ -298,6 +302,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	} else if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
+		m.srv6Export(v, n.Fam, a) // srv6_vrf.go
 		mvStrip(a)
 		a.ExtCommunities = append(a.ExtCommunities, m.mvpn[mvVRFFam{v.name, n.Fam == famIPv6}]...) // mvpn.go
 		m.global.SetLocal(v.vpnNLRI(n), a, mplsLabelField(v.p.label, true))
@@ -404,9 +409,13 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			continue
 		}
 		want := best != nil && best.src != nil && best.Attrs.NextHop.IsValid()
+		var sid netip.Addr
 		if want && evpn {
 			if v.cfg.VNI == 0 {
-				want = m.wantsMPLS(v, best, prefix, field, host)
+				s, srv6 := m.srv6ImportEVPN(n, best, field, prefix.Addr().Is6()) // srv6_vrf.go
+				if want = m.wantsMPLS(v, best, prefix, field, host, srv6); want && srv6 {
+					sid, want = s, s.IsValid()
+				}
 			} else if v.byGateway(gw, vni) {
 				want = rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT)
 			} else if want = vni != 0 && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
@@ -415,6 +424,9 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			}
 		} else if want {
 			want = len(labels) > 0 && rtMatch(best.Attrs.ExtCommunities, v.p.importRT)
+			if s, srv6 := m.srv6Import(n, best); want && srv6 { // srv6_vrf.go
+				sid, want = s, s.IsValid()
+			}
 		}
 		wgIndex := 0
 		if want && best.src.peer.cfg.overlay() {
@@ -432,6 +444,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			r := &polRoute{n: prefixNLRI(prefix), a: best.Attrs.clone(), peer: best.src.peer.addr}
 			want = m.pol.Apply(v.cfg.ImportMap, r)
 			attrs = r.a
+			attrs.PrefixSID = nil // the VRF's own routes have no SID
 		}
 		old, had := v.imported[key]
 		if !want {
@@ -446,16 +459,23 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			Fam: n.Fam, External: evpn && best.src.peer.externalFabric(),
 			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
 			EBGP: !best.src.peer.ibgp}
+		if sid.IsValid() {
+			info.SID, info.Labels = sid, nil
+		}
 		if host != nil {
 			info.ESI = host.esi
 		}
 		if evpn && v.cfg.VNI == 0 {
 			info.VNI, info.Labels, info.Ifindex = 0, []uint32{fieldLabel(field)}, 0
+			if sid.IsValid() {
+				info.Labels = nil
+			}
 		}
 		if wgIndex != 0 {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
 		}
-		ir := importedRoute{prefix: prefix, pe: info.PE}
+		ir := importedRoute{prefix: prefix, pe: info.PE, sidNet: sidNet(sid, best.Attrs)}
+		m.srv6Ref(ir)
 		if evpn && v.cfg.VNI != 0 && v.byGateway(gw, vni) {
 			info.Gateway, info.VNI, info.Ifindex = gw, 0, 0
 		} else if evpn && v.cfg.VNI != 0 {
@@ -488,6 +508,7 @@ func (m *VRFs) refRMAC(v *VRF, ir importedRoute) {
 }
 
 func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
+	m.srv6Unref(ir)
 	if ir.rmac == "" {
 		return
 	}
@@ -532,8 +553,9 @@ func (m *VRFs) accept(device string, remote netip.Addr) (*Peer, bool) {
 type vrfFIB struct {
 	inner  FIB
 	global *MainRIB
-	mpls   bool         // the kernel forwards labelled packets (tests)
-	on     *atomic.Bool // the same, followed while the VRF runs (mpls_bgp.go)
+	mpls   bool             // the kernel forwards labelled packets (tests)
+	on     *atomic.Bool     // the same, followed while the VRF runs (mpls_bgp.go)
+	srv6   func() *srv6Node // srv6_vrf.go
 	name   string
 	warned map[string]bool // reasons already logged for skipped VPN routes
 	// last is what was programmed for each MPLS route, so that a change in the
@@ -600,6 +622,9 @@ func (f *vrfFIB) connected(r *Route, on bool) {
 }
 
 func (f *vrfFIB) prep(r *Route) (*Route, error) {
+	if r.Encap == "srv6" {
+		return f.prepSRv6(r)
+	}
 	if r.Encap != "mpls" {
 		return r, nil
 	}
@@ -612,7 +637,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	var shares []float64
 	weighted := false
 	for _, h := range hops {
-		lsps := f.global.Transport(h.Addr)
+		lsps := f.global.TransportColor(h.Addr, h.Color)
 		if len(lsps) == 0 {
 			// normal while the IGP or LDP converges: not a warning
 			f.noteOnce(slog.LevelInfo, "nh "+h.Addr.String(), "VPN routes are not installed: no label switched path to their next hop", "nexthop", h.Addr)
@@ -620,13 +645,18 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		}
 		delete(f.warned, "nh "+h.Addr.String())
 		weighted = weighted || h.Weight > 0
+		total := 0.0
+		for _, p := range lsps { // a segment routing policy shares unevenly
+			total += float64(max(p.Weight, 1))
+			weighted = weighted || p.Weight > 0
+		}
 		for _, p := range lsps {
 			if len(paths) == maxNextHops {
 				break
 			}
 			p.Labels = append(slices.Clone(p.Labels), h.Labels...)
 			paths = append(paths, p)
-			shares = append(shares, float64(max(h.Weight, 1))/float64(len(lsps)))
+			shares = append(shares, float64(max(h.Weight, 1))*float64(max(p.Weight, 1))/total)
 		}
 	}
 	if len(paths) == 0 {
@@ -639,7 +669,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		}
 	}
 	cp := *r
-	cp.Onlink = true
+	cp.Onlink, cp.Color = true, 0
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Alt = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, paths[0].Weight, nil
 	if len(paths) > 1 {
 		cp.Alt = paths[1:]
