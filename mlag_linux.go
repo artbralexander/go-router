@@ -570,19 +570,18 @@ func (k *linuxVPC) Heard(p vpcPlan, now time.Time) ([]vpcHeard, map[vpcMACKey]vp
 			continue
 		}
 		key := vpcMACKey{[6]byte(at[ndaLLAddr]), int(binary.NativeEndian.Uint16(at[ndaVLAN]))}
-		h := vpcHeard{key, port, now}
+		h := vpcHeard{vpcMACKey: key, Port: port, At: now, Ext: m.Data[10]&ntfExtLearned != 0}
 		static := state&nudNoARP != 0
 		if ci := at[ndaCacheInfo]; len(ci) >= 12 && !static {
 			h.At = now.Add(-time.Duration(binary.NativeEndian.Uint32(ci[8:])) * time.Second / clockTicksPerSec)
 		}
-		ext := m.Data[10]&ntfExtLearned != 0
 		if shared[port] {
-			have[key] = vpcEntry{Port: port, Ext: ext}
+			have[key] = vpcEntry{Port: port, Ext: h.Ext}
 		}
 		if port == p.PeerLink {
 			continue
 		}
-		if ext { // written by us; since then the device may have been heard here too
+		if h.Ext { // written by us; since then the device may have been heard here too
 			w, ok := k.wrote[key]
 			if !ok {
 				w = now
@@ -598,7 +597,7 @@ func (k *linuxVPC) Heard(p vpcPlan, now time.Time) ([]vpcHeard, map[vpcMACKey]vp
 	macs, _, _ := vpcOwnMACs()
 	for _, g := range macs { // the virtual ones too
 		hw, _ := net.ParseMAC(g.MAC)
-		out = append(out, vpcHeard{vpcMACKey{[6]byte(hw), g.VLAN}, "", now})
+		out = append(out, vpcHeard{vpcMACKey: vpcMACKey{[6]byte(hw), g.VLAN}, At: now})
 	}
 	for key := range k.wrote {
 		if _, ok := have[key]; !ok {

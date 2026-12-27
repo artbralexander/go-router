@@ -569,10 +569,10 @@ func (t *vpcTrees) busy(port string, tree int) bool {
 func (t *vpcTrees) flush(port string, tree int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.io.Flush(port, tree)
-	if l := t.legs[port]; l != nil && l.running {
+	if l := t.legs[port]; l != nil && l.running { // before this router tells what it hears from now on
 		t.out(&vpcSTPMsg{Flush: []vpcTreeRef{{l.id, tree}}})
 	}
+	t.io.Flush(port, tree)
 }
 
 // send takes a BPDU of this router's engine, and reports whether the port is a leg.
@@ -1047,6 +1047,10 @@ func (a agentTrees) SetState(port string, tree, state int) {
 }
 
 func (a agentTrees) Flush(port string, tree int) {
+	if x := vpcRT.Load(); x != nil {
+		defer x.poke(vpcPokeSlow)
+		defer x.core.flushed(port, time.Now())
+	}
 	if a.r.vs != nil {
 		a.r.vs.Flush(port, tree)
 		return

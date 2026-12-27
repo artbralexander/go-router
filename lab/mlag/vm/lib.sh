@@ -69,6 +69,20 @@ lost() {
   kill -INT $(cat /tmp/pid$1$2); sleep 0.3
   awk '/seq=/ {sub(/.*seq=/, ""); got[$0+0]=1} /transmitted/ {first=(0 in got)?0:1; for (k=first; k<first+$1-1; k++) if (!(k in got)) n++; print n+0}' /tmp/ping$1$2
 }
+# from when to when nothing came back
+gaps() { awk -v h=$1 '/seq=/ {t=substr($1, 2, 14); sub(/.*seq=/, ""); if (n && $0+0 > n+1) printf "  %s: silent %s to %s (%d)\n", h, last, t, $0-n-1; n=$0+0; last=t}' /tmp/ping$1$2; }
+# what the ports and the trees did, with the time, on all three
+trace() {
+  local r
+  if [ $1 = start ]; then
+    for r in a b; do on $r 'bgprouter cli -c "debug spanning-tree" 2>&1 | grep ^%; : > /tmp/mon; (bridge -t monitor link fdb > /tmp/mon 2>&1 &) >/dev/null 2>&1'; done
+    cli debug spanning-tree | grep ^%; bridge -t monitor link fdb > /tmp/mon 2>&1 &
+    return
+  fi
+  echo "=== hosts"; for r in a b; do echo "$r $(on $r 'ip netns exec h10 cat /sys/class/net/eth0/address')"; done; echo "d $(ip netns exec h10 cat /sys/class/net/eth0/address)"
+  echo "=== d"; cat /tmp/mon; echo "== log"; tail -n 1500 /tmp/r.log
+  for r in a b; do echo "=== $r"; on $r 'cat /tmp/mon; echo "== log"; tail -n 1500 /tmp/r.log'; done
+}
 dup() { grep -c DUP /tmp/ping$1$2; }
 # when it happened, beside what the routers did
 dups() { grep DUP /tmp/ping$1$2 && { date +%s; echo "--- d"; tail -n 40 /tmp/r.log; for r in a b; do echo "--- $r"; on $r 'date +%s; tail -n 40 /tmp/r.log'; done; } | cut -c1-200; true; }

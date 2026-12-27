@@ -746,7 +746,7 @@ func TestVPCMACs(t *testing.T) {
 		r.c.heard(hs, w.now)
 		w.run(100 * time.Millisecond)
 	}
-	h := func(n byte, port string) vpcHeard { return vpcHeard{key(n), port, w.now} }
+	h := func(n byte, port string) vpcHeard { return vpcHeard{vpcMACKey: key(n), Port: port, At: w.now} }
 	hear(w.a, h(1, "po1"), h(2, "eth5"), h(3, "pl"))
 	if p := w.b.c.places(); p[key(1)] != "po1" || p[key(2)] != "pl" || len(p) != 2 {
 		t.Fatal(p)
@@ -808,6 +808,66 @@ func TestVPCMACs(t *testing.T) {
 	hear(w.b, h(6, "eth7"))
 	if p, q := w.a.c.places(), w.b.c.places(); p[key(6)] != "pl" || q[key(5)] != "pl" {
 		t.Fatal("the peer link is back", p, q)
+	}
+}
+
+// When the network behind a leg changes, the bridge forgets what it learned there but keeps
+// the entries that the routers wrote for each other. Those must go too, on both routers, and
+// what is still heard is told again.
+func TestVPCFlush(t *testing.T) {
+	w := vsUp(t, 12)
+	k := vpcMACKey{[6]byte{2, 0, 0, 1, 0, 1}, 10}
+	other := vpcMACKey{[6]byte{2, 0, 0, 1, 0, 2}, 10}
+	hear := func(r *vsRouter, hs ...vpcHeard) {
+		r.c.heard(hs, w.now)
+		w.run(100 * time.Millisecond)
+	}
+	wrote := w.now // the entry of B, and when the device was last heard with it
+	a, b := vpcHeard{vpcMACKey: k, Port: "po1", At: w.now}, vpcHeard{vpcMACKey: k, Port: "po1", At: wrote, Ext: true}
+	hear(w.a, a, vpcHeard{vpcMACKey: other, Port: "eth5", At: w.now})
+	hear(w.b, b)
+	if p := w.b.c.places(); p[k] != "po1" || p[other] != "pl" {
+		t.Fatal(p)
+	}
+	// the leg of A fails, and the switch behind it takes another way to A
+	w.legs["A1"] = false
+	w.run(time.Second)
+	hear(w.a, vpcHeard{vpcMACKey: other, Port: "eth5", At: w.now})
+	if p := w.a.c.places(); p[k] != "pl" {
+		t.Fatal(p)
+	}
+	for _, r := range []*vsRouter{w.a, w.b} {
+		r.c.flushed("po1", w.now)
+		if p := r.c.places(); p[k] != "" {
+			t.Errorf("%s still sends to %s", r.name, p[k])
+		}
+	}
+	if p := w.b.c.places(); p[other] != "pl" {
+		t.Error("an address that is not behind the leg is forgotten", p)
+	}
+	hear(w.b, b) // the bridge has spared the entry: that is not hearing it
+	hear(w.a, vpcHeard{vpcMACKey: other, Port: "eth5", At: w.now})
+	for _, r := range []*vsRouter{w.a, w.b} {
+		if p := r.c.places(); p[k] != "" {
+			t.Errorf("%s sends to %s again, where nobody was heard", r.name, p[k])
+		}
+	}
+	hear(w.a, vpcHeard{vpcMACKey: k, Port: "eth6", At: w.now}, vpcHeard{vpcMACKey: other, Port: "eth5", At: w.now})
+	if p := w.b.c.places(); p[k] != "pl" {
+		t.Error("B does not follow", p)
+	}
+	// a change that moves nothing: the other router has forgotten the address and hears of it again
+	w.legs["A1"] = true
+	w.run(8 * time.Second)
+	hear(w.a, vpcHeard{vpcMACKey: k, Port: "po1", At: w.now})
+	for range 2 {
+		w.a.c.flushed("po1", w.now)
+		w.b.c.flushed("po1", w.now)
+		w.run(100 * time.Millisecond)
+		hear(w.a, vpcHeard{vpcMACKey: k, Port: "po1", At: w.now})
+		if p := w.b.c.places(); p[k] != "po1" {
+			t.Fatal("B was not told again", p)
+		}
 	}
 }
 

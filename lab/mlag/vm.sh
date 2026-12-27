@@ -13,6 +13,7 @@
 # Run it in your private Docker daemon (AGENTS.md): bash lab/mlag/vm.sh [image]
 #   MODES="rstp mst rapid-pvst"   which spanning trees
 #   PART=switch REPEAT=5          only the peer link's failure with peer-switch, five times
+#   PART=legs REPEAT=5            only the cables of the legs, with a trace of when it was silent and why
 set -eu
 dir=$(cd "$(dirname "$0")" && pwd)
 . "$dir/../rstp/lib.sh"

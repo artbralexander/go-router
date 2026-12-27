@@ -224,6 +224,20 @@ func (c *vpcCore) version() uint64 {
 	return c.ver
 }
 
+// told takes a message of the session.
+func (x *vpcRuntime) told(m vpcMsg) {
+	x.core.message(m, time.Now())
+	if len(m.MACs) > 0 || m.Done {
+		x.poke(vpcPokeSlow) // frames go astray until the entries are written
+	}
+	vpcTreesRT.Load().message(m.STP)
+	if len(m.Snoop) > 0 {
+		x.mc.told(m.Snoop, time.Now())
+		x.poke(vpcPokeSnoop)
+	}
+	x.poke(vpcPokeFast)
+}
+
 // slow does what depends on the size of the MAC table, and shuts ports.
 func (x *vpcRuntime) slow(ctx context.Context) {
 	var warned time.Time
@@ -717,13 +731,7 @@ func (x *vpcRuntime) talk(ctx context.Context, conn net.Conn, epoch uint64) {
 			if !x.core.current(num) {
 				return
 			}
-			x.core.message(m, time.Now())
-			vpcTreesRT.Load().message(m.STP)
-			if len(m.Snoop) > 0 {
-				x.mc.told(m.Snoop, time.Now())
-				x.poke(vpcPokeSnoop)
-			}
-			x.poke(vpcPokeFast)
+			x.told(m)
 		}
 		if err := sc.Err(); err != nil {
 			why = err.Error()

@@ -645,3 +645,27 @@ func TestVPCModesDiffer(t *testing.T) {
 		t.Fatal("the primary's state was not taken")
 	}
 }
+
+type flushOrder struct {
+	vpcTreesIO
+	did *[]string
+}
+
+func (f flushOrder) Flush(port string, _ int) { *f.did = append(*f.did, "flush "+port) }
+
+// The other router is told to flush before this one flushes: what this one hears afterwards
+// is told after that, and must not be forgotten there.
+func TestVPCFlushOrder(t *testing.T) {
+	var did []string
+	p := vpcPlan{PeerLink: "pl", SystemMAC: "02:76:70:63:00:01", STP: "rstp", Legs: []vpcLeg{{ID: 1, Port: "po1"}}}
+	x := newVPCTrees(p, nil, [6]byte{2}, flushOrder{did: &did}, func(m *vpcSTPMsg) bool {
+		did = append(did, fmt.Sprint("tell ", m.Flush))
+		return true
+	})
+	x.legs["po1"].running = true
+	x.flush("po1", 0)
+	x.flush("eth5", 0)
+	if want := []string{"tell [{1 0}]", "flush po1", "flush eth5"}; !slices.Equal(did, want) {
+		t.Fatal(did)
+	}
+}

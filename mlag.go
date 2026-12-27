@@ -74,6 +74,7 @@ type vpcHeard struct {
 	vpcMACKey
 	Port string // "" for an address of the router
 	At   time.Time
+	Ext  bool // the entry is one that this router wrote
 }
 
 const vpcWhyAgain = "starting LACP again"
@@ -158,6 +159,8 @@ type vpcLegState struct {
 	owe     uint32 // its seq that needs an ack, 0: none
 	blockAt uint64 // the wants that first blocked for it
 	pass    bool
+
+	flushed time.Time // the spanning tree changed behind it
 }
 
 type vpcRemote struct {
@@ -170,6 +173,9 @@ type vpcLocal struct {
 	leg  int
 	port string
 	at   time.Time
+	// the topology has changed since: it counts only if it is still heard, and the other
+	// router is told again, because it has forgotten the address too
+	again bool
 }
 
 type vpcCore struct {
@@ -1209,8 +1215,11 @@ func (c *vpcCore) heard(hs []vpcHeard, now time.Time) {
 		if h.Port == c.plan.PeerLink || h.VLAN == 0 {
 			continue
 		}
+		v := vpcLocal{leg: c.legOf(h.Port), port: h.Port, at: h.At}
+		if l := c.legs[v.leg]; l != nil && h.Ext && h.At.Before(l.flushed) {
+			continue // the bridge spares such an entry when it flushes the port
+		}
 		have[h.vpcMACKey] = true
-		v := vpcLocal{c.legOf(h.Port), h.Port, h.At}
 		old, ok := c.local[h.vpcMACKey]
 		if !ok && len(c.local) >= vpcMaxMACs {
 			continue
@@ -1223,7 +1232,7 @@ func (c *vpcCore) heard(hs []vpcHeard, now time.Time) {
 			ok = false // the other router must hear of it
 		}
 		c.local[h.vpcMACKey] = v
-		if !ok || old.leg != v.leg {
+		if !ok || old.leg != v.leg || old.again {
 			news = append(news, vpcMACMsg{MAC: h.hw().String(), VLAN: h.VLAN, Leg: v.leg, Age: vpcAge(now, h.At)})
 		}
 	}
@@ -1232,7 +1241,7 @@ func (c *vpcCore) heard(hs []vpcHeard, now time.Time) {
 			continue
 		}
 		// a leg that fails loses its addresses, but the server is still there
-		if l := c.legs[v.leg]; l != nil && l.phase != phaseOpen && now.Sub(v.at) < c.plan.Aging {
+		if l := c.legs[v.leg]; l != nil && l.phase != phaseOpen && !v.again && now.Sub(v.at) < c.plan.Aging {
 			continue
 		}
 		delete(c.local, k)
@@ -1244,6 +1253,27 @@ func (c *vpcCore) heard(hs []vpcHeard, now time.Time) {
 	for part := range slices.Chunk(news, vpcBatch) {
 		c.out = append(c.out, vpcMsg{MACs: part})
 	}
+}
+
+// flushed follows a topology change of the spanning tree: what is known of the addresses
+// behind a leg, from either router, is worth nothing any more. The bridge forgets what it
+// learned, but not the entries that this router wrote: with them the frames would go on to
+// where the network blocks them. Without them the frames are flooded until the address is heard.
+func (c *vpcCore) flushed(port string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := c.legOf(port)
+	if id == 0 {
+		return
+	}
+	c.legs[id].flushed = now
+	for k, v := range c.local {
+		if v.leg == id {
+			v.again = true
+			c.local[k] = v
+		}
+	}
+	maps.DeleteFunc(c.remote, func(_ vpcMACKey, r vpcRemote) bool { return r.leg == id })
 }
 
 func (c *vpcCore) remoteMAC(x vpcMACMsg, now time.Time) {
@@ -1281,7 +1311,7 @@ func (c *vpcCore) places() map[vpcMACKey]string {
 		return c.plan.PeerLink
 	}
 	for k, v := range c.local {
-		if l := c.legs[v.leg]; v.leg != 0 && l != nil && l.phase != phaseOpen && !dead {
+		if l := c.legs[v.leg]; v.leg != 0 && !v.again && l != nil && l.phase != phaseOpen && !dead {
 			out[k] = c.plan.PeerLink
 		}
 	}

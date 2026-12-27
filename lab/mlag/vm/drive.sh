@@ -23,6 +23,17 @@ for mode in $MODES; do
   want 20 "$mode: d blocks its two single cables, not the bundle" "[ \$(dstate xa 10) = blocking ] && [ \$(dstate xb 10) = blocking ] && [ \$(dstate po1 10) = forwarding ]"
   chk "$mode: every broadcast arrives once" floods
 
+  if [ $PART = legs ]; then
+    trace start
+    for i in $(seq $REPEAT); do for r in a b; do
+      watch a 10; watch b 10; sleep 1; echo "--- $mode: $r's leg, $i: down $(date +%s.%N | cut -c1-14)"; cable down leg-$r
+      want 15 "$mode: without $r's leg every host reaches the others" pings
+      sleep 5; echo "up $(date +%s.%N | cut -c1-14)"; cable up leg-$r
+      want 40 "$mode: with it again" "ready && pings"
+      sleep 5; A=$(lost a 10); B=$(lost b 10); echo "lost, of 0.1 s: $A to a, $B to b"; gaps a 10; gaps b 10
+    done; done
+    trace stop; continue
+  fi
   if [ $PART = all ]; then
   echo "--- $mode: d is the root"
   prio d 0
@@ -45,7 +56,7 @@ for mode in $MODES; do
   sec=$(secondary); pri=b; [ $sec = b ] && pri=a
   watch a 10; watch b 10; sleep 1; cable down peer
   want 20 "$mode: the secondary leaves its vPC, and hangs on its single cable" "! vpc_up $sec && vpc_up $pri && [ \$(dstate x$sec 10) = forwarding ] && pings"
-  chk "$mode: every broadcast arrives once" floods
+  want 15 "$mode: every broadcast arrives once" floods # d may still be on its way to the other cable
   cable up peer
   want 60 "$mode: the peer link is back" tidy
   echo "lost, of 0.1 s: $(lost a 10) to a, $(lost b 10) to b; twice: $(dup a 10) $(dup b 10)"; dups a 10; dups b 10

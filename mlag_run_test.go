@@ -401,6 +401,42 @@ func TestVPCStuckKernel(t *testing.T) {
 	x.halt()
 }
 
+// vpcMACs is a kernel that does nothing but take entries.
+type vpcMACs struct {
+	vpcStuck
+	placed chan string
+}
+
+func (k vpcMACs) Heard(vpcPlan, time.Time) ([]vpcHeard, map[vpcMACKey]vpcEntry, error) {
+	return nil, map[vpcMACKey]vpcEntry{}, nil
+}
+func (k vpcMACs) Place(m vpcMACKey, port string) error {
+	select {
+	case k.placed <- port:
+	default:
+	}
+	return nil
+}
+
+// An address that the other router tells of is written at once, not at the next look.
+func TestVPCWritesNewsAtOnce(t *testing.T) {
+	t.Parallel()
+	p, _ := planVPC(mustIOS(t, vpcTestConfig))
+	k := vpcMACs{placed: make(chan string, 1)}
+	x := newVPCRuntime(p, k, 5, [6]byte{2, 0, 0, 0, 0, 1}, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	x.core.observed(vpcObs{Link: true, At: time.Now()}, time.Now())
+	x.core.connected(time.Now())
+	go x.slow(ctx) // looks for the first time after a second
+	x.told(vpcMsg{MACs: []vpcMACMsg{{MAC: "02:00:00:00:00:09", VLAN: 10}}})
+	select {
+	case <-k.placed:
+	case <-time.After(700 * time.Millisecond):
+		t.Fatal("nothing was written within 0.7 s")
+	}
+}
+
 func TestVPCShow(t *testing.T) {
 	heard := 300
 	st := VPCStatus{Domain: 7, State: "up", Role: "primary", Priority: 100, SystemMAC: "02:76:70:63:00:07", PeerRole: "secondary", PeerPriority: 200, Session: true,
