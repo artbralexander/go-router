@@ -160,7 +160,7 @@ type evRig struct {
 }
 
 func evTestPlan(pe string, evis ...int) *evMPLSPlan {
-	p := &evMPLSPlan{PE: ip(pe), ASN: 65000}
+	p := &evMPLSPlan{PE: ip(pe), ID: ip(pe), ASN: 65000}
 	for i, id := range evis {
 		x := evInstPlan{ID: uint32(id), RD: rdIP(ip(pe), uint16(id)), Imp: []uint64{routeTarget(65000, uint32(id))}, Exp: []uint64{routeTarget(65000, uint32(id))},
 			Bridge: 10 + 10*i, ACs: []string{"po1", "s1"}, Aging: 300, MTU: 1500}
