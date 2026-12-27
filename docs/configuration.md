@@ -6133,6 +6133,7 @@ ethernet ring g8032 METRO
   inclusion-list vlan-ids 10,20
   aps-channel
    vlan 99
+```
 
 Multichassis port-channels, described in [vpc.md](vpc.md). Off by default:
 

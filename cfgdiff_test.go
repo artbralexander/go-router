@@ -1038,3 +1038,35 @@ func TestDiffKnownStillThere(t *testing.T) {
 		}
 	}
 }
+
+// TestDocsCodeFences: every code block of the documentation is closed. After a lost fence,
+// text and examples change places: docExamples would skip every example that follows,
+// without a word.
+func TestDocsCodeFences(t *testing.T) {
+	needDocs(t)
+	files, _ := filepath.Glob("docs/*.md")
+	for _, f := range append(files, "README.md", "AGENTS.md") {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue // not in every build context
+		}
+		open := 0
+		for i, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+			switch {
+			case strings.HasPrefix(l, "```") && open == 0:
+				open = i + 1
+			case strings.HasPrefix(l, "```"):
+				if l != "```" {
+					t.Errorf("%s:%d: a code block starts inside the one of line %d", f, i+1, open)
+				}
+				open = 0
+			case open > 0 && strings.HasPrefix(l, "| `"):
+				t.Errorf("%s:%d: a table inside the code block of line %d: is its end missing?", f, i+1, open)
+				open = 0
+			}
+		}
+		if open > 0 {
+			t.Errorf("%s:%d: the code block has no end", f, open)
+		}
+	}
+}

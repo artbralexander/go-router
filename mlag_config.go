@@ -494,7 +494,7 @@ func addVPCGrammar(g map[string]*cliNode) {
 						d.ReloadDelay = 0
 					}
 				}))),
-		).negatable().set(func(b *iosB, t []string) error { b.c.VPC.NoAutoRecovery = t[0] == "no"; return nil }),
+		).negatable().set(func(b *iosB, t []string) error { b.c.VPC.NoAutoRecovery = t[0] == "no"; return nil }).many(), // beside its delay
 		kw("peer-switch", "Both routers are one bridge for the spanning tree, and both send its BPDUs").set(func(b *iosB, _ []string) error {
 			b.c.VPC.PeerSwitch = true
 			return nil
