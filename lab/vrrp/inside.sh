@@ -56,8 +56,18 @@ for i in 1 2; do
 done
 ip -n inet addr add 198.51.100.1/32 dev lo
 ip -n inet addr add 2001:db8:99::1/128 dev lo
-ip -n inet route add 192.0.2.0/24 nexthop via 10.0.1.1 nexthop via 10.0.2.1
-ip -n inet -6 route add 2001:db8:1::/64 nexthop via 2001:db8:91::1 nexthop via 2001:db8:92::1
+# The way back of the packets. "inet" stands for the routers upstream, which send nothing to a
+# router that left or whose link is down. The kernel would: it chooses the way by a hash with a
+# random seed per boot, and a router that has stopped keeps its addresses.
+way_back() { # both|r2
+	v4="nexthop via 10.0.1.1 nexthop via 10.0.2.1" v6="nexthop via 2001:db8:91::1 nexthop via 2001:db8:92::1"
+	[ "$1" = both ] || v4="via 10.0.2.1" v6="via 2001:db8:92::1"
+	for net in 192.0.2.0/24; do ip -n inet route replace $net $v4; done
+	ip -n inet -6 route del 2001:db8:1::/64 2>/dev/null
+	ip -n inet -6 route add 2001:db8:1::/64 $v6
+}
+ns inet sh -c 'for d in all up1 up2; do for v in 4 6; do echo 1 >/proc/sys/net/ipv$v/conf/$d/ignore_routes_with_linkdown; done; done'
+way_back both
 
 vrfdef= member=
 if [ -n "$vrf" ]; then
@@ -143,6 +153,7 @@ rconf r2 "event manager applet TAKEOVER" ' event syslog pattern "VRRP state.* in
 	" action 1.0 script /tmp/eem.sh" ' action 2.0 cli command "show vrrp brief"' >/dev/null
 check "event manager: the applet is registered" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show event manager policy registered' | grep -q 'TAKEOVER .*syslog pattern'"
 echo "== master loss =="
+way_back r2
 kill -TERM $pid_r1
 wait $pid_r1 2>/dev/null
 wait_for 5 "r2 takes over ipv4" is r2 IPv4 1 MASTER
@@ -159,6 +170,7 @@ echo "== preemption with delay =="
 start r1
 sleep 2
 check "r1 waits for its preempt delay" is r2 IPv4 1 MASTER
+way_back both
 wait_for 10 "r1 preempts after the delay" is r1 IPv4 1 MASTER
 wait_for 5 "r2 back to backup" is r2 IPv4 1 BACKUP
 wait_for 5 "host back on r1" sh -c "ip netns exec h ping -c1 -W1 198.51.100.1 && ip -n h neigh show 192.0.2.254 | grep -q $(mac r1)"
