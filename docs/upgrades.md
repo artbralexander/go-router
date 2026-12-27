@@ -512,6 +512,10 @@ changes.
   or a duplicate address that went unnoticed before.
 - Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
   spread over both.
+- Two cases are fixed in which the bridge had no entry for a remote MAC although `show evpn mac` had
+  one, so that its frames were flooded until its route changed: when a static address here gave way to a static one
+  of another VTEP, and when the kernel removed the entry by itself, because it had been learned on a port that then
+  went down. Such an entry is written again now ([evpn.md](evpn.md)).
 
 ### Interfaces of VNIs
 

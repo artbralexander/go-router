@@ -366,6 +366,10 @@ func (m *evpnMPLS) delPW(name string) {
 // remove ends an instance: its routes, those of others in it, and its devices.
 func (m *evpnMPLS) remove(v *evpnVNI) {
 	e := m.e
+	if v.gw != nil {
+		v.gw.unpair() // evpn_multisite.go
+	}
+	e.gates.setPEs(v.mpls.plan.Bridge, nil)
 	e.irb.forget(v)
 	for mac := range v.local {
 		e.dropLocal(v, mac)
@@ -580,6 +584,11 @@ func (m *evpnMPLS) imet(v *evpnVNI, n nlri, p *evpnProg) {
 		delete(i.imets, n)
 	}
 	m.syncPE(v, pe)
+	pes := map[netip.Addr]bool{}
+	for _, p := range i.imets {
+		pes[p.vtep] = true
+	}
+	m.e.gates.setPEs(i.plan.Bridge, pes)
 }
 
 type evImet evpnProg

@@ -3,7 +3,8 @@
 bgprouter is a VXLAN tunnel endpoint (VTEP) with a BGP EVPN control plane
 (RFC 7432, RFC 8365). It extends layer-2 segments between VTEPs over an IP underlay.
 Type-5 routes belong to VRFs and are covered in [vrf-vpn.md](vrf-vpn.md); gateways in the
-VNIs, the addresses of hosts and ARP suppression in [evpn-irb.md](evpn-irb.md).
+VNIs, the addresses of hosts and ARP suppression in [evpn-irb.md](evpn-irb.md); a VNI that
+continues in an MPLS network in [evpn-multisite.md](evpn-multisite.md).
 
 The code is in [evpn.go](../evpn.go) (control plane), [evpn_msg.go](../evpn_msg.go)
 (route encoding) and [dp_linux.go](../dp_linux.go) (kernel bridge, VXLAN and FDB over
@@ -84,6 +85,10 @@ as `MM:N`. A route marked *sticky* (a static MAC of another VTEP) is never overr
 **A segment that fails** takes the MACs and host routes behind it along with one message; see
 [mass withdrawal](evpn-multihoming.md#how-it-works).
 
+**Lost entries.** The router compares the bridge's table with its own every second. An entry of a
+remote MAC that has gone (another host used the address, and its port went down) is written again, at
+most once a minute; until then frames to it are flooded.
+
 **Duplicate addresses.** If a MAC moves to this VTEP more than 5 times in 180 seconds,
 two hosts use one address or there is a loop. The router logs `duplicate mac` and leaves
 the MAC where the other VTEP says it is for 180 seconds; after that it may move again.
@@ -132,8 +137,10 @@ l2vpn evpn
 
 With the [VPP dataplane](vpp.md#layer-2-vnis-type-2-and-type-3) the entry is in VPP. It is written
 and removed with the port's administrative state there: VPP does not report a lost carrier, so a
-pulled cable alone does not withdraw the route. Static MACs are for VNIs; an
-[EVPN over MPLS](evpn-mpls.md) instance has none. JSON: `static_macs` of the VNI, with `mac` and
+pulled cable alone does not withdraw the route. Static MACs are for VNIs, also for one
+that is joined to other sides in a [bridge domain](evpn-multisite.md): `interface` is then an interface of the
+bridge domain, and the PEs hear of the address too. An [EVPN over MPLS](evpn-mpls.md) instance without a
+VNI has none. JSON: `static_macs` of the VNI, with `mac` and
 `interface`.
 
 ## With the VPP dataplane

@@ -222,6 +222,7 @@ func (m *MainRIB) FailLink(ifindex int, down bool) int {
 	} else {
 		delete(m.deadIf, ifindex)
 	}
+	m.notify() // LiveTransport has changed
 	m.failing()
 	return m.switchover()
 }

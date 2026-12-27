@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,7 +56,11 @@ type l2pwState struct {
 	txSaved      []byte      // the tx counters while the pseudowire is down
 	rxSaved      []byte      // the rx counters while it has no label
 	wire         int         // evWirePort: the group in the map
+	bridge       int         // the bridge domain it is in
 	l2tp         *l2tpKernel // an L2TPv3 pseudowire (l2tp_linux.go)
+	// watchRedirects: the counters at the last look
+	watched, warned bool
+	decaps, arrived uint64
 }
 
 type l2xcState struct {
@@ -76,10 +82,18 @@ type linuxL2DP struct {
 	decID         uint32
 	core          map[string]int // where our decapsulation program is attached
 	coreTC        map[string]int // core interfaces with VLAN subinterfaces: tc, not XDP
-	pws           map[string]*l2pwState
-	bridges       map[int]bool
-	routed        map[int]bool // bridge domains with an interface
-	xcs           map[string]*l2xcState
+	// l2vpn_xdp_linux.go: the hooks
+	xdpMode     string // configured; "" is auto
+	hooks       map[string]l2Decided
+	noNative    string // why no driver may decapsulate
+	coreWant    []string
+	netdev      *nlSock
+	netdevID    uint16
+	netdevTried bool
+	pws         map[string]*l2pwState
+	bridges     map[int]bool
+	routed      map[int]bool // bridge domains with an interface
+	xcs         map[string]*l2xcState
 	// L2TPv3 (l2tp_linux.go): the kernel's netlink family, the last tunnel ID given
 	// out, the packet filter in place
 	gen      *nlSock
@@ -95,7 +109,7 @@ type linuxL2DP struct {
 func newL2Dataplane() (l2Dataplane, error) {
 	l2vpnCleanupStale()
 	d := &linuxL2DP{rx2: -1, tx: -1, rx: -1, xc: -1, enc: -1, dec: -1, xcp: -1, dtc: -1,
-		core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, routed: map[int]bool{}, xcs: map[string]*l2xcState{},
+		hooks: map[string]l2Decided{}, core: map[string]int{}, coreTC: map[string]int{}, pws: map[string]*l2pwState{}, bridges: map[int]bool{}, routed: map[int]bool{}, xcs: map[string]*l2xcState{},
 		l2tpNext: l2tpRandomID()}
 	err := d.init()
 	if err != nil {
@@ -163,6 +177,10 @@ func (d *linuxL2DP) closeFDs() {
 		d.gen.Close()
 		d.gen = nil
 	}
+	if d.netdev != nil {
+		d.netdev.Close()
+		d.netdev = nil
+	}
 	if d.nl != nil {
 		d.nl.Close()
 		d.nl = nil
@@ -182,14 +200,17 @@ func (d *linuxL2DP) closeFDs() {
 func (d *linuxL2DP) SetCore(ifaces []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.coreWant = slices.Clone(ifaces)
+	d.watchRedirects()
+	return d.setCore(ifaces)
+}
+
+func (d *linuxL2DP) setCore(ifaces []string) error {
 	var errs []error
+	wasNative := d.native()
 	want := map[string]bool{}
 	parents := l2vlanParents(d.nl)
-	for name := range macsecRT.view.Load().ports { // XDP would see the packets encrypted
-		if idx, err := ifIndex(name); err == nil {
-			parents[idx] = true
-		}
-	}
+	secured := macsecRT.view.Load().ports // XDP would see the packets encrypted
 	for _, name := range ifaces {
 		want[name] = true
 		idx, err := ifIndex(name)
@@ -199,7 +220,9 @@ func (d *linuxL2DP) SetCore(ifaces []string) error {
 			errs = append(errs, fmt.Errorf("l2vpn: core interface %s: %w", name, err))
 			continue
 		}
-		if parents[idx] {
+		_, sec := secured[name]
+		hook := d.hookOf(name, idx, parents[idx], sec)
+		if hook == l2HookTC {
 			if i, ok := d.core[name]; ok { // XDP before: a VLAN subinterface appeared
 				d.detachDec(i)
 				delete(d.core, name)
@@ -224,11 +247,13 @@ func (d *linuxL2DP) SetCore(ifaces []string) error {
 			errs = append(errs, fmt.Errorf("l2vpn: core interface %s: %w", name, err))
 			continue
 		}
-		if id == d.decID {
+		if id == d.decID && flags == l2XDPFlags(hook) {
 			d.core[name] = idx
 			continue
 		}
-		if id != 0 {
+		if id == d.decID { // another hook now; the kernel allows one at a time
+			_ = xdpSet(idx, -1, flags)
+		} else if id != 0 {
 			other, _ := bpfProgNameByID(id)
 			if other != pwDecName {
 				if other == "" {
@@ -238,11 +263,11 @@ func (d *linuxL2DP) SetCore(ifaces []string) error {
 				delete(d.core, name)
 				continue
 			}
-			if flags != xdpFlagsSKB { // a stale one of ours in another mode
+			if flags != l2XDPFlags(hook) { // a stale one of ours in another mode
 				_ = xdpSet(idx, -1, flags)
 			}
 		}
-		if err := xdpSet(idx, d.dec, xdpFlagsSKB); err != nil {
+		if err := d.attachDec(name, idx, hook); err != nil {
 			errs = append(errs, fmt.Errorf("l2vpn: attach %s to %s: %w", pwDecName, name, err))
 			delete(d.core, name)
 			continue
@@ -260,6 +285,10 @@ func (d *linuxL2DP) SetCore(ifaces []string) error {
 			_ = l2tcDetach(d.nl, idx, pwDecTCName)
 			delete(d.coreTC, name)
 		}
+	}
+	maps.DeleteFunc(d.hooks, func(name string, _ l2Decided) bool { return !want[name] })
+	if wasNative && !d.native() {
+		d.collect(false)
 	}
 	return errors.Join(errs...)
 }
@@ -338,7 +367,7 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 		d.saveTx(st)
 		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(st.outer)), nil)
 	}
-	st.outer, st.inner = outer, inner
+	st.outer, st.inner, st.bridge = outer, inner, p.Bridge
 	l2TxOffloadsOff(innerName)
 	l2TxOffloadsOff(outerName)
 	for _, i := range []int{outer, inner} {
@@ -379,7 +408,7 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 	if err := l2nlSetUp(d.nl, inner, p.Up); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", innerName, err)
 	}
-	return nil
+	return d.afterPW(st)
 }
 
 // setEncap programs the outer end: MPLS with the eBPF programs (a pseudowire, or a
@@ -496,7 +525,7 @@ func (d *linuxL2DP) setLocalPW(p l2PWPlan) error {
 	if err := l2nlSetUp(d.nl, outer, p.Up); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
 	}
-	return nil
+	return d.afterPW(st)
 }
 
 // saveTx keeps the tx counters of a pseudowire whose map entry goes away.
@@ -640,6 +669,11 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	}
 	want := map[string]bool{}
 	var errs []error
+	for _, st := range d.pws { // devices that another user of the bridge made, before it was made again
+		if st.bridge == b.ID && !st.local && st.inner != 0 && l2linkMaster(st.inner) != br {
+			errs = append(errs, l2nlSetMaster(d.nl, st.inner, br), l2nlBrportIsolated(d.nl, st.inner, true))
+		}
+	}
 	for _, ac := range b.Interfaces {
 		want[ac] = true
 		idx, err := ifIndex(ac)
@@ -660,7 +694,8 @@ func (d *linuxL2DP) SetBridge(b l2BridgePlan) error {
 	}
 	// ports no longer listed leave; the pseudowires' inner ends are ours and stay
 	for _, port := range l2bridgePorts(d.nl, br) {
-		if want[port.name] || ownedDevice(port.name, l2vpnAlias) {
+		// a VNI's device too (evpn_multisite_linux.go)
+		if want[port.name] || ownedDevice(port.name, l2vpnAlias) || ownedDevice(port.name, evpnBridgeAlias) {
 			continue
 		}
 		if err := l2nlSetMaster(d.nl, port.index, 0); err != nil {
@@ -981,8 +1016,11 @@ func l2vpnCleanupStale() {
 			if err := nl.request(syscall.RTM_DELLINK, 0, ifInfoMsg(ifc.Index, 0, 0)); err == nil {
 				slog.Info("l2vpn: removed a device left by an earlier run", "interface", ifc.Name)
 			}
-			continue
 		}
+	}
+	// Only then the programs: one on a port may be what keeps a forwarder that died from
+	// forwarding (evpn_lease.go), as long as the bridge is there.
+	for _, ifc := range ifs {
 		if id, flags, err := xdpAttached(ifc.Index); err == nil && id != 0 {
 			if name, err := bpfProgNameByID(id); err == nil && name == pwDecName {
 				if xdpSet(ifc.Index, -1, flags) == nil {

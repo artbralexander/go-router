@@ -106,7 +106,8 @@ type evpnStatic struct {
 	id   int
 }
 
-// limits is the plan without static MACs, for the instance that runs over MPLS.
+// limits is the plan without static MACs, for the instance that runs over MPLS: those of a
+// VNI in its bridge domain stay with the VNI (staticsAt).
 func (p mobilityPlan) limits() mobilityPlan { p.Static = nil; return p }
 
 // SetMobility gives a running instance changed limits and static MACs.
@@ -123,8 +124,18 @@ func (e *EVPN) SetMobility(p mobilityPlan) {
 	}
 }
 
+// staticsAt is who has the static MACs of a bridge: the VNI, also where the instance over
+// MPLS of the same bridge domain reads the bridge's table (evpn_multisite.go).
+func (e *EVPN) staticsAt(v *evpnVNI) (*EVPN, *evpnVNI) {
+	if g := v.gw; g != nil {
+		return g.x, g.xv
+	}
+	return e, v
+}
+
 // dropStatic removes the dataplane's entry of a static MAC.
 func (e *EVPN) dropStatic(v *evpnVNI, mac string) {
+	e, v = e.staticsAt(v)
 	s, ok := v.statics[mac]
 	if !ok {
 		return
@@ -136,13 +147,20 @@ func (e *EVPN) dropStatic(v *evpnVNI, mac string) {
 
 // withStatics replaces what the dataplane has learned about static MACs by where they are.
 func (e *EVPN) withStatics(v *evpnVNI, macs []localMAC) []localMAC {
+	e, v = e.staticsAt(v)
 	dp, ok := e.dp.(evpnStaticDataplane)
 	want := e.mobil.Static[v.vni]
 	if !ok || len(want) == 0 {
 		return macs
 	}
+	heard := map[string]bool{}
 	macs = slices.DeleteFunc(slices.Clone(macs), func(m localMAC) bool {
-		return !m.Ext && slices.ContainsFunc(want, func(s EVPNStaticMAC) bool { return s.MAC == m.MAC.String() })
+		k := m.MAC.String()
+		if m.Ext || !slices.ContainsFunc(want, func(s EVPNStaticMAC) bool { return s.MAC == k }) {
+			return false
+		}
+		heard[k] = true
+		return true
 	})
 	for _, s := range want {
 		id, up := dp.AccessPort(v, s.Interface)
@@ -156,21 +174,23 @@ func (e *EVPN) withStatics(v *evpnVNI, macs []localMAC) []localMAC {
 		if err != nil {
 			continue
 		}
-		macs = append(macs, localMAC{MAC: mac, Port: s.Interface, Static: true, portID: id})
+		macs = append(macs, localMAC{MAC: mac, Port: s.Interface, Static: true, heard: heard[s.MAC], portID: id})
 	}
 	return macs
 }
 
 // placeStatics makes the dataplane hold the static MACs that are here, and no others.
 func (e *EVPN) placeStatics(v *evpnVNI, macs []localMAC) {
+	local := v.local // of the instance that reads the bridge's table
+	e, v = e.staticsAt(v)
 	for mac := range v.statics {
-		if l := v.local[mac]; l == nil || !l.static {
+		if l := local[mac]; l == nil || !l.static {
 			e.dropStatic(v, mac)
 		}
 	}
 	for _, m := range macs {
 		k, s := m.MAC.String(), evpnStatic{m.Port, m.portID}
-		if !m.Static || v.statics[k] == s || v.local[k] == nil || !v.local[k].static {
+		if !m.Static || v.statics[k] == s || local[k] == nil || !local[k].static {
 			continue
 		}
 		e.dropStatic(v, k)

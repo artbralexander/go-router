@@ -659,11 +659,13 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return struct {
 				E   evpnBase
+				GW  []gwPlan
+				S   uint64
 				MH  mhPlan
 				IRB irbPlan
 				Mob mobilityPlan
 				Mc  mcPlan
-			}{evpnBaseOf(c), planMH(c), planIRB(c), planMobility(c), planMcast(c)}
+			}{evpnBaseOf(c), planGateways(c), c.EVPN.Site, planMH(c), planIRB(c), planMobility(c), planMcast(c)}
 		},
 		// the segments change in place (evpn_mh.go)
 		restart: func(old, new *Config) string {
@@ -674,6 +676,8 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		update: func(_, c *Config) error {
 			if r.evpn != nil {
+				r.evpn.SetGateways(planGateways(c), c.EVPN.Site)
+				pairGateways(r.evpn, r.evpnMPLS)
 				r.evpn.SetMH(planMH(c))
 				r.evpn.SetIRB(planIRB(c)) // gateways and hosts (evpn_irb.go)
 				r.evpn.SetMobility(planMobility(c))
@@ -697,7 +701,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			var e *EVPN
 			if err == nil {
-				e, err = newEVPN(c.EVPN, r.bgp, c.routerID, dp)
+				cfg := *c.EVPN
+				cfg.VNIs = c.evpnVNIs()
+				e, err = newEVPN(&cfg, r.bgp, c.routerID, dp)
 			}
 			if err != nil {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
@@ -718,7 +724,10 @@ func (r *Router) units(old, target *Config) []*unit {
 					}
 				}
 			}
+			r.shareEVPN(e, r.evpnMPLS)
+			e.SetGateways(planGateways(c), c.EVPN.Site)
 			r.evpn = e
+			pairGateways(e, r.evpnMPLS)
 			r.onStop("evpn", func() {
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
@@ -791,12 +800,14 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
 	add(ldpAlloc)
 
+	add(r.l2vpnXDPUnit())
+
 	// L2VPN: pseudowires and VPLS over the MPLS core, and L2TPv3 pseudowires over IP,
 	// which need neither MPLS nor LDP. Restarted with LDP or BGP, updated in place
 	// otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
-			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() || c.evpnBridgesOnly() {
+			if c.L2VPN == nil || c.MPLS == nil && !c.L2VPN.usesL2TP() && !c.vniBridges() || c.evpnBridgesOnly() {
 				return nil
 			}
 			return l2vpnSpecOf(c)
@@ -810,6 +821,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				return r.optional("l2vpn", fmt.Errorf("l2vpn dataplane: %w", err))
 			}
 			l := newL2VPN(c, r.ldp, r.bgp, r.mrib, dp, slog.Default().With("proto", "l2vpn"))
+			l.gates = r.gates
+			l.gates.attach(l.Kick)
 			r.l2vpn = l
 			r.onStop("l2vpn", func() {
 				if l.bgp != nil {

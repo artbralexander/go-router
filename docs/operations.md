@@ -1766,6 +1766,10 @@ Log lines (all start with `l2vpn:`):
 | `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
 | `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
 | `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2vpn: decapsulation in the driver` | INFO | A core interface takes pseudowire and EVPN frames in its driver's XDP hook |
+| `l2vpn: the driver does not take the decapsulation, the generic hook has it` | WARN | `l2vpn xdp-mode native` is configured and the driver refused, with its error. Slower, nothing is lost |
+| `l2vpn: decapsulation moves to the generic hook` | WARN | A pseudowire's device cannot take frames from a driver; all core interfaces use the generic hook now |
+| `l2vpn: frames decapsulated in the driver do not arrive` | WARN | The counters rise and the pseudowire's device receives nothing. `l2vpn xdp-mode generic` helps; report the driver |
 | `l2tp: control connection up` / `down` | INFO | L2TPv3, with `path` (local and remote address, VRF) and the reason |
 | `l2tp: control socket` | WARN | The socket of a peer cannot be opened (no route, address missing); tried again every 3 seconds |
 | `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
@@ -1845,6 +1849,26 @@ lines of [multihoming](evpn-multihoming.md).
 kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:evpn-mpls` of
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
+
+## Gateways between VXLAN and MPLS
+
+Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
+
+| Symptom | What to check |
+|---|---|
+| A bridge domain is `idle` | The reason is on the line: the VNI has no block in `l2vpn evpn`, the instance or the VFI is not complete |
+| `Role: standby`, `waiting for a BGP session and its routes` | No session with the `l2vpn evpn` family is up, or a neighbor has not sent End-of-RIB (at most 30 seconds) |
+| `Role: standby` on every gateway | `Elected gateway` must be the same on all. `taking over from X, which still forwards`: X has not said yet that it stopped; look there |
+| `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
+| `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
+| `role of this gateway` changes, `this router stood still` in the log | The daemon did not run for longer than the BGP hold time or BFD allows: an overloaded or paused machine. The gateway left its bridge domains, and comes back like after a start. Longer timers (`neighbor X timers`) tolerate longer pauses |
+| Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
+| Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
+| An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is, on both sides, as long as `mac duplication limit` says (180 seconds by default). `clear evpn dup-addr` ends that at once |
+| A pseudowire is down with `the peer is in the EVPN instance of the bridge domain` | Normal: the two PEs use EVPN between them |
+
+Log lines: `evpn multisite: role of this gateway`, `vni joins its bridge domain`, `vni leaves its
+bridge domain`.
 
 ## Multicast VPN
 

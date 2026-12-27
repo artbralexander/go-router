@@ -101,6 +101,8 @@ func TestEVPNSRv6Idle(t *testing.T) {
 		"no locator":      {evi, "l2vpn evpn instance 10 vlan-based\n encapsulation srv6\n", "no locator"},
 		"another locator": {evi, "l2vpn evpn instance 10 vlan-based\n encapsulation srv6\n segment-routing srv6 locator NONE\n", "locator NONE is not defined"},
 		"no domain":       {" segment-routing srv6\n!\ninterface Loopback0", "!\ninterface Loopback0", "no interface is in the SR domain"},
+		"joined to VXLAN": {"bridge-domain 10\n", "l2vpn evpn\n vtep source 10.0.0.1\n vni 10100\nbridge-domain 10\n member vni 10100\n", "vni 10100: an instance over SRv6 is not joined"},
+		"joined to VPLS":  {"bridge-domain 10\n", "l2vpn vfi context SITES\n vpn id 30\nbridge-domain 10\n member vfi SITES\n", "vfi SITES: an instance over SRv6 is not joined"},
 		"MPLS second":     {"l2vpn evpn instance 10 vlan", "l2vpn evpn instance 20 vlan-based\n encapsulation mpls\nbridge-domain 20\n member evpn-instance 20\nl2vpn evpn instance 10 vlan", "instance 10 decides: srv6"},
 		"MPLS first":      {"l2vpn evpn instance 10 vlan", "l2vpn evpn instance 5 vlan-based\nbridge-domain 5\n member evpn-instance 5\nl2vpn evpn instance 10 vlan", "instance 5 decides: mpls"},
 	} {

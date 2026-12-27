@@ -310,6 +310,7 @@ treat it as confidential even without secrets. JSON: `POST /api/diag/tech-suppor
 | traceroute shows only `*` after the first hop | The path drops UDP high ports: `protocol icmp`. |
 | `% accepted on the router's local API socket only` | A diagnostic was asked for over the web listener; run it from the router's CLI. |
 | Capture shows nothing | Wrong direction (`in` versus `out`), a filter for the wrong family, or traffic offloaded to the flowtable or XDP fast path, which bypasses packet sockets for forwarded flows (`show firewall acceleration`). |
+| Capture on an `mpls ip` interface misses pseudowire or EVPN frames that arrive | XDP takes them before the capture. Capture on the attachment circuit, or see [the hook of the decapsulation](l2vpn.md#the-hook-of-the-decapsulation) |
 | `% too many diagnostics running` | 16 pings, traces or TCP tests already run; wait for one to end. |
 | Other sessions fail with `cannot reach router daemon` while a traceroute runs | Fixed: releases before this one held the API's state lock for the whole probe, so a configuration change waited for it and every request behind that change timed out. Upgrade; until then, Ctrl-C the probe or give `timeout 1` and fewer `probe`s. |
 

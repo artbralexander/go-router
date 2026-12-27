@@ -154,6 +154,7 @@ var csRules = map[string]string{
 	"ipv6 multicast-routing": "routing", "ipv6 pim": "routing", "ipv6 mld": "routing",
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
 	"fabric":     "routing", // EVPN anycast gateway
+	"evpn":       "routing", // EVPN multi-site
 	"redundancy": "redundancy", "fhrp": "redundancy", "vpc": "redundancy",
 	"crypto": "keys", "key": "keys", "wireguard": "keys",
 	"dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",

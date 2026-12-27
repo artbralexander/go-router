@@ -2454,6 +2454,7 @@ run over plain IP ([below](#l2tpv3-pseudowires)); VFIs with auto-discovery also 
 `router bgp`. The grammar follows IOS XE.
 
 ```
+l2vpn xdp-mode auto|native|generic      ! where received frames are taken off a core interface: in the driver or not (default auto; l2vpn.md)
 l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
 !
 pseudowire-class NAME                   ! settings shared by several pseudowires
@@ -2485,7 +2486,9 @@ l2vpn vfi context NAME                  ! a VPLS instance
 bridge-domain ID                        ! 1-16384: a learning bridge
  member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
  member vfi NAME                        ! at most one VFI
- member evpn-instance N                 ! or an EVPN instance over MPLS (evpn-mpls.md)
+ member access-vfi NAME                 ! the same VFI as a side of its own, next to a VNI
+ member evpn-instance N                 ! an EVPN instance over MPLS (evpn-mpls.md)
+ member vni VNI                         ! a VNI of EVPN over VXLAN, joined to the others (evpn-multisite.md)
  mac aging-time SECONDS                 ! 10-1000000, default 300
  no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
 !
@@ -4509,6 +4512,23 @@ JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`,
 `ethernet_segment` and `evpn_core_tracking` on the layer 2 port; in a segment `redundancy`,
 `df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
+
+## Joining VXLAN to MPLS at layer 2
+
+```
+l2vpn evpn
+ vni 10100                              ! route targets toward the VTEPs; no "member interface"
+!
+bridge-domain 10
+ member vni 10100                       ! at most one
+ member evpn-instance 10                ! and/or "member vfi NAME" / "member access-vfi NAME"
+!
+evpn multisite border-gateway 100       ! 1-281474976710655: one of two or more gateways of this site
+```
+
+Without the last line this router must be the only gateway between the two sides; `no evpn
+multisite border-gateway` is the default. JSON: `evpn.multisite_site`; `vni` and `access_vfi` on an entry of
+`l2vpn.bridge_domains`. See [evpn-multisite.md](evpn-multisite.md).
 
 ## EVPN over MPLS and SRv6
 

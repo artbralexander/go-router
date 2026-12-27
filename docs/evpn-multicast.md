@@ -116,6 +116,8 @@ VNI 10100, bridge br10100: selective
 
 ## Limits
 
+- **Not in a bridge domain.** A VNI that is joined to MPLS or VPLS (`member vni`, see
+  [evpn-multisite.md](evpn-multisite.md)) floods, and `show l2vpn evpn multicast` says so.
 - **Linux 6.4 or newer** is needed for the kernel's multicast lists on VXLAN devices. On an
   older kernel the VNI goes on flooding toward the VTEPs, and `show l2vpn evpn multicast` says so;
   what this VTEP's hosts want is announced all the same.

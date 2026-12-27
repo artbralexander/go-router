@@ -20,6 +20,8 @@ type l2Share struct {
 	dp     l2Dataplane
 	users  []*l2User
 	bridge map[int]*l2User // who a bridge domain belongs to now
+	// xdpMode is "l2vpn xdp-mode" (l2vpn_xdp.go)
+	xdpMode string
 }
 
 // l2User is one user's view of the dataplane.
@@ -44,6 +46,9 @@ func (s *l2Share) open() (*l2User, error) {
 			return nil, err
 		}
 		s.dp, s.bridge = dp, map[int]*l2User{}
+		if x, ok := dp.(l2XDP); ok {
+			_ = x.SetXDPMode(s.xdpMode)
+		}
 	}
 	u := &l2User{l2Dataplane: s.dp, s: s, pws: map[string]bool{}, xcs: map[string]bool{}}
 	s.users = append(s.users, u)

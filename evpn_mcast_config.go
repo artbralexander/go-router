@@ -33,13 +33,15 @@ func (c *Config) hasEVPNMcast() bool {
 	return c.EVPN != nil && slices.ContainsFunc(c.EVPN.VNIs, func(v EVPNVNIConf) bool { return v.Multicast.on() })
 }
 
+// planMcast leaves out the VNIs in bridge domains (evpn_multisite.go): receivers behind the
+// pseudowires and the PEs are not known here, so everything is flooded.
 func planMcast(c *Config) mcPlan {
 	p := mcPlan{}
 	if c.EVPN == nil || c.BGP == nil {
 		return p
 	}
 	for _, v := range c.EVPN.VNIs {
-		if m := v.Multicast; m.on() {
+		if m := v.Multicast; m.on() && c.bridgeOfVNI(v.VNI) == nil {
 			q := mcVNIPlan{Routers: m.Routers, Delay: mcDelayDef, Limit: mcLimitDef}
 			if m.LeaveDelay != nil {
 				q.Delay = *m.LeaveDelay
@@ -155,6 +157,20 @@ func (p *PIM) hearProxy(ifname string, payload []byte) {
 }
 
 // ---------------------------------------------------------------- status
+
+// mcastFlooding adds the VNIs that have the feature but cannot use it.
+func (c *Config) mcastFlooding(st EVPNMcastStatus) EVPNMcastStatus {
+	if c == nil || c.EVPN == nil {
+		return st
+	}
+	for _, v := range c.EVPN.VNIs {
+		if b := c.bridgeOfVNI(v.VNI); b != nil && v.Multicast.on() {
+			st.VNIs = append(st.VNIs, EVPNMcastVNIStat{VNI: v.VNI, Bridge: l2BridgeName(b.ID), State: "flooding",
+				Reason: fmt.Sprintf("a member of bridge-domain %d", b.ID)})
+		}
+	}
+	return st
+}
 
 // EVPNMcastStatus is /api/evpn/multicast.
 type EVPNMcastStatus struct {
@@ -308,7 +324,7 @@ func (r *Router) registerEVPNMcastAPI(mux *apiMux) {
 			http.Error(w, "evpn not configured", 404)
 			return
 		}
-		apiJSON(w, r.evpn.mcast.status())
+		apiJSON(w, r.config().mcastFlooding(r.evpn.mcast.status()))
 	})
 	mux.HandleFunc("POST /api/evpn/multicast/clear", func(w http.ResponseWriter, q *http.Request) {
 		if r.evpn == nil {

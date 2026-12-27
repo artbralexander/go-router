@@ -644,7 +644,9 @@ packet counter since sampling started. Only received packets are sampled (ingres
 sampling, as most switches do), and frames the NIC received with a VLAN tag show it
 removed. A collector that is not listening answers with ICMP port unreachable; the agent
 then sends the datagram once more and otherwise counts a send error. Every configuration
-change restarts the agent (sequence numbers start again, which collectors accept).
+change restarts the agent (sequence numbers start again, which collectors accept). Pseudowire and
+EVPN frames that XDP takes off an MPLS core interface are not sampled there
+([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)).
 
 **VPP**: data sources stay kernel ports under `dataplane vpp` (`show dataplane`:
 *sFlow data source*), because the sampling sockets see only what the kernel receives.

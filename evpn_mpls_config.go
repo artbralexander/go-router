@@ -199,6 +199,11 @@ func planEVPNOver(c *Config, srv6 bool, lead *int) (*evMPLSPlan, []evIdle) {
 		switch {
 		case srv6 && c.srv6Lacks(&in, p) != "":
 			why = c.srv6Lacks(&in, p)
+		case srv6 && bd != nil && bd.VNI != 0:
+			// the gateway's routes and election have no SIDs (evpn_multisite.go)
+			why = fmt.Sprintf("bridge-domain %d has vni %d: an instance over SRv6 is not joined to VXLAN", bd.ID, bd.VNI)
+		case srv6 && bd != nil && bd.VFI != "":
+			why = fmt.Sprintf("bridge-domain %d has vfi %s: an instance over SRv6 is not joined to pseudowires", bd.ID, bd.VFI)
 		case !srv6 && !p.PE.Is4():
 			why = "no PE address: router-id " + c.EVPN.RouterID + " has no IPv4 address"
 		case bd != nil && in.PointToPoint:
@@ -263,13 +268,14 @@ func (c *Config) evpnBridgesOnly() bool {
 		!slices.ContainsFunc(l.BridgeDomains, func(b BridgeDomainConfig) bool { return !c.evpnBridge(b.ID) })
 }
 
-// pseudowires is the l2vpn section without the bridge domains of EVPN instances.
+// pseudowires is the l2vpn section without the bridge domains of EVPN instances. Those with
+// pseudowires too stay: the manager needs to know the bridge, which EVPN makes.
 func (c *Config) pseudowires() *L2VPNConfig {
 	if c.L2VPN == nil {
 		return nil
 	}
 	l := *c.L2VPN
-	l.BridgeDomains = slices.DeleteFunc(slices.Clone(l.BridgeDomains), func(b BridgeDomainConfig) bool { return c.evpnBridge(b.ID) })
+	l.BridgeDomains = slices.DeleteFunc(slices.Clone(l.BridgeDomains), func(b BridgeDomainConfig) bool { return c.evpnBridge(b.ID) && b.VFI == "" })
 	return &l
 }
 
@@ -371,9 +377,6 @@ func (c *Config) validateEVPNBridges() error {
 		user := fmt.Sprintf("bridge-domain %d", b.ID)
 		if b.EVPNInstance < 0 || b.EVPNInstance > 65535 {
 			return fmt.Errorf("%s: evpn-instance is outside 1-65535", user)
-		}
-		if b.VFI != "" {
-			return fmt.Errorf("%s: a vfi and an evpn-instance cannot be in one bridge-domain", user)
 		}
 		if o, dup := used[b.EVPNInstance]; dup {
 			return fmt.Errorf("evpn-instance %d is a member of bridge-domain %d and %d", b.EVPNInstance, o, b.ID)

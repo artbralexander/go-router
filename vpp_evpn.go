@@ -129,6 +129,9 @@ func vppEVPN(c *Config) (bool, string) {
 	if c.hasIRB() {
 		return false, "anycast gateways, ARP learning and suppression, and host routes need the kernel's bridge and neighbour table"
 	}
+	if len(planGateways(c)) > 0 {
+		return false, "a VNI in a bridge domain (EVPN multi-site) needs the kernel's bridge"
+	}
 	if c.hasEVPNMcast() {
 		return false, "selective multicast (multicast advertise enable) needs the kernel's IGMP and MLD snooping: VPP's bridge domains have none"
 	}

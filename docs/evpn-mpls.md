@@ -11,8 +11,8 @@ replace pseudowires in the same way. The same services run over IPv6 without lab
 EVPN over VXLAN is in [evpn.md](evpn.md), Ethernet segments in
 [evpn-multihoming.md](evpn-multihoming.md), gateways and host routes in
 [evpn-irb.md](evpn-irb.md), VPLS in [l2vpn.md](l2vpn.md), the MPLS core in [mpls.md](mpls.md)
-and [mpls-bgp.md](mpls-bgp.md). Both encapsulations can run on one router, but one bridge
-domain uses one of them.
+and [mpls-bgp.md](mpls-bgp.md). Both encapsulations can run on one router. One bridge
+domain can also join them, with each other and with a VPLS: [evpn-multisite.md](evpn-multisite.md).
 
 ## Configure it
 
@@ -65,7 +65,8 @@ header (14 octets) and up to four labels and the control word (20): an MTU of 16
 with 1500.
 
 The decapsulation runs on the interfaces with `mpls ip`, and on the connected interfaces
-toward the EVPN neighbors.
+toward the EVPN neighbors. `show l2vpn core` lists them, with the place it runs in: the network
+card's driver where that is possible ([l2vpn.md](l2vpn.md#the-hook-of-the-decapsulation)).
 
 ### A server on two PEs
 
@@ -279,6 +280,9 @@ needs. With `dataplane vpp` the kernel forwards these instances and their ports.
 
 **Limits of SRv6 only:**
 
+- **Not joined to VXLAN or pseudowires.** With `member vni`, `member vfi` or `member access-vfi` in its
+  bridge domain the instance stays idle and `show l2vpn evpn` gives the reason; the other members
+  run. [Joining](evpn-multisite.md) needs an instance over MPLS.
 - **Spanning tree and CDP frames do not cross.** The kernel's End.DX2 drops frames with a length
   instead of a type (IEEE 802.3). Do not build a loop through two services and trust in spanning
   tree to find it. LLDP, LACP and everything with an EtherType passes.
@@ -402,7 +406,9 @@ How it is built is in [vpp.md](vpp.md#ethernet-over-mpls).
 - The port of a point-to-point service on a single-active segment stays open when its PE's
   daemon dies. It joins two ports only, so nothing can loop, but frames of the site can still go in there.
 - PE addresses are IPv4 with MPLS and IPv6 with SRv6. Hosts and VRFs have IPv4 and IPv6.
-- Labelled transport uses one of several equal paths, and at most two labels.
+- Labelled transport uses one of several equal paths, and at most two labels. A path over a link that goes
+  down is given up at once, for pseudowires too. EVPN keeps the MAC addresses meanwhile. A
+  pseudowire stays up for one second and goes down when there is no other path by then.
 - No multicast routes (types 6 to 8): multicast is flooded.
 - FRR has no EVPN with MPLS labels. It works as P router and as route reflector, which the lab
   checks, but not as a PE.

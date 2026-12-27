@@ -9,7 +9,8 @@
   probe.py flows DSTIP PORT FLOWS PPS SECONDS
       UDP flows at PPS packets a second each, numbered
   probe.py sink PORT
-      per flow and in total: received, lost, duplicated, reordered, longest gap
+      per flow and in total: received, lost, duplicated, reordered, longest gap; stop it
+      after the flows have ended
 
 count and sink print "ready" when they listen and the result on SIGTERM.
 """
@@ -79,11 +80,14 @@ def count(ifaces, tags):
     print("ready", flush=True)
     seen = {t: collections.Counter() for t in tags}
     looked = time.monotonic()
-    while not stop:
-        if waiting and time.monotonic() - looked > 0.2:
+    while True:
+        if waiting and not stop and time.monotonic() - looked > 0.2:
             listen()
             looked = time.monotonic()
-        for s in select.select(socks, [], [], 0.2)[0]:
+        ready = select.select(socks, [], [], 0 if stop else 0.2)[0]
+        if stop and not ready:
+            break  # what had arrived is read
+        for s in ready:
             try:
                 b, addr = s.recvfrom(2048)
             except OSError:  # the interface is down
@@ -108,7 +112,7 @@ def flows(dst, port, n, pps, seconds):
     def one(k):
         i = k % n
         try:
-            ss[i].sendto(struct.pack("!III", i, k // n, pps) + bytes(100), (dst, port))
+            ss[i].sendto(struct.pack("!IIII", i, k // n, pps, pps * seconds) + bytes(96), (dst, port))
         except OSError:
             pass
 
@@ -121,19 +125,23 @@ def sink(port):
     s.bind(("", port))
     s.settimeout(0.2)
     print("ready", flush=True)
-    got, last, order, pps = collections.defaultdict(collections.Counter), {}, 0, 1
-    while not stop:
+    got, last, order, pps, sent = collections.defaultdict(collections.Counter), {}, 0, 1, 0
+    while True:
+        if stop:
+            s.settimeout(0)  # what has arrived is still read
         try:
             b = s.recv(2048)
-        except socket.timeout:
+        except (socket.timeout, BlockingIOError):
+            if stop:
+                break
             continue
-        f, q, pps = struct.unpack("!III", b[:12])
+        f, q, pps, sent = struct.unpack("!IIII", b[:16])
         got[f][q] += 1
         order += q < last.get(f, 0)
         last[f] = max(q, last.get(f, 0))
     total = lost = dup = hit = 0
     worst = 0
-    top = max(last.values(), default=0)
+    top = sent - 1  # not the last that arrived: flows that end early are lost too
     for f, c in got.items():
         total += len(c)
         dup += sum(c.values()) - len(c)

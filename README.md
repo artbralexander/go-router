@@ -64,6 +64,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn-multicast.md](docs/evpn-multicast.md) | Selective multicast in EVPN (RFC 9251): IGMP and MLD proxy, groups only to VTEPs with receivers |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/evpn-mpls.md](docs/evpn-mpls.md) | EVPN over MPLS: bridge domains over an LDP or BGP labelled core, segments, type 5 routes and symmetric IRB |
+| [docs/evpn-multisite.md](docs/evpn-multisite.md) | A bridge domain on VXLAN, EVPN over MPLS and VPLS at once: gateways between them, two gateways without a loop, moving a VPLS to EVPN |
 | [docs/mvpn.md](docs/mvpn.md) | Multicast VPN: IPv4 and IPv6 multicast of VRFs over an MPLS core, with BGP (RFC 6514) and ingress replication |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |

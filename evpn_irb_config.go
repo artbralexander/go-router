@@ -110,6 +110,14 @@ func planIRB(c *Config) irbPlan {
 	}
 	for i := range c.EVPN.VNIs {
 		vc := &c.EVPN.VNIs[i]
+		if b := c.bridgeOfVNI(vc.VNI); b != nil {
+			// hosts are routed by the instance over MPLS or elsewhere, not through the VNI
+			if vc.SuppressARP || vc.AdvertiseSVI || vc.DefaultGateway || vc.LocalLearning == "enable" {
+				p.Idle = append(p.Idle, irbIdle{VNI: vc.VNI, Why: fmt.Sprintf("suppress-arp, advertise-svi-ip, default-gateway and ip local-learning: the vni is a member of bridge-domain %d", b.ID)})
+			}
+			p.VNIs[vc.VNI] = irbVNI{Bridge: l2BridgeName(b.ID)}
+			continue
+		}
 		v := irbVNI{Bridge: evpnBridgeName(*vc), Suppress: vc.SuppressARP, SVI: vc.AdvertiseSVI, DefGW: vc.DefaultGateway}
 		if ic := c.ifaceByName(v.Bridge); ic != nil {
 			v.Gateway, _ = c.anycastGateway(*ic)

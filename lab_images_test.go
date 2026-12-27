@@ -49,6 +49,7 @@ func TestEveryLabHasASuite(t *testing.T) {
 		"frr-flap/verify.sh": "a long search for one production problem, run by hand",
 		"interas/run.sh":     "the inter-AS scenarios take hours in the VM, run by hand",
 		"l2vpn/run.sh":       "takes the VM image with two FRR versions, run by hand",
+		"l2vpn-xdp/run.sh":   "a benchmark, it passes no judgement, run by hand",
 	}
 	var labs []string
 	for _, g := range []string{"lab/*/verify.sh", "lab/*/run.sh", "lab/*/vm.sh"} {

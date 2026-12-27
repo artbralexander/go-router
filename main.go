@@ -62,6 +62,7 @@ type Router struct {
 	rstp       *RSTP
 	evpn       *EVPN
 	evpnMPLS   *EVPN // the instances over MPLS (evpn_mpls_unit.go)
+	gates      *bdGates
 	mvpn       *mvpn // multicast VPNs (mvpn_unit.go)
 	mvPIMs     mvPIMs
 	l2share    l2Share // the dataplane of l2vpn and evpnMPLS (l2vpn_share.go)
@@ -426,7 +427,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(), gates: newBDGates(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
@@ -1067,6 +1068,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, st)
 	})
 	r.registerEVPNMPLSAPI(mux)
+	r.registerMultisiteAPI(mux)
 	r.registerMVPNAPI(mux)
 	r.registerEVPNMcastAPI(mux)
 	mux.HandleFunc("GET /api/evpn/irb", func(w http.ResponseWriter, _ *http.Request) {
@@ -1105,6 +1107,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
 	r.l2tpAPI(mux)        // cli_l2tp.go
+	r.l2coreAPI(mux, js)  // l2vpn_xdp.go
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)

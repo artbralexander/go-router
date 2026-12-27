@@ -119,6 +119,28 @@ func TestEVPNMHKernel(t *testing.T) {
 	must(d.SetKnown("mhk0", m2, true))
 	must(d.SetKnown("mhk0", m2, false))
 	must(d.DelSegmentMAC(v, "mhk0", m2))
+	// entries of other VTEPs that are not in the bridge any more are reported, others not
+	lost := func() (out []string) {
+		macs, err := d.LocalFDB(v)
+		must(err)
+		for _, l := range macs {
+			if l.Gone {
+				out = append(out, l.MAC.String())
+			}
+		}
+		return out
+	}
+	m3 := hwaddr("02:00:00:00:00:03")
+	must(d.AddRemoteMAC(v, m3, a))
+	v.fdb = map[string]evpnFDB{m1.String(): {kind: fdbGroup}, m3.String(): {kind: fdbVTEP, vtep: a}}
+	if l := lost(); len(l) != 0 {
+		t.Errorf("lost %v", l)
+	}
+	must(d.DelRemoteMAC(v, m3, a))
+	if l := lost(); len(l) != 1 || l[0] != m3.String() {
+		t.Errorf("lost %v, not %s", l, m3)
+	}
+	v.fdb = nil
 	must(d.DelGroupMAC(v, m1))
 	wantCmd("bridge fdb show", false, m1.String(), m2.String())
 

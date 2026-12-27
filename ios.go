@@ -646,6 +646,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				}
 				return nil
 			}).with(evpnSegmentNode(), evpnInstanceNode())),
+		evpnGlobalNode(), // evpn_multisite_config.go
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -2898,6 +2899,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	srv6InterfaceLines(c, add)
 	renderSRv6(w, sep, c.SRv6) // srv6_config.go
 	renderMPLS(w, sep, c.MPLS)
+	if c.L2VPNXDP != "" {
+		w(0, "l2vpn xdp-mode %s", c.L2VPNXDP)
+		sep()
+	}
 	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
 	renderTE(w, sep, c.TE)                         // ios_te.go
 	renderPerfMeasure(w, sep, c.PerfMeasure)       // flexalgo_config.go
@@ -3360,6 +3365,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 	if e := c.EVPN; e != nil {
+		if e.Site != 0 {
+			w(0, "evpn multisite border-gateway %d", e.Site)
+		}
+	}
+	if e := c.EVPN; e != nil && !e.onlySite() {
 		// instances and segments have blocks of their own: a header that says nothing is not
 		// shown beside them, or it would stay when the last of them is removed
 		if !e.onlyBlocks() {

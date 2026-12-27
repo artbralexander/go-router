@@ -118,6 +118,7 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		}
 	}
 	var out []localMAC
+	there := map[string]bool{}
 	for _, m := range msgs {
 		if m.Header.Type != syscall.RTM_NEWNEIGH || len(m.Data) < 12 || m.Data[0] != syscall.AF_BRIDGE {
 			continue
@@ -126,9 +127,19 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		state := binary.NativeEndian.Uint16(m.Data[8:10])
 		attrs := parseAttrs(m.Data[12:])
 		mac, master := attrs[ndaLLAddr], attrs[ndaMaster]
-		if len(mac) != 6 || len(master) != 4 || int(binary.NativeEndian.Uint32(master)) != v.brIdx ||
-			idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 {
+		if len(mac) != 6 || len(master) != 4 || int(binary.NativeEndian.Uint32(master)) != v.brIdx {
 			continue
+		}
+		there[net.HardwareAddr(mac).String()] = true
+		if idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 {
+			continue
+		}
+		if _, known := ports[idx]; !known { // a pseudowire in the same bridge domain
+			if i, err := net.InterfaceByIndex(idx); err == nil && isPWPort(i.Name) {
+				ports[idx] = i.Name
+			} else {
+				ports[idx] = ""
+			}
 		}
 		l := localMAC{MAC: net.HardwareAddr(slices.Clone(mac)), Port: ports[idx], Ext: m.Data[10]&ntfExtLearned != 0}
 		if ci := attrs[ndaCacheInfo]; len(ci) >= 12 { // confirmed, used, updated
@@ -136,7 +147,7 @@ func (d *linuxEVPNDataplane) LocalFDB(v *evpnVNI) ([]localMAC, error) {
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return append(out, lostFDB(v, there)...), nil
 }
 
 func (d *linuxEVPNDataplane) AddSegmentMAC(_ *evpnVNI, port string, mac net.HardwareAddr) error {

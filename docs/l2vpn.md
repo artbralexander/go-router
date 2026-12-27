@@ -333,6 +333,9 @@ never go out on another pseudowire of the same VFI. The router enforces this wit
 Linux bridge: the inner end of every pseudowire is an *isolated* bridge port, and an
 isolated port forwards only to ports that are not isolated (the attachment circuits).
 
+A bridge domain with pseudowires can also have an EVPN instance or a VNI:
+[evpn-multisite.md](evpn-multisite.md) moves a VPLS to EVPN, or joins it to a VXLAN fabric.
+
 ## Dataplane
 
 Linux MPLS forwarding carries only IP, so two small eBPF programs put Ethernet frames
@@ -345,7 +348,8 @@ learning, flooding, ageing and VLANs.
   sends into the pseudowire gets an Ethernet header, the transport labels, the
   pseudowire label and the control word, and is redirected out of the core interface
   toward the next hop.
-- **Decapsulation**: `bgpr_pw_dec`, XDP in generic mode on every `mpls ip` interface.
+- **Decapsulation**: `bgpr_pw_dec`, an XDP program on every `mpls ip` interface, in the
+  network card's driver or in the kernel's generic hook ([which](#the-hook-of-the-decapsulation)).
   A frame whose bottom label is one of our pseudowire labels (possibly under an
   explicit null) loses its headers and is redirected into the pseudowire's outer end.
   Every other frame passes to the kernel unchanged.
@@ -374,9 +378,69 @@ learning, flooding, ageing and VLANs.
   removed. Devices without the alias are never touched.
 
 The transport labels come from the RIB: the labelled path to the peer's router ID. Without such a path the pseudowire stays down (`no labelled path to the
-peer`). Per-pseudowire counters (packets, bytes, drops, frames dropped for lack of a
+peer`). One that is up and loses its path goes down after a second: the routing protocol may
+have another path by then, and a pseudowire that goes down makes the bridge domain forget the
+MAC addresses behind it and takes the carrier from a `pw-ether` interface. Per-pseudowire counters (packets, bytes, drops, frames dropped for lack of a
 neighbor entry for the next hop) are kept in the eBPF maps and shown by
 `show l2vpn atom vc detail`.
+
+### The hook of the decapsulation
+
+The program that takes received pseudowire and EVPN frames off a core interface runs in one
+of three places. `show l2vpn core` says where, per interface, and why.
+
+| Hook | Where | Used for |
+|---|---|---|
+| `native` | in the network card's driver, before the kernel makes a packet of the frame | network cards whose driver has XDP, virtio included |
+| `generic` | in the kernel, after it made one, which then needs room in front and is often copied | software devices (veth, tap, bond), drivers without XDP, kernels before Linux 6.3 |
+| `tc` | behind the VLAN and MACsec processing | interfaces with VLAN subinterfaces or MACsec, whatever is configured |
+
+```
+l2vpn xdp-mode auto|native|generic        ! default auto
+```
+
+- `auto` chooses as in the table. `native` asks for the driver on software devices and older
+  kernels too. `generic` never uses the driver. A driver that refuses (it has no XDP, or the
+  MTU is too large for it) gets the generic hook, with the reason in `show l2vpn core`.
+- The choice is made once per interface. It changes only with the command, when the device is
+  another one, or when VLAN subinterfaces or MACsec come or go.
+- **Changing the hook can take the link down for a moment**: many drivers set up their queues
+  again when a program is attached to them or removed. With `auto` this happens when the
+  first pseudowire or EVPN instance starts and when the last one goes.
+- While a driver decapsulates, the inner ends of the veth pairs (of pseudowires, EVPN over
+  MPLS and [multicast VPNs](mvpn.md)) have GRO on and a
+  receive queue per CPU: without GRO they take no frames from a driver. If a pair cannot do
+  it, all interfaces go to the generic hook and the log says
+  `l2vpn: decapsulation moves to the generic hook`.
+- **Mirrors, samples and captures** on a core interface (`monitor session`, sFlow, packet
+  capture) do not see the frames that XDP takes, in the driver or in the generic hook. With
+  `tc` a capture and sFlow see them.
+- An interface can have one XDP program. One of somebody else, or the MPLS fast path
+  (`mpls forwarding backend ebpf-xdp`), keeps pseudowires from receiving there; `show l2vpn`
+  has the error.
+
+**What it brings**, measured with `lab/l2vpn-xdp/run.sh`: a pseudowire between two virtual
+machines on one host (virtio, 4 queues and CPUs), on a shared machine, so the numbers vary by
+tens of percent from run to run. **No physical card was measured.** If a
+card does worse with its driver's hook, or its driver misbehaves, turn the choice off with
+`l2vpn xdp-mode generic`: that is what every release before had. Medians of three rounds at
+the receiver, from one run:
+
+| Traffic | `generic` | `native` |
+|---|---|---|
+| TCP through the pseudowire, 1 flow | 728 Mbit/s | 1434 Mbit/s |
+| TCP through the pseudowire, 8 flows | 921 Mbit/s | 2224 Mbit/s |
+| Plain IP on the same port, TCP, 1 flow (3992 Mbit/s without a program) | 1554 Mbit/s | 4307 Mbit/s |
+
+Small frames (64 bytes) gave no steady result there: `native` was faster in two runs (364 to
+235 and 250 to 193 thousand frames per second) and slower in one (160 to 220). Between veth
+devices it was 7 to 33 % faster at every frame size. The generic hook also costs the port's
+ordinary traffic, as the last row shows.
+
+virtio leaves checksums between machines of one host unfinished. XDP in its driver turns that
+off, so the host finishes them: all frames arrived with good checksums, those with an
+unfinished inner checksum too. A virtio device that cannot turn it off refuses the program,
+and the generic hook is used.
 
 ### With the VPP dataplane
 
@@ -432,12 +496,12 @@ use its `server l2tp3`, which is up at once. It has not been tested against Cisc
   not received.
 - Route targets and VPLS IDs take the `ASN:NN` form only.
 - `tcpdump` on a core interface does not show received pseudowire frames that the XDP
-  program takes: generic XDP runs before the capture point. Capture on the
+  program takes: XDP, in the driver or generic, runs before the capture point. Capture on the
   pseudowire's outer end (`l2pwNo`, decapsulated frames) or on the remote side.
 - The core MTU must carry the customer frame plus 22 bytes (Ethernet, pseudowire label,
   control word) and 4 more per transport label or core VLAN tag: 1522 or more for
   1500-byte customer frames. Over a 1500-byte core the largest customer frame is 1492
   bytes (IP MTU 1478 on the CEs). Larger frames are dropped at the core interface, and
   TCP between the CEs stalls unless their MTU or MSS is lowered.
-- Kernel requirements: generic XDP, the tc `clsact` qdisc and the
+- Kernel requirements: XDP (`auto` uses the driver only from Linux 6.3 on), the tc `clsact` qdisc and the
   `bpf_skb_change_head` helper.
