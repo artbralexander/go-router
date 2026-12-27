@@ -784,6 +784,31 @@ func TestVPCMACs(t *testing.T) {
 	if p := w.b.c.places(); p[key(1)] != "po1" || len(p) != 1 {
 		t.Fatal(p)
 	}
+	// without the peer link no address is behind it: the frames are flooded, and a cable
+	// through another switch may take them
+	hear(w.a, h(1, "po1"), h(5, "eth5"))
+	hear(w.b, h(1, "po1"), h(6, "eth7"))
+	if p, q := w.a.c.places(), w.b.c.places(); p[key(6)] != "pl" || q[key(5)] != "pl" {
+		t.Fatal(p, q)
+	}
+	w.link = false
+	w.run(5 * time.Second)
+	hear(w.a, h(5, "eth5"))
+	hear(w.b, h(6, "eth7"))
+	for _, r := range []*vsRouter{w.a, w.b} {
+		for k, port := range r.c.places() {
+			if port == "pl" {
+				t.Errorf("%s: %s is sent to a peer link that is down", r.name, k.hw())
+			}
+		}
+	}
+	w.link = true
+	w.run(10 * time.Second)
+	hear(w.a, h(5, "eth5"))
+	hear(w.b, h(6, "eth7"))
+	if p, q := w.a.c.places(), w.b.c.places(); p[key(6)] != "pl" || q[key(5)] != "pl" {
+		t.Fatal("the peer link is back", p, q)
+	}
 }
 
 func TestVPCHelloCodec(t *testing.T) {

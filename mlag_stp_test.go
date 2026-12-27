@@ -603,3 +603,45 @@ func TestVPCPeerSwitchLive(t *testing.T) {
 		<-done
 	}
 }
+
+// One router changes its mode before the other: what the other says is about the trees of its
+// own mode, and must not close a port here. RSTP has one tree, and the state of an MST instance
+// was taken for the port's.
+func TestVPCModesDiffer(t *testing.T) {
+	r := newRSTP(mustIOS(t, strings.Replace(vpcTestConfig, "vlan 20\n", "vlan 20\n!\nspanning-tree mode rstp\n", 1)), newFakeRHost("a", 1, "po1", "po10"))
+	r.tick = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	rstpWait(t, "running", func() bool { return r.pair() != nil })
+	p := r.pair()
+	p.update(vpcSTPView{Follow: true, Session: 1, LinkUp: true, Open: map[string]bool{"po1": true}, PeerOpen: map[string]bool{"po1": true}})
+	state := func() int {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.want["po1"]
+	}
+	seq := uint32(0)
+	say := func(mode string, full bool, st ...vpcTreeState) {
+		seq++
+		p.message(&vpcSTPMsg{Mode: mode, Full: full, Seq: seq, States: st})
+	}
+	say("rstp", true, vpcTreeState{1, 0, kForwarding})
+	rstpWait(t, "the leg forwards", func() bool { return state() == kForwarding })
+	for range 20 { // the order in which trees are looked at is random
+		say("mst", true, vpcTreeState{1, 0, kForwarding}, vpcTreeState{1, 1, kBlocking})
+		say("rstp", false, vpcTreeState{1, 0, kForwarding}, vpcTreeState{1, 1, kBlocking})
+		if state() != kForwarding {
+			t.Fatal("a state of an MST instance closed the port")
+		}
+	}
+	say("mst", false, vpcTreeState{1, 0, kBlocking})
+	if state() != kForwarding {
+		t.Fatal("a state of another mode was taken")
+	}
+	say("rstp", false, vpcTreeState{1, 0, kBlocking})
+	if state() != kBlocking {
+		t.Fatal("the primary's state was not taken")
+	}
+}

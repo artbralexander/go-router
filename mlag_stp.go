@@ -100,6 +100,7 @@ type vpcBPDU struct {
 }
 
 type vpcSTPMsg struct {
+	Mode   string         `json:"mode,omitempty"` // of the sender: the trees' numbers mean something else in another
 	Ask    bool           `json:"ask,omitempty"`  // the receiver's whole table is wanted
 	Full   bool           `json:"full,omitempty"` // this is it: what is not in States is unknown
 	Seq    uint32         `json:"seq,omitempty"`  // of States
@@ -199,6 +200,7 @@ type vpcTrees struct {
 	e    stpPairEngine
 	io   vpcTreesIO
 	out  func(*vpcSTPMsg) bool // to the other router; false without a session
+	mode string                // the engine's
 	ownM [6]byte
 
 	op sync.Mutex // before the engine's lock
@@ -219,7 +221,9 @@ type vpcTrees struct {
 }
 
 func newVPCTrees(p vpcPlan, e stpPairEngine, mac [6]byte, io vpcTreesIO, out func(*vpcSTPMsg) bool) *vpcTrees {
-	t := &vpcTrees{e: e, io: io, out: out, ownM: mac, mac: mac, linkSt: map[int]int{}, legs: map[string]*vpcTreeLeg{}, now: time.Now}
+	send := out
+	out = func(m *vpcSTPMsg) bool { m.Mode = p.STP; return send(m) }
+	t := &vpcTrees{e: e, io: io, out: out, mode: p.STP, ownM: mac, mac: mac, linkSt: map[int]int{}, legs: map[string]*vpcTreeLeg{}, now: time.Now}
 	t.plan(p)
 	return t
 }
@@ -669,7 +673,12 @@ func (t *vpcTrees) message(m *vpcSTPMsg) {
 		}
 		settle = true
 	}
-	if t.view.Follow {
+	bpdus := m.BPDUs
+	if t.view.Follow && m.Mode != t.mode {
+		// one of the two changes its mode a moment before the other: these are other trees.
+		// The new engine tells its states when it starts, or when this router asks
+		bpdus = nil
+	} else if t.view.Follow {
 		if m.Full {
 			for _, l := range t.legs {
 				l.states, l.copies = map[int]int{}, nil
@@ -697,7 +706,7 @@ func (t *vpcTrees) message(m *vpcSTPMsg) {
 			}
 		}
 	}
-	for _, f := range m.BPDUs {
+	for _, f := range bpdus {
 		l := t.leg(f.Leg)
 		switch {
 		case l == nil:
@@ -1032,7 +1041,9 @@ func (a agentTrees) SetState(port string, tree, state int) {
 		a.r.vs.SetState(port, tree, state)
 		return
 	}
-	a.r.setOne(port, state)
+	if tree == 0 { // RSTP has no other
+		a.r.setOne(port, state)
+	}
 }
 
 func (a agentTrees) Flush(port string, tree int) {

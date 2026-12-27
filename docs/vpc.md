@@ -334,6 +334,11 @@ legs' states, acknowledgements and MAC addresses. The firewall and control plane
 
 **MAC addresses.** The bridge does not learn on the peer link. Each router tells the other what it hears itself; an address behind a vPC
 is put on the own leg of it, or on the peer link while that leg is closed, and one behind an orphan port on the peer link.
+While the peer link carries nothing, no address is put on it: frames to the other router's hosts are flooded, and take another way
+through the network if there is one.
+
+**Spanning tree states** carry the mode of the sender. While the two routers have different modes, which happens for a moment when the
+mode is changed on one after the other, the secondary ignores the primary's states: its trees are not the same ones.
 Entries are marked `extern_learn` and leave when the other router stops hearing the address.
 
 **Spanning tree** ([mlag_stp.go](../mlag_stp.go)). Each router runs its own engine. The legs are ports of the primary's engine

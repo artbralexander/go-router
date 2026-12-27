@@ -1267,11 +1267,13 @@ func (c *vpcCore) remoteMAC(x vpcMACMsg, now time.Time) {
 
 // places are the entries this router's bridge needs for what it does not hear itself:
 // an address behind a leg is reached by the own leg, or by the peer link while that is
-// closed; one behind a port of the other router always by the peer link.
+// closed; one behind a port of the other router always by the peer link. While that carries
+// nothing there is no entry: the frames are flooded, and find another way if there is one.
 func (c *vpcCore) places() map[vpcMACKey]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := map[vpcMACKey]string{}
+	dead := c.broken || c.cut || c.alone
 	where := func(leg int) string {
 		if l := c.legs[leg]; l != nil && l.Reason == "" && l.phase == phaseOpen {
 			return l.Port
@@ -1279,12 +1281,14 @@ func (c *vpcCore) places() map[vpcMACKey]string {
 		return c.plan.PeerLink
 	}
 	for k, v := range c.local {
-		if l := c.legs[v.leg]; v.leg != 0 && l != nil && l.phase != phaseOpen {
+		if l := c.legs[v.leg]; v.leg != 0 && l != nil && l.phase != phaseOpen && !dead {
 			out[k] = c.plan.PeerLink
 		}
 	}
 	for k, r := range c.remote {
-		out[k] = where(r.leg)
+		if port := where(r.leg); port != c.plan.PeerLink || !dead {
+			out[k] = port
+		}
 	}
 	return out
 }
