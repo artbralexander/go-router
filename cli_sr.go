@@ -36,11 +36,16 @@ func srShowNode() *cliNode {
 
 // withSR fetches the status and hands it to f, unless segment routing is off.
 func (c *cliCtx) withSR(f func(st SRStatus)) error {
+	return c.withSRStatus(func(st SRStatus) bool { return st.State != "disabled" }, f)
+}
+
+// withSRStatus runs f on the status when there is something to show.
+func (c *cliCtx) withSRStatus(runs func(SRStatus) bool, f func(SRStatus)) error {
 	var st SRStatus
 	if err := c.get("/api/segment-routing", &st); err != nil {
 		return err
 	}
-	if st.State == "disabled" {
+	if !runs(st) {
 		fmt.Fprintln(c.out, "% Segment routing is not configured (segment-routing mpls)")
 		return nil
 	}

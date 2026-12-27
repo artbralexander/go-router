@@ -59,6 +59,7 @@ type srv6SID struct {
 	Node     int          `json:"node_len"`
 	Func     int          `json:"func_len"`
 	Arg      int          `json:"arg_len"`
+	Algo     uint8        `json:"algorithm,omitempty"` // the flexible algorithm of its locator
 
 	Installed bool   `json:"installed"`
 	Why       string `json:"reason,omitempty"` // why it is not
@@ -96,11 +97,12 @@ type srv6Want struct {
 	Ports    []string // the interfaces alone
 	VRFs     []srv6VRFWant
 	Notes    []string // lines that have no effect
+	Links    flexLinks
 }
 
 // srv6WantOf reads it from a configuration.
 func srv6WantOf(c *Config) srv6Want {
-	w := srv6Want{Locators: c.srv6Locators(), Source: c.srv6Source(), Domain: c.srv6Domain()}
+	w := srv6Want{Locators: c.srv6Locators(), Source: c.srv6Source(), Domain: c.srv6Domain(), Links: c.flexLinks()}
 	for i := range c.VRFs {
 		v := &c.VRFs[i]
 		w.VRFPorts = append(w.VRFPorts, v.Name)
@@ -113,6 +115,9 @@ func srv6WantOf(c *Config) srv6Want {
 		if a, b := v.BGP.SRv6["ipv4"].Locator, v.BGP.SRv6["ipv6"].Locator; a != "" || b != "" {
 			w.VRFs = append(w.VRFs, srv6VRFWant{Name: v.Name, Table: v.tableID(), IP4: a, IP6: b})
 		}
+	}
+	if c.srMPLS() == nil { // else "show segment-routing mpls state" says so
+		w.Notes = append(w.Notes, c.flexUnmapped()...)
 	}
 	for _, i := range c.Interfaces {
 		if i.VRF != "" {
@@ -181,6 +186,7 @@ type srv6State struct {
 	SIDs     []srv6SID
 	Border   []netip.Prefix
 	Problems []string
+	Links    flexLinks // for flexible algorithms without segment routing with MPLS
 }
 
 // service is the SID of a VRF for one address family.
@@ -353,7 +359,7 @@ func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string
 			behavior = l.behavior(behavior)
 		}
 		x.SID, x.Behavior, x.Name, x.Locator, x.Owner = a, behavior, sidBehaviorName(behavior), l.Name, owner
-		x.Block, x.Node, x.Func = l.Block, l.Node, l.Func
+		x.Block, x.Node, x.Func, x.Algo = l.Block, l.Node, l.Func, l.Algo
 		x.Match = netip.PrefixFrom(a, 128)
 		switch behavior { // the rest of a micro-SID address is the way on
 		case sidUN:
@@ -470,7 +476,7 @@ func (s *srv6Node) sync() {
 	s.mu.Unlock()
 
 	links := s.dp.Links()
-	st := &srv6State{Source: w.Source, Locators: w.Locators, Domain: map[int]string{}}
+	st := &srv6State{Source: w.Source, Locators: w.Locators, Domain: map[int]string{}, Links: w.Links}
 	st.SIDs, st.Problems = s.plan(w, adjs, adjLoc, links)
 	st.Problems = append(slices.Clone(w.Notes), st.Problems...)
 	mtu := 0
@@ -642,7 +648,7 @@ func (s *srv6Node) publish(st *srv6State) {
 		}
 	}
 	s.noted = now
-	if old != nil && old.Ready == st.Ready && old.Ifindex == st.Ifindex && old.Source == st.Source && maps.Equal(old.Domain, st.Domain) &&
+	if old != nil && old.Ready == st.Ready && old.Ifindex == st.Ifindex && old.Source == st.Source && maps.Equal(old.Domain, st.Domain) && old.Links.equal(st.Links) &&
 		slices.Equal(old.Locators, st.Locators) && slices.EqualFunc(old.SIDs, st.SIDs, func(a, b srv6SID) bool {
 		a.Packets, a.Bytes, a.Errors, b.Packets, b.Bytes, b.Errors = 0, 0, 0, 0, 0, 0
 		return a == b

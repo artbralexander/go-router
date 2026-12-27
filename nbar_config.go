@@ -192,6 +192,15 @@ func nbarNoOffload(c *Config) map[string]string {
 	return out
 }
 
+// nbarNoQueue says that a policy's queues cannot follow its matches on applications, ""
+// when they can.
+func nbarNoQueue(q *QoSConfig, pm *QoSPolicyMap, dir string) string {
+	if dir != qosDirIn || !q.uses(pm, qosHasApp) || !q.uses(pm, qosAnyQueue) {
+		return ""
+	}
+	return "the queues of an input policy cannot tell applications: they come before connection tracking (policing and marking can)"
+}
+
 // nbarProblems are uses of applications that can never match.
 func nbarProblems(c *Config) []string {
 	var out []string
@@ -200,8 +209,8 @@ func nbarProblems(c *Config) []string {
 			out = append(out, "control-plane: match protocol with an application matches nothing: only forwarded connections are recognised")
 		}
 		for _, qi := range q.Interfaces {
-			if pm := q.policyMap(qi.Input); pm != nil && q.uses(pm, qosHasApp) && q.uses(pm, qosAnyQueue) {
-				out = append(out, fmt.Sprintf("interface %s: the queues of an input policy cannot tell applications: they come before connection tracking (policing and marking can)", qi.Name))
+			if why := nbarNoQueue(q, q.policyMap(qi.Input), qosDirIn); why != "" {
+				out = append(out, "interface "+qi.Name+": "+why)
 			}
 		}
 	}
@@ -360,8 +369,9 @@ func nbarScript(c *Config) string {
 	// never used: the kernel gives connections room for labels only while a rule sets some
 	w("  chain labels {\n    ct label set %s\n  }", nbarNft(255, 255))
 	w("  chain copy {")
-	for _, f := range [][2]string{{"4", "ip"}, {"6", "ip6"}} {
-		w("    add @hosts%s { ct original %s saddr limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
+	// an IPv6 host has as many addresses as it likes in its /64, which counts as one host
+	for _, f := range [][2]string{{"4", "ip saddr"}, {"6", "ip6 saddr and ffff:ffff:ffff:ffff::"}} {
+		w("    add @hosts%s { ct original %s limit rate over %d/second burst %d packets } counter name over_host return", f[0], f[1], nbarHostRate, nbarHostRate)
 	}
 	w("    limit rate over %d/second burst %d packets counter name over_total return", nbarTotalRate, nbarTotalRate/2)
 	w("    counter name copied log group %d snaplen %d queue-threshold 1", nbarLogGroup, nbarSnaplen)

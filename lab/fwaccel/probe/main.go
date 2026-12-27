@@ -8,7 +8,9 @@
 //	probe push :PORT                      accept connections and send to them without end
 //	probe pull ADDR -t 30s -i 500ms       read from ADDR, print bytes per interval
 //	probe udp-echo :PORT                  echo datagrams
-//	probe rtt ADDR [-n 1000]              UDP round trips: prints p50/p99 in microseconds
+//	probe rtt ADDR [-n 1000]              UDP round trips of one connection: prints p50/p99 in
+//	                                      microseconds; -gap 2ms waits between them, -mix N
+//	                                      gives every second datagram N bytes
 //	probe stream ADDR -t 5s               send over TCP for -t: prints Gbit/s
 //	probe cps ADDR -t 5s                  connections opened and closed per second
 //	probe flood ADDR -t 5s -size N        send UDP as fast as possible: prints packets/s
@@ -70,6 +72,9 @@ func main() {
 	dur := dflag("t", 5*time.Second, "duration")
 	every := dflag("i", 500*time.Millisecond, "report interval")
 	par := fs.Int("p", 4, "parallel senders")
+	gap := dflag("gap", 0, "rtt: pause between round trips")
+	mix := fs.Int("mix", 0, "rtt: bytes of every second datagram")
+	lost := fs.Int("lost", 0, "rtt: give up after this many lost packets in a row (0: never)")
 	hdr := fs.String("hdr", "dst", "IPv6 extension header: dst, hbh, rt0, rt2")
 	fs.Parse(os.Args[3:])
 	switch cmd {
@@ -184,13 +189,24 @@ func main() {
 		check(err)
 		var rtts []time.Duration
 		buf := make([]byte, 2048)
-		for range *n {
+		row := 0
+		for i := range *n {
+			time.Sleep(*gap)
+			k := *size
+			if *mix > 0 && i%2 == 1 {
+				k = *mix
+			}
 			start := time.Now()
-			c.Write(make([]byte, *size))
+			c.Write(make([]byte, k))
 			c.SetReadDeadline(time.Now().Add(*wait))
 			if _, err := c.Read(buf); err != nil {
+				if row++; row == *lost { // a broken path: do not wait for every packet
+					fmt.Printf("gave up: %d packets in a row lost, replies %d/%d\n", row, len(rtts), i+1)
+					os.Exit(1)
+				}
 				continue
 			}
+			row = 0
 			rtts = append(rtts, time.Since(start))
 		}
 		if len(rtts) == 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/binary"
+	"maps"
 	"net/netip"
 	"slices"
 )
@@ -125,12 +126,17 @@ func decodeISISSRLG(v []byte) (g isisSRLG, ok bool) {
 
 // ---------------------------------------------------------------- origination
 
-// flexOn returns the parameters of segment routing while flexible algorithms can run.
+// flexOn returns the parameters of segment routing while flexible algorithms can run: with
+// one of its data planes, labels or SRv6. Narrow metrics have no room for their link
+// attributes.
 func (s *ISIS) flexOn() *srParams {
-	if len(s.cfg.FlexAlgos) == 0 {
+	if len(s.cfg.FlexAlgos) == 0 || s.vrf != "" || s.style == "narrow" {
 		return nil
 	}
-	return s.srOn()
+	if ps := s.srOn(); ps != nil {
+		return ps
+	}
+	return s.srv6FlexParams() // srv6_flex.go
 }
 
 // flexDefSubTLVs are the definitions this router advertises. It does so whether or not
@@ -295,6 +301,8 @@ type isisFlexNode struct {
 	defs      map[uint8]*flexDef
 	overload  bool
 	overload6 bool
+	algos     []uint8      // those the router takes part in; nil: it has not said
+	srv6      isisSRv6Info // its locators (srv6_flex.go)
 }
 
 // read collects a TLV; mt is the topology of its links and first says that it is from the
@@ -307,7 +315,12 @@ func (n *isisFlexNode) read(t tlv, mt uint16, first bool) {
 		var m isisMTInfo
 		m.read(t, first)
 		n.overload6 = n.overload6 || m.overload
+	case tlvSRv6Locator:
+		n.srv6.add([]tlv{t}, sysID.String)
 	case tlvRouterCap:
+		if i, err := decodeISISRouterCap(v); err == nil && n.algos == nil {
+			n.algos = i.Algos
+		}
 		if len(v) < 5 || v[4]&1 != 0 { // a definition does not leave the level (RFC 9350 section 5.1)
 			return
 		}
@@ -487,8 +500,8 @@ func (s *ISIS) flexGraphOf(lv *isisLevel, nodes map[isisNode]*isisFlexNode, mt u
 		if mt == mtIPv6 {
 			x.NoTransit = n.overload6
 		}
-		if sn := lv.sr.nodes[id.sys()]; sn != nil && !x.LAN {
-			x.Algos = sn.info.Algos
+		if !x.LAN {
+			x.Algos = n.algos
 		}
 		for i := range n.links {
 			l := &n.links[i]
@@ -560,9 +573,9 @@ func (s *ISIS) flexPaths(lv *isisLevel, mt uint16, first []flexFirst, hops []fle
 // flexLevel elects the definitions of a level and computes the algorithms' paths, after
 // srLevel. A change of what this router takes part in, or passes on, originates again.
 func (s *ISIS) flexLevel(lv *isisLevel) {
-	old := lv.flex
-	lv.flex = nil
-	if s.flexOn() != nil && lv.sr != nil {
+	old, oldLocs := lv.flex, lv.flexLocs
+	lv.flex, lv.flexLocs = nil, nil
+	if s.flexOn() != nil {
 		lv.flex = s.flexCompute(lv)
 	}
 	if old == nil && lv.flex == nil {
@@ -576,13 +589,17 @@ func (s *ISIS) flexLevel(lv *isisLevel) {
 			lv.dirty = true
 		}
 	}
-	if o := s.lv[3-lv.n]; o != nil && (lv.n == 1 || s.cfg.LeakL2L1) && !flexSameExports(old, lv.flex) {
+	if o := s.lv[3-lv.n]; o != nil && (lv.n == 1 || s.cfg.LeakL2L1) && (!flexSameExports(old, lv.flex) || !maps.Equal(oldLocs, lv.flexLocs)) {
 		o.dirty = true
+	}
+	if !maps.Equal(oldLocs, lv.flexLocs) { // a locator that is in doubt is not passed on
+		lv.dirty = true
 	}
 }
 
 func (s *ISIS) flexCompute(lv *isisLevel) *flexArea {
 	nodes := s.flexRead(lv)
+	lv.flexLocs = s.flexLocAlgos(lv, nodes) // srv6_flex.go
 	var offers []flexOffer
 	for id, n := range nodes {
 		if id[6] != 0 || s.srVertex(lv, id) == nil {
@@ -631,6 +648,7 @@ func (s *ISIS) flexRoutes(lv *isisLevel, r *flexResult, algo uint8, g flexGraph,
 			}
 			r.nodes[name] = &flexReach{v.Dist, ps}
 		}
+		s.flexLocators(r, algo, n, name, v.Dist, v6, mt) // srv6_flex.go
 		for p, x := range n.prefixes {
 			sid, ok := x.sids[algo]
 			is6 := p.Addr().Is6()
@@ -688,7 +706,7 @@ func (s *ISIS) flexView(v *srView) {
 	}
 	mine := s.attachedPrefixes()
 	s.eachLevel(func(lv *isisLevel) {
-		v.FlexAlgos = append(v.FlexAlgos, lv.flex.status("level-"+string(rune('0'+lv.n)), v.Self, &s.cfg.FlexAlgoIGP)...)
+		v.FlexAlgos = append(v.FlexAlgos, s.flexLevelStatus(lv)...)
 		for _, a := range lv.flex.active() {
 			own := ps.forAlgo(a)
 			for _, p := range mine {

@@ -843,7 +843,7 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis segment-routing` | Segment routing in IS-IS: nodes with their label blocks, adjacency SIDs, prefix SIDs with flags |
 | `show isis flex-algo`, `show isis flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show isis topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
-| `show isis rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
+| `show isis rib flex-algo <128-255>` | The algorithm's prefix SIDs and [SRv6 locators](srv6.md#flexible-algorithms): metric, index, origin, next hops, and why a locator has no route |
 | `clear isis [vrf WORD] *` | Starts the IS-IS process over: it purges its LSPs, drops every neighbor and its database, and the adjacencies form again. IS-IS routes are gone meanwhile |
 | `clear isis [vrf WORD] neighbors [WHO]` | Drops all neighbors, or one (system ID or hostname); the adjacency forms again from the next hello |
 | `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
@@ -925,7 +925,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
 | `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, problems |
-| `show segment-routing srv6 locator` | SRv6 locators of this router and their state |
+| `show segment-routing srv6 locator` | SRv6 locators of this router, their flexible algorithm and their state |
 | `show segment-routing srv6 locator WORD` | One locator |
 | `show segment-routing srv6 sid` | Local SIDs: behavior, VRF or neighbor, packets, errors, and why one is not installed |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
@@ -1093,7 +1093,7 @@ See [lisp.md](lisp.md).
 | `clear ipv6 dhcp binding *\|X:X::X\|X:X::X/M` | Forgets DHCPv6 leases: all, one address, or one delegated prefix, whose route is removed at once (the router that held it gets NoBinding at its next renewal and asks again); `POST /api/dhcp6/clear` |
 | `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
-| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
+| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons; below it, the connections between members that are not offloaded, and why |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
 | `show firewall acceleration flows` | Connections offloaded to the flowtable (software or hardware) with their tuples and counters |
 | `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
@@ -1433,7 +1433,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
-| `/api/srv6` | Segment routing over IPv6: locators, SIDs with counters, domain, border, problems |
+| `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
 | `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=ID\|NAME]`, `&vrf=`: `clear isis` |
@@ -1456,7 +1456,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
 | `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
 | `/api/segment-routing/policies` | Segment routing policies: state, reason, binding SID, candidate paths and segment lists as labels, next hops; `bgp_paths_over_limit` |
-| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes) |
+| `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths, and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes, SRv6 `locators`; there with SRv6 alone too) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
@@ -1488,7 +1488,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vpdn` | L2TP version 2: `groups` (`problem`: why one does not run), `tunnels` with their `sessions`, `listen`, `counters` |
 | `/api/vpdn/clear` | `POST ?all=1`, `?tunnel=ID`, `?tunnel=ID&session=ID` or `?user=NAME`: closes them, answers `{"cleared": N}` |
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
-| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, and `speed_problem` when the kernel did not take it |
+| `/api/ppp/sessions` | PPP users that method lists admit: `lines` (servers), `sessions`, `failures` (refused logins, 32 at most), `logins_waiting`. A session with a speed has `speed_in` (what the user sends), `speed_out`, `speed_problem` when the kernel did not take it, and `speed_note` when some traffic does not meet all of it |
 | `/api/subscribers` | [Subscriber sessions](subscribers.md): `interfaces` (`state` is `closed`, `down`, `absent` or `idle`, with `problem` and `notes`), `sessions`, `failures` (refused hosts, 32 at most), `logins_waiting`, `refused_hosts`, `session_limit`, `accounting` |
 | `/api/subscribers/clear` | `POST`, local socket only, with any of `?interface=IF`, `?host=MAC or address`, `?id=ID`, `?user=NAME`: ends the sessions that fit all, answers `{"cleared": N}` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |

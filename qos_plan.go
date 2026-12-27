@@ -23,7 +23,27 @@ const (
 	// qosMajor is the handle of every root qdisc the router installs: a root qdisc
 	// with another handle is not ours and is never removed.
 	qosMajor = 0x4242
+	// qosMajorIFB is the same for the queues of received packets. A packet keeps the
+	// priority that chose its queue there on its way through the router: it must not name
+	// a class of the port it leaves through.
+	qosMajorIFB = 0x4246
 )
+
+// qosIDs numbers the classes of a tree: major:minor, the minor shifted.
+type qosIDs struct {
+	major uint32
+	shift uint
+}
+
+var (
+	qosOutIDs = qosIDs{major: qosMajor}
+	// the last digit is 0: a default qdisc takes its band from it (qos_vlan.go)
+	qosIFBIDs = qosIDs{major: qosMajorIFB, shift: 4}
+)
+
+func (x qosIDs) minor(nd *qosNode) uint32 { return nd.Minor << x.shift }
+func (x qosIDs) of(nd *qosNode) string    { return fmt.Sprintf("%x:%x", x.major, x.minor(nd)) }
+func (x qosIDs) handle() string           { return fmt.Sprintf("%x:", x.major) }
 
 // qosMinor is the n-th class's minor number. Its hex digits are decimal digits
 // (0x10, 0x11, ... 0x19, 0x20): nftables reads "4242:10" without ambiguity.
@@ -252,7 +272,7 @@ func (w *qosNftWriter) classChain(base string, at *qosWhere, nd *qosNode, queued
 		if len(nd.Children) > 0 {
 			rest = append(rest, "goto "+w.policyChain(base+"_p", at, nd.Children, queued))
 		} else {
-			rest = append(rest, fmt.Sprintf("meta priority set %x:%x accept", qosMajor, nd.Minor))
+			rest = append(rest, "meta priority set "+qosIFBIDs.of(nd)+" fwd to "+nftQuote(qosIFBName(at.iface)))
 		}
 		w.add(name, rest)
 		return name
@@ -532,12 +552,12 @@ func qosLeaf(cl QoSClass, rate uint64) string {
 	return ""
 }
 
-func qosDefaultLeaf(nodes []*qosNode) uint32 {
+func qosDefaultLeaf(nodes []*qosNode) *qosNode {
 	d := nodes[len(nodes)-1]
 	if len(d.Children) > 0 {
 		return qosDefaultLeaf(d.Children)
 	}
-	return d.Minor
+	return d
 }
 
 // qosTCPlan is the tc batch that builds an output policy's queues on a device
@@ -552,6 +572,10 @@ type qosTCPlan struct {
 // in bit/s (0: unknown); it is the root rate unless class-default shapes the
 // whole policy, and what percentages at the top level are of.
 func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qosTCPlan, error) {
+	return planQueues(q, pm, dev, linkRate, qosOutIDs)
+}
+
+func planQueues(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64, ids qosIDs) (*qosTCPlan, error) {
 	nodes := qosTree(q, pm)
 	root := linkRate
 	if root == 0 {
@@ -570,7 +594,7 @@ func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qo
 			rate = root / 100 * uint64(d.Class.ShapePercent)
 		}
 		d.Rate, d.Ceil, plan.Rate = rate, rate, rate
-		plan.Batch = []string{fmt.Sprintf("qdisc replace dev %s root handle %x: cake bandwidth %dbit", dev, qosMajor, rate)}
+		plan.Batch = []string{fmt.Sprintf("qdisc replace dev %s root handle %x: cake bandwidth %dbit", dev, ids.major, rate)}
 		return plan, nil
 	}
 	// a shaper in a lone class-default shapes the whole interface
@@ -585,8 +609,8 @@ func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qo
 	qosRates(nodes, root, root)
 	plan.Rate = root
 	b := []string{
-		fmt.Sprintf("qdisc replace dev %s root handle %x: htb default %x", dev, qosMajor, qosDefaultLeaf(nodes)),
-		fmt.Sprintf("class replace dev %s parent %x: classid %x:1 htb rate %dbit ceil %dbit quantum %d", dev, qosMajor, qosMajor, root, root, qosQuantum(root)),
+		fmt.Sprintf("qdisc replace dev %s root handle %x: htb default %x", dev, ids.major, ids.minor(qosDefaultLeaf(nodes))),
+		fmt.Sprintf("class replace dev %s parent %x: classid %x:1 htb rate %dbit ceil %dbit quantum %d", dev, ids.major, ids.major, root, root, qosQuantum(root)),
 	}
 	var walk func(nodes []*qosNode, parent uint32)
 	walk = func(nodes []*qosNode, parent uint32) {
@@ -596,15 +620,15 @@ func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qo
 				prio = 0
 			}
 			line := fmt.Sprintf("class replace dev %s parent %x:%x classid %x:%x htb rate %dbit ceil %dbit prio %d quantum %d",
-				dev, qosMajor, parent, qosMajor, nd.Minor, nd.Rate, nd.Ceil, prio, qosQuantum(nd.Rate))
+				dev, ids.major, parent, ids.major, ids.minor(nd), nd.Rate, nd.Ceil, prio, qosQuantum(nd.Rate))
 			if nd.Class.PriorityBurst != 0 {
 				line += fmt.Sprintf(" burst %d", nd.Class.PriorityBurst)
 			}
 			b = append(b, line)
 			if len(nd.Children) > 0 {
-				walk(nd.Children, nd.Minor)
+				walk(nd.Children, ids.minor(nd))
 			} else if l := qosLeaf(nd.Class, nd.Rate); l != "" {
-				b = append(b, fmt.Sprintf("qdisc replace dev %s parent %x:%x handle %x: %s", dev, qosMajor, nd.Minor, nd.Minor, l))
+				b = append(b, fmt.Sprintf("qdisc replace dev %s parent %x:%x handle %x: %s", dev, ids.major, ids.minor(nd), ids.minor(nd), l))
 			}
 		}
 	}

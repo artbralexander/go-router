@@ -280,7 +280,7 @@ r=$(down 6); echo "     without a policy: $r bit/s"
 check "the download is fast without a policy" between "$r" 50000000 1000000000000
 check "service-policy input with queues" cfg "policy-map INCHILD" "class EF" "priority 500" "class class-default" "fair-queue" exit exit \
 	"policy-map INSHAPE" "class class-default" "shape average 4000000" "service-policy INCHILD" exit exit "interface wan0" "service-policy input INSHAPE"
-wait_for 15 "the ifb device has the tree" sh -c 'tc qdisc show dev ifb-wan0 | grep -q "htb 4242: root"'
+wait_for 15 "the ifb device has the tree" sh -c 'tc qdisc show dev ifb-wan0 | grep -q "htb 4246: root"'
 r=$(down 10); echo "     shaped: $r bit/s"
 check "the download has the shaped rate (3.4-4.1 Mbit/s)" between "$r" 3400000 4100000
 check "show has the queues" has "show policy-map interface wan0" 'Queueing: htb'
@@ -305,7 +305,7 @@ kill -9 $pid; wait $pid 2>/dev/null
 check "a killed router leaves the ifb" ip link show ifb-eth9
 start
 wait_for 40 "a router whose configuration has no policy removes it" sh -c '! ip link show ifb-eth9'
-check "with the redirect" sh -c '! tc filter show dev eth9 ingress | grep -q mirred'
+check "with what sent packets there" sh -c '! tc filter show dev eth9 ingress | grep -q mirred && ! nft list tables | grep bgprouter_ifb'
 wait_for 40 "BGP again" estab peer
 wait_for 40 "BGP again in VRF RED" estab red
 wait_for 40 "OSPF again" full

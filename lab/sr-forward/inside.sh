@@ -384,7 +384,7 @@ policies() {
 	wait_for 60 "the link is back, and the policy" says "Status: up" policy
 	seen a eth0 p4 10 198.18.1.1
 	check "through a again" has "198.51.100.10 > 198.18.1.1: ICMP echo request"
-	[ $fail = $f0 ] || { head -6 /tmp/cap.bad; cli -c "show segment-routing traffic-eng policy" -c "show ip route" -c "show mpls forwarding-table" -c "show ip bgp summary" -c "show running-config"; tail -5 /tmp/router.log; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	[ $fail = $f0 ] || { head -6 /tmp/cap.bad; cli -c "show segment-routing traffic-eng policy" -c "show ip route" -c "show mpls forwarding-table" -c "show ip bgp summary" -c "show running-config"; grep -iE "msg=.*(bfd|adjacency|neighbor|session)" /tmp/router.log | tail -25; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
 	bgp_d_off
 	wait_for 10 "without policies their label is gone" lacks "^15001 " cli -c "show mpls forwarding-table"
 	lsend 203.0.113.4 16004
@@ -459,7 +459,7 @@ for IGP in ${IGPS:-isis ospf}; do
 	wait_for 90 "$IGP: routes and labels, h1 reaches d with both" sh -c 'label_out() { bgprouter cli -c "show mpls forwarding-table" | awk -v l=$1 "\$1 == l"; }; label_out 16004 | grep -q "${I}1" && [ -n "$(label_out 16002)" ] && [ -n "$(label_out 16003)" ]'
 	lsend 203.0.113.4 16004; mine && lsend 2001:db8:d::4 16104
 	wait_for 60 "$IGP: h1 reaches d with s's label and its own" ready || {
-		cli -c "show mpls forwarding-table" -c "show ip route" -c "show segment-routing mpls state"; vtysh -N e -c "show mpls table"; tail -5 /tmp/router.log; } 2>&1 | sed 's/^/    | /'
+		cli -c "show mpls forwarding-table" -c "show ip route" -c "show segment-routing mpls state"; vtysh -N e -c "show mpls table"; echo "neighbors in s's log:"; grep -iE "msg=.*(bfd|adjacency|neighbor|session)" /tmp/router.log | tail -25; tail -5 /tmp/router.log; } 2>&1 | sed 's/^/    | /'
 	f0=$fail
 	forwarding
 	[ $fail = $f0 ] || { echo "the last capture that lacked something:"; head -8 /tmp/cap.bad; cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'

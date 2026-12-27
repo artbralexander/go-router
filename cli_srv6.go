@@ -42,7 +42,8 @@ type SRv6LocatorStatus struct {
 	Node     int          `json:"node_len"`
 	Func     int          `json:"func_len"`
 	USID     bool         `json:"usid,omitempty"`
-	Up       bool         `json:"up"` // its End SID is in the kernel
+	Algo     uint8        `json:"algorithm"` // the flexible algorithm, or 0
+	Up       bool         `json:"up"`        // its End SID is in the kernel
 	SIDs     int          `json:"sids"`
 	Problems string       `json:"reason,omitempty"`
 }
@@ -69,7 +70,7 @@ func (s *srv6Node) status() SRv6Status {
 		out.Interfaces = append(out.Interfaces, SRv6IfaceStatus{n, up[n]})
 	}
 	for _, l := range st.Locators {
-		x := SRv6LocatorStatus{Name: l.Name, Prefix: l.Prefix, Block: l.Block, Node: l.Node, Func: l.Func, USID: l.USID}
+		x := SRv6LocatorStatus{Name: l.Name, Prefix: l.Prefix, Block: l.Block, Node: l.Node, Func: l.Func, USID: l.USID, Algo: l.Algo}
 		for _, e := range st.SIDs {
 			if e.Locator != l.Name {
 				continue
@@ -89,7 +90,13 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	mux.HandleFunc("GET /api/srv6", func(w http.ResponseWriter, _ *http.Request) { reply(w, r.srv6.Load().status()) })
+	mux.HandleFunc("GET /api/srv6", func(w http.ResponseWriter, _ *http.Request) {
+		st := r.srv6.Load().status()
+		if r.isis != nil && st.Enabled {
+			st.Problems = append(slices.Clone(st.Problems), r.isis.srv6LocatorProblems()...) // srv6_flex.go
+		}
+		reply(w, st)
+	})
 	mux.HandleFunc("GET /api/isis/srv6", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, igpNotConfigured("isis", ""), http.StatusNotFound)
@@ -134,7 +141,7 @@ func (c *cliCtx) showSRv6Locators(name string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "%-20s %-28s %-5s %-14s %-6s %s\n", "Name", "Prefix", "SIDs", "Block/Node/Fn", "Status", "Format")
+	fmt.Fprintf(c.out, "%-20s %-28s %-5s %-5s %-14s %-6s %s\n", "Name", "Prefix", "Algo", "SIDs", "Block/Node/Fn", "Status", "Format")
 	n := 0
 	for _, l := range st.Locators {
 		if name != "" && l.Name != name {
@@ -145,7 +152,7 @@ func (c *cliCtx) showSRv6Locators(name string) error {
 		if l.USID {
 			format = "usid-f3216"
 		}
-		fmt.Fprintf(c.out, "%-20s %-28s %-5d %-14s %-6s %s\n", l.Name, l.Prefix, l.SIDs, fmt.Sprintf("%d/%d/%d", l.Block, l.Node, l.Func), upDown(l.Up), format)
+		fmt.Fprintf(c.out, "%-20s %-28s %-5d %-5d %-14s %-6s %s\n", l.Name, l.Prefix, l.Algo, l.SIDs, fmt.Sprintf("%d/%d/%d", l.Block, l.Node, l.Func), upDown(l.Up), format)
 		if l.Problems != "" {
 			fmt.Fprintf(c.out, "    %s\n", l.Problems)
 		}
@@ -246,7 +253,11 @@ func (c *cliCtx) showISISSRv6() error {
 			}
 		}
 		for _, s := range n.Adj {
-			fmt.Fprintf(c.out, "    Adjacency %s: %s %s\n", s.Neighbor, s.SID, s.Name)
+			algo := ""
+			if s.Algo != 0 {
+				algo = fmt.Sprintf(", algorithm %d", s.Algo)
+			}
+			fmt.Fprintf(c.out, "    Adjacency %s: %s %s%s\n", s.Neighbor, s.SID, s.Name, algo)
 		}
 	}
 	if len(ns) == 0 {

@@ -405,6 +405,8 @@ func flexISISSeed() []byte {
 		b = appendTLV(b, tlvExtISReach, e)
 	}
 	b = append(b, isisAppSRLG(nbr, ip("10.0.1.1"), ip("10.0.1.2"), []uint32{100})...)
+	loc := isisPassLocator(pfx("fc00:80:1::/48"), 128, 300, true)
+	b = append(b, packTLVs(tlvSRv6Locator, []byte{0, 0}, [][]byte{loc, isisPassLocator(pfx("fc00:80:1::/48"), 129, 1, false), loc})[0]...)
 	sid := append(isisPrefixSID(srPrefixSID{Index: 801, Algo: 128}), isisFAPM(128, 77)...)
 	return appendTLV(b, tlvExtIPReach, withPrefixSubs(appendIPReach(nil, pfx("192.0.2.1/32"), 10, true), false, sid))
 }
@@ -417,6 +419,7 @@ func flexISISFuzz(b []byte) {
 	for i := range n.links {
 		n.attr(&n.links[i])
 	}
+	n.srv6.usable()
 }
 
 func flexIf(name string, colours ...string) ISISIfaceConf {

@@ -576,9 +576,16 @@ the refusal and runs on nftables. [lab/fwaccel/vm.sh](../lab/fwaccel/vm.sh) runs
 script in the VM image under QEMU, whose kernel has the flowtable; `--bench` runs the
 benchmarks instead.
 
+`--hooks` (both scripts; `bash lab/test.sh firewall:hooks`) runs
+[lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): service policies, policy routing, zone
+policies, access lists, NAT, sFlow and connection counters are each measured with the same
+connection under plain nftables and with the flowtable. `LOST with the flowtable` means that
+the feature does not see offloaded packets: its interfaces must be excluded in
+[fwaccel.go](../fwaccel.go). Add every feature that works on each packet in a netfilter hook.
+
 ```sh
 docker build -t bgplab-gorouter . && bash lab/fwaccel/verify.sh   # in your private daemon
-bash lab/fwaccel/vm.sh [--bench]                                   # needs vm/out/bgprouter.raw
+bash lab/fwaccel/vm.sh [--bench|--hooks]                           # needs vm/out/bgprouter.raw
 ```
 
 The XDP program's kernel tests need root:
@@ -1116,7 +1123,9 @@ only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs 
 script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
 `lab/qos-more.sh` (about 5 minutes; `bash lab/test.sh network:qos-more`) checks three-colour
 policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
-policing under a flood with BGP and OSPF up. To run the first lab by hand:
+policing under a flood with BGP and OSPF up. `lab/qos-ingress.sh` (`network:qos-ingress`, and
+`vmkernel:qos-ingress` with the VM image's kernel) counts received packets per class queue, for
+every kind of match, and runs again as a kernel without nftables' `fwd`. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
@@ -1512,9 +1521,13 @@ kernel has no SRv6) and runs [SRv6](srv6.md) between two bgprouters, a bgprouter
 SIDs in the middle and FRR 10.2, each in a network namespace: IS-IS and L3VPN both ways,
 packets on the wire, MTU, ECMP, routing headers, micro-SIDs, multi-topology, a graceful restart with
 measured loss, the attempts to get into a VRF
-from outside, changes, a crash and a clean stop. Then `TestSRv6Kernel` runs as root in the
+from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
+`bash lab/srv6/vm.sh flex.sh`) has five bgprouters with
+[locators of a flexible algorithm](srv6.md#flexible-algorithms): which way the packets of each VRF
+take, two IS-IS levels, failures, and the border. Then `TestSRv6Kernel` runs as root in the
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
-`vm/stage/srv6/out.txt`.
+`vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
+[VPP](vpp.md).
 
 ## BGP unnumbered lab
 
@@ -1878,6 +1891,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
 | Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
 | VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
+| A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
 | Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
@@ -1905,6 +1919,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Symptom | Where to look |
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
+| An input policy says `% all received packets wait in the queue of class-default` | The kernel lacks nftables' `fwd` (`modprobe nft_fwd_netdev`; the VM image has it). The total rate, `police` and `set` work; the classes share one queue ([qos.md](qos.md#shaping-received-traffic)). On a port with access control there are no queues at all then (`% queues not in place`). The router tries again every 10 seconds. |
+| An input policy says `% the queues of an input policy cannot tell applications` | `match protocol APPLICATION` has no queue on input: match on DSCP or an access list there, or shape on the output of the LAN interface. |
 | Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs a shaper in an input policy of the uplink, or on the LAN interface's output. |
 | An OSPF or OSPFv3 interface stays in `Waiting`, its neighbors in `2-Way` | It listens for a designated router for the dead interval (40 seconds by default) before it holds an election. Normal on a LAN whose routers all started together; on a link with two routers use the network type `point-to-point`, see [routing.md](routing.md). |
 | A new BGP or OSPF neighbor does not come up after `control-plane` got a policy | Only sessions that are up are accepted before the policy. `show policy-map control-plane`: a class that drops the connection attempts or hellos counts them as exceeded. Give the routing protocols a class of their own ([qos.md](qos.md#control-plane-policing)). |

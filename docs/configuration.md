@@ -2398,12 +2398,17 @@ segment-routing srv6
   locator MICRO
    format usid-f3216
    prefix fcbb:bb00:1::/48
+  locator FAST
+   algorithm 128                                  ! packets to it follow flexible algorithm 128
+   prefix fc00:80:1::/48 block-len 32 node-len 16
 !
 interface GigabitEthernet0/0
  segment-routing srv6
 !
 router isis
+ flex-algo 128
  segment-routing srv6 locator MAIN
+ segment-routing srv6 locator FAST
 !
 router bgp 65000
  address-family vpnv4
@@ -2417,6 +2422,8 @@ router bgp 65000
   accepted there only, and dropped at every other interface.
 - A locator that is named before it is defined is no error; `show segment-routing srv6
   manager` lists it as a problem.
+- A locator with `algorithm N` (JSON: `algorithm`) is announced only while `router isis` takes part in the
+  [flexible algorithm](srv6.md#flexible-algorithms).
 - Two locators may not overlap, and the encapsulation source may not be inside a micro-SID
   locator.
 - A VRF whose locator is missing, or whose SID is not in the kernel, is announced with its

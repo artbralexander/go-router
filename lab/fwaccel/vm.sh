@@ -2,7 +2,7 @@
 # Firewall acceleration lab on the VM image's kernel (Alpine linux-lts, which has
 # nf_flow_table): all three backends, the flowtable included. Builds bgprouter, the probe
 # tool and the image, boots it under QEMU in a container and runs accel.sh inside
-# (and bench.sh with --bench). Run from Git Bash: bash lab/fwaccel/vm.sh [--keep] [--bench]
+# (and bench.sh with --bench). Run from Git Bash: bash lab/fwaccel/vm.sh [--keep] [--bench|--hooks]
 #   --keep    reuse the image built by the previous run
 set -eu
 export MSYS_NO_PATHCONV=1
@@ -11,7 +11,7 @@ root=$(cd "$here/../.." && pwd)
 command -v cygpath >/dev/null && { here=$(cygpath -m "$here"); root=$(cygpath -m "$root"); }
 work=$root/vm/stage/fwaccel
 keep= script=accel.sh marker="FWACCEL TEST"
-for a in "$@"; do case $a in --keep) keep=1 ;; --bench) script=bench.sh marker="FWACCEL BENCH" ;; *) echo "usage: vm.sh [--keep] [--bench]" >&2; exit 2 ;; esac; done
+for a in "$@"; do case $a in --keep) keep=1 ;; --bench) script=bench.sh marker="FWACCEL BENCH" ;; --hooks) script=hooks.sh marker="FWACCEL HOOKS" ;; *) echo "usage: vm.sh [--keep] [--bench|--hooks]" >&2; exit 2 ;; esac; done
 
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   mkdir -p "$work/in" "$work/out"
@@ -25,7 +25,7 @@ fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
   go build -trimpath -o /o/probe ./lab/fwaccel/probe
-cp "$here"/accel.sh "$here"/bench.sh "$work/files/"
+cp "$here"/accel.sh "$here"/bench.sh "$here"/hooks.sh "$work/files/"
 cat > "$work/files/run.sh" <<X
 rc-service bgprouter stop >/dev/null 2>&1
 modprobe -r tun 2>/dev/null   # the router must load it itself when NAT64 needs it
