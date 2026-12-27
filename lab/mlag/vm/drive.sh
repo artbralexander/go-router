@@ -13,6 +13,17 @@ prio() { # ROUTER PRIORITY: in every tree of the mode
 }
 root_of() { cli "show spanning-tree" | tr 'A-F' 'a-f' | grep -m1 -A3 -i 'root id' | grep -oE '[0-9a-f]{2}(:[0-9a-f]{2}){5}|[0-9a-f]{4}(\.[0-9a-f]{4}){2}' | head -1; }
 tidy() { ready && pings && floods; }
+daemons() { # is killed and comes back: the kernel goes on, and nothing is to arrive twice
+  echo "--- $mode: a daemon"
+  for r in b a; do
+    watch $r 10; watch d 10; sleep 1; on $r "pkill -9 bgprouter"; sleep 1
+    on $r "sh /tmp/run"
+    want 60 "$mode: $r's daemon was killed and is back" tidy
+    kill -INT $(cat /tmp/pidd10)
+    echo "lost, of 0.1 s: $(lost $r 10) to $r; twice $(dup $r 10)"; dups $r 10
+    chk "$mode: nothing arrived twice" "[ $(dup $r 10) = 0 ]"
+  done
+}
 for mode in $MODES; do
   echo "--- $mode"
   all "spanning-tree mode $mode"
@@ -34,6 +45,7 @@ for mode in $MODES; do
     done; done
     trace stop; continue
   fi
+  if [ $PART = daemon ]; then for i in $(seq $REPEAT); do daemons; done; continue; fi
   if [ $PART = all ]; then
   echo "--- $mode: d is the root"
   prio d 0
@@ -62,15 +74,7 @@ for mode in $MODES; do
   echo "lost, of 0.1 s: $(lost a 10) to a, $(lost b 10) to b; twice: $(dup a 10) $(dup b 10)"; dups a 10; dups b 10
   chk "$mode: nothing arrived twice" "[ $(dup a 10) = 0 ] && [ $(dup b 10) = 0 ]"
 
-  echo "--- $mode: a daemon"
-  for r in b a; do
-    watch $r 10; watch d 10; sleep 1; on $r "pkill -9 bgprouter"; sleep 1
-    on $r "sh /tmp/run"
-    want 60 "$mode: $r's daemon was killed and is back" tidy
-    kill -INT $(cat /tmp/pidd10)
-    echo "lost, of 0.1 s: $(lost $r 10) to $r; twice $(dup $r 10)"; dups $r 10
-    chk "$mode: nothing arrived twice" "[ $(dup $r 10) = 0 ]"
-  done
+  daemons
 
   echo "--- $mode: the primary loses its power"
   watch b 10; sleep 1; off a
