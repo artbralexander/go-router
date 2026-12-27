@@ -49,7 +49,7 @@ for mode in $MODES; do
     cable up leg-$r
     want 40 "$mode: with it again" tidy
     A=$(lost a 10); B=$(lost b 10); dups a 10; dups b 10; echo "lost, of 0.1 s: $A to a, $B to b; twice: $(dup a 10) $(dup b 10)"
-    chk "$mode: not more than 4 s lost, nothing twice" "[ $A -lt 40 ] && [ $B -lt 40 ] && [ $(dup a 10) = 0 ] && [ $(dup b 10) = 0 ]"
+    chk "$mode: not more than 2.5 s lost, nothing twice" "[ $A -lt 25 ] && [ $B -lt 25 ] && [ $(dup a 10) = 0 ] && [ $(dup b 10) = 0 ]"
   done
 
   echo "--- $mode: the peer link"

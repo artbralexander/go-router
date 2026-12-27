@@ -35,9 +35,10 @@ proc boot {q} {
   return $id
 }
 set common "qemu-system-x86_64 $env(ACCEL) -m 768 -nographic -drive file=/vm/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=ide,index=1,snapshot=on -nic none -serial mon:stdio"
+# no e1000: while its driver brings a link up, the kernel's network lock is held for 2 s
 proc nics {side args} {
   set out ""
-  foreach {n how} $args { append out " -netdev socket,id=l$n,$how=127.0.0.1:520$n -device e1000,netdev=l$n,mac=52:54:00:$side:00:0$n" }
+  foreach {n how} $args { append out " -netdev socket,id=l$n,$how=127.0.0.1:520$n -device virtio-net-pci,netdev=l$n,mac=52:54:00:$side:00:0$n,speed=1000,duplex=full" }
   return $out
 }
 set A [boot "$common [nics aa 1 listen 2 listen 3 listen 5 listen 7 listen]"]
