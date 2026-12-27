@@ -166,6 +166,8 @@ only the groups it asked for.
 - The peer link always carries all multicast, for the receivers behind the other router's own ports.
 - Without a querier in a VLAN receivers do not repeat their reports, and snooping forgets them after 260 s, as
   on any switch. Use `ip igmp snooping querier` on both routers, or a multicast router.
+- When a host leaves a group, the router that is the querier stops sending to it within seconds. The other one may
+  send the group to that vPC until the membership runs out, up to 260 s: its kernel leaves that decision to the querier.
 - Of one vPC, 200 messages a second are passed on, after a burst of 2000. If there are more, that vPC gets all multicast for a while.
 - A daemon that stays dead for more than four minutes hears no reports. What arrives at that router for receivers
   whose reports went to the other one is then lost, until the daemon is back.

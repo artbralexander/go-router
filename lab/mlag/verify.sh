@@ -412,7 +412,10 @@ time.sleep(100000)'
   for h in up sa sb; do bum "after it, the group from $h" $h 01:00:5e:01:01:01 srv; done
   GROUP=
   x srv pkill -f 239.1.1.1
-  for r in va vb; do wait_for 20 "srv leaves, and $r knows" unknown $r; done
+  # a bridge that is not the querier acts on a query for the group only, and va's goes out of
+  # the leg: vb forgets the group when its membership ends (docs/vpc.md)
+  wait_for 20 "srv leaves, and va, the querier, knows" unknown va
+  wait_for 300 "vb knows when the membership has run out" unknown vb
   check "no errors in the logs" errors
   [ -n "$KEEP" ] || down
 }
@@ -447,7 +450,7 @@ ip address 203.0.113.$i 255.255.255.0"
   sh_ srv "ip route add 203.0.113.0/24 via 198.51.100.1; ip neigh replace 198.51.100.1 lladdr $mac dev bond0 nud permanent"
   wait_for 20 "srv reaches sb by va" x srv ping -c1 -W1 "$(addr sb)"
   check "without peer-gateway vb passes packets for va on" detour
-  for r in va vb; do conf_ $r <<< $'vpc domain 7\npeer-gateway'; done
+  for r in va vb; do conf_ $r <<< $'vpc domain 7\npeer-gateway'; x $r bgprouter cli -c "write memory" >/dev/null; done # vb starts again below
   wait_for 10 "vb knows va's addresses" reason vb "Peer-gateway +: routes for [1-9]"
   check "with it vb routes them itself" direct
   for a in 198.51.100.1 198.51.100.2; do check "srv reaches the router's own address $a, ten times" x srv ping -c10 -i0.2 -W1 $a; done
