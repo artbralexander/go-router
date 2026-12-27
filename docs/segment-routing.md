@@ -318,6 +318,8 @@ performance-measurement
   Between IS-IS levels a prefix is passed on only when the border router reaches it in the
   algorithm.
 - **Equal-cost paths** are used as in the ordinary algorithm.
+- **SRv6** uses the same algorithms in IS-IS, with a locator for each instead of labels, and
+  without `segment-routing mpls` if you like: see [srv6.md](srv6.md#flexible-algorithms).
 
 `show isis flex-algo` and `show ip ospf flex-algo` show the elected definition, those that
 lost, and whether the algorithm runs; `... topology flex-algo N` the paths to the routers;

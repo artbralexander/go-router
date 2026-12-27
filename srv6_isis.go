@@ -6,8 +6,8 @@ package main
 // A locator goes into two TLVs: the SRv6 Locator TLV, which carries the SIDs, and the
 // ordinary IPv6 reachability TLV, so that routers without SRv6 on the way forward packets
 // to it. Routes are computed from the second one, and from the first only when a router
-// leaves the second out (RFC 9352 section 5). Locators of a flexible algorithm are shown,
-// but nothing is routed to them.
+// leaves the second out (RFC 9352 section 5). Locators of a flexible algorithm are in the
+// first one only; srv6_flex.go has the routes to them.
 //
 // The SIDs come from the SRv6 runtime (srv6.go): IS-IS tells it the adjacencies, and
 // announces an End.X SID once the kernel has it. The locators others announce are part of
@@ -84,15 +84,20 @@ func appendSIDStruct(b []byte, s srv6SID) []byte {
 	return append(b, 6, sidSubStruct, 4, byte(s.Block), byte(s.Node), byte(s.Func), byte(s.Arg))
 }
 
-// isisSRv6Caps are the sub-TLVs of the Router Capability TLV about SRv6.
-func isisSRv6Caps() [][]byte {
-	return [][]byte{{capSubSRv6, 2, 0, 0}, {isisSubSRAlgo, 1, 0}, {capSubNodeMSD, 4, msdSRv6MaxSL, srv6MSD, msdSRv6MaxEndD, srv6MSD}}
+// isisSRv6Caps are the sub-TLVs of the Router Capability TLV about SRv6. algos are the
+// flexible algorithms the router takes part in.
+func isisSRv6Caps(algos ...uint8) [][]byte {
+	return [][]byte{{capSubSRv6, 2, 0, 0}, isisAlgoSub(algos), {capSubNodeMSD, 4, msdSRv6MaxSL, srv6MSD, msdSRv6MaxEndD, srv6MSD}}
+}
+
+func isisAlgoSub(algos []uint8) []byte {
+	return appendTLV(nil, isisSubSRAlgo, append([]byte{0}, algos...))
 }
 
 // isisLocatorEntry is one entry of the SRv6 Locator TLV.
 func isisLocatorEntry(l srv6Loc, end *srv6SID) []byte {
 	a := l.Prefix.Addr().As16()
-	b := []byte{0, 0, 0, 0, 0, 0, byte(l.Prefix.Bits())} // metric, flags, algorithm, size
+	b := []byte{0, 0, 0, 0, 0, l.Algo, byte(l.Prefix.Bits())} // metric, flags, algorithm, size
 	b = append(b, a[:(l.Prefix.Bits()+7)/8]...)
 	if end == nil {
 		return append(b, 0)
@@ -112,7 +117,7 @@ func isisEndXSub(s srv6SID, lan *sysID) []byte {
 	if lan != nil {
 		t, v = nbrSubLANEndX, append(v, lan[:]...)
 	}
-	v = append(v, 0, 0, 0) // flags, algorithm, weight
+	v = append(v, 0, s.Algo, 0) // flags, algorithm, weight
 	v = binary.BigEndian.AppendUint16(v, s.Behavior)
 	v = append(v, s.SID.AsSlice()...)
 	return appendTLV(nil, t, appendSIDStruct(v, s))
@@ -333,14 +338,15 @@ func (s *ISIS) srv6Topologies() []uint16 {
 }
 
 // srv6EndX are the End.X sub-TLVs of an adjacency in topology mt.
-func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
+func (s *ISIS) srv6EndX(level int, c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
 	st := s.srv6Node().state()
-	if st == nil || len(s.cfg.SRv6Locators) == 0 || !slices.Contains(s.srv6Topologies(), mt) {
+	if st == nil || len(s.cfg.SRv6Locators) == 0 || s.lv[level] == nil || !slices.Contains(s.srv6Topologies(), mt) {
 		return nil
 	}
-	owner := srv6AdjOwner(c, a)
+	owner, locs := srv6AdjOwner(c, a), s.srv6Announced(s.lv[level])
 	for _, x := range st.SIDs {
-		if x.Owner == owner && x.Installed && slices.Contains(s.cfg.SRv6Locators, x.Locator) {
+		if l, ok := srv6FindLoc(locs, x.Locator); ok && x.Owner == owner && x.Installed {
+			x.Algo = l.Algo
 			var lan *sysID
 			if c.lan {
 				lan = &a.sys
@@ -352,21 +358,27 @@ func (s *ISIS) srv6EndX(c *isisCircuit, a *isisAdj, mt uint16) (out [][]byte) {
 }
 
 // srv6Caps are our sub-TLVs of the Router Capability TLV (capabilityTLVs, sr_isis.go).
-func (s *ISIS) srv6Caps() [][]byte {
-	if len(s.srv6Locators()) == 0 {
-		return nil
+func (s *ISIS) srv6Caps(lv *isisLevel) [][]byte {
+	algos := lv.flex.active()
+	if len(s.srv6Announced(lv)) > 0 {
+		return isisSRv6Caps(algos...)
 	}
-	return isisSRv6Caps()
+	if len(algos) > 0 { // it has no SID, but forwards to those of others
+		return [][]byte{isisAlgoSub(algos)}
+	}
+	return nil
 }
 
 // srv6LocatorTLVs are the locator TLVs of our LSP.
-func (s *ISIS) srv6LocatorTLVs() (items [][]byte) {
-	ls := s.srv6Locators()
-	if len(ls) == 0 || !s.routerID.Is4() {
+func (s *ISIS) srv6LocatorTLVs(lv *isisLevel) (items [][]byte) {
+	ls, ents := s.srv6Announced(lv), s.flexPassLocators(lv)
+	if len(ls)+len(ents) == 0 || !s.routerID.Is4() {
 		return nil
 	}
 	st := s.srv6Node().state()
-	var ents [][]byte
+	if st == nil { // SRv6 stops
+		ls = nil
+	}
 	for _, l := range ls {
 		var end *srv6SID
 		for i := range st.SIDs {
@@ -374,9 +386,7 @@ func (s *ISIS) srv6LocatorTLVs() (items [][]byte) {
 				end = x
 			}
 		}
-		if st != nil {
-			ents = append(ents, isisLocatorEntry(l, end))
-		}
+		ents = append(ents, isisLocatorEntry(l, end))
 	}
 	for _, mt := range s.srv6Topologies() {
 		items = append(items, packTLVs(tlvSRv6Locator, []byte{0, byte(mt)}, ents)...)
@@ -396,11 +406,15 @@ func (s *ISIS) srv6Learn(lv *isisLevel, nodes map[isisNode]*isisNodeInfo) {
 		if ni.srv6 == nil || id.sys() == s.sys {
 			continue
 		}
-		for _, l := range ni.srv6.Locators {
+		for _, l := range ni.srv6.Locators { // all of them close the border
+			if sidAddr(l.Prefix.Addr()) {
+				nets[l.Prefix] = true
+			}
+		}
+		for _, l := range ni.srv6.usable() {
 			if !sidAddr(l.Prefix.Addr()) {
 				continue
 			}
-			nets[l.Prefix] = true
 			if l.Algo != 0 || l.Metric > isisMaxPathMetric {
 				continue
 			}
@@ -434,7 +448,7 @@ func (s *ISIS) srv6Learn(lv *isisLevel, nodes map[isisNode]*isisNodeInfo) {
 func (s *ISIS) srv6Changed() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.cfg.SRv6Locators) > 0 {
+	if len(s.cfg.SRv6Locators)+len(s.cfg.FlexAlgos) > 0 {
 		s.markDirty()
 	}
 	s.markSPF() // the border of a runtime that has just started needs the locators
@@ -509,7 +523,11 @@ func (s *ISIS) describeSRv6(t tlv) (out []string) {
 		}
 	}
 	for _, e := range x.Adj {
-		out = append(out, fmt.Sprintf("  SRv6 adjacency SID: %s %s to %s", e.SID, e.Name, e.Neighbor))
+		y := fmt.Sprintf("  SRv6 adjacency SID: %s %s to %s", e.SID, e.Name, e.Neighbor)
+		if e.Algo != 0 {
+			y += fmt.Sprintf(" (Algorithm: %d)", e.Algo)
+		}
+		out = append(out, y)
 	}
 	return out
 }

@@ -19,6 +19,7 @@ package main
 //	  locator NAME
 //	   prefix X:X::/N [block-len N] [node-len N] [func-bits N]
 //	   format usid-f3216
+//	   algorithm 128                         the locator of a flexible algorithm
 //	interface IF
 //	 segment-routing srv6                     the interface belongs to the SR domain
 //	router bgp N
@@ -52,6 +53,9 @@ type SRv6Locator struct {
 	NodeLen  int    `json:"node_len,omitempty"`  // 0: 24 bits, or what is left
 	FuncBits int    `json:"func_bits,omitempty"` // 0: 16
 	Format   string `json:"format,omitempty"`    // "" or usid-f3216
+	// Algorithm is the flexible algorithm (128-255) whose paths lead to the locator; 0 is
+	// the ordinary shortest path.
+	Algorithm int `json:"algorithm,omitempty"`
 }
 
 // VRFSRv6 is "segment-routing srv6 ..." of a VRF's address family.
@@ -69,6 +73,7 @@ type srv6Loc struct {
 	Prefix                 netip.Prefix
 	Block, Node, Func, Arg int
 	USID                   bool
+	Algo                   uint8 // the flexible algorithm, 0 without one
 	// Explicit: the operator named the block length or uses micro-SIDs, so that the whole
 	// block is known to be SIDs of this domain
 	Explicit bool
@@ -80,6 +85,10 @@ func (l SRv6Locator) settle() (srv6Loc, bool, error) {
 	fail := func(f string, a ...any) (srv6Loc, bool, error) {
 		return srv6Loc{}, false, fmt.Errorf("segment-routing srv6 locator %s: %s", l.Name, fmt.Sprintf(f, a...))
 	}
+	if l.Algorithm != 0 && (l.Algorithm < flexAlgoMin || l.Algorithm > flexAlgoMax) {
+		return fail("algorithm must be %d-%d", flexAlgoMin, flexAlgoMax)
+	}
+	out.Algo = uint8(l.Algorithm)
 	if l.Format != "" && l.Format != srv6F3216 {
 		return fail("the format must be %s", srv6F3216)
 	}
@@ -361,6 +370,11 @@ func addSRv6Grammar(g map[string]*cliNode) {
 				l.Format = t[1]
 				_, _, err := l.settle()
 				return err
+			})),
+		kw("algorithm", "The locator belongs to a flexible algorithm (RFC 9350)",
+			param("<128-255>", "Algorithm whose paths lead to the locator").set(func(b *iosB, t []string) error {
+				b.srv6Locator().Algorithm = atoi(t[1])
+				return nil
 			})))
 
 	srv6Keyword(g[modeIf], kw("srv6", "The interface belongs to the SR domain: packets to SIDs are accepted on it").set(func(b *iosB, _ []string) error {
@@ -437,6 +451,9 @@ func renderSRv6(w func(int, string, ...any), sep func(), s *SRv6Config) {
 	}
 	for _, l := range s.Locators {
 		w(2, "locator %s", l.Name)
+		if l.Algorithm != 0 {
+			w(3, "algorithm %d", l.Algorithm)
+		}
 		if l.Format != "" {
 			w(3, "format %s", l.Format)
 		}

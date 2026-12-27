@@ -482,7 +482,8 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
-	s.tePublish() // te_isis.go
+	locators := s.flexLocRoutes(merged) // srv6_flex.go
+	s.tePublish()                       // te_isis.go
 	routes := maps.Clone(merged)
 	s.hold.keep(s.cfg.FastReroute.hold(), s.mrib.failures(), s.installed, routes, func(_ netip.Prefix, r *Route) uint32 { return r.Metric }, time.Now()) // igp_microloop.go
 	s.installed = maps.Clone(routes)
@@ -495,6 +496,13 @@ func (s *ISIS) installRoutes() {
 					routes[p] = r.teOver(routes[p])
 				}
 			}
+		}
+	}
+	// last: they are no ordinary prefixes to the others above, and no failure of a link gives
+	// them a repair path or a wait, which would leave the algorithm's paths
+	for p, r := range locators {
+		if routes[p] == nil {
+			routes[p] = r
 		}
 	}
 	s.mrib.Replace("isis", routes)

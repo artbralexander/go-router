@@ -543,7 +543,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr" "bash lab/vpp/verify.sh srv6"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
@@ -568,7 +568,7 @@ s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
-s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep flex.sh" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

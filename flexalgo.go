@@ -562,6 +562,7 @@ type flexResult struct {
 	reason string     // why not
 	nodes  map[string]*flexReach
 	routes map[netip.Prefix]*flexRoute
+	locs   map[netip.Prefix]*flexRoute // SRv6 locators of the algorithm (srv6_flex.go)
 }
 
 type flexReach struct {
@@ -589,7 +590,7 @@ func (x *flexRoute) compare(o *flexRoute) int {
 func flexDecide(conf []FlexAlgoConfig, offers []flexOffer) *flexArea {
 	a := &flexArea{offers: offers, algos: map[uint8]*flexResult{}}
 	for _, c := range conf {
-		r := &flexResult{def: flexElect(offers, uint8(c.Algorithm)), nodes: map[string]*flexReach{}, routes: map[netip.Prefix]*flexRoute{}}
+		r := &flexResult{def: flexElect(offers, uint8(c.Algorithm)), nodes: map[string]*flexReach{}, routes: map[netip.Prefix]*flexRoute{}, locs: map[netip.Prefix]*flexRoute{}}
 		switch {
 		case r.def == nil:
 			r.reason = "no router advertises a definition"
@@ -628,17 +629,19 @@ func (a *flexArea) prefixMetric(algo uint8) bool {
 }
 
 // offer adds a way to p: the lower rank and then the lower metric wins, equal ones share.
-func (r *flexResult) offer(p netip.Prefix, x flexRoute) {
+func (r *flexResult) offer(p netip.Prefix, x flexRoute) { flexOfferTo(r.routes, p, x) }
+
+func flexOfferTo(routes map[netip.Prefix]*flexRoute, p netip.Prefix, x flexRoute) {
 	if len(x.paths) == 0 {
 		return
 	}
-	o := r.routes[p]
+	o := routes[p]
 	switch {
 	case o == nil || x.compare(o) < 0:
 		if o != nil {
 			x.adverts = append(x.adverts, o.adverts...)
 		}
-		r.routes[p] = &x
+		routes[p] = &x
 	default:
 		o.adverts = append(o.adverts, x.adverts...)
 		if x.compare(o) == 0 {
@@ -653,9 +656,14 @@ func (r *flexResult) offer(p netip.Prefix, x flexRoute) {
 
 // finish sorts what offer collected, limits the paths and drops prefixes without a SID.
 func (r *flexResult) finish(maxPaths int) {
-	for p, x := range r.routes {
+	flexFinish(r.routes, maxPaths)
+	flexFinish(r.locs, maxPaths)
+}
+
+func flexFinish(routes map[netip.Prefix]*flexRoute, maxPaths int) {
+	for p, x := range routes {
 		if len(x.adverts) == 0 {
-			delete(r.routes, p)
+			delete(routes, p)
 			continue
 		}
 		x.paths = slices.Clone(x.paths)
@@ -691,6 +699,14 @@ func flexSameExports(a, b *flexArea) bool {
 				return false
 			}
 		}
+		if len(x.locs) != len(y.locs) {
+			return false
+		}
+		for p, r := range x.locs {
+			if o := y.locs[p]; o == nil || o.metric != r.metric || o.rank != r.rank {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -710,6 +726,7 @@ type FlexAlgoStatus struct {
 	Offers      []FlexDefStatus   `json:"definitions,omitempty"`  // all in the area
 	Nodes       []FlexNodeStatus  `json:"nodes,omitempty"`
 	Routes      []FlexRouteStatus `json:"prefixes,omitempty"`
+	Locators    []FlexLocStatus   `json:"locators,omitempty"` // of SRv6
 }
 
 // FlexDefStatus is a definition in words.
@@ -738,6 +755,15 @@ type FlexRouteStatus struct {
 	Index  uint32       `json:"index"`
 	Node   string       `json:"router"`
 	Flags  string       `json:"flags,omitempty"`
+	Paths  []lfibPath   `json:"paths,omitempty"`
+}
+
+// FlexLocStatus is an SRv6 locator reached along the algorithm's paths.
+type FlexLocStatus struct {
+	Prefix netip.Prefix `json:"prefix"`
+	Metric uint32       `json:"metric"`
+	Node   string       `json:"router"`
+	Unused string       `json:"unused,omitempty"` // why no route is installed for it
 	Paths  []lfibPath   `json:"paths,omitempty"`
 }
 
@@ -814,6 +840,12 @@ func (a *flexArea) status(area, self string, c *FlexAlgoIGP) (out []FlexAlgoStat
 			ad := x.adverts[0]
 			st.Routes = append(st.Routes, FlexRouteStatus{p, x.metric, ad.Index, ad.Node, srFlagText(ad.srPrefixSID), flexStatusPaths(x.paths)})
 		}
+		for p, x := range r.locs {
+			st.Locators = append(st.Locators, FlexLocStatus{Prefix: p, Metric: x.metric, Node: x.adverts[0].Node, Paths: flexStatusPaths(x.paths)})
+		}
+		slices.SortFunc(st.Locators, func(x, y FlexLocStatus) int {
+			return cmp.Or(x.Prefix.Addr().Compare(y.Prefix.Addr()), x.Prefix.Bits()-y.Prefix.Bits())
+		})
 		slices.SortFunc(st.Routes, func(x, y FlexRouteStatus) int {
 			return cmp.Or(x.Prefix.Addr().Compare(y.Prefix.Addr()), x.Prefix.Bits()-y.Prefix.Bits())
 		})
@@ -847,6 +879,10 @@ func flexIfNames(st *SRStatus, names map[int]string) {
 			}
 			for k := range fs[j].Routes {
 				fs[j].Routes[k].Paths = paths(fs[j].Routes[k].Paths)
+			}
+			fs[j].Locators = slices.Clone(fs[j].Locators)
+			for k := range fs[j].Locators {
+				fs[j].Locators[k].Paths = paths(fs[j].Locators[k].Paths)
 			}
 		}
 		st.IGPs[i].Flex = fs
