@@ -522,7 +522,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			return struct {
 				L2    *L2Config
 				Ifacs []InterfaceConf
-			}{c.L2, ics}
+				Rings map[string]bool // ports of ring protection (erps_run.go)
+			}{c.L2, ics, c.ERPS.ports()}
 		},
 		drift: r.l2Drift,
 		start: r.startL2}) // l2_keeper.go
@@ -1478,8 +1479,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
 	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
+	add(r.vpcUnit())                // layer 2: multichassis port-channels (mlag_run.go)
 	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
 	add(r.stormUnit())              // layer 2: storm control (storm.go)
+	add(r.erpsUnit())               // Ethernet ring protection, before spanning tree looks at the ports again (erps_run.go)
+	add(r.linkOAMUnit())            // Ethernet OAM: 802.3ah (linkoam_run.go)
+	add(r.cfmUnit())                // Ethernet OAM: connectivity fault management (cfm_run.go)
 	add(r.snapUnit())               // layer 2: CDP and UDLD (snap.go)
 	add(r.monitorUnit(old, target)) // layer 2: port mirroring (span.go)
 	// layer 2: LAN guard (languard.go)

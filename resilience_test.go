@@ -141,6 +141,7 @@ func wireParsers() map[string]func([]byte) {
 		"babel":                   func(b []byte) { fuzzBabel(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
 		"application recognition": nbarFuzz, // nbar_test.go
+		"vpc":                     vpcFuzz,  // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}
@@ -249,7 +250,9 @@ func wireParsers() map[string]func([]byte) {
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
-		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
+		"ethernet oam": oamFuzz, // oam_msg_test.go
+		"link oam":     linkOAMFuzz,
+		"mdns":         func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
 		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
@@ -279,6 +282,8 @@ func wireParsers() map[string]func([]byte) {
 		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
+		"sr policy":           func(b []byte) { decodeSRPolicyAttr(b) },
+		"sr policy routes":    func(b []byte) { decodeSRPolicyNLRI(famSRPol4, b); decodeSRPolicyNLRI(famSRPol6, b) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
 		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
 		"conntrack":   func(b []byte) { parseCTEntry(b) },

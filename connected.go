@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -95,4 +96,87 @@ func connMoves(have []kernelConn) []kernelConn {
 		stay++
 	}
 	return want[stay:]
+}
+
+// connectedBack is called when the RIB has ordered its own route for p out of the kernel because
+// an interface has the subnet again. The kernel keys an IPv4 route by table, prefix and metric:
+// a route of a protocol for p that was written after the interface came up, but before the RIB
+// saw it, has taken the place of the kernel's connected route, and the kernel does not write
+// that again. This looks once the delete is done, in the queue of the writes. (IPv6 connected
+// routes have a metric of their own.) Caller holds mu.
+func (m *MainRIB) connectedBack(p netip.Prefix) {
+	f := lateOf(m.fib)
+	if f == nil || f.table == 0 || !p.Addr().Is4() || p.Bits() == 32 {
+		return
+	}
+	keep := m.connected
+	_ = f.w.do(p, false, func() error {
+		if !grExiting.Load() {
+			restoreConnected(execRunner, f.table, p, interfacesIn(p, keep))
+		}
+		return nil
+	})
+}
+
+// interfacesIn lists the interfaces of a table that are up and have an address in the subnet p.
+func interfacesIn(p netip.Prefix, keep func(string) bool) (out []string) {
+	ifs, _ := net.Interfaces()
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || keep != nil && !keep(ifc.Name) {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		if slices.ContainsFunc(addrs, func(a net.Addr) bool {
+			n, err := netip.ParsePrefix(a.String())
+			return err == nil && n.Masked() == p
+		}) {
+			out = append(out, ifc.Name)
+		}
+	}
+	return out
+}
+
+// restoreConnected writes the connected routes for p that the kernel should have through devs
+// and has not.
+func restoreConnected(run func(...string) ([]byte, error), table uint32, p netip.Prefix, devs []string) {
+	tab := strconv.FormatUint(uint64(table), 10)
+	var have []kernelConn
+	out, err := run("ip", "-j", "-4", "route", "show", "exact", p.String(), "table", tab, "proto", "kernel")
+	if err != nil || len(strings.TrimSpace(string(out))) > 0 && json.Unmarshal(out, &have) != nil {
+		slog.Debug("connected routes of the kernel not read", "prefix", p, "err", err)
+		return
+	}
+	for _, dev := range devs {
+		if slices.ContainsFunc(have, func(r kernelConn) bool { return r.Dev == dev }) {
+			continue
+		}
+		var links []struct {
+			Addrs []struct {
+				Local     string `json:"local"`
+				Bits      int    `json:"prefixlen"`
+				NoRoute   bool   `json:"noprefixroute"`
+				Metric    int    `json:"metric"`
+				Secondary bool   `json:"secondary"`
+			} `json:"addr_info"`
+		}
+		out, err := run("ip", "-j", "-4", "addr", "show", "dev", dev)
+		if err != nil || json.Unmarshal(out, &links) != nil {
+			continue // it has just gone
+		}
+		for _, l := range links {
+			for _, a := range l.Addrs {
+				ip, err := netip.ParseAddr(a.Local)
+				if err != nil || a.NoRoute || a.Secondary || netip.PrefixFrom(ip, a.Bits).Masked() != p {
+					continue
+				}
+				r := kernelConn{Dev: dev, Scope: "link", Src: a.Local, Metric: a.Metric}
+				args := append([]string{"ip", "-4", "route", "append"}, r.args(p, tab)...)
+				if out, err := run(append(args, ipMTUArgs(dev)...)...); err != nil {
+					slog.Warn("connected route not written again", "prefix", p, "interface", dev, "err", err, "output", strings.TrimSpace(string(out)))
+				} else {
+					slog.Info("connected route written again: another route had taken its place", "prefix", p, "interface", dev)
+				}
+			}
+		}
+	}
 }

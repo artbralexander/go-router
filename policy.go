@@ -192,6 +192,9 @@ func extCommText(c uint64) string {
 	if t == 0 && st == 0x04 {
 		return fmt.Sprintf("LB:%d:%d (%.3f Mbps)", uint16(c>>32), uint32(c), math.Float32frombits(uint32(c))*8/1e6)
 	}
+	if c>>48 == ecColor {
+		return colorText(c) // srte_rib.go
+	}
 	if s := mvExtCommText(c); s != "" {
 		return s
 	}
@@ -309,6 +312,7 @@ type RouteMapSet struct {
 	LargeCommListDelete string       `json:"large_comm_list_delete,omitempty"`
 	ExtCommunityRT      []string     `json:"extcommunity_rt,omitempty"`
 	ExtCommunitySoO     []string     `json:"extcommunity_soo,omitempty"`
+	ExtCommunityColor   uint32       `json:"extcommunity_color,omitempty"`     // RFC 9012: which segment routing policy (srte.go)
 	ExtBandwidth        uint32       `json:"extcommunity_bandwidth,omitempty"` // Mbit/s
 	// instead of a number: "cumulative" or "num-multipaths" (bgp_linkbw.go)
 	ExtBandwidthOf         string `json:"extcommunity_bandwidth_of,omitempty"`
@@ -1052,8 +1056,9 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	}
 	replaceSub(ecSubRT, e.rt)
 	replaceSub(ecSubSoO, e.soo)
-	s.setBandwidth(a, r, p.localAS) // bgp_linkbw.go
-	s.setAIGP(a, r)                 // bgp_aigp.go
+	setColor(a, s.ExtCommunityColor) // srte_rib.go
+	s.setBandwidth(a, r, p.localAS)  // bgp_linkbw.go
+	s.setAIGP(a, r)                  // bgp_aigp.go
 	if s.MPLSLabel {
 		a.mplsLabel = true // bgp_labels.go
 	}
@@ -1216,7 +1221,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		case "standard":
 			a.Communities = nil
 		case "extended":
-			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) { // these need their route targets and Layer2 Info
+			if n.Fam != famEVPN && n.Fam != famVPLS && !isMVPN(n.Fam) && !isSRPolicy(n.Fam) { // these need their route targets and Layer2 Info
 				a.ExtCommunities = nil
 			}
 		case "large":

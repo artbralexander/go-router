@@ -996,6 +996,10 @@ func (b *BGP) recompute(n nlri) {
 		if b.onMVPN != nil {
 			b.onMVPN(n, best)
 		}
+	case famSRPol4, famSRPol6:
+		if b.onSRPolicy != nil {
+			b.onSRPolicy(n, b.srPolicyCandidate(n, best))
+		}
 	case famEVPN:
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
@@ -1022,7 +1026,7 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 	var alts []*bgpPath
 	for _, m := range multi {
 		if q := b.pathRoute(p, m); q != nil {
-			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels, SID: q.SID})
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels, SID: q.SID, Color: q.Color})
 			alts = append(alts, m)
 		}
 	}
@@ -1052,7 +1056,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		} else if v.SID.IsValid() {
 			r.Encap, r.SID = "srv6", v.SID // srv6_vrf.go
 		} else {
-			r.Encap, r.Labels = "mpls", v.Labels
+			r.Encap, r.Labels, r.Color = "mpls", v.Labels, routeColor(best.Attrs.ExtCommunities)
 		}
 		r.ospf = ospfInfoFrom(best.Attrs.ExtCommunities) // ospf_pe.go
 		return r
@@ -1064,7 +1068,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best.src.peer.ibgp {
 		dist = b.distance(true)
 	}
-	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED, Color: routeColor(best.Attrs.ExtCommunities)}
 	if best.labeled() {
 		r.lu = true
 		label := readLabel(best.extra) >> 4
@@ -1334,6 +1338,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best.llgrStale() && !s.llgrPeer() {
 		return nil // long-lived stale routes only to neighbors that understand them (RFC 9494 4.5)
 	}
+	if isSRPolicy(best.NLRI.Fam) && !peerIBGP && !s.peer.confed {
+		return nil // policies stay inside the AS (RFC 9830 4.2.3)
+	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	if !dpathFamily(fam) {
@@ -1352,7 +1359,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
-		case famLS:
+		case famLS, famSRPol4, famSRPol6:
 			a.NextHop, a.LinkLocal = s.lsNextHop() // bgp_ls.go
 		case famRTC:
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
@@ -1647,9 +1654,10 @@ type BGPRouteStatus struct {
 	Backup       bool    `json:"backup,omitempty"`
 	BestExternal bool    `json:"best_external,omitempty"`
 	Multipath    bool    `json:"multipath,omitempty"`
-	AIGP         *uint64 `json:"aigp,omitempty"`         // accumulated IGP metric (bgp_aigp.go)
-	DomainPath   string  `json:"domain_path,omitempty"`  // D-PATH: the domains it has left (evpn_border.go)
-	FIB          string  `json:"fib_suppress,omitempty"` // "pending" or "failed": not advertised (bgp_fibpending.go)
+	AIGP         *uint64 `json:"aigp,omitempty"`           // accumulated IGP metric (bgp_aigp.go)
+	DomainPath   string  `json:"domain_path,omitempty"`    // D-PATH: the domains it has left (evpn_border.go)
+	SRPolicy     bool    `json:"sr_policy_used,omitempty"` // a policy that is for this router (bgp_srpolicy.go)
+	FIB          string  `json:"fib_suppress,omitempty"`   // "pending" or "failed": not advertised (bgp_fibpending.go)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1785,6 +1793,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 				st.FIB = []string{"", "pending", "failed"}[d.fib]
 			}
 			st.Backup, st.BestExternal, st.Multipath = x == d.backup, x == d.ext, slices.Contains(d.multi, x)
+			st.SRPolicy = isSRPolicy(n.Fam) && x == d.best && x.src != nil && srPolicyForUs(x.Attrs, b.routerID)
 			out = append(out, st)
 		}
 	}

@@ -130,6 +130,7 @@ type Config struct {
 	MacroDescription string     `json:"macro_description,omitempty"`
 
 	Redundancy *HAConfig   `json:"redundancy,omitempty"`           // HA: conntrack sync, vrrp delay (ctsync.go)
+	VPC        *VPCDomain  `json:"vpc,omitempty"`                  // multichassis port-channels: vpc domain (mlag_config.go)
 	KeyChains  []KeyChain  `json:"key_chains,omitempty"`           // protocols area: key chain (keychain.go)
 	SRv6       *SRv6Config `json:"segment_routing_srv6,omitempty"` // segment-routing srv6 (srv6_config.go)
 
@@ -156,8 +157,11 @@ type Config struct {
 	// layer 2: storm-control (storm.go), errdisable recovery (errdisable.go)
 	StormControl []StormControlConf `json:"storm_control,omitempty"`
 	ErrDisable   *ErrDisableConfig  `json:"errdisable,omitempty"`
-	CDP          *CDPConfig         `json:"cdp,omitempty"`  // cdp.go
-	UDLD         *UDLDConfig        `json:"udld,omitempty"` // udld.go
+	CDP          *CDPConfig         `json:"cdp,omitempty"`           // cdp.go
+	UDLD         *UDLDConfig        `json:"udld,omitempty"`          // udld.go
+	ERPS         *ERPSConfig        `json:"ethernet_ring,omitempty"` // ring protection, G.8032 (erps.go)
+	LinkOAM      *LinkOAMConfig     `json:"ethernet_oam,omitempty"`  // Ethernet OAM: 802.3ah (linkoam.go)
+	CFM          *CFMConfig         `json:"ethernet_cfm,omitempty"`  // Ethernet OAM: connectivity fault management (cfm.go)
 	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
 	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// layer 2: port access control, 802.1X and MAB (dot1x_config.go)
@@ -920,6 +924,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateMTU(); err != nil {
 		return nil, err
 	}
+	if err := c.validateVPC(); err != nil { // mlag_config.go
+		return nil, err
+	}
 	if err := c.validatePolicy(); err != nil {
 		return nil, err
 	}
@@ -1106,6 +1113,24 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.UDLD.validate(); err != nil {
+		return err
+	}
+	if c.ERPS != nil && c.ERPS.settle() {
+		c.ERPS = nil
+	}
+	if err := c.ERPS.validate(c); err != nil {
+		return err
+	}
+	if c.LinkOAM != nil && c.LinkOAM.settle() {
+		c.LinkOAM = nil
+	}
+	if err := c.LinkOAM.validate(); err != nil {
+		return err
+	}
+	if c.CFM != nil && c.CFM.empty() {
+		c.CFM = nil
+	}
+	if err := c.CFM.validate(c); err != nil { // Ethernet OAM (cfm.go)
 		return err
 	}
 	if err := validateStorm(c); err != nil { // layer 2: storm control (storm.go)

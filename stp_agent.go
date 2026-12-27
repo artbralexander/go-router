@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +66,21 @@ type vlanStates struct {
 
 func newVLANStates(h stpVLANHost, port func(string, int) error, tree func(int) int) *vlanStates {
 	return &vlanStates{host: h, port: port, tree: tree, ports: map[string]map[int]int{}, vids: map[string][]int{}, warn: map[string]bool{}}
+}
+
+// runningVLANStates are those of the switch while a spanning tree per VLAN runs.
+var runningVLANStates atomic.Pointer[vlanStates]
+
+// stpVLANBlocked says whether spanning tree keeps one VLAN from passing a port that
+// forwards others.
+func stpVLANBlocked(port string, vlan int) bool {
+	s := runningVLANStates.Load()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.ports[port]) > 0 && s.vlanWant(port, vlan) != kForwarding
 }
 
 func (s *vlanStates) vlanWant(port string, vlan int) int {
@@ -147,6 +163,26 @@ func (s *vlanStates) open(port string) {
 	if err := s.port(port, kForwarding); err != nil {
 		slog.Debug("spanning tree: port state", "proto", "stp", "port", port, "err", err)
 	}
+}
+
+// adopt takes a port over as it is: the states the kernel has stay until the engine, or
+// the other router of a vPC domain, decides.
+func (s *vlanStates) adopt(port string) map[int]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	have, _ := s.read()
+	m := map[int]int{}
+	for _, r := range have[port] {
+		for v := r.From; v <= r.To; v++ {
+			if t := s.tree(v); t >= 0 {
+				if st, ok := m[t]; !ok || st == kForwarding {
+					m[t] = r.State
+				}
+			}
+		}
+	}
+	s.ports[port] = maps.Clone(m)
+	return m
 }
 
 func (s *vlanStates) close(port string) {
@@ -233,9 +269,31 @@ type treeIO struct {
 	rstpAgentIO
 }
 
-func (io treeIO) SetState(port string, tree, state int) { io.r.vs.SetState(port, tree, state) }
-func (io treeIO) Flush(port string, tree int)           { io.r.vs.Flush(port, tree) }
+func (io treeIO) SetState(port string, tree, state int) {
+	if t := io.r.pair(); t != nil {
+		t.setState(port, tree, state)
+		return
+	}
+	io.r.vs.SetState(port, tree, state)
+}
+
+func (io treeIO) Flush(port string, tree int) {
+	if t := io.r.pair(); t != nil {
+		t.flush(port, tree)
+		return
+	}
+	io.r.vs.Flush(port, tree)
+}
+
 func (io treeIO) SendSSTP(port string, tag, vlan int, bpdu []byte) {
+	if t := io.r.pair(); t != nil && t.send(port, vpcBPDU{SSTP: true, Tag: tag, VLAN: vlan, Data: bpdu}) {
+		return
+	}
+	io.r.sendSSTPOn(port, tag, vlan, bpdu)
+}
+
+func (r *RSTP) sendSSTPOn(port string, tag, vlan int, bpdu []byte) {
+	io := treeIO{rstpAgentIO{r}}
 	io.r.mu.Lock()
 	pc := io.r.conns[port]
 	io.r.mu.Unlock()
@@ -282,6 +340,7 @@ func (r *RSTP) newEngine(cfg *Config, mac [6]byte) stpEngine {
 
 // configurePort starts a port in the engine or gives it the settings of the configuration.
 func (r *RSTP) configurePort(cfg *Config, e stpEngine, p rstpPortInfo) {
+	r.pair().dress(&p)
 	switch e := e.(type) {
 	case *rstpBridge:
 		e.AddPort(p.Name, rstpPortConfFrom(cfg.L2, p))
@@ -317,8 +376,11 @@ func (r *RSTP) reconfigure(ctx context.Context, cfg *Config) {
 	r.mu.Lock()
 	ports := slices.SortedFunc(maps.Values(r.conns), func(a, b *rstpPortConn) int { return cmp.Compare(a.info.No, b.info.No) })
 	r.mu.Unlock()
+	r.pairChange(cfg, e)
 	for _, pc := range ports {
-		r.configurePort(cfg, e, pc.info)
+		if !r.pair().owns(pc.info.Name) {
+			r.configurePort(cfg, e, pc.info)
+		}
 	}
 	r.syncLocked(ctx, e)
 	releaseBPDUGuard(cfg)
@@ -357,7 +419,9 @@ func (r *RSTP) rxSSTP(ctx context.Context, e *pvstBridge, port string, conn sstp
 			continue
 		}
 		stpTrace("received", port, vlan, bpdu)
-		e.ReceiveSSTP(port, tag, vlan, bpdu)
+		if !r.pair().received(port, vpcBPDU{SSTP: true, Tag: tag, VLAN: vlan, Data: bpdu}) {
+			e.ReceiveSSTP(port, tag, vlan, bpdu)
+		}
 	}
 }
 
@@ -460,7 +524,9 @@ func stpSpec(c *Config) any {
 		STP   STPConf
 		VLANs []int
 		Ports []port
-	}{STP: *c.L2.STP}
+		Rings map[string]bool
+		VPC   any
+	}{STP: *c.L2.STP, Rings: c.ERPS.ports(), VPC: vpcTreesSpec(c)}
 	if s.STP.Mode == "rapid-pvst" {
 		s.VLANs = stpVLANs(c)
 	}

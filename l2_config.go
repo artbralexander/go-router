@@ -83,6 +83,10 @@ type L2Port struct {
 	// an uplink whose loss takes the segments' links down
 	EthernetSegment int  `json:"ethernet_segment,omitempty"`
 	CoreTracking    bool `json:"evpn_core_tracking,omitempty"`
+	// multichassis port-channel (mlag_config.go): "vpc N", "vpc peer-link", "vpc orphan-port suspend"
+	VPC         int  `json:"vpc,omitempty"`
+	VPCPeerLink bool `json:"vpc_peer_link,omitempty"`
+	VPCOrphan   bool `json:"vpc_orphan_suspend,omitempty"`
 	// private VLANs (pvlan.go), for the modes pvlan-host and pvlan-promiscuous
 	PVHostPrimary   int    `json:"private_host_primary,omitempty"`
 	PVHostSecondary int    `json:"private_host_secondary,omitempty"`

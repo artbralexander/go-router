@@ -40,6 +40,8 @@ type srLink struct {
 	Labels   []uint32 `json:"adjacency_sids,omitempty"`
 	sids     []srAdjSID
 	Topology uint16 `json:"topology,omitempty"` // of IS-IS: 2 for the IPv6 topology's link (RFC 5120)
+	// Remote is the neighbor's address on the link, where the IGP tells it.
+	Remote netip.Addr `json:"remote_address,omitzero"`
 }
 
 // srOwnAdj is an adjacency SID of this router.

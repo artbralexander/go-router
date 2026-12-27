@@ -679,6 +679,44 @@ and returns. `--section go,frr,go6,frr6,single,crash,crashall` picks parts, `KEE
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
 
+## Multichassis port-channels
+
+`bash lab/mlag/verify.sh` (`bash lab/test.sh interop:mlag`) runs two routers with a
+[vPC domain](vpc.md), a server and an upstream host with an LACP bond to both, and a host on each router
+alone. It counts every flooded frame at every host and what numbered UDP flows lose or get twice while
+cables, the peer link, the keepalive path, a router or a daemon fail and return; a leg that returns while
+the other daemon is dead or frozen; and a wrong key. Sections: `links`, `peerlink`, `router`, `daemon`,
+`config`. `KEEP=1` leaves it up, `BIN=` uses another static binary.
+
+`bash lab/mlag/vm.sh` (`bash lab/test.sh rstp:vpc`) is the part with a spanning tree, which user space can run
+only in the first network namespace: three virtual machines, two with a vPC domain and one with a bundle to both
+and a cable to each beside it. In the modes `rstp`, `mst` and `rapid-pvst` it counts every broadcast at every host, and what
+pings lose, while cables, the peer link, a daemon and a router fail and return, with `peer-switch` too, and looks at
+routers with different modes. `MODES=mst` runs one.
+
+| What you see | Meaning and what to do |
+|---|---|
+| `show vpc`: *State: idle* | The reason is behind it: something is missing (`key`, `peer-keepalive`, the peer link or its trunk mode) or `spanning-tree mode stp` is configured. The port-channels are ordinary ones then |
+| *has another "key"* in `show vpc peer-keepalive`, `vpc: hello refused` (WARN) | The keys differ. Type `key` again on one router |
+| *waiting for the other router* | It was not heard since the start. After `auto-recovery reload-delay` (240 s) this router carries on alone, unless `no auto-recovery` |
+| *... differs (A, the other router: B)* as the reason of a vPC, *the routers are not configured alike* | A setting that must be alike is not: `show vpc consistency-parameters`. The secondary keeps such vPCs closed until both have the same value |
+| Half of the packets to the gateway cross the peer link | `peer-gateway` on both routers; `show vpc` counts the addresses it routes for |
+| A vPC is down: *track is down, and the other router carries it* | `show track`: the object that `track N` of the domain names |
+| *peer-switch has no effect* | Both routers need it, with the same spanning tree priorities |
+| *the peer link does not carry VLANs ... of vpc N* | Allow them on the peer link: frames that have to take it are lost |
+| *the kernel keeps its own spanning tree, which knows nothing of the other router* | The spanning tree could not run in user space, so the vPCs stay closed: see [layer2.md](layer2.md#spanning-tree). Repair that, or remove the spanning tree |
+| *Multicast: all of it goes to every vPC* | Normal for four and a half minutes after the routers met. If it stays: there is no session |
+| *delay restore, N s left* | Normal after a start or a return of the peer link |
+| *the other router's daemon does not answer, but its kernel does: nothing changes until it is back* | That router forwards without its daemon. Look at it: `rc-service bgprouter status` and its log. A leg of this router that fails and returns stays closed meanwhile |
+| *closed for frames until both routers agree again* under *Peer-link* | After a time alone. It ends with the session. If it does not: *Session* says why there is none |
+| *Session: down* with the peer link *alive* | TCP port 3782 does not pass in the control VLAN, or the keys differ |
+| *no link* or *LACP has no partner yet* | The cable, or LACP is not active on the device's port. A device whose other link is up uses only one bundle: both links must be in one LACP port-channel there |
+| *the routers have different system-macs* | The domain numbers or `system-mac` differ: the device uses the links to one router only |
+| *the peer-keepalive path is down* | Traffic goes on. Repair it before the peer link fails too |
+| `VLAN 4094 is reserved for the vpc peer link` | Use another VLAN there, or `peer-link control-vlan N` on both routers |
+| `vpc: the peer link cannot be used yet` (WARN) | `err` says why: the port-channel does not exist, or the kernel refused a classifier (it needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT`) |
+| `vpc N is closed: ...`, `the other router is gone ...`, `the peer link is lost ...` (INFO) | State changes; `show vpc history` keeps the last ones |
+
 ## EVPN gateway lab
 
 `bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
@@ -1232,6 +1270,20 @@ its shutdown and recovery; CDP and LLDP-MED against `lldpd`, a telephone that as
 voice VLAN; UDLD with a broken fibre; everything on one port at once, a crash, and clean
 removal. `bash lab/switching/vm.sh` (`lab/test.sh switching-vm`) runs it in the VM image.
 
+### Ethernet OAM lab
+
+`bash lab/ethernetoam/verify.sh` (or `bash lab/test.sh containers:ethernetoam`): three routers in
+a row with two CFM domains, in one container. Continuity checks, what tshark reads in them,
+loopback and linktrace through the router in between; a customer's port that goes down, a link
+that loses frames in one direction, wrong intervals; dot1ag-utils as the other implementation; a
+crashed, a restarted and a stopped daemon. `y1731.sh` measures a link with a delay and a loss that
+the lab sets, and compares. `oam.sh` runs link OAM with a remote loopback on a routed link and between
+two switches, and kills the daemon that sends the frames back. `erps.sh` runs a ring of four switches
+with a sub-ring: how long traffic stops when a link fails and comes back, switches by the operator, crashed and
+restarted daemons, wrong configurations; a watcher counts frames all the time, so that a loop of a moment is
+found too. Name a script to run only that one:
+`bash lab/ethernetoam/verify.sh y1731`.
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -1459,6 +1511,9 @@ with OSPFv2.
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
   of the RFC less independently than Holo does. freeRtr also announces an SRv6 locator (RFC
   9513), which the lab reads and sends to.
+- `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
+  in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
+  what is passed on. Control plane only, so any kernel will do.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1467,7 +1522,10 @@ with OSPFv2.
   and the lab counts the pings lost of packets the router labels and of packets that arrive
   with a label. At the end the other neighbor stops being an alternate, and the same is done with
   [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
-  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel.
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel. Its section on
+  [policies](segment-routing.md#policies) has FRR's BGP as the source of coloured routes: which
+  packets go through which router and with which labels, a binding SID, weights, a stack
+  deeper than the fast path pushes, a policy that goes down with its link and comes back.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1938,6 +1996,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
 | `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
+| A route with a colour does not take its policy | `show segment-routing traffic-eng policy`: down with a reason, or no policy with this colour **and** the route's next hop as end point (`show ip bgp PREFIX`: `Color:N` and the next hop; `next-hop-self` on the way changes it). IPv6 without a VPN label does not take a policy with an IPv4 end point |
+| A policy is up and its traffic is lost | A label behind the first one is wrong or gone: only the first segment is checked. Compare the list with `show segment-routing mpls connected-prefix-sid-map ipv4`; adjacency SIDs given as labels change with a restart, name the link with `mpls adjacency` |
+| A policy from BGP is in `show bgp ipv4 sr-policy` and not in use | `For this router: no`: the controller must send a route target `ROUTER-ID:0`, or `NO_ADVERTISE` and no route target. With `yes`, the policy's candidate path has a reason |
 | Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |
 | With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
@@ -2384,9 +2445,25 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `interface came back but cannot be set up, will retry` (WARN) | The kernel refused the VRF or the link state; `err` has the reason. It is tried again every few seconds. |
 | Hosts behind a port-channel are unreachable after an unrelated configuration change, `bridge vlan show dev poN` is empty or `poN` has no members | Releases up to 0.3.0 made every LACP port-channel again with each layer 2 or interface change, without its members and VLANs. Upgrade; until then one more change of an interface repairs it, and the one after that breaks it again. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
-| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
+| `port err-disabled interface=IF cause=C reason=...` (WARN) | Port security, storm control, UDLD, BPDU guard (`bpduguard`) or port access control (`security-violation`, `coa-disable`) or link OAM (`oam-remote-failure`, `link-monitor-failure`) shut the port down. Remove the reason, then `clear errdisable interface IF`; or let it recover by itself: `errdisable recovery cause C` ([switching.md](switching.md#err-disabled-ports)) |
 | `storm detected interface=IF traffic=T` (WARN) | More of that traffic than the `storm-control` level: a loop, a broken NIC, or a level that is too low. `show storm-control` shows the current rate. Neighbor discovery and routing protocols count as multicast |
+| `show vpc` says *idle*, or a vPC does not come up | See [Multichassis port-channels](#multichassis-port-channels) |
 | `port mirroring not in effect`, `storm control not in effect`, `private VLANs not in effect; their ports carry no traffic`, `cdp/udld err="CDP and UDLD frames are bridged as well ..."`, or `not fully in effect` (WARN) | The kernel refused an eBPF program or a tc filter: the message says which. The kernel needs `CONFIG_NET_CLS_BPF` and `CONFIG_NET_CLS_ACT` |
+| `CFM: remote MEP down, its continuity checks stopped` (WARN) | The remote MEP was heard and is not any more: the path from it is broken, or its device restarted. `traceroute ethernet mpid N ...` shows how far the frames get |
+| `CFM: a continuity check does not belong here reason=...` (WARN) | Another service name, interval, MEP ID or level at the other end, or two services that are connected by mistake (`Cross-connected`). `show ethernet cfm errors` has the details |
+| `CFM: a configured remote MEP is missing` (WARN) | `continuity-check static rmep` is set and a MEP of `mep mpid` was never heard |
+| `CFM: fault alarm defect=D` (WARN), `CFM: fault cleared` | See the [table of defects](ethernet-oam.md#defects-and-alarms) |
+| An Ethernet SLA operation says `No connection` | The detail names the reason: no such domain or MEP here, or no continuity check from the MEP ID was heard yet (use `mac-address` if the other end sends none). The result comes at the end of the aggregate interval, 15 minutes by default |
+| A MEP hears nobody although the path works | `show ethernet cfm maintenance-points local`: is it idle, and why? Domain name (`id`), service name, level and interval must be the same at both ends. IOS names the domain and service in the frames as they are configured; a short service name that is a number is sent as a number |
+| `link oam: session down why=...` (WARN), `link oam: remote failure` (WARN) | The other end fell silent, or says what is wrong with it: `show ethernet oam statistics` has the events. `active send local` in `show ethernet oam summary` means that nobody answers: link OAM is off there, or both ends are passive (`passive wait`) |
+| `link oam: errors on the link` (WARN) | The port receives damaged frames: cable, plug or transceiver, or a duplex mismatch. `link oam: the other end reports errors` is the same for the frames this router sends |
+| `ring protection: state Protection` (WARN) | A link of the ring has failed: `show ethernet ring g8032 status` on the nodes; `F` in `brief` marks the port |
+| `ring protection not fully in effect; the ports concerned carry no traffic` (WARN) | The kernel refused a program or a VLAN, `err` has the reason. It is tried again every few seconds |
+| A VLAN does not pass a ring, or only on one node | It is in no instance's `inclusion-list` there: `show ethernet ring g8032 status` lists VLANs that do not pass, and why a ring or an instance does not run |
+| A ring stays in `Pending` | The owner's wait-to-restore timer runs (5 minutes by default), the ring is `non-revertive`, or no node is `rpl ... owner`. Or its messages get lost: the VLAN of the `aps-channel` must be on every ring port of every node, with the same `level` |
+| `another node owns the ring protection link` | Two nodes have `rpl ... owner`. Each blocks its port, so the ring is cut in two: leave one |
+| A port carries no traffic, `show ethernet oam discovery` says *this port sends back what it receives* | The other end started a remote loopback. It ends there, or here with `no ethernet oam remote-loopback supported` |
+| `ethernet oam: cannot make the device oam0`, `ethernet cfm err=...` (WARN) | The kernel refused the dummy device or an eBPF program; nothing of CFM is in effect |
 | `show monitor` says *Operation: down* | The reason is behind it: no such interface, session shut down (ERSPAN sessions need `no shutdown`), an ERSPAN setting missing |
 | The analyzer sees ERSPAN fragments, or half the frames | A copy with its headers exceeds the path's MTU: `mtu 1400` or less in the session's `destination`, or a larger MTU on the path |
 | The analyzer sees every frame twice | It is received on one source port and sent on another: use `rx` |

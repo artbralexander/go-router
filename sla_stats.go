@@ -135,7 +135,7 @@ func (t *Tracker) Aggregated() []SLAAggregated {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, op := range t.slas {
-		a := SLAAggregated{ID: op.cfg.ID, Type: op.cfg.Type, Target: op.cfg.Target, Hours: []SLAHour{}}
+		a := SLAAggregated{ID: op.cfg.ID, Type: op.cfg.Type, Target: op.cfg.target(), Hours: []SLAHour{}}
 		for i := len(op.keep.hours) - 1; i >= 0; i-- {
 			h := op.keep.hours[i]
 			if h.Jitter != nil {
@@ -162,7 +162,7 @@ func (t *Tracker) SLAHistories() []SLAHistory {
 		if op.cfg.LivesKept == 0 {
 			continue
 		}
-		h := SLAHistory{ID: op.cfg.ID, Type: op.cfg.Type, Target: op.cfg.Target, Entries: []SLAHistoryEntry{}}
+		h := SLAHistory{ID: op.cfg.ID, Type: op.cfg.Type, Target: op.cfg.target(), Entries: []SLAHistoryEntry{}}
 		for i := len(op.keep.hist) - 1; i >= 0; i-- {
 			h.Entries = append(h.Entries, op.keep.hist[i])
 		}

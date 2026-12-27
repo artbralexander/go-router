@@ -47,6 +47,8 @@ func runSLAProbe(ctx context.Context, c IPSLAConfig) slaResult {
 		return pathEchoProbe(ctx, c)
 	case "dns":
 		return dnsProbe(ctx, c)
+	case slaEthDelay, slaEthLoss:
+		return ethernetSLAProbe(ctx, c)
 	case "twamp": // twamp_client.go
 		return twampProbe(ctx, c)
 	case "twamp-light":

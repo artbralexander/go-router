@@ -39,7 +39,11 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   The component is `fib-monitor` in `show processes`. It does not run with
   `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
-  addresses but never programs them itself.
+  addresses but does not program them, with one exception. In IPv4 the kernel lets a route of
+  a protocol replace its connected one: after a link failure, the way around for the link's own
+  subnet, written again just when the link returns. When the RIB takes such a route out and the
+  connected one is missing, it writes that again and logs `connected route written again`. An
+  address with `noprefixroute` gets none.
   <a id="one-subnet-on-two-interfaces"></a>When several interfaces of a table have the same
   subnet (IOS refuses that), one of them carries it: a port rather than a loopback, and else the
   interface whose name sorts first, whatever order they came up in. That holds for IPv4 and

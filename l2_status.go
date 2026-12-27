@@ -86,6 +86,7 @@ type L2PortStatus struct {
 	RootInc   bool   `json:"root_inconsistent,omitempty"`
 	// Inconsistent says why the spanning tree holds the port back: root, loop, pvid or type
 	Inconsistent string `json:"inconsistent,omitempty"`
+	Ring         bool   `json:"ring,omitempty"` // ring protection has the port, not spanning tree (erps_run.go)
 }
 
 type MACStatus struct {
@@ -185,12 +186,13 @@ func collectL2(cfg *Config, src l2Source) L2Status {
 		bst.TCN = rd("topology_change") == "1"
 		ports, _ := src.list("/sys/class/net/" + b.name + "/brif")
 		sort.Strings(ports)
+		rings := cfg.ERPS.ports()
 		for _, p := range ports {
 			bst.Members = append(bst.Members, p)
 			pb := "/sys/class/net/" + b.name + "/brif/" + p + "/"
 			prd := func(f string) string { s, _ := src.read(pb + f); return s }
 			ps := L2PortStatus{Name: p, Bridge: b.name, State: stpStates[prd("state")], PortID: atoiDef(prd("port_no")),
-				Cost: atoiDef(prd("path_cost")), Priority: atoiDef(prd("priority")), Protected: prd("isolated") == "1"}
+				Cost: atoiDef(prd("path_cost")), Priority: atoiDef(prd("priority")), Protected: prd("isolated") == "1", Ring: b.name == switchBridge && rings[p]}
 			if op, _ := src.read("/sys/class/net/" + p + "/operstate"); op == "up" || op == "unknown" {
 				ps.Up = true
 			}

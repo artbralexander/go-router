@@ -638,6 +638,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 		NbrNode: map[netip.Addr]string{}, Prefixes: map[netip.Prefix]*srPrefix{}}
 	reach := map[ospfSRScope]bool{}
 	attached := map[netip.Prefix][]string{} // who has a prefix on an interface
+	ends := map[[2]string][]netip.Addr{}    // router's addresses on its point-to-point links to another
 	for _, id := range slices.Sorted(maps.Keys(o.areas)) {
 		a := o.areas[id]
 		if len(a.ifaces) == 0 || a.tree == nil {
@@ -682,6 +683,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 				switch lk.Type {
 				case linkP2P:
 					l.To = u32ToAddr(lk.ID).String()
+					ends[[2]string{name, l.To}] = append(ends[[2]string{name, l.To}], u32ToAddr(lk.Data))
 				case linkTransit:
 					l.To = "net " + u32ToAddr(lk.ID).String()
 				case linkStub:
@@ -699,6 +701,13 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 					}
 				}
 				n.Links = append(n.Links, l)
+			}
+		}
+	}
+	for name, n := range v.Nodes { // of several parallel links nobody says which end belongs to which
+		for i := range n.Links {
+			if as := ends[[2]string{n.Links[i].To, name}]; len(as) == 1 && !n.Pseudo {
+				n.Links[i].Remote = as[0]
 			}
 		}
 	}

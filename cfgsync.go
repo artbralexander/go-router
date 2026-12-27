@@ -144,7 +144,7 @@ var csRules = map[string]string{
 
 	"hostname": "identity", "router-id": "identity", "api": "identity", "service": "identity", "configuration": "identity",
 	"interface": "interfaces", "vlan": "interfaces", "bridge": "interfaces", "spanning-tree": "interfaces",
-	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "errdisable": "interfaces", "cdp": "interfaces", "udld": "interfaces", "mac": "interfaces", "arp": "interfaces",
+	"port-channel": "interfaces", "lacp": "interfaces", "lldp": "interfaces", "monitor": "interfaces", "errdisable": "interfaces", "cdp": "interfaces", "udld": "interfaces", "ethernet": "interfaces", "mac": "interfaces", "arp": "interfaces",
 	// the LAN guard goes with the trust of each router's own ports
 	"ip dhcp snooping": "interfaces", "ip arp": "interfaces", "ip source": "interfaces", "ipv6 nd": "interfaces",
 	"ipv6 source-guard": "interfaces", "ipv6 dhcp guard": "interfaces", "ipv6 snooping": "interfaces", "first-hop-security": "interfaces", "dot1x": "interfaces", "eap": "interfaces", "authentication": "interfaces", "mka": "keys",
@@ -155,7 +155,7 @@ var csRules = map[string]string{
 	"ip multicast-routing": "routing", "ip routing": "routing", "ipv6 unicast-routing": "routing", "fib-install": "routing",
 	"fabric":     "routing", // EVPN anycast gateway
 	"evpn":       "routing", // EVPN multi-site
-	"redundancy": "redundancy", "fhrp": "redundancy",
+	"redundancy": "redundancy", "fhrp": "redundancy", "vpc": "redundancy",
 	"crypto": "keys", "key": "keys", "wireguard": "keys",
 	"dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",
 	"ip http": "system", "ip ddns": "system", "tftp-server": "system",

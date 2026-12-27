@@ -434,6 +434,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
 	r.te.attachRIB(r.mrib)
+	r.mrib.SetPolicies(r.sr.policyPaths) // srte.go
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()
@@ -876,6 +877,9 @@ func (r *Router) apiHandler() http.Handler {
 	registerErrDisableAPI(mux)
 	registerStormAPI(mux)
 	registerSnapAPI(mux)
+	registerCFMAPI(mux) // Ethernet OAM (cfm_run.go)
+	registerLinkOAMAPI(mux)
+	registerERPSAPI(mux)
 	registerPVLANAPI(mux)
 	registerMonitorAPI(mux)        // layer 2: port mirroring (span.go)
 	r.registerPTPAPI(mux)          // ptp_unit.go

@@ -122,6 +122,10 @@ func (f afiSafi) String() string {
 		return "ipv4-mvpn"
 	case famMVPN6:
 		return "ipv6-mvpn"
+	case famSRPol4:
+		return "ipv4-sr-policy"
+	case famSRPol6:
+		return "ipv6-sr-policy"
 	}
 	return fmt.Sprintf("afi%d/safi%d", f.afi(), f.safi())
 }
@@ -152,6 +156,10 @@ func parseFamily(s string) (afiSafi, error) {
 		return famMVPN4, nil
 	case "ipv6-mvpn":
 		return famMVPN6, nil
+	case "ipv4-sr-policy":
+		return famSRPol4, nil
+	case "ipv6-sr-policy":
+		return famSRPol6, nil
 	case "vpnv4", "ipv4-vpn":
 		return famVPNv4, nil
 	case "vpnv6", "ipv6-vpn":
@@ -204,6 +212,9 @@ func (n nlri) String() string {
 	if isMVPN(n.Fam) {
 		return mvKeyString(n)
 	}
+	if isSRPolicy(n.Fam) {
+		return srPolicyKeyString(n) // bgp_srpolicy.go
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -223,7 +234,7 @@ func nlriLess(a, b nlri) bool {
 	if a.Fam.flow() {
 		return a.Flow < b.Flow
 	}
-	if a.Fam == famEVPN || a.Fam == famVPLS || a.Fam == famLS || isMVPN(a.Fam) {
+	if a.Fam == famEVPN || a.Fam == famVPLS || a.Fam == famLS || isMVPN(a.Fam) || isSRPolicy(a.Fam) {
 		return a.EVPN < b.EVPN
 	}
 	if a.RD != b.RD {
@@ -966,6 +977,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 		return decodeVPLSNLRI(b, labels)
 	case famMVPN4, famMVPN6:
 		return decodeMVPNNLRI(fam, b)
+	case famSRPol4, famSRPol6:
+		return decodeSRPolicyNLRI(fam, b)
 	case famVPNv4, famVPNv6:
 		return decodeVPNNLRI(fam, b, labels)
 	}
@@ -1369,6 +1382,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	if len(a.DPath) > 0 && (len(u.NLRI) > 0 || u.MPReach != nil && !dpathFamily(u.MPReach.Fam)) {
 		withdraw("D_PATH does not belong to this address family")
 	}
+	if u.MPReach != nil && isSRPolicy(u.MPReach.Fam) && len(u.MPReach.NLRI) > 0 {
+		if why := checkSRPolicy(a); why != "" { // bgp_srpolicy.go
+			withdraw(why)
+		}
+	}
 	if len(u.NLRI) > 0 && !seen[attrNextHop] {
 		withdraw("NEXT_HOP is missing")
 	}
@@ -1540,6 +1558,9 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 	}
 	if isMVPN(n.Fam) {
 		return append(b, n.EVPN...)
+	}
+	if isSRPolicy(n.Fam) {
+		return appendSRPolicyNLRI(b, n)
 	}
 	if isVPN(n.Fam) {
 		return appendVPNNLRI(b, n, label)

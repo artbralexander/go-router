@@ -244,6 +244,14 @@ ospf() {
     seen pe2 eth2 icmp "fping p1" > /tmp/s2
     check "a packet with 16904 stays off the RED link" "fping p1 && grep '192.0.2.2 > 192.0.2.4: ICMP echo request' /tmp/s2"
     unsend p1
+    gconf pe1 "segment-routing traffic-eng" "policy FAST" "color 128 end-point ipv4 192.0.2.4" "binding-sid mpls 15128" "candidate-paths" "preference 100" "constraints" "segments" "algorithm 128" "exit" "exit" "dynamic" >/dev/null
+    wait_for 20 "a segment routing policy with algorithm 128 is up, its binding SID in the kernel" "labels pe1 15128 | grep 'as to 16804 via inet 10.80.1.2'"
+    send p2 15128 10.80.2.1 eth1
+    seen pe1 eth1 mpls "fping p2" > /tmp/s3
+    check "packets with the binding SID take the algorithm's way" "fping p2 && grep -E 'label 16804.*192.0.2.3 > 192.0.2.4: ICMP echo request' /tmp/s3"
+    unsend p2
+    gconf pe1 "no segment-routing traffic-eng" >/dev/null
+    wait_for 10 "without the policy its label is gone" "! labels pe1 15128 | grep ."
     send p2 16804 10.80.2.1 eth1
   fi
 

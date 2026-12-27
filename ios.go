@@ -102,6 +102,8 @@ type iosB struct {
 
 	wgPeer int // current "wireguard peer" index
 
+	srtest iosSRTE // current segment list and policy (srte_config.go)
+
 	pwClass     string // current "pseudowire-class"
 	l2vfi       string // current "l2vpn vfi context"
 	l2tpClass   string // current "l2tp-class" (ios_l2tp.go)
@@ -134,6 +136,7 @@ type iosB struct {
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	oam      iosOAM       // Ethernet OAM: current domain and service (ios_cfm.go)
 	srv6Loc  string       // segment-routing srv6: current locator (srv6_config.go)
 	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
 	tePath   string       // current "ip explicit-path" (ios_te.go)
@@ -1401,10 +1404,12 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("mdns", "IPv4 and IPv6 multicast DNS").enter(modeMDNS).set(func(*iosB, []string) error { return nil }),
 			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")),
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv4-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")),
-				kw("mvpn", "Multicast VPN routes (RFC 6514)").enter(modeBGPAF).set(af("ipv4-mvpn")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
+				kw("mvpn", "Multicast VPN routes (RFC 6514)").enter(modeBGPAF).set(af("ipv4-mvpn")),
+				kw("sr-policy", "Segment routing policies (RFC 9830)").enter(modeBGPAF).set(af("ipv4-sr-policy")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")),
-				kw("mvpn", "Multicast VPN routes (RFC 6514)").enter(modeBGPAF).set(af("ipv6-mvpn")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
+				kw("mvpn", "Multicast VPN routes (RFC 6514)").enter(modeBGPAF).set(af("ipv6-mvpn")),
+				kw("sr-policy", "Segment routing policies (RFC 9830)").enter(modeBGPAF).set(af("ipv6-sr-policy")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn")),
 				kw("vpls", "Virtual Private LAN Service (BGP auto-discovery and signalling)").enter(modeBGPAF).set(af("vpls"))),
 			kw("link-state", "Address family", kw("link-state", "Link state of the IGPs (RFC 9552)").enter(modeBGPAF).set(af("link-state"))).enter(modeBGPAF).set(af("link-state")),
@@ -1930,6 +1935,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
 	addDHCP6PDGrammar(g)                                                         // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	addVPCGrammar(g)                                                             // multichassis port-channels (mlag_config.go)
 	haGrammar(g)                                                                 // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g)                                                         // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                          // system area: clock, NTP, logging, lines, banners (ios_system.go)
@@ -1942,6 +1948,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, stormGrammar())              // layer 2: storm control (storm.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, cdpGrammar(), udldGrammar())
 	g[modeIf].children = append(g[modeIf].children, cdpInterfaceGrammar(), udldInterfaceGrammar())
+	addOAMGrammar(g)                                                       // Ethernet OAM: ethernet cfm (ios_cfm.go)
 	addPTPGrammar(g)                                                       // PTP (ios_ptp.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addNBARGrammar(g)                                                      // application recognition (nbar_config.go)
@@ -2482,6 +2489,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderErrDisable(w, sep, c)
 	renderCDP(w, sep, c.CDP)
 	renderUDLD(w, sep, c.UDLD)
+	renderERPS(w, sep, c.ERPS)
+	renderCFM(w, sep, c.CFM)   // Ethernet OAM (ios_cfm.go)
 	renderFabric(w, sep, c)    // EVPN gateways (evpn_irb_config.go)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
@@ -2872,6 +2881,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	stormInterfaceLines(c, add)
 	cdpInterfaceLines(c, add)
 	udldInterfaceLines(c, add)
+	cfmInterfaceLines(c.CFM, add) // Ethernet OAM (ios_cfm.go)
+	linkOAMLines(c.LinkOAM, add)
 	if c.L2 != nil {
 		for _, s := range c.L2.PVLANSVIs { // pvlan.go
 			add(s.Interface, "private-vlan mapping "+s.Secondary)
@@ -3054,7 +3065,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state", "ipv4-mvpn", "ipv6-mvpn"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls", "link-state", "ipv4-mvpn", "ipv6-mvpn", "ipv4-sr-policy", "ipv6-sr-policy"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -3139,7 +3150,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			w(1, "!")
 			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls", "link-state": "link-state link-state",
-				"ipv4-mvpn": "ipv4 mvpn", "ipv6-mvpn": "ipv6 mvpn",
+				"ipv4-mvpn": "ipv4 mvpn", "ipv6-mvpn": "ipv6 mvpn", "ipv4-sr-policy": "ipv4 sr-policy", "ipv6-sr-policy": "ipv6 sr-policy",
 				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
@@ -3406,6 +3417,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderFHRP(c, w, sep) // fhrp version vrrp (fhrp.go)
 	renderRedundancy(c, w, sep)
+	renderVPC(c, w, sep)     // multichassis port-channels (mlag_config.go)
 	renderPortMap(c, w, sep) // NAT: ip nat port-mapping (ios_portmap.go)
 	renderTFTP(c, w, sep)    // services: tftp-server (tftp.go)
 	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)

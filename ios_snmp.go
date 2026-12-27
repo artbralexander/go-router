@@ -269,6 +269,11 @@ func addSNMPGrammar(g map[string]*cliNode) {
 					b.snmp().Traps = append(b.snmp().Traps, "storm-control")
 					return nil
 				}),
+				kw("ethernet", "Enable Ethernet OAM traps", kw("cfm", "Connectivity fault management",
+					kw("alarm", "Fault alarms (IEEE8021-CFM-MIB dot1agCfmFaultAlarm)").set(func(b *iosB, _ []string) error {
+						b.snmp().Traps = append(b.snmp().Traps, "ethernet-cfm")
+						return nil
+					}))),
 				kw("ipsla", "Enable IP SLA traps (CISCO-RTTMON-MIB rttMonNotification)").set(func(b *iosB, _ []string) error {
 					b.snmp().Traps = append(b.snmp().Traps, "ipsla")
 					return nil
@@ -423,7 +428,7 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	var snmpTraps []string
 	for _, t := range s.Traps {
-		if t != "bgp" && t != "vrrp" && t != "ipsla" && t != "storm-control" {
+		if t != "bgp" && t != "vrrp" && t != "ipsla" && t != "storm-control" && t != "ethernet-cfm" {
 			snmpTraps = append(snmpTraps, t)
 		}
 	}
@@ -441,6 +446,9 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	if s.trapOn("storm-control") {
 		w(0, "snmp-server enable traps storm-control")
+	}
+	if s.trapOn("ethernet-cfm") {
+		w(0, "snmp-server enable traps ethernet cfm alarm")
 	}
 	if s.InformRetries != 0 || s.InformTimeout != 0 {
 		line := "snmp-server inform"

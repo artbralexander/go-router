@@ -103,6 +103,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(SNMPHost{}):         {"Community"},                    // monitoring
 	reflect.TypeOf(CTSyncConfig{}):     {"Key"},                          // HA (ctsync.go)
 	reflect.TypeOf(CfgSyncConfig{}):    {"Key"},                          // HA (cfgsync.go)
+	reflect.TypeOf(VPCDomain{}):        {"Key"},                          // vpc domain (mlag_config.go)
 	reflect.TypeOf(NHRPConfig{}):       {"Auth"},                         // tunnels (nhrp.go)
 	reflect.TypeOf(RadiusServer{}):     {"Key"},                          // AAA area
 	reflect.TypeOf(TacacsServer{}):     {"Key"},                          // AAA area

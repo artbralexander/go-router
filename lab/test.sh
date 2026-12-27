@@ -46,10 +46,10 @@ wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp)
+containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
-interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport; interop:NAME runs one
+interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -60,10 +60,10 @@ getvpn|4|vm|5400|GETVPN: a key server, a second one and three members with traff
 ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/ipsec); ipsec:SECTION runs one
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
-rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
+rstp|4|vm|6000|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd), and with a vPC domain (rstp:vpc runs only that)
 srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, VXLAN joined to MPLS and VPLS, multicast VPN, OSPF sham links over MPLS, segment routing, TI-LFA, flexible algorithms, traffic engineering, L2TPv3 pseudowires, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls evpn-interwork mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp)
+vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, VXLAN joined to MPLS and VPLS, multicast VPN, OSPF sham links over MPLS, segment routing, TI-LFA, flexible algorithms, traffic engineering, L2TPv3 pseudowires, ring protection beside spanning tree, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls evpn-interwork mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp erps-stp)
 vpp|4|lab|5400|the VPP dataplane lab, router services, home router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
@@ -424,7 +424,7 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp}; do
+  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist nbar languard switching ethernetoam macsec alerts history sla twamp ptp}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
@@ -436,6 +436,7 @@ s_containers() {
       nbar) list+=("SKIP_BUILD=1 bash lab/nbar/verify.sh") ;;
       languard) list+=("bash lab/languard/verify.sh") ;;
       switching) list+=("bash lab/switching/verify.sh") ;;
+      ethernetoam) list+=("bash lab/ethernetoam/verify.sh") ;;
       macsec) list+=("bash lab/macsec/verify.sh") ;;
       alerts) list+=("SKIP_BUILD=1 bash lab/alerts/verify.sh") ;;
       history) list+=("SKIP_BUILD=1 bash lab/history/verify.sh") ;;
@@ -498,7 +499,7 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls evpn-interwork mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp}; do
+  for l in ${2:-go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls evpn-interwork mvpn shamlink-vm sr-vm tilfa flexalgo-vm te-vm l2tp ptp erps-stp}; do
     case $l in
       go) list+=("SCRIPT=kernel/gotests.sh bash lab/qos-vm.sh") ;;
       qos) list+=("bash lab/qos-vm.sh") ;;
@@ -520,6 +521,7 @@ s_vmkernel() {
       te-vm) list+=("bash lab/te/run.sh") ;;
       ptp) list+=("bash lab/ptp/vm.sh") ;;
       l2tp) list+=("bash lab/l2tp-decode.sh" "bash lab/l2tp-freertr.sh" "SCRIPT=l2tp.sh bash lab/qos-vm.sh") ;;
+      erps-stp) list+=("SCRIPT=ethernetoam/erps-stp.sh bash lab/qos-vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
     esac
   done
@@ -529,7 +531,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport}; do
+  for l in ${2:-addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -568,7 +570,11 @@ s_ipsec-maps() { kvm_note; bash lab/ipsec/run.sh --maps ${keep:+--keep} ${2:-}; 
 s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }
-s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
+s_rstp() { # rstp:vpc is only the part with a vPC domain
+  kvm_note; vm_images "$1" || return 2
+  [ "${2:-}" = vpc ] && { run_each "bash lab/mlag/vm.sh"; return; }
+  run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh" "bash lab/mlag/vm.sh"
+}
 s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep flex.sh" "bash lab/srv6/vm.sh --keep evpn.sh" "bash lab/srv6/vm.sh --keep ospf6.sh" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }

@@ -141,6 +141,7 @@ type vmClone struct {
 	vlanPresent bool
 	vlanTCI     uint16
 	tcIndex     uint32
+	ingress     bool // it is to arrive there, not to leave
 }
 
 type vmResult struct {
@@ -591,7 +592,7 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					v := uint64(1<<64 - 90)
 					if !in.noClone {
 						v = 0
-						res.clones = append(res.clones, vmClone{int(r[2].n), bytes.Clone(pkt.b), res.vlanPresent, res.vlanTCI, res.tcIndex})
+						res.clones = append(res.clones, vmClone{int(r[2].n), bytes.Clone(pkt.b), res.vlanPresent, res.vlanTCI, res.tcIndex, r[3].n&bpfFIngress != 0})
 					}
 					newHead(0)
 					clobber(vmVal{n: v})

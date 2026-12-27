@@ -690,7 +690,7 @@ func (m *evpnMH) releaseLinks() {
 	}
 }
 
-// leaveSegments hands the segments to the other VTEPs when the router stops. It comes
+// leaveSegments hands the segments, and the vPCs, to the other routers when the router stops. It comes
 // before BGP closes its sessions: with them go the routes that say who else can serve a
 // segment, and then the links would stay up, and with them the kernel's LACP, so that the
 // server goes on sending part of its frames to a router that forwards nothing.
@@ -699,6 +699,9 @@ func (r *Router) leaveSegments() {
 		if e != nil {
 			e.mh.leave()
 		}
+	}
+	if x := vpcRT.Load(); x != nil {
+		x.leave() // likewise the vPCs (mlag_run.go)
 	}
 }
 

@@ -462,6 +462,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: ip nat settings support mapping outside`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-if: ethernet oam link-monitor \S+ threshold high none`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(if|rtr-rip|router-rip(-af)?): (ip split-horizon$|split-horizon|validate-update-source)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(if: ip(v6)?|router-eigrp-af-if:) (split-horizon|next-hop-self)( eigrp|$)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},

@@ -154,7 +154,7 @@ func (s *gwSide) see(alive bool, now time.Time, soon func(time.Time) bool) bool 
 	return s.ok
 }
 
-type gwFrame struct {
+type msSideFrame struct {
 	bridge string
 	side   uint8
 	gwProbe
@@ -179,7 +179,7 @@ type evpnMS struct {
 	beat     atomic.Pointer[time.Time]
 
 	hmu   sync.Mutex
-	queue []gwFrame
+	queue []msSideFrame
 }
 
 func newEVPNMS(e *EVPN) *evpnMS {
@@ -590,7 +590,7 @@ func (s *evpnMS) hear(bridge string, side uint8, frame []byte) {
 	}
 	s.hmu.Lock()
 	if len(s.queue) < 4096 {
-		s.queue = append(s.queue, gwFrame{bridge, side, p})
+		s.queue = append(s.queue, msSideFrame{bridge, side, p})
 	}
 	s.hmu.Unlock()
 	s.e.mh.poke()

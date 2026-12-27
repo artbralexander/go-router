@@ -43,12 +43,15 @@ const (
 var csCerts sync.Map // key -> *tls.Certificate
 
 // csCert is the identity both routers derive from the key.
-func csCert(key string) (*tls.Certificate, error) {
-	id := sha256.Sum256([]byte(key))
+func csCert(key string) (*tls.Certificate, error) { return pairCert(key, "bgprouter config sync v1") }
+
+// pairCert is an identity for one use of a key; label keeps the uses apart.
+func pairCert(key, label string) (*tls.Certificate, error) {
+	id := sha256.Sum256([]byte(label + "\x00" + key))
 	if c, ok := csCerts.Load(id); ok {
 		return c.(*tls.Certificate), nil
 	}
-	seed, err := pbkdf2.Key(sha256.New, key, []byte("bgprouter config sync v1"), csIterations, ed25519.SeedSize)
+	seed, err := pbkdf2.Key(sha256.New, key, []byte(label), csIterations, ed25519.SeedSize)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +79,11 @@ func csTLS(key string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return pairTLS(cert), nil
+}
+
+// pairTLS accepts only a peer with the same identity.
+func pairTLS(cert *tls.Certificate) *tls.Config {
 	own := cert.PrivateKey.(ed25519.PrivateKey).Public().(ed25519.PublicKey)
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -94,7 +102,7 @@ func csTLS(key string) (*tls.Config, error) {
 			}
 			return nil
 		},
-	}, nil
+	}
 }
 
 // csPeerAddr is the peer as an address to dial: a link-local one needs the interface.

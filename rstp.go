@@ -137,6 +137,8 @@ type rstpPortConf struct {
 	Filter       bool   // "bpdufilter enable": neither send nor read BPDUs
 	FilterEdge   bool   // "portfast bpdufilter default": stop sending on edge ports
 	LinkType     string // point-to-point or shared; empty follows the duplex
+
+	stpPairPort // the port's part in a vPC domain (mlag_stp.go)
 }
 
 // rstpIO is how the engine acts on the world.
@@ -195,6 +197,10 @@ type rstpPort struct {
 	txCount     int
 	kstate      int
 
+	adopt  map[int]int // states to start with, by tree (Adopt)
+	edgeOK bool        // ... and whether it may still be an edge port
+	frozen bool        // its information does not age (Freeze)
+
 	rx, tx uint64
 }
 
@@ -207,6 +213,8 @@ type rstpBridge struct {
 	id    bridgeID
 	io    rstpIO
 	flush []string // ports to flush when the states are written (applyKernel)
+	adopt map[string]stpAdopt
+	waits bool // something waits for a shared port to be blocked (blocking)
 	ports map[string]*rstpPort
 
 	rootPV    pvec
@@ -260,6 +268,8 @@ func (b *rstpBridge) AddPort(name string, conf rstpPortConf) {
 	p.id = b.portID(p)
 	p.cost = b.pathCost(p)
 	p.portPV = worstPV
+	p.adopt, p.edgeOK = b.adopt[name].states, b.adopt[name].edge
+	delete(b.adopt, name)
 	b.ports[name] = p
 	b.run()
 }
@@ -305,6 +315,9 @@ func (b *rstpBridge) LinkChange(name string, up bool, speedMbps int, full bool) 
 			}
 		}
 	}
+	if !up {
+		p.adopt = nil
+	}
 	if p.linkUp != up {
 		p.linkUp = up
 		if !up {
@@ -337,6 +350,14 @@ func (b *rstpBridge) refresh(p *rstpPort) {
 		p.fdWhile = b.conf.Fwd
 		p.helloWhen = 0
 		p.synced, p.sync = false, false
+		if p.adopt != nil {
+			p.operEdge = p.operEdge && p.edgeOK
+			if p.adopt[0] == kForwarding {
+				p.learn, p.forward, p.learning, p.forwarding, p.wasFwd = true, true, true, true, true
+				p.fdWhile, p.kstate = 0, kForwarding
+			}
+			p.adopt = nil
+		}
 	}
 }
 
@@ -514,7 +535,7 @@ func (b *rstpBridge) Tick() {
 		if dec(&p.rootIncons) {
 			p.selected = false
 		}
-		if p.rcvdInfoFor > 0 && dec(&p.rcvdInfoFor) && p.infoIs == iReceived {
+		if p.rcvdInfoFor > 0 && !p.frozen && dec(&p.rcvdInfoFor) && p.infoIs == iReceived {
 			p.infoIs = iAged
 			p.selected = false
 			if p.conf.LoopGuard && p.role != rDesignated && p.role != rDisabled {
@@ -545,6 +566,19 @@ func (b *rstpBridge) portNames() []string {
 // run executes the state machines until nothing changes, then transmits.
 func (b *rstpBridge) run() {
 	names := b.portNames()
+	for range 4 { // again when something waited for a state that is written now
+		b.waits = false
+		b.settle(names)
+		if !b.applyKernel(names) || !b.waits {
+			break
+		}
+	}
+	for _, n := range names {
+		b.transmit(b.ports[n])
+	}
+}
+
+func (b *rstpBridge) settle(names []string) {
 	for iter := 0; iter < 200; iter++ {
 		changed := false
 		for _, n := range names {
@@ -576,10 +610,6 @@ func (b *rstpBridge) run() {
 			break
 		}
 	}
-	b.applyKernel(names)
-	for _, n := range names {
-		b.transmit(b.ports[n])
-	}
 }
 
 // updtRolesTree selects the root port and every port's role.
@@ -589,7 +619,7 @@ func (b *rstpBridge) updtRolesTree(names []string) {
 	var bestRx uint16
 	for _, n := range names {
 		p := b.ports[n]
-		if p.infoIs != iReceived || p.portPV.bridge == b.id {
+		if p.infoIs != iReceived || p.portPV.bridge == b.id || p.conf.PeerLink {
 			continue
 		}
 		v := p.portPV
@@ -597,6 +627,14 @@ func (b *rstpBridge) updtRolesTree(names []string) {
 		c := v.cmp(best)
 		if c < 0 || (c == 0 && rp != nil && p.id < bestRx) {
 			best, rp, bestRx = v, p, p.id
+		}
+	}
+	for _, n := range names {
+		// the peer link of a vPC domain costs nothing, and is the way to the root unless this
+		// router has a better one: of two that are as good, the other end decides alike
+		p := b.ports[n]
+		if own := (pvec{root: best.root, cost: best.cost, bridge: b.id, port: p.id}); p.conf.PeerLink && p.infoIs == iReceived && p.portPV.cmp(own) < 0 {
+			best, rp = p.portPV, p
 		}
 	}
 	oldRoot := b.rootPort
@@ -632,7 +670,7 @@ func (b *rstpBridge) updtRolesTree(names []string) {
 				p.selRole, p.updtInfo = rRoot, false
 			case p.designPV.cmp(p.portPV) < 0:
 				p.selRole, p.updtInfo = rDesignated, true
-			case p.portPV.bridge != b.id:
+			case p.portPV.bridge != b.id || p.conf.PeerLink:
 				p.selRole, p.updtInfo = rAlternate, false
 			default:
 				p.selRole, p.updtInfo = rBackup, false
@@ -668,6 +706,10 @@ func (b *rstpBridge) allSynced() bool {
 			return false
 		}
 		if q.role != rRoot && !q.synced {
+			return false
+		}
+		if q.conf.Leg && !q.forward && !q.learn && (q.kstate == kForwarding || q.kstate == kLearning || stpBusy(b.io, q.name, 0)) {
+			b.waits = true // the other router's half may still forward
 			return false
 		}
 	}
@@ -924,19 +966,24 @@ func (b *rstpBridge) transmit(p *rstpPort) {
 // promises that the other ports block, and what ports learned is flushed last: a frame that
 // arrives between a flush and the block teaches the bridge an address behind a port that no
 // longer forwards, and the host is lost until the entry ages out.
-func (b *rstpBridge) applyKernel(names []string) {
-	b.setStates(names, false)
-	b.setStates(names, true)
+//
+// It reports whether a state has changed.
+func (b *rstpBridge) applyKernel(names []string) bool {
+	changed := b.setStates(names, false) + b.setStates(names, true)
 	slices.Sort(b.flush)
 	for _, n := range slices.Compact(b.flush) {
 		b.io.Flush(n)
 	}
 	b.flush = nil
+	return changed > 0
 }
 
-func (b *rstpBridge) setStates(names []string, forward bool) {
+func (b *rstpBridge) setStates(names []string, forward bool) (changed int) {
 	for _, n := range names {
 		p := b.ports[n]
+		if p.adopt != nil {
+			continue // it keeps what it has until its link is known
+		}
 		want := kBlocking
 		switch {
 		case !p.enabled() || p.role == rDisabled:
@@ -949,8 +996,10 @@ func (b *rstpBridge) setStates(names []string, forward bool) {
 		if want != p.kstate && (want == kForwarding) == forward {
 			p.kstate = want
 			b.io.SetState(p.name, want)
+			changed++
 		}
 	}
+	return changed
 }
 
 // ---- status

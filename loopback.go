@@ -39,6 +39,9 @@ func (c *Config) internalDevices() map[string]bool {
 			out[spanDevice(s.ID)] = true
 		}
 	}
+	if c.CFM != nil && c.CFM.Enabled { // Ethernet OAM (oam_dev.go)
+		out[oamDevName] = true
+	}
 	if c.SRv6 != nil {
 		out[srv6Device] = true // srv6.go
 	}

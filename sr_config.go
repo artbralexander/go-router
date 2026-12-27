@@ -17,6 +17,8 @@ import (
 // SegmentRoutingConfig is "segment-routing ...".
 type SegmentRoutingConfig struct {
 	MPLS *SRMPLSConfig `json:"mpls,omitempty"`
+	// TE holds the policies (srte_config.go), which use the MPLS data plane.
+	TE *SRTEConfig `json:"traffic_eng,omitempty"`
 }
 
 // SRMPLSConfig is "segment-routing mpls": segment routing with labels (RFC 8660).
@@ -160,6 +162,9 @@ func (c *Config) validateSR() error {
 			slices.ContainsFunc(in.ospf6s(), func(o *OSPF6Config) bool { return o.SR != nil && !o.v3 })) {
 			return fmt.Errorf("vrf %s: segment routing runs in the default table's IGPs only", in.VRF)
 		}
+	}
+	if err := c.srTE().validate(); err != nil {
+		return err
 	}
 	m := c.srMPLS()
 	if m == nil {

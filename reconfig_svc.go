@@ -49,6 +49,8 @@ func (r *Router) bgpUnit() *unit {
 			// label table through the single writer (mpls_bgp.go)
 			r.labels.SetRange(c.mplsLabelRange())
 			b.SetLabelSpace(r.labels)
+			b.onSRPolicy = func(n nlri, c *srteBGPCand) { r.sr.setBGPPolicy(n.EVPN, c) } // bgp_srpolicy.go
+			r.onStop("bgp", r.sr.clearBGPPolicies)
 			lf := newBGPLFIB(r.mrib, mplsFwdLDP{r.mfwd})
 			r.bgpLFIBRef.Store(lf)
 			r.bgp = b

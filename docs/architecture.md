@@ -126,6 +126,9 @@ must not wait with them: the neighbors would take the router for dead.
 | LDP | Interfaces, addresses, hello sockets, the label table ([ldp_late.go](../ldp_late.go)) |
 | Segment routing | The label table, in the kernel, the eBPF maps or VPP, which OSPF, IS-IS and LDP would otherwise wait for ([sr_late.go](../sr_late.go)) |
 | VRRP, HSRP | The checks of the interface once a second, and the subnets a message may come from (`fhrpWatch`) |
+| Ethernet CFM | Interfaces and their state, the bridge's address table, the classifiers and the device `oam0` |
+| Link OAM | Links, sockets, counters, taking a port down or up, the loopback classifiers. A loopback that the kernel does not confirm within half a second does not start |
+| Ring protection | Whether a port has a link; programs, VLANs and port states have a goroutine of their own, and blocking a port is a write to a map |
 | UDLD, CDP | Links, sockets, classifiers, and taking a port down or up |
 | MACsec key agreement | Links, classifiers, counters, the IP MTU ([macsec_late.go](../macsec_late.go)) |
 | IKE | The address of a tunnel source; routes, guards and MTUs have a goroutine of their own |

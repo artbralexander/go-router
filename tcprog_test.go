@@ -172,10 +172,12 @@ type tcFrame struct {
 	tcIndex uint32
 	prio    uint32
 	iif     string // egress: the port it came in on
+	mark    uint32
 }
 
 type tcSent struct {
 	port string
+	rx   bool // it arrives there
 	tcFrame
 }
 
@@ -193,7 +195,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 	slices.SortFunc(ps, func(a, b *tcLoaded) int { return int(a.prio) - int(b.prio) })
 	var sent []tcSent
 	for _, p := range ps {
-		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, prio: fr.prio, vlanPresent: fr.vlan >= 0}
+		in := vmRun{frame: fr.b, tc: true, ifindex: f.ifs[port], iif: f.ifs[port], tcIndex: fr.tcIndex, prio: fr.prio, mark: fr.mark, vlanPresent: fr.vlan >= 0}
 		if egress {
 			in.iif = f.ifs[fr.iif]
 		}
@@ -204,7 +206,7 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		if err != nil {
 			f.t.Fatalf("%s on %s: %v", p.name, port, err)
 		}
-		fr.b, fr.tcIndex, fr.prio, fr.vlan = res.frame, res.tcIndex, res.prio, -1
+		fr.b, fr.tcIndex, fr.prio, fr.mark, fr.vlan = res.frame, res.tcIndex, res.prio, res.mark, -1
 		if res.vlanPresent {
 			fr.vlan = int(res.vlanTCI)
 		}
@@ -214,9 +216,13 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 				cf.vlan = int(c.vlanTCI)
 			}
 			out := f.name(c.ifindex)
+			if c.ingress {
+				sent = append(sent, tcSent{out, true, cf})
+				continue
+			}
 			cf, ok, more := f.run(out, true, cf)
 			if ok {
-				sent = append(sent, tcSent{out, cf})
+				sent = append(sent, tcSent{out, false, cf})
 			}
 			sent = append(sent, more...)
 		}
@@ -224,6 +230,22 @@ func (f *fakePorts) run(port string, egress bool, fr tcFrame) (tcFrame, bool, []
 		case tcActUnspec:
 		case tcActShot, tcActStolen:
 			return fr, false, sent
+		case tcActRedirect:
+			out := f.name(res.redirect)
+			if res.ingress {
+				return fr, false, append(sent, tcSent{out, true, fr})
+			}
+			fr.iif = port
+			cf, ok, more := f.run(out, true, fr)
+			if ok {
+				sent = append(sent, tcSent{out, false, cf})
+			}
+			return fr, false, append(sent, more...)
+		case tcActOK:
+			if p.name == "bgpr_lkoam_out" { // a frame of a loopback leaves at once
+				return fr, true, sent
+			}
+			f.t.Fatalf("%s on %s keeps the next classifiers from running", p.name, port)
 		default:
 			f.t.Fatalf("%s on %s: verdict %d keeps the next classifiers from running", p.name, port, int32(res.verdict))
 		}

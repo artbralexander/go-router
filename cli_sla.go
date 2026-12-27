@@ -117,6 +117,7 @@ func (c *cliCtx) showIPSLAAggregated(only int) error {
 				h.Operations-h.Successes, h.Timeouts, h.NoConnection, h.Errors)
 			if h.Jitter != nil {
 				c.slaJitterText(h.Jitter, true)
+				c.slaLossText(s.Type, h.Jitter)
 			} else if h.RTT.N > 0 {
 				fmt.Fprintf(c.out, "RTT Min/Avg/Max: %s milliseconds\n", slaMinAvgMax(h.RTT))
 			}
@@ -178,7 +179,13 @@ func (c *cliCtx) showIPSLAConfig(only int) error {
 		} else if s.Port != 0 {
 			dst += " port " + strconv.Itoa(s.Port)
 		}
-		p("Target address/Source address", dst+"/"+orStr(orStr(s.SourceIP, s.SourceInterface), "chosen by routing"))
+		if e := s.Ethernet; e != nil {
+			p("Target", s.target())
+			p("Frame size (octets)", orInt(e.Size, slaEthFrame))
+			p("Clocks synchronised", map[bool]string{true: "yes", false: "no"}[e.ClockSync])
+		} else {
+			p("Target address/Source address", dst+"/"+orStr(orStr(s.SourceIP, s.SourceInterface), "chosen by routing"))
+		}
 		if s.NameServer != "" {
 			p("Name server", s.NameServer)
 		}
