@@ -316,7 +316,7 @@ func (o *OSPF6) nextHopOf(n *ospf6Nbr) netip.Addr {
 	if !o.v4 {
 		return n.addr
 	}
-	if l := o.lsdb[lsa6Key{lsa6Link, n.ifID, n.rid, n.ifc.id}]; l != nil {
+	if l := o.view()[lsa6Key{lsa6Link, n.ifID, n.rid, n.ifc.id}]; l != nil {
 		if a := o.linkLSAAddr(l); a.IsValid() {
 			return a
 		}
@@ -342,7 +342,7 @@ func (o *OSPF6) linkLSAAddr(l *lsa6) netip.Addr {
 // is in its link LSA, which the DR floods (RFC 5340 section 4.8.2).
 func (o *OSPF6) silentNextHop(i *ospf6Iface, rid uint32) (nh ospf6NH, ok bool) {
 	var best *lsa6
-	for k, l := range o.lsdb {
+	for k, l := range o.view() {
 		if k.Type == lsa6Link && k.Adv == rid && k.Scope == i.id && (best == nil || k.ID < best.ID) && o.linkLSAAddr(l).IsValid() {
 			best = l
 		}

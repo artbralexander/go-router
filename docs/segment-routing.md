@@ -6,18 +6,23 @@ it with the prefix, and every router can work out the label its neighbor expects
 no label protocol to run next to the IGP and none to keep in step with it.
 
 bgprouter runs segment routing with the MPLS data plane (RFC 8402, RFC 8660) in IS-IS
-(RFC 8667) and OSPFv2 (RFC 8665). It is off by default. It needs `mpls` forwarding in the
+(RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666). It is off by default. It needs `mpls` forwarding in the
 kernel, like [LDP](mpls.md) and [MPLS with BGP labels](mpls-bgp.md).
 
 Use it instead of LDP in a new network, or next to LDP while you migrate. The VPN services
 ([VPNv4/VPNv6](vrf-vpn.md), [L2VPN](l2vpn.md) next hops, BGP labeled unicast) use its
 labels to reach the other PE without further configuration.
 
+Segment routing with IPv6 addresses instead of labels is in [srv6.md](srv6.md). Both can run
+at once.
+
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [Labels and blocks](#labels-and-blocks)
 - [SR, LDP and BGP labels for one prefix](#sr-ldp-and-bgp-labels-for-one-prefix)
 - [How SIDs are advertised and used](#how-sids-are-advertised-and-used)
+- [OSPFv3](#ospfv3)
+- [Flexible algorithms](#flexible-algorithms)
 - [Conflicts](#conflicts)
 - [Forwarding backends](#forwarding-backends)
 - [Restarts](#restarts)
@@ -46,7 +51,8 @@ router isis
  segment-routing mpls
 ```
 
-With OSPF it is `segment-routing mpls` under `router ospf 1`. Then:
+With OSPF it is `segment-routing mpls` under `router ospf 1`, `ipv6 router ospf 1` or
+`router ospfv3 1`. Then:
 
 ```
 router# show isis segment-routing
@@ -68,20 +74,20 @@ plus the index).
 | ` set-attributes` / `address-family ipv4\|ipv6` / `sr-label-preferred` | LDP first | Use the SR label where LDP has one too |
 | ` ... explicit-null` | off | Neighbors send packets for this router's SIDs with an explicit null label instead of none, so that the traffic class survives the last hop |
 | ` mapping-server` / `prefix-sid-map` / `address-family ipv4\|ipv6` / `P/L index N [range N]` | none | SIDs for prefixes of routers without segment routing (RFC 8661) |
-| `segment-routing mpls` in `router isis` or `router ospf N` | off | The IGP advertises SIDs and uses the others' |
+| `segment-routing mpls` in `router isis`, `router ospf N`, `ipv6 router ospf N`, `router ospfv3 N` or an address family of it | off | The IGP advertises SIDs and uses the others' |
 | `segment-routing prefix-sid-map advertise-local` (same place) | off | Advertise this router's mapping server entries |
 | `segment-routing prefix-sid-map receive disable` (same place) | received | Ignore the entries of other mapping servers |
 | `isis prefix-attributes n-flag-clear`, `ip ospf prefix-attributes n-flag-clear` (interface) | N flag set for a /32 or /128 | The address does not name this router: use it for an **anycast** address |
 
 A connected-prefix-sid-map line has an effect when the prefix is on an interface the IGP
 runs on (a passive one too), or is a connected route the IGP redistributes. IS-IS carries
-IPv4 and IPv6 SIDs; OSPFv2 carries IPv4.
+IPv4 and IPv6 SIDs, OSPFv2 IPv4, OSPFv3 those of its address family ([below](#ospfv3)).
 
 IS-IS needs wide metrics (`metric-style wide`, the default, or `transition`): the narrow
 ones have no room for SIDs, and `show isis segment-routing` says so.
 
-JSON: `segment_routing.mpls`, `isis.segment_routing`, `ospf.segment_routing` and
-`n_flag_clear` on the interfaces.
+JSON: `segment_routing.mpls`, `isis.segment_routing`, `ospf.segment_routing`,
+`ospf6.segment_routing` (and in `ospfv3` processes) and `n_flag_clear` on the interfaces.
 
 **An anycast SID.** Give the same address and index to two routers, with
 `prefix-attributes n-flag-clear` on both. Packets go to the nearer one, and to the other
@@ -163,8 +169,11 @@ other with segment routing.
   222) and follow its paths; the label blocks are the same for both. `multi-topology
   transition` advertises them in both forms.
 - **[Fast reroute](routing.md#fast-reroute)** (LFA): a repair path uses the repair neighbor's
-  label for the same SID. It protects packets that this router puts the label on; packets that
-  arrive with a label follow after the next SPF run.
+  label for the same SID. The switch covers the packets this router puts the label on and
+  those that arrive with a prefix SID's label, in every forwarding backend;
+  `show mpls forwarding-table` shows the repair path while it is in use. A neighbor
+  without a label for the SID gets the packet without one, as on any path. Adjacency SIDs
+  are not repaired: they name the link that failed.
 - **LDP-IGP synchronisation** (`mpls ldp sync`) raises the metric of a link with `mpls ip`
   while its LDP session is not up. SIDs follow the metric, so they avoid that link too. A link
   without `mpls ip` keeps its metric.
@@ -172,6 +181,149 @@ other with segment routing.
   a SID for it. Among servers the one with the highest preference wins (this router
   announces 128), then the one with the lowest ID. OSPF floods them in every area this
   router is in; border routers do not pass on entries of others, so put a server in each area.
+
+## OSPFv3
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv6
+   2001:db8::1/128 index 1 range 1
+  exit-address-family
+!
+ipv6 router ospf 1
+ segment-routing mpls
+```
+
+For [address families](configuration.md#ospfv3-address-families) it is `segment-routing mpls`
+under `router ospfv3 1`, for both, or in one `address-family`. Each family is an instance of
+its own: it has its own nodes and adjacency SIDs, and takes the SIDs of its family from the
+common map. `show ipv6 ospf segment-routing` and `show ospfv3 [N] [ipv4|ipv6] segment-routing`
+show them.
+
+The LSAs of RFC 5340 have no room for SIDs, so they travel in **extended LSAs** (RFC 8362).
+There are two ways, and all routers of the network must use the same one:
+
+| | What is sent | Use it when |
+|---|---|---|
+| Default (sparse) | The LSAs of RFC 5340 as always, and beside them extended ones for what has a SID. Paths are computed from the first alone | Some routers do not know extended LSAs: they pass them on and work as before |
+| `extended-lsa only` | Extended LSAs instead of the others, also without segment routing | The other routers do so, such as Holo with `extended-lsa-support` |
+
+A router with `extended-lsa only` and one without do not find each other's networks: the
+adjacency comes up and there are no routes. The command applies to the whole instance, in
+every area, and changing it announces everything again, without resetting an adjacency.
+
+The rest is as in OSPFv2, with these differences:
+
+- `ipv6 ospf prefix-attributes n-flag-clear` or `ospfv3 [N [ipv4|ipv6]] prefix-attributes
+  n-flag-clear` marks an anycast address.
+- The mapping server's entries are sent as Extended Prefix Range TLVs, those of the instance's
+  family.
+- SIDs of external prefixes are sent and used. freeRtr and Holo 0.9 know no such SIDs and drop
+  packets with their label: give no SID to an external prefix that is reached through them.
+- No flexible algorithms, and [BGP link state](routing.md#bgp-link-state) does not carry
+  OSPFv3's SIDs.
+
+## Flexible algorithms
+
+The ordinary SIDs all follow one kind of path: the shortest by the IGP's metric. A
+**flexible algorithm** (RFC 9350) is a second set of paths in the same IGP for another
+purpose, for example the lowest delay, or only links of one network plane. It has a number
+from 128 to 255 and a **definition**: which metric counts and which links stay out. A
+router that takes part gives its loopback one more SID for the algorithm, and a packet with
+that SID's label follows the algorithm's paths all the way. No state is kept per flow or
+per tunnel.
+
+Use it when a whole class of traffic needs other paths. It is off until `flex-algo N` is
+configured, works in IS-IS (IPv4 and IPv6) and OSPFv2, and needs segment routing with MPLS.
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4
+   192.0.2.1/32 index 1 range 1
+  exit-address-family
+  address-family ipv4 algorithm 128
+   192.0.2.1/32 index 801 range 1
+  exit-address-family
+!
+router isis
+ net 49.0001.0000.0000.0001.00
+ segment-routing mpls
+ affinity-map SATELLITE bit-position 0
+ flex-algo 128
+  advertise-definition
+  metric-type delay
+  affinity
+   exclude-any
+    name SATELLITE
+!
+interface Ethernet1
+ isis affinity flex-algo
+  name SATELLITE
+!
+performance-measurement
+ interface Ethernet1
+  delay-measurement
+   advertise-delay 250000
+```
+
+| Command | Default | Meaning |
+|---|---|---|
+| `flex-algo N` in `router isis` or `router ospf N` | none | Take part in the algorithm. Every router on its paths needs it |
+| ` advertise-definition` | off | Advertise this block as the definition. Do it on two routers, with the same content |
+| ` metric-type delay` | IGP metric | Minimise the delay of the links |
+| ` metric-type te` (IS-IS), `te-metric` (OSPF) | | Minimise the traffic engineering metric |
+| ` priority N` | 128 | The definition with the highest priority wins, then the highest system or router ID |
+| ` affinity` / `exclude-any`, `include-any`, `include-all` / `name NAME` | no rule | Leave out links with one of the affinities; use only links with one, or all, of them |
+| ` srlg exclude-any N` | no rule | Leave out links of a shared risk link group |
+| ` prefix-metric` | off | Prefixes of other areas and levels need a metric of the algorithm (the M flag), see below |
+| `affinity-map NAME bit-position N` (same place as `flex-algo`) | none | The bit (0-255) of an affinity. It must be the same on all routers; the name is local |
+| `isis affinity flex-algo`, `ip ospf affinity flex-algo` / `name NAME` (interface) | none | Affinities of the link |
+| `isis te-metric flex-algo N`, `ip ospf te-metric flex-algo N` (interface) | none | Traffic engineering metric of the link for flexible algorithms; `mpls traffic-eng administrative-weight` is for [tunnels](mpls-te.md) only |
+| `srlg gid N` (interface) | none | Shared risk link group of the link |
+| `performance-measurement` / `interface IF` / `delay-measurement` / `advertise-delay N` | none | Delay of the link in microseconds. It is the value typed here: nothing is measured |
+| `address-family ipv4\|ipv6 algorithm N` in `connected-prefix-sid-map` | none | Prefix SIDs of the algorithm. The indexes share the global block with all others: every index is used once |
+
+**What to expect**
+
+- **All routers must agree on the definition**, so each one elects it from what it
+  receives. A router's own block counts only when it is advertised. Only definitions of
+  reachable routers count, and when nobody advertises one any more the algorithm stops
+  everywhere: its labels are removed.
+- **A definition this router cannot follow** (an unknown metric type, or a rule from a later
+  standard) still wins the election. The router then leaves the algorithm, stops
+  announcing it, and `show isis flex-algo` gives the reason. The others route around it.
+- **A rule with an affinity that has no `affinity-map`** makes the block incomplete: the
+  definition is not advertised, and the reason is shown. An interface's affinity without
+  a map is listed by `show segment-routing mpls state`.
+- **A link without the metric is not used.** With `metric-type delay` or `te` every link of
+  the paths needs a value in both directions. Delay 0 is advertised as 1: a link without
+  cost could make a loop.
+- **There is no fallback.** A prefix the algorithm cannot reach has no label in it, even if
+  the ordinary path exists. A neighbor that takes part but advertises no label block is not
+  used as a next hop either.
+- **With FRR** (seen with 10.2): isisd looks for definitions in level 1 only, so run level 1
+  (`is-type level-1`) on both sides, and it computes algorithms with the IGP metric only,
+  not with delay or TE. Its ospfd has no flexible algorithms.
+- **Traffic enters by label.** The router forwards packets that arrive with an algorithm's
+  label. Its own IP routes and VPN routes keep using the ordinary SIDs, as on IOS XE;
+  a policy has to choose an algorithm for them.
+- **Other areas and levels.** Border routers pass the algorithm's SIDs on with the prefix.
+  Without `prefix-metric` the path to a prefix of another area is the shortest to its
+  border router by the algorithm, plus the ordinary metric behind it. With `prefix-metric` the border
+  router also advertises the algorithm's own metric (FAPM) and prefixes without one are left
+  out: use it in networks with several areas, with border routers that all support it.
+  Between IS-IS levels a prefix is passed on only when the border router reaches it in the
+  algorithm.
+- **Equal-cost paths** are used as in the ordinary algorithm.
+- **SRv6** uses the same algorithms in IS-IS, with a locator for each instead of labels, and
+  without `segment-routing mpls` if you like: see [srv6.md](srv6.md#flexible-algorithms).
+
+`show isis flex-algo` and `show ip ospf flex-algo` show the elected definition, those that
+lost, and whether the algorithm runs; `... topology flex-algo N` the paths to the routers;
+`... rib flex-algo N` the prefixes. The labels are in `show mpls forwarding-table`, as
+`192.0.2.4/32 algo 128`.
 
 ## Conflicts
 
@@ -194,7 +346,7 @@ Conflicts are logged once and listed by `show segment-routing mpls state` and th
 |---|---|---|
 | Linux kernel | yes | yes: the label is popped into the loopback |
 | [eBPF fast path](mpls-ebpf.md) | yes | handed to the kernel |
-| [VPP](vpp.md) | yes, in VPP's label table | handed to the kernel |
+| [VPP](vpp.md) | yes, in VPP's label table | with another label under it: VPP pops it and forwards by the next; otherwise handed to the kernel |
 
 The interfaces of the IGP take labelled packets without `mpls ip`. The router answers
 traceroute for them as it does with LDP.
@@ -214,6 +366,10 @@ uses the SIDs: its neighbors send it labels that it drops.
 - **IS-IS graceful restart** (`nsf ietf`,
   [configuration.md](configuration.md#is-is-graceful-restart)) does the same. Both neighbors of a
   path must be helpers; FRR's isisd is none, so next to it the labels go with the adjacency.
+- **FRR 10.7 with OSPF keeps SIDs that were withdrawn**: its `ospfd` ignores the flush of the
+  LSAs that carry them. After `no segment-routing mpls` or a removed SID on this
+  router, such a neighbor goes on sending the old label, and that traffic is lost. Restart
+  `ospfd` there. FRR 10.2 is not affected, nor is IS-IS.
 
 ## Commands
 
@@ -223,7 +379,10 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show segment-routing mpls gb`, `lb` | The global and the local block |
 | `show segment-routing mpls connected-prefix-sid-map ipv4\|ipv6` | The configured SIDs, and all SIDs in use with their label and outgoing labels |
 | `show segment-routing mpls mapping-server ipv4\|ipv6` | Mapping server entries, configured and received |
-| `show isis segment-routing`, `show ip ospf segment-routing` | Nodes with their blocks, adjacency SIDs, prefix SIDs |
+| `show isis segment-routing`, `show ip ospf segment-routing`, `show ipv6 ospf segment-routing`, `show ospfv3 segment-routing` | Nodes with their blocks, adjacency SIDs, prefix SIDs |
+| `show isis flex-algo [N]`, `show ip ospf flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
+| `show isis topology flex-algo N`, `show ip ospf topology flex-algo N` | Paths to the routers that take part |
+| `show isis rib flex-algo N`, `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs with metric and paths |
 | `show mpls forwarding-table` | The label table; a label that ends here has no next hop |
 | `show mpls interfaces` | `Yes (SR)`: segment routing takes labels from the interface |
 
@@ -234,12 +393,19 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 
 ## Limits
 
-- OSPFv3 (RFC 8666) and BGP prefix SIDs (RFC 8669) are not implemented yet. OSPFv3 routes
-  and IPv6 in OSPF networks have no SIDs.
+- BGP prefix SIDs (RFC 8669) are not implemented yet.
+- OSPFv3: extended LSAs are used either beside the others or instead of them in the whole
+  instance, not per area (AreaExtendedLSASupport of RFC 8362); not in flexible algorithms.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
-  configuration with it is refused.
-- Algorithm 0 only: no Flex-Algo, SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and
-  SIDs advertised as an absolute label are read and not used.
+  configuration with it is refused. A VRF's address family of `router ospfv3` ignores the
+  command of its process.
+- No SR policies or TI-LFA. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
+  absolute label are read and not used.
+- Flexible algorithms: no fast reroute in an algorithm (it converges with SPF); no mapping
+  server entries for one; no delay measurement; not over OSPF virtual or sham links. In
+  OSPF an external prefix is reached through the router that advertises it: the forwarding
+  address is not used, and a border router's reachability in an algorithm is not passed to
+  other areas (FAAM), so externals from an ASBR in another area have no path in it.
 - Of the IS-IS topologies only the standard one and IPv6 unicast (MT 2) carry SIDs here.
 
 ## Internals
@@ -250,10 +416,14 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [sr_block.go](../sr_block.go) | Blocks in the shared label space |
 | [sr_msg.go](../sr_msg.go) | Codecs of both IGPs |
 | [sr_isis.go](../sr_isis.go), [sr_ospf.go](../sr_ospf.go) | What an IGP originates and reads; it publishes an `srView` |
+| [sr_ospf6.go](../sr_ospf6.go), [ospf6_ext.go](../ospf6_ext.go) | The same for OSPFv3; extended LSAs: `extendLSA6` and its inverse `contractLSA6`. The rest of OSPFv3 reads the database through `view()`, where every LSA has the form of RFC 5340, and originates that form |
 | [sr_compute.go](../sr_compute.go) | `srCompute`: views and configuration to label table and labels to push. Pure |
 | [sr.go](../sr.go), [sr_unit.go](../sr_unit.go) | The manager (`SR`), its reconciler unit, the LDP hand-over, status |
 | [sr_rib.go](../sr_rib.go) | How the RIB combines LDP's labels and segment routing's |
 | [ios_sr.go](../ios_sr.go), [cli_sr.go](../cli_sr.go) | Grammar and show commands |
+| [flexalgo.go](../flexalgo.go) | Flexible algorithms, pure: definitions, election, link attributes and their codec, which links a definition allows, SPF |
+| [flexalgo_isis.go](../flexalgo_isis.go), [flexalgo_ospf.go](../flexalgo_ospf.go) | The same in each IGP: what is advertised, the graph from the database, prefixes; the result goes into `srView.Flex` |
+| [flexalgo_config.go](../flexalgo_config.go), [cli_flexalgo.go](../cli_flexalgo.go) | Model, validation and grammar; show commands |
 
 **Order of events.** After SPF an IGP calls `SR.publish` with its own lock held, then gives
 its routes to the RIB. The labels are therefore known when the RIB looks for them. `publish`
@@ -263,9 +433,19 @@ only stores and computes; everything that needs another component's lock (label 
 **For what builds on it.** `srView` has the topology: every node with its blocks, prefix
 SIDs (`nodeSIDs`), links and their adjacency SIDs, LANs as nodes of their own, and this
 router's adjacency SIDs with next hop and interface. `SR.view(proto)` returns the last one;
-it never changes once published. Another data plane adds its keyword in `srDataplaneNodes`
-and its IS-IS sub-TLVs in `capabilityTLVs`, `adjSubTLVs` and `prefixSubTLVs`
-([sr_isis.go](../sr_isis.go)).
+it never changes once published. SRv6 adds its IS-IS sub-TLVs
+in `capabilityTLVs` and `adjSubTLVs` ([sr_isis.go](../sr_isis.go)), and its commands beside
+`mpls` under the same `segment-routing` keywords (`srv6Keyword`, `srShowNode`).
+
+**Flexible algorithms.** The attributes of a link are sent as application-specific ones for
+flexible algorithms (RFC 9479 in IS-IS, RFC 9492 in OSPF), never as the older traffic
+engineering attributes, so they do not mix with RSVP-TE's. SPF runs per algorithm and per
+level or area, right after the ordinary one and under the same lock. A prefix counts in an
+algorithm only through routers that advertise a SID of that algorithm for it. In OSPF an
+area's border routers must agree which area carries an AS-external prefix: it is the
+non-backbone area with the highest ID that reaches the ASBR, then the backbone.
+`TestFlex...` compares the paths with a brute-force search in random networks and follows
+packets label by label.
 
 **Cost for an old configuration:** none. Without `segment-routing mpls` no block is taken and
 the IGPs send the same bytes as before.
@@ -276,4 +456,10 @@ the IGPs send the same bytes as before.
 kernel with MPLS, once with IS-IS and once with OSPF: SIDs in both directions, ping through
 SID labels, a VPN over them, explicit null, a changed block, a link failure, LDP next to
 segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs no MPLS in the
-kernel. See [operations.md](operations.md#segment-routing-lab).
+kernel. `bash lab/ospf6sr/verify.sh` is OSPFv3 with freeRtr (sparse) and Holo (extended LSAs
+only, IPv6 and IPv4). `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
+through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
+link failure costs with fast reroute. See [operations.md](operations.md#segment-routing-lab).
+
+`bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
+see [operations.md](operations.md#flexible-algorithms-lab).

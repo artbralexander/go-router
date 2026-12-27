@@ -483,8 +483,8 @@ func TestLinkOAMLoopbackRace(t *testing.T) {
 	}
 }
 
-// within fails the test when f waits for the kernel.
-func within(t *testing.T, f func()) {
+// inTime fails the test when f waits for the kernel.
+func inTime(t *testing.T, f func()) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() { defer close(done); f() }()
@@ -524,7 +524,7 @@ func TestLinkOAMOutlivesStuckKernel(t *testing.T) {
 	b.r.be = stuckIndex{b.r.be, k}
 	k.stick()
 	sessions := a.port("eth1").Counters.Sessions
-	within(t, func() { w.run(20) })
+	inTime(t, func() { w.run(20) })
 	if k.asked.Load() == 0 {
 		t.Fatal("nobody asked the stuck kernel")
 	}
@@ -534,7 +534,7 @@ func TestLinkOAMOutlivesStuckKernel(t *testing.T) {
 	if h := a.traffic("eth1", "x"); len(h) != 0 {
 		t.Errorf("a frame gets through a port in loopback: %v", h)
 	}
-	within(t, func() {
+	inTime(t, func() {
 		if err := a.r.loopback(linkOAMLoopReq{Interface: "eth1", Action: "stop"}); err != nil {
 			t.Error(err)
 		}
@@ -543,7 +543,7 @@ func TestLinkOAMOutlivesStuckKernel(t *testing.T) {
 	if h := b.traffic("eth1", "y"); len(h) != 1 || b.port("eth1").Loopback != "none" {
 		t.Errorf("the port stays closed: %v", h)
 	}
-	within(t, func() {
+	inTime(t, func() {
 		err := b.r.loopback(linkOAMLoopReq{Interface: "eth1", Action: "start"})
 		if err == nil || !strings.Contains(err.Error(), "not be safe") {
 			t.Errorf("a loopback nobody confirmed: %v", err)

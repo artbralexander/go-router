@@ -53,7 +53,7 @@ for g in gw1 gw2; do
 	ip -n $g addr add 203.0.113.1/32 dev lo
 	ip -n $g addr add 2001:db8:99::1/128 dev lo
 	ip netns exec $g nft -f - <<'EOF'
-table inet count {
+table inet tally {
   chain in {
     type filter hook input priority 0;
     ip daddr 203.0.113.1 counter
@@ -68,7 +68,7 @@ done
 hits() { # hits GW 4|6: packets that reached the target address
 	n=1
 	[ "$2" = 6 ] && n=2
-	ip netns exec "$1" nft list table inet count | grep -o 'packets [0-9]*' | sed -n "${n}p" | awk '{print $2}'
+	ip netns exec "$1" nft list table inet tally | grep -o 'packets [0-9]*' | sed -n "${n}p" | awk '{print $2}'
 }
 reached() { # reached GW FAMILY CMD...: CMD's packets arrived at GW and not at the other
 	g=$1 fam=$2; shift 2

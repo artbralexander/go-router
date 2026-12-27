@@ -105,6 +105,8 @@ func (s *ISIS) grBegin() {
 // grHold is the hold time to announce instead of h.
 func (s *ISIS) grHold(h uint16) uint16 {
 	switch {
+	case s.leaving:
+		return goodbyeHoldTime
 	case s.gr.stopping:
 		return uint16(s.cfg.GR.period() / time.Second)
 	case s.gr.restarting:
@@ -255,13 +257,17 @@ func (s *ISIS) grSynced(lv *isisLevel, now time.Time) bool {
 			}
 		}
 	}
+	lost, back := s.grLinkLost(now) // igp_linkdown.go
+	if back {
+		return false
+	}
 	old := s.parseNodes(lv)
 	own := old[nodeOf(s.sys, 0)]
 	if own == nil { // no neighbor had this router's LSP
 		return len(active) == 0 || ups > 0 || now.Sub(s.gr.started) > wait
 	}
 	for nb := range own.nbrs {
-		if !s.grBack(active, lv, nb, old[nb]) {
+		if !s.grBack(active, lv, nb, old[nb]) && !(lost && s.grBehindLost(active, lv, nb)) {
 			return false
 		}
 	}

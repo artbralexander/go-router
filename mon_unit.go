@@ -446,6 +446,7 @@ func (a *allowList) monitoring() {
 // monitoringVPPModes keeps the ports with flow monitors in the kernel: flow
 // export reads the kernel's connection tracking, which VPP's forwarding bypasses.
 func monitoringVPPModes(c *Config, set func(name, why string)) {
+	nbarVPPModes(c, set)  // application recognition (nbar_config.go)
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
@@ -453,6 +454,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	cfmVPPModes(c, set)   // Ethernet CFM (cfm_run.go)
 	linkOAMVPPModes(c, set)
 	erpsVPPModes(c, set)
+	ptpVPPModes(c, set) // PTP over Ethernet (ptp_config.go)
 	if c.Flow == nil {
 		return
 	}

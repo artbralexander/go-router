@@ -13,7 +13,13 @@ set -u
 pass=0
 failed=0
 ok() { echo "PASS $1"; pass=$((pass + 1)); }
-bad() { echo "FAIL $1"; failed=$((failed + 1)); }
+bad() { echo "FAIL $1"; failed=$((failed + 1)); evidence; }
+# what the router and b2 know at the moment of a failure
+evidence() {
+  echo "    -- $(date +%T), load $(cut -d' ' -f1-3 /proc/loadavg)"
+  { cli "show ospfv3 neighbor"; cli "show bfd peers brief"; ip route show proto ospf; ip -4 -br addr show
+    h b2 ip -4 -br addr show; b b2 show ospf neighbors o4; tail -n 25 /run/go.log; } 2>&1 | cut -c1-220 | sed 's/^/    /'
+}
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
 never() { n=$1; shift; if "$@" >/dev/null 2>&1; then bad "$n"; else ok "$n"; fi; }
 wait_for() {
@@ -260,16 +266,21 @@ no ipv6 ospf6 instance-id 64" >/dev/null
 wait_for 60 "FRR back on instance 0: Full" is 'full "1 ipv6" 10.255.66.4'
 
 echo "== a link without IPv4 on our side, then on BIRD's =="
+# BIRD 3 would announce another address of b2 as its next hop, so it must have none at all;
+# its external route stays
 h b2 ip addr del 10.66.2.1/24 dev eth0
-wait_for 40 "b2 has no IPv4 on the link: IPv4 routes over its link-local address" is 'ip route show 10.66.102.1 | grep -q "via inet6 fe80::.* dev eth1"'
-check "the kernel forwards to b2 that way" is 'ip route get 10.66.102.1 | grep -q "via inet6 fe80"'
+h b2 ip addr del 10.66.102.1/32 dev dum0
+wait_for 40 "b2 has no IPv4 address: IPv4 routes over its link-local address" is 'ip route show 203.0.113.0/24 | grep -q "via inet6 fe80::.* dev eth1"'
+check "the kernel forwards to b2 that way" is 'ip route get 203.0.113.5 | grep -q "via inet6 fe80"'
+h b2 ip addr add 10.66.102.1/32 dev dum0
 h b2 ip addr add 10.66.202.1/24 dev eth0
 wait_for 40 "b2 in another subnet: next hop 10.66.202.1 on-link" is 'ip route show 10.66.102.1 | grep "via 10.66.202.1 dev eth1" | grep -q onlink'
-# BIRD installs no route through a next hop outside its subnets: a static one stands in
-never "(BIRD does not: it has no IPv4 route through us then)" is 'h b2 ip route show 10.66.101.1 | grep -q via'
-h b2 ip route add 10.66.101.1/32 via 10.66.2.9 dev eth0 onlink
+# BIRD 2 installs no route through a next hop outside its subnets: a static one stands in.
+# BIRD 3 does (metric 32)
+own=1
+h b2 ip route show 10.66.101.1 | grep -q via || { own=; h b2 ip route add 10.66.101.1/32 via 10.66.2.9 dev eth0 onlink; }
 wait_for 20 "IPv4 traffic b1 <-> b2 with our route across the two subnets" is 'h b1 ping -c2 -W1 -I 10.66.101.1 10.66.102.1'
-h b2 ip route del 10.66.101.1/32 via 10.66.2.9 dev eth0
+[ -n "$own" ] || h b2 ip route del 10.66.101.1/32 via 10.66.2.9 dev eth0
 h b2 ip addr del 10.66.202.1/24 dev eth0
 h b2 ip addr add 10.66.2.1/24 dev eth0
 wait_for 40 "b2's address is back" is 'ip route show 10.66.102.1 | grep -q "via 10.66.2.1 dev eth1"'

@@ -34,6 +34,7 @@ func TestSwitchingKernelPrograms(t *testing.T) {
 		{"OAM send", nil, oamProgs},
 		{"link OAM loopback", linkOAMMaps, linkOAMProgs},
 		{"ring protection", erpsMaps, erpsProgs},
+		{"subscribers", subMapDefs, subPrograms(1)},
 	} {
 		t.Run(set.name, func(t *testing.T) {
 			be, err := openTCBackend()

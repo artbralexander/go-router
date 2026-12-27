@@ -24,7 +24,7 @@ if [ -z "${VERSION:-}" ]; then
   VERSION="$VERSION-$(date +%Y%m%d%H%M)"
 fi
 docker run --rm --privileged -e "VERSION=$VERSION" -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
-  alpine:3.21 sh /mkimage.sh
+  alpine:3.25 sh /mkimage.sh
 echo
 if ls vm/upgrade-keys/*.pem >/dev/null 2>&1; then
   echo "vm/out/bgprouter.upg is NOT SIGNED: routers that trust an upgrade key refuse it. Sign it:"

@@ -1,0 +1,41 @@
+hostname freertr
+vrf def v1
+ rd 1:1
+ exit
+router eigrp4 1
+ vrf v1
+ router 10.88.9.9
+ as 100
+ red conn
+ exit
+router eigrp6 1
+ vrf v1
+ router 10.88.9.9
+ as 100
+ red conn
+ exit
+int lo1
+ vrf for v1
+ ipv4 addr 10.88.9.9 255.255.255.255
+ ipv6 addr 2001:db8:889::9 ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+ exit
+int eth1
+ vrf for v1
+ ipv4 addr 10.89.5.9 255.255.255.0
+ ipv6 addr fe80::9 ffff::
+ router eigrp4 1 ena
+ router eigrp6 1 ena
+ exit
+int eth2
+ vrf for v1
+ ipv4 addr 10.89.6.9 255.255.255.0
+ ipv6 addr fe80::9 ffff::
+ router eigrp4 1 ena
+ router eigrp6 1 ena
+ exit
+server telnet tel
+ security protocol telnet
+ no exec authorization
+ no login authentication
+ vrf v1
+ exit

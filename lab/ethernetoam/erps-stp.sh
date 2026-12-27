@@ -72,10 +72,11 @@ bgprouter -config /tmp/r1.conf >/tmp/r1.log 2>&1 </dev/null &
 wait_for 30 "r1 runs" has r1 "show version" bgprouter
 check "spanning tree is in user space" grep -q 2 /sys/class/net/sw0/bridge/stp_state
 wait_for 100 "the ring is idle" idle
-check "traffic over the ring" ping_
+wait_for 40 "traffic over the ring" ping_ # c1 has no portfast: 30 s until it forwards
 check "the bridge's own state of both ring ports is forwarding" sh -c '[ "$(cat /sys/class/net/e1/brport/state)$(cat /sys/class/net/e2/brport/state)" = 33 ]'
 check "spanning tree does not have them" sh -c '! bgprouter cli -a /run/r1.sock -c "show spanning-tree" | grep -E "^e[12] "'
 wait_for 40 "it cuts the other loop" one
+[ "$failed" = 0 ] || { cli r1 -c "show spanning-tree vlan 10" -c "show ethernet ring g8032 brief"; cat /tmp/r1.log; uptime; } | tail -90
 check "no storm" quiet
 
 echo "== a ring link fails and comes back: the kernel starts the port in state blocking =="

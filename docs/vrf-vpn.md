@@ -338,6 +338,9 @@ on within about two seconds, are not leaked or redistributed, and an address tha
 itself, or a more specific route in B to somewhere else, takes precedence. On VPP they are
 forwarded by the kernel, like everything that ends in the router.
 
+In a VRF's kernel table every IPv4 host route the router writes has metric 1, so that an
+address of the VRF itself (metric 0) is found first and is known as the router's own at once.
+
 With a firewall configured (any `firewall`, zone or NAT setting), **only answers may take
 these routes**: new connections from B to the router's address in A are dropped in the
 table `inet bgprouter_own`, which counts them. Otherwise they would pass the input rules
@@ -355,6 +358,9 @@ path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,
 `GET /api/vrf-leak/routes[?vrf=B]`.
 
 ## Forwarding
+
+Besides the ways below, VPNv4 and VPNv6 routes can be carried over IPv6 without labels:
+see [srv6.md](srv6.md).
 
 ### EVPN type-5 (symmetric IRB)
 

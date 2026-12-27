@@ -52,7 +52,10 @@ def send(iface, dst, tag, count, pps):
         c = sum(struct.unpack("!10H", ip))
         c = (c & 0xFFFF) + (c >> 16)
         ip = ip[:10] + struct.pack("!H", ~(c + (c >> 16)) & 0xFFFF) + ip[12:]
-        s.send(mac(dst) + src + b"\x08\x00" + ip + udp)
+        try:
+            s.send(mac(dst) + src + b"\x08\x00" + ip + udp)
+        except OSError:  # a bond says ENOBUFS while one of its links goes down: a lost frame
+            pass
 
     pace(count, pps, one)
 

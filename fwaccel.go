@@ -46,12 +46,14 @@ type FWAccelInterface struct {
 
 // accelPlan is what the configuration asks for after the eligibility analysis.
 type accelPlan struct {
+	nbar      bool // connections wait for application recognition before they are offloaded
 	Flowtable bool // the global switches
 	HWOffload bool
 	XDP       bool
 	FTMembers []string // interfaces that may join the flowtable
 	XDPIfaces []xdpIfPlan
 	Excluded  []AccelExclusion
+	Skips     []AccelSkip // connections between members that are not offloaded (fw_ftskip.go)
 }
 
 type xdpIfPlan struct {
@@ -79,7 +81,7 @@ func (f *FirewallConfig) accelIf(name string) *FWAccelInterface {
 // planAccel is the eligibility analysis. A backend is used for an interface
 // only when doing so cannot change what the authoritative ruleset decides.
 func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accelPlan, error) {
-	var plan accelPlan
+	plan := accelPlan{nbar: f.nbar}
 	if a := f.Acceleration; a != nil {
 		plan.Flowtable, plan.HWOffload, plan.XDP = a.Flowtable, a.HardwareOffload && a.Flowtable, a.XDP
 	}
@@ -90,6 +92,12 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 		plan.HWOffload = false
 		for _, w := range f.WAN {
 			exclude(w, "hardware offload", "\"ip nat outside source\" translates in the kernel, which offloaded packets pass by")
+		}
+	}
+	if plan.HWOffload && len(f.subAll) > 0 {
+		plan.HWOffload = false
+		for _, n := range f.subAll {
+			exclude(n, "hardware offload", "ip subscriber: the kernel must see each packet of a session")
 		}
 	}
 	seen := map[string]bool{}
@@ -110,6 +118,15 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable)
 			if why == "" && slices.Contains(f.cryptoMapIfs, ai.Name) {
 				why = "crypto map: offloaded packets would not be encrypted" // cmap_config.go
+			}
+			if why == "" {
+				why = f.qosIfs[ai.Name] // qos_offload.go
+			}
+			if why == "" && slices.Contains(f.subIfs, ai.Name) {
+				why = "ip subscriber: offloaded packets would pass by the programs of a VLAN's interface" // subscriber_config.go
+			}
+			if why == "" {
+				why = f.nbarIfs[ai.Name] // nbar_config.go
 			}
 			if why != "" {
 				exclude(ai.Name, "flowtable", why)
@@ -304,6 +321,16 @@ func nftOffloadChain(devs []string, pol *fwPolicy, w func(string, ...any)) error
 	w("  }")
 	w("  chain ft_offload {")
 	w("    type filter hook forward priority filter + 10; policy accept;")
+	if pol.Accel.nbar { // not before the application is known or the connection is given up (nbar_config.go)
+		w("    ct packets 1-%d ct label & (%s) == (%s) return", nbarLook, nbarNft(255, 0), nbarNft(0, 0))
+	}
+	for _, s := range pol.Accel.Skips {
+		rule, err := s.nft()
+		if err != nil {
+			return err
+		}
+		w("    %s", rule)
+	}
 	w("    ct direction original ct state established meta l4proto { tcp, udp } iifname %s oifname vmap { %s }", set, strings.Join(targets, ", "))
 	w("  }")
 	return nil
@@ -657,6 +684,7 @@ type FWAccelStatus struct {
 	Interfaces      []AccelIfaceStatus  `json:"interfaces"`
 	Rules           []AccelRuleStatus   `json:"rules"`
 	Excluded        []AccelExclusion    `json:"excluded"`
+	Skips           []AccelSkip         `json:"not_offloaded,omitempty"` // between members of the flowtable
 	Errors          []AccelError        `json:"errors"`
 	Kernel          map[string]string   `json:"kernel"`
 	XDPStats        []XDPIfaceCounters  `json:"xdp_statistics"`
@@ -745,7 +773,7 @@ func (rt *fwAccelRT) status(disasm bool) FWAccelStatus {
 	}
 	plan := rt.pol.Accel
 	st.Flowtable, st.HardwareOffload, st.XDP = plan.Flowtable, plan.HWOffload, plan.XDP
-	st.Excluded = plan.Excluded
+	st.Excluded, st.Skips = plan.Excluded, plan.Skips
 	if len(rt.ftDevs) > 0 {
 		kind := "software"
 		if plan.HWOffload && !rt.ftOpts.NoHWOffload {

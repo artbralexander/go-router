@@ -73,8 +73,22 @@ func (s *cfgSession) negateCascade(canon []string) {
 		s.negateIGPInterfaces("router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
 	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
 		s.negateIGPInterfaces("ipv6 router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case len(canon) >= 4 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "rip":
+		s.negateIGPInterfaces("ipv6 router rip", canon, func(t string) bool { return strings.HasPrefix(t, "ipv6 rip "+canon[3]+" ") })
+	case len(canon) >= 3 && canon[0] == "router" && canon[1] == "eigrp":
+		inInterfaces(func(t string) bool {
+			return strings.HasPrefix(strings.TrimPrefix(t, "no "), "ip ") && strings.Contains(t+" ", " eigrp "+canon[2]+" ")
+		})
+	case len(canon) >= 4 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "eigrp":
+		inInterfaces(func(t string) bool {
+			return strings.HasPrefix(strings.TrimPrefix(t, "no "), "ipv6 ") && strings.Contains(t+" ", " eigrp "+canon[3]+" ")
+		})
 	case len(canon) >= 3 && canon[0] == "router" && canon[1] == "ospfv3":
 		inInterfaces(func(t string) bool { return tokensHavePrefix(t, []string{"ospfv3", canon[2]}) }) // ios_ospfv3.go
+	case canon[0] == "router" && canon[1] == "babel":
+		s.negateIGPInterfaces("router babel", canon, func(t string) bool {
+			return strings.HasPrefix(t, "babel ") || strings.HasPrefix(t, "no babel ")
+		})
 	case canon[0] == "router" && canon[1] == "isis":
 		s.negateIGPInterfaces("router isis", canon, func(t string) bool {
 			return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "ipv6 router isis") || strings.HasPrefix(t, "isis ")
@@ -111,6 +125,23 @@ func (s *cfgSession) negateCascade(canon []string) {
 			}
 		}
 	}
+}
+
+// negateBundle removes the lines that the router shows for one typed line which stands for
+// several: "no route-target both X" takes the import and the export away.
+func (s *cfgSession) negateBundle(canon []string, list *[]*cfgLine) int {
+	var lines []string
+	switch text := strings.Join(canon, " "); {
+	case s.mode() == modeEVI && len(canon) == 3 && strings.HasPrefix(text, "route-target both "):
+		lines = []string{"route-target import " + canon[2], "route-target export " + canon[2]}
+	case s.mode() == modeGlobal && text == "errdisable recovery cause all":
+		for _, c := range errDisCauses {
+			lines = append(lines, "errdisable recovery cause "+c.name)
+		}
+	}
+	before := len(*list)
+	*list = slices.DeleteFunc(*list, func(l *cfgLine) bool { return slices.Contains(lines, l.text) })
+	return before - len(*list)
 }
 
 // negatePeerGroup completes "no neighbor NAME peer-group": any other line of the group, and

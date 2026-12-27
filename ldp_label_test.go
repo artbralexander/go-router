@@ -78,8 +78,8 @@ func TestLDPLabelAllocIOS(t *testing.T) {
 
 func TestLDPEligibleProtocols(t *testing.T) {
 	l := &LDP{cfg: &MPLSConfig{}}
-	for proto, want := range map[string]bool{"connected": true, "static": true, "ospf": true, "isis": true,
-		"bgp": false, "rip": false, "kernel": false, "leak": false} {
+	for proto, want := range map[string]bool{"connected": true, "static": true, "ospf": true, "isis": true, "rip": true,
+		"bgp": false, "kernel": false, "leak": false} {
 		r := &Route{Prefix: netip.MustParsePrefix("198.51.100.0/24"), Proto: proto}
 		if got := l.ldpFECRoute(r); got != want {
 			t.Errorf("%s: %v", proto, got)

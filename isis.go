@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -112,6 +114,7 @@ func nodeOf(s sysID, pn byte) isisNode {
 
 // isisLevel is the link-state database and results of one level.
 type isisLevel struct {
+	srv6Nets map[netip.Prefix]bool // locators of the other routers (srv6_isis.go)
 	n        int
 	lsdb     map[lspID]*isisLSP
 	seqs     map[lspID]uint32 // highest sequence number used for our own fragments
@@ -122,12 +125,16 @@ type isisLevel struct {
 	spfRuns  int
 	auth     *ISISAuth
 	routes   map[netip.Prefix]*Route
+	auto     map[netip.Prefix]*Route // the same with traffic engineering tunnels (te_auto.go)
 	leakUp   map[netip.Prefix]uint32 // L1 routes the L2 LSP advertises
 	tree     map[isisNode]*isisVertex
-	attached bool                  // L1: a reachable router has the ATT bit; L2: another area is reachable
-	down     map[netip.Prefix]bool // routes learned with the up/down bit set
-	sr       *isisSRLevel          // segment routing (sr_isis.go)
-	lfa      *lfaResult            // fast-reroute, of the last SPF run (igp_lfa_proto.go)
+	attached bool                   // L1: a reachable router has the ATT bit; L2: another area is reachable
+	down     map[netip.Prefix]bool  // routes learned with the up/down bit set
+	sr       *isisSRLevel           // segment routing (sr_isis.go)
+	flex     *flexArea              // flexible algorithms (flexalgo_isis.go)
+	flexFull bool                   // warned: too many SIDs for one prefix
+	flexLocs map[netip.Prefix]uint8 // the algorithm of each locator (srv6_flex.go)
+	lfa      *lfaResult             // fast-reroute, of the last SPF run (igp_lfa_proto.go)
 
 	tree6     map[isisNode]*isisVertex // the IPv6 topology's, with multi-topology (isis_mt.go)
 	attached6 bool                     // L2: another area is reachable in it
@@ -177,17 +184,22 @@ type ISIS struct {
 	resolve  func(name, addr string) (*ifaceInfo, error)
 	links    lateIfaces[string, frameConn] // both, without waiting (late_iface.go)
 
+	te        *TE // traffic engineering (te_isis.go); nil in a VRF
 	sr        *SR // segment routing (sr_isis.go); nil in a VRF
 	bfd       *BFD
+	srv6      func() *srv6Node        // srv6_isis.go; nil in a VRF
+	locUnused map[netip.Prefix]string // locators without a route, and why (srv6_flex.go)
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	asking    bool             // the kernel has not answered yet about one of them
 	lastWatch time.Time
+	carrier   igpLinks // igp_linkdown.go
 
-	sums [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
-	wake chan struct{}            // an SPF run is due (isis_spfdelay.go)
-	ldps ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
-	gr   igpGR                    // graceful restart (isis_gr.go)
+	sums    [3]map[netip.Prefix]bool // active summaries per level (isis_summary.go)
+	wake    chan struct{}            // an SPF run is due (isis_spfdelay.go)
+	ldps    ospfLDPSync              // links that wait for LDP (isis_ldpsync.go)
+	gr      igpGR                    // graceful restart (isis_gr.go)
+	leaving bool                     // the goodbye is on its way (igp_goodbye.go)
 }
 
 // pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
@@ -433,6 +445,12 @@ func (s *ISIS) openCircuit(ctx context.Context, ic ISISIfaceConf, id byte) (*isi
 	if err != nil {
 		return nil, err
 	}
+	if s.carrier.fails(info.Index) {
+		if conn != nil {
+			lateClose(conn)
+		}
+		return nil, noLink(info)
+	}
 	c := s.newCircuit(ic, info, id)
 	if c.passive != (conn == nil) { // that changed while the socket was being opened
 		if conn != nil {
@@ -458,7 +476,7 @@ func (s *ISIS) watchIfaces() {
 	}
 	s.lastWatch = time.Now()
 	for _, c := range slices.Clone(s.circuits) {
-		info, err := s.links.look(isisKey(c.cfg), func() (*ifaceInfo, error) { return s.resolve(c.cfg.Name, c.cfg.Address) })
+		info, err := lookAttached(&s.carrier, c.ifc, &s.links, isisKey(c.cfg), func() (*ifaceInfo, error) { return s.resolve(c.cfg.Name, c.cfg.Address) })
 		if err == errNotYet {
 			continue
 		}
@@ -471,9 +489,10 @@ func (s *ISIS) watchIfaces() {
 				s.markDirty()
 				s.markSPF()
 			}
+			s.setMTU(c, info.MTU)
 			continue
 		}
-		s.log.Warn("interface changed or gone", "if", c.ifc.Name, "err", err)
+		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
 		c.stopped.Store(true)
 		if c.conn != nil {
 			lateClose(c.conn)
@@ -490,8 +509,8 @@ func (s *ISIS) watchIfaces() {
 	s.asking = false
 	for _, p := range s.pending {
 		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
+			s.asking = s.carrier.unanswered(isisKey(p.cfg), err) || s.asking
 			if err == errNotYet {
-				s.asking = true
 				s.lastWatch = time.Time{} // see at the next tick
 			}
 			still = append(still, p)
@@ -512,7 +531,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 	s.pending = nil // a change before this has queued every interface, and they open below
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
-			s.log.Log(context.Background(), notReadyLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			s.log.Log(context.Background(), missLevel(err), "interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
 			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
 			s.asking = s.asking || err == errNotYet
 		}
@@ -537,6 +556,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
+			s.goodbyeAll() // igp_goodbye.go
 			for _, c := range s.circuits {
 				if c.conn != nil {
 					c.conn.Close()
@@ -616,6 +636,25 @@ func (s *ISIS) send(c *isisCircuit, level int, pdu []byte) {
 	}
 	if err := c.conn.Send(dst, pdu); err != nil {
 		s.log.Debug("send", "if", c.ifc.Name, "err", err)
+		if errors.Is(err, syscall.EMSGSIZE) && len(pdu)+3 <= c.ifc.MTU {
+			s.lastWatch = time.Time{} // the MTU is not what it was: look at the next tick
+		}
+	}
+}
+
+// setMTU follows the MTU of a circuit's interface, whoever changed it. Hellos are padded to
+// it: with the old one they are too long to be sent, or do not show that long packets pass.
+// One goes out at once, since those of the last seconds may not have arrived.
+func (s *ISIS) setMTU(c *isisCircuit, mtu int) {
+	if mtu == c.ifc.MTU {
+		return
+	}
+	s.log.Info("MTU changed", "if", c.ifc.Name, "from", c.ifc.MTU, "to", mtu)
+	i := *c.ifc
+	i.MTU = mtu
+	c.ifc, c.bigLSP = &i, false
+	if !c.passive {
+		s.sendHellos(c)
 	}
 }
 

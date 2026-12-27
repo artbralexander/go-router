@@ -90,7 +90,7 @@ one while IPv6CP is up:
   `ip route 0.0.0.0 0.0.0.0 pppoe0`, with `no ppp default-route`.
 - With `no fib-install` the router writes no routes, so pppd installs the default itself.
 
-For a named session VRF, pppd 2.5.1 runs a generated net-pre-up script
+For a named session VRF, pppd runs a generated net-pre-up script
 before address negotiation on every connection. The script
 replaces the corresponding system hook and needs an executable temporary
 directory. Subscriber PD routes and the client's discard route also use
@@ -423,7 +423,10 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
 | `tftp-server` | UDP 69 from any interface except the WAN |
+| `ptp clock` | UDP 319 and 320: on the interface (or its VRF) of a multicast port, from the configured addresses for a unicast port |
 | `ip sla responder` | UDP 1167 and the ports of its `udp-echo` and `tcp-connect` lines, from any interface except the WAN |
+| `ip sla server twamp` with `ip sla responder twamp` | its TCP port (862) and UDP 862, from any interface except the WAN |
+| `ip sla responder twamp-light` | the session's UDP port, from its `remote-ip` (and `remote-port`) to its `local-ip`, on every interface |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 

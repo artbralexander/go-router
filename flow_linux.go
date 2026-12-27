@@ -17,7 +17,6 @@ import (
 
 const (
 	flowTable        = "bgprouter_flow"
-	ctaLabels        = 22
 	nfnlgrpCTNew     = 1
 	nfnlgrpCTDestroy = 3
 )
@@ -51,22 +50,13 @@ func flowLabels(msg []byte) []byte {
 }
 
 // flowKernel is the running kernel side.
-type flowKernel struct {
-	acctSaved string
-}
+type flowKernel struct{}
 
 // startFlowKernel turns accounting on and loads the labelling rules.
 func startFlowKernel(slots []string) (*flowKernel, error) {
 	k := &flowKernel{}
-	if v, err := readSysctl("net/netfilter/nf_conntrack_acct"); err == nil {
-		k.acctSaved = v
-		if v != "1" {
-			if err := writeSysctl("net/netfilter/nf_conntrack_acct", "1"); err != nil {
-				slog.Warn("flow export: cannot enable conntrack accounting: records carry no byte or packet counts", "err", err)
-			}
-		}
-	} else {
-		slog.Warn("flow export: no connection tracking in this kernel (nf_conntrack)", "err", err)
+	if err := ctAcct.hold("flow"); err != nil {
+		slog.Warn("flow export: cannot enable conntrack accounting: records carry no byte or packet counts", "err", err)
 	}
 	if err := applyFirewall(flowScript(slots)); err != nil {
 		return k, fmt.Errorf("flow export: %w", err)
@@ -80,9 +70,7 @@ func (k *flowKernel) stop() {
 	if err := applyFirewall(flowScript(nil)); err != nil {
 		slog.Warn("flow export: cannot remove table inet "+flowTable, "err", err)
 	}
-	if k.acctSaved != "" && k.acctSaved != "1" {
-		_ = writeSysctl("net/netfilter/nf_conntrack_acct", k.acctSaved)
-	}
+	ctAcct.release("flow")
 }
 
 func flowAccounting() bool {

@@ -324,68 +324,71 @@ func wantBackup(t *testing.T, what string, get func() (*Route, bool), via string
 // r1, r2 and r3 are a triangle, r4 (another area) hangs on r2 and r3.
 func TestFastRerouteOSPF(t *testing.T) {
 	t.Parallel()
-	l := newOSPFLab(t)
-	cfg := OSPFConfig{}
-	cfg.FastReroute = frrLow()
-	r1 := l.router("r1", "1.1.1.1", cfg,
-		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10}, labIf{seg: "s13", addr: "10.0.13.1/24", cost: 12, bcast: true}, labIf{addr: "10.1.1.1/32", loop: true})
-	r2 := l.router("r2", "2.2.2.2", OSPFConfig{},
-		labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10}, labIf{seg: "s23", addr: "10.0.23.2/24", cost: 10},
-		labIf{seg: "s24", addr: "10.0.24.2/24", cost: 10, area: "0.0.0.1"}, labIf{addr: "10.2.2.2/32", loop: true})
-	l.router("r3", "3.3.3.3", OSPFConfig{},
-		labIf{seg: "s13", addr: "10.0.13.3/24", cost: 12, bcast: true}, labIf{seg: "s23", addr: "10.0.23.3/24", cost: 10},
-		labIf{seg: "s34", addr: "10.0.34.3/24", cost: 10, area: "0.0.0.1"})
-	l.router("r4", "4.4.4.4", OSPFConfig{Area: "0.0.0.1"},
-		labIf{seg: "s24", addr: "10.0.24.4/24", cost: 10}, labIf{seg: "s34", addr: "10.0.34.4/24", cost: 10}, labIf{addr: "10.4.4.4/32", loop: true})
-	get := func(p string) func() (*Route, bool) { return func() (*Route, bool) { return r1.route(p) } }
+	steady(t, ospfLabDead, ospfLabSlack, func() error {
+		l := newOSPFLab(t)
+		cfg := OSPFConfig{}
+		cfg.FastReroute = frrLow()
+		r1 := l.router("r1", "1.1.1.1", cfg,
+			labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10}, labIf{seg: "s13", addr: "10.0.13.1/24", cost: 12, bcast: true}, labIf{addr: "10.1.1.1/32", loop: true})
+		r2 := l.router("r2", "2.2.2.2", OSPFConfig{},
+			labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10}, labIf{seg: "s23", addr: "10.0.23.2/24", cost: 10},
+			labIf{seg: "s24", addr: "10.0.24.2/24", cost: 10, area: "0.0.0.1"}, labIf{addr: "10.2.2.2/32", loop: true})
+		l.router("r3", "3.3.3.3", OSPFConfig{},
+			labIf{seg: "s13", addr: "10.0.13.3/24", cost: 12, bcast: true}, labIf{seg: "s23", addr: "10.0.23.3/24", cost: 10},
+			labIf{seg: "s34", addr: "10.0.34.3/24", cost: 10, area: "0.0.0.1"})
+		l.router("r4", "4.4.4.4", OSPFConfig{Area: "0.0.0.1"},
+			labIf{seg: "s24", addr: "10.0.24.4/24", cost: 10}, labIf{seg: "s34", addr: "10.0.34.4/24", cost: 10}, labIf{addr: "10.4.4.4/32", loop: true})
+		get := func(p string) func() (*Route, bool) { return func() (*Route, bool) { return r1.route(p) } }
 
-	wantBackup(t, "a router's own address", get("10.2.2.2/32"), "10.0.13.3")
-	wantBackup(t, "another area", get("10.4.4.4/32"), "10.0.13.3")
-	addStatic(r2, "198.51.100.0/24")
-	r2.reconf(func(c *OSPFConfig) { c.Redistribute = []string{"static"} })
-	wantBackup(t, "an external route", get("198.51.100.0/24"), "10.0.13.3")
-	view := func(p string) (v lfaView) {
-		for _, s := range r1.FRRStatus() {
-			for _, x := range s.Routes {
-				if x.Prefix == p {
-					v = x
+		wantBackup(t, "a router's own address", get("10.2.2.2/32"), "10.0.13.3")
+		wantBackup(t, "another area", get("10.4.4.4/32"), "10.0.13.3")
+		addStatic(r2, "198.51.100.0/24")
+		r2.reconf(func(c *OSPFConfig) { c.Redistribute = []string{"static"} })
+		wantBackup(t, "an external route", get("198.51.100.0/24"), "10.0.13.3")
+		view := func(p string) (v lfaView) {
+			for _, s := range r1.FRRStatus() {
+				for _, x := range s.Routes {
+					if x.Prefix == p {
+						v = x
+					}
 				}
 			}
+			return v
 		}
-		return v
-	}
-	if v := view("10.4.4.4/32"); v.Repair == nil || v.Repair.Iface != "r1-b" || v.RepairVia != "3.3.3.3" || !slices.Contains(v.Attrs, "interface-disjoint") || v.Area != "0.0.0.0" {
-		t.Errorf("view %+v", v)
-	}
-	// the main RIB has it, and uses it when the link fails
-	p := pfx("10.2.2.2/32")
-	testConnected(r1.mrib, "10.0.13.0/24")
-	r1.mrib.FailLink(10, true)
-	if !r1.mrib.BackupActive(p) {
-		t.Error("link loss does not switch to the repair path")
-	}
-	r1.mrib.FailLink(10, false)
+		if v := view("10.4.4.4/32"); v.Repair == nil || v.Repair.Iface != "r1-b" || v.RepairVia != "3.3.3.3" || !slices.Contains(v.Attrs, "interface-disjoint") || v.Area != "0.0.0.0" {
+			t.Errorf("view %+v", v)
+		}
+		// the main RIB has it, and uses it when the link fails
+		p := pfx("10.2.2.2/32")
+		testConnected(r1.mrib, "10.0.13.0/24")
+		r1.mrib.FailLink(10, true)
+		if !r1.mrib.BackupActive(p) {
+			t.Error("link loss does not switch to the repair path")
+		}
+		r1.mrib.FailLink(10, false)
 
-	// in place, without an adjacency lost
-	before := r1.adjacencies()
-	r1.reconf(func(c *OSPFConfig) { c.Interfaces[1].NoCandidate = true })
-	wantBackup(t, "candidate disable", get("10.2.2.2/32"), "")
-	r1.reconf(func(c *OSPFConfig) { c.Interfaces[1].NoCandidate, c.Interfaces[0].NoProtection = false, true })
-	eventually(t, 15*time.Second, "protection disable", func() bool { return strings.Contains(view("10.2.2.2/32").Why, "protection is disabled") })
-	r1.reconf(func(c *OSPFConfig) {
-		c.Interfaces[0].NoProtection = false
-		c.FastReroute = &FRRConfig{Areas: map[string]string{"0.0.0.0": "high"}}
+		// in place, without an adjacency lost
+		before := r1.adjacencies()
+		r1.reconf(func(c *OSPFConfig) { c.Interfaces[1].NoCandidate = true })
+		wantBackup(t, "candidate disable", get("10.2.2.2/32"), "")
+		r1.reconf(func(c *OSPFConfig) { c.Interfaces[1].NoCandidate, c.Interfaces[0].NoProtection = false, true })
+		eventually(t, 15*time.Second, "protection disable", func() bool { return strings.Contains(view("10.2.2.2/32").Why, "protection is disabled") })
+		r1.reconf(func(c *OSPFConfig) {
+			c.Interfaces[0].NoProtection = false
+			c.FastReroute = &FRRConfig{Areas: map[string]string{"0.0.0.0": "high"}}
+		})
+		wantBackup(t, "priority high: a host route", get("10.2.2.2/32"), "10.0.13.3")
+		wantBackup(t, "priority high: a subnet", get("198.51.100.0/24"), "")
+		r1.reconf(func(c *OSPFConfig) { c.FastReroute = nil })
+		wantBackup(t, "fast-reroute removed", get("10.2.2.2/32"), "")
+		if r, _ := r1.route("10.2.2.2/32"); r.repair {
+			t.Error("still guarded")
+		}
+		if after := r1.adjacencies(); after != before {
+			return fmt.Errorf("adjacencies were reset:\n%s\n%s", before, after)
+		}
+		return nil
 	})
-	wantBackup(t, "priority high: a host route", get("10.2.2.2/32"), "10.0.13.3")
-	wantBackup(t, "priority high: a subnet", get("198.51.100.0/24"), "")
-	r1.reconf(func(c *OSPFConfig) { c.FastReroute = nil })
-	wantBackup(t, "fast-reroute removed", get("10.2.2.2/32"), "")
-	if r, _ := r1.route("10.2.2.2/32"); r.repair {
-		t.Error("still guarded")
-	}
-	if after := r1.adjacencies(); after != before {
-		t.Errorf("adjacencies were reset:\n%s\n%s", before, after)
-	}
 }
 
 func TestFastRerouteOSPF6(t *testing.T) {

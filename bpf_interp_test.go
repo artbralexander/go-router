@@ -105,6 +105,8 @@ type bpfVM struct {
 	// returns the result code
 	fib func(params []byte, flags int64) int64
 	now uint64 // bpf_ktime_get_ns
+	// program arrays by descriptor: whether there is a program in it, which passes everything
+	progs map[int]bool
 	// tunnel is bpf_skb_get_tunnel_key: the struct bpf_tunnel_key of the packet and
 	// whether its addresses are IPv6
 	tunnel  []byte
@@ -474,6 +476,18 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case fnKtimeGetNS:
 					clobber(vmVal{n: vm.now})
 					continue
+				case fnTailCall:
+					alive, ok := vm.progs[r[2].mfd]
+					if !in.tc || r[1].mem != ctx || !ok || r[3].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_tail_call", pc)
+					}
+					if alive {
+						pass := int32(tcActUnspec)
+						res.verdict, res.frame = uint64(uint32(pass)), bytes.Clone(pkt.b)
+						return res, nil
+					}
+					clobber(vmVal{})
+					continue
 				case fnFibLookup:
 					p := r[2]
 					if p.mem == nil || p.off < 0 || p.off+64 > int64(len(p.mem.b)) || r[3].n != 64 {
@@ -649,6 +663,27 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					v := uint64(1<<64 - 22)
 					if n >= 14 && n <= len(pkt.b) { // shrinking only
 						buf = buf[:start+n]
+						newHead(0)
+						v = 0
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbAdjustRoom: // room between the Ethernet header and an IP packet
+					// skb->protocol stays what it was when the packet came
+					ip := len(in.frame) >= 14 && (binary.BigEndian.Uint16(in.frame[12:]) == 0x0800 || binary.BigEndian.Uint16(in.frame[12:]) == 0x86dd)
+					if !in.tc || r[1].mem != ctx || r[3].n != bpfAdjRoomMAC || r[4].n != 0 {
+						return res, fmt.Errorf("pc %d: bpf_skb_adjust_room", pc)
+					}
+					delta := int(int32(r[2].n))
+					v := uint64(1<<64 - 524) // -ENOTSUPP
+					if ip && delta != 0 && len(pkt.b)-14+delta >= 20 {
+						p := bytes.Clone(pkt.b[:14])
+						if delta > 0 {
+							p = append(append(p, bytes.Repeat([]byte{0xaa}, delta)...), pkt.b[14:]...)
+						} else {
+							p = append(p, pkt.b[14-delta:]...)
+						}
+						buf = append(buf[:start:start], p...)
 						newHead(0)
 						v = 0
 					}

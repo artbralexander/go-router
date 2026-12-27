@@ -509,8 +509,9 @@ func (r *Router) units(old, target *Config) []*unit {
 	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
 	add(aaaUnit)
 
-	add(r.dot1xUnit())  // before the ports join the switch (dot1x_unit.go)
-	add(r.macsecUnit()) // likewise (macsec.go)
+	add(r.dot1xUnit())      // before the ports join the switch (dot1x_unit.go)
+	add(r.macsecUnit())     // likewise (macsec.go)
+	add(r.subscriberUnit()) // likewise (subscriber_show.go)
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {
@@ -622,6 +623,8 @@ func (r *Router) units(old, target *Config) []*unit {
 	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
 	add(ldpSync)
 
+	add(r.srv6Unit(vrfDevices)) // before BGP and IS-IS, which announce its SIDs (srv6.go)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {
@@ -700,6 +703,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mh.setPlan(planMH(c))
 			e.irb.plan, e.irb.local = planIRB(c), r.st.hosts
 			e.mobil = planMobility(c)
+			e.mh.watch = (&leaseWatch{r: r}).end
+			e.mh.speaks = r.speaksVXLAN()
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -728,6 +733,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// before everything that takes labels, so that the global block is free (sr_unit.go)
 	add(r.srUnit())
+	add(r.teUnit()) // te_unit.go
 	add(r.evpnMPLSUnit())
 
 	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
@@ -886,9 +892,13 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospf6Unit("ospf6", &r.ospf6, false))
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family
 	add(r.isisUnit())
-	add(r.linkStateUnit())          // their databases as BGP routes (bgp_ls.go)
+	add(r.babelUnit(""))                                            // babel_config.go
+	add(r.linkStateUnit())                                          // their databases as BGP routes (bgp_ls.go)
+	for _, u := range append(r.ripUnits(""), r.eigrpUnits("")...) { // rip_config.go, eigrp_config.go
+		add(u)
+	}
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
-		for _, u := range r.vrfIGPUnits(name) {
+		for _, u := range append(slices.Concat(r.vrfIGPUnits(name), r.ripUnits(name), r.eigrpUnits(name)), r.babelUnit(name)) {
 			add(u)
 		}
 	}
@@ -896,6 +906,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	for _, u := range r.pimUnits(append([]string{""}, vrfNames...)) { // multicast (pim_unit.go)
 		add(u)
 	}
+	add(r.mvpnUnit(vrfUnits)) // multicast VPNs (mvpn_unit.go)
 
 	// ---- services
 
@@ -1012,7 +1023,9 @@ func firewallSpec(c *Config) any {
 		On     bool
 		Script string
 		Err    string
+		QoS    any // what service policies keep from the flowtable (qos_offload.go)
 		NAT    any
+		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
 	}{On: c.Firewall != nil}
 	if c.Firewall != nil {
 		var err error
@@ -1020,6 +1033,12 @@ func firewallSpec(c *Config) any {
 			s.Err = err.Error()
 		}
 		s.NAT = c.Firewall
+		if a := c.Firewall.Acceleration; a != nil && a.Flowtable {
+			s.QoS = qosNoOffload(c)
+		}
+		if nbarActive(c) {
+			s.NBAR = nbarNoOffload(c)
+		}
 	}
 	return s
 }
@@ -1243,6 +1262,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
+	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)
+	add(r.ptpUnit())     // PTP (ptp_unit.go)
 	add(r.lispUnit())    // router lisp (lisp_run.go)
 	add(r.portMapUnit()) // NAT: after the firewall, whose sets it fills (portmap_run.go)
 
@@ -1431,7 +1452,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	// PKI: the trustpoints the web UI and syslog look up, expiry warnings (pki_api.go)
 	pki := add(&unit{name: "pki", class: classUpdate,
-		spec:  func(c *Config) any { return c.PKI },
+		spec:  pkiSpec,
 		start: r.startPKI})
 	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	add(r.ipsecUnit())              // IPsec: IKEv2 and the ESP SAs (ipsec_run.go)
@@ -1456,10 +1477,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.lanGuardUnit())
 	// AAA: RFC 5176 requests (dot1x_unit.go)
 	add(r.dot1xRunUnit())
+	add(r.subscriberRunUnit())
 	add(r.dynAuthorUnit())
 	add(r.supplicantUnit()) // the router logs in at its switch (dot1x_supp.go)
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
+	add(r.nbarUnit())     // monitoring: application recognition (nbar_unit.go)
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)

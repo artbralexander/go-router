@@ -6,11 +6,25 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// aaaTestProcess is a process that a CLI session can belong to until the test ends: the
+// daemon looks every few seconds whether it is still there, and "clear line" hangs it up.
+func aaaTestProcess(t *testing.T) int64 {
+	t.Helper()
+	c := exec.Command("sleep", "3600")
+	if err := c.Start(); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	return int64(c.Process.Pid)
+}
 
 // aaaSocketRig is the daemon's API as the socket serves it, with every connection's
 // peer set to uid/pid (SO_PEERCRED in the real daemon).
@@ -67,7 +81,8 @@ func TestAAACLISession(t *testing.T) {
 	defer aaaRT.configure(nil)
 	var uid, pid atomic.Int64
 	uid.Store(1000)
-	pid.Store(4242)
+	cli := aaaTestProcess(t)
+	pid.Store(cli)
 	srv := aaaSocketRig(t, c, &uid, &pid)
 
 	// no session: refused
@@ -83,16 +98,17 @@ func TestAAACLISession(t *testing.T) {
 	if s.Privilege != 7 || !s.Check || !strings.HasPrefix(s.Line, "vty ") {
 		t.Fatalf("session: %+v", s)
 	}
+	aaaRT.reapOnce() // its process is there: the session stays
 	// its privilege applies: 7 is read only
 	if code, body := aaaDo(t, srv, "GET", "/api/system/session", s.ID, 0, ""); code != 200 || !strings.Contains(body, `"privilege":7`) && !strings.Contains(body, `"privilege": 7`) {
 		t.Fatalf("session privilege: %d %s", code, body)
 	}
 	// another process of the same user cannot use the session
-	pid.Store(5555)
+	pid.Store(int64(os.Getpid()))
 	if code, _ := aaaDo(t, srv, "GET", "/api/system/session", s.ID, 0, ""); code != http.StatusForbidden {
 		t.Fatalf("session used from another process: %d", code)
 	}
-	pid.Store(4242)
+	pid.Store(cli)
 	// command authorization: reload denied, show permitted
 	var r AAACommandResult
 	_, body = aaaDo(t, srv, "POST", "/api/aaa/command", s.ID, 0, `{"line":"reload","mode":"exec","seq":1}`)
@@ -192,7 +208,7 @@ func TestAAAWebLogin(t *testing.T) {
 	f.mu.Lock()
 	f.silent = true
 	f.mu.Unlock()
-	aaaSecond.Store(int64(100 * time.Millisecond))
+	aaaSecond.Store(int64(100 * time.Millisecond / aaaTestWait))
 	defer aaaSecond.Store(int64(time.Second))
 	if code, who := get("admin", "localpw"); code != 200 || who.level != 15 {
 		t.Fatalf("fallback to local: %d %+v", code, who)

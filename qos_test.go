@@ -363,7 +363,7 @@ func (f *fakeTC) install(t *testing.T) {
 			return errors.New("Cannot find device")
 		}
 		f.batches = append(f.batches, lines)
-		f.roots[dev] = qosHandle
+		f.roots[dev] = strings.Fields(lines[0])[6]
 		return nil
 	}
 }

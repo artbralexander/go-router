@@ -50,6 +50,11 @@ The same holds when the link goes down by itself (a cable pulled, the peer gone)
 would flush the interface's IPv6 addresses and not restore them, so the router sets
 `net.ipv6.conf.IF.keep_addr_on_down` to 1 on every interface it gives an IPv6 address (and
 puts the old value back when the last one is removed).
+
+Removing an IPv6 address within two seconds after it was set, for example with `configure
+revert`, can take that long: while Linux still checks the address for duplicates, removing it
+would also remove the anycast address of its subnet, which the other addresses there need.
+
 `no shutdown` brings it back up. An interface that is not configured `shutdown` is brought
 up by the router only when it changes it: removing `shutdown` sets the link up again, and
 devices the router creates (subinterfaces, bridges, port-channels, loopbacks, tunnels) are
@@ -100,7 +105,8 @@ default. Typical use: an ISP that binds the service to the MAC of the previous r
 
 The IPv6 link-local address follows, unless it was set by hand: `0200.5e10.0001` gives
 `fe80::5eff:fe10:1`. Neighbors that name the old one (a BGP session, a static route) must be
-changed with it.
+changed with it. Subinterfaces of the port take the new address too, except one with a
+`mac-address` of its own.
 
 Not on loopbacks, tunnels or PPPoE dialers (they have no Ethernet address), not on a
 port-channel member (set it on `interface poN`; the bond gives its members its own

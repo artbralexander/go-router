@@ -69,7 +69,8 @@ type VRF struct {
 type importedRoute struct {
 	prefix netip.Prefix
 	pe     netip.Addr
-	rmac   string // non-empty for EVPN (holds a router MAC reference)
+	rmac   string       // non-empty for EVPN (holds a router MAC reference)
+	sidNet netip.Prefix // SRv6: the locator of its SID (srv6_vrf.go)
 }
 
 type leakEvent struct {
@@ -103,6 +104,7 @@ type VRFs struct {
 	hosts   map[netip.Addr]map[nlri]*bgpPath // MAC/IP routes of other VTEPs with an L3VNI
 	segs    vrfSegments                      // their Ethernet segments (evpn_massmove.go)
 	local   *localHosts                      // hosts that are here (evpn_irb.go)
+	mvpn    map[mvVRFFam][]uint64            // communities that name the PE and VRF of a source (mvpn.go)
 
 	qmu   sync.Mutex
 	queue []leakEvent
@@ -111,6 +113,9 @@ type VRFs struct {
 	// localBest is called after best path changes of VRF BGP instances were
 	// processed: local leaking follows attribute changes (vrfleak_bgp.go)
 	localBest atomic.Pointer[func()]
+
+	sidNets map[netip.Prefix]int // guarded by mu (srv6_vrf.go)
+	srv6    func() *srv6Node     // the SRv6 runtime (srv6_vrf.go); nil in tests without it
 }
 
 func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *VRFs {
@@ -289,7 +294,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		withdraw()
 		return
 	}
-	r.a.HasLocalPref = false
+	r.a.HasLocalPref, r.a.PrefixSID = false, nil
 	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
 	if v.p.vpn && !toVPN {
@@ -297,6 +302,9 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	} else if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
+		m.srv6Export(v, n.Fam, a) // srv6_vrf.go
+		mvStrip(a)
+		a.ExtCommunities = append(a.ExtCommunities, m.mvpn[mvVRFFam{v.name, n.Fam == famIPv6}]...) // mvpn.go
 		m.global.SetLocal(v.vpnNLRI(n), a, mplsLabelField(v.p.label, true))
 	}
 	if v.cfg.VNI != 0 && !toEVPN {
@@ -401,6 +409,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			continue
 		}
 		want := best != nil && best.src != nil && best.Attrs.NextHop.IsValid()
+		var sid netip.Addr
 		if want && evpn {
 			if v.cfg.VNI == 0 {
 				want = m.wantsMPLS(v, best, prefix, field, host)
@@ -412,6 +421,9 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			}
 		} else if want {
 			want = len(labels) > 0 && rtMatch(best.Attrs.ExtCommunities, v.p.importRT)
+			if s, srv6 := m.srv6Import(n, best); want && srv6 { // srv6_vrf.go
+				sid, want = s, s.IsValid()
+			}
 		}
 		wgIndex := 0
 		if want && best.src.peer.cfg.overlay() {
@@ -429,6 +441,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			r := &polRoute{n: prefixNLRI(prefix), a: best.Attrs.clone(), peer: best.src.peer.addr}
 			want = m.pol.Apply(v.cfg.ImportMap, r)
 			attrs = r.a
+			attrs.PrefixSID = nil // the VRF's own routes have no SID
 		}
 		old, had := v.imported[key]
 		if !want {
@@ -443,6 +456,9 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			Fam: n.Fam, External: evpn && best.src.peer.externalFabric(),
 			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
 			EBGP: !best.src.peer.ibgp}
+		if sid.IsValid() {
+			info.SID, info.Labels = sid, nil
+		}
 		if host != nil {
 			info.ESI = host.esi
 		}
@@ -452,7 +468,8 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		if wgIndex != 0 {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
 		}
-		ir := importedRoute{prefix: prefix, pe: info.PE}
+		ir := importedRoute{prefix: prefix, pe: info.PE, sidNet: sidNet(sid, best.Attrs)}
+		m.srv6Ref(ir)
 		if evpn && v.cfg.VNI != 0 && v.byGateway(gw, vni) {
 			info.Gateway, info.VNI, info.Ifindex = gw, 0, 0
 		} else if evpn && v.cfg.VNI != 0 {
@@ -485,6 +502,7 @@ func (m *VRFs) refRMAC(v *VRF, ir importedRoute) {
 }
 
 func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
+	m.srv6Unref(ir)
 	if ir.rmac == "" {
 		return
 	}
@@ -529,8 +547,9 @@ func (m *VRFs) accept(device string, remote netip.Addr) (*Peer, bool) {
 type vrfFIB struct {
 	inner  FIB
 	global *MainRIB
-	mpls   bool         // the kernel forwards labelled packets (tests)
-	on     *atomic.Bool // the same, followed while the VRF runs (mpls_bgp.go)
+	mpls   bool             // the kernel forwards labelled packets (tests)
+	on     *atomic.Bool     // the same, followed while the VRF runs (mpls_bgp.go)
+	srv6   func() *srv6Node // srv6_vrf.go
 	name   string
 	warned map[string]bool // reasons already logged for skipped VPN routes
 	// last is what was programmed for each MPLS route, so that a change in the
@@ -597,6 +616,9 @@ func (f *vrfFIB) connected(r *Route, on bool) {
 }
 
 func (f *vrfFIB) prep(r *Route) (*Route, error) {
+	if r.Encap == "srv6" {
+		return f.prepSRv6(r)
+	}
 	if r.Encap != "mpls" {
 		return r, nil
 	}

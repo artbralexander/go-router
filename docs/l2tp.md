@@ -210,7 +210,7 @@ do not survive a restart.
 | No tunnel and no counter moves | UDP 1701 does not arrive; with IPsec, `show crypto session`: packets in clear are dropped |
 | The session stays `authenticating`, then goes | pppd's messages in the system log: a wrong user password, or the client offers no method of `ppp authentication` |
 | `ip local pool X has no address left` | All addresses are in use: `show vpdn session` |
-| A PPPoE client behind a LAC hangs up at once and dials again, without a user name in the log | pppd 2.5.1 or 2.5.2 of Alpine as the client, a bgprouter VM image's too: it dies when it refuses the `asyncmap` that our pppd offers after the MRU ([operations.md](operations.md)). Other clients refuse it and go on. `mtu 1500` in the template leaves the MRU out |
+| A PPPoE client behind a LAC hangs up at once and dials again, without a user name in the log | pppd 2.5.1 or 2.5.2 of Alpine as the client, that of older bgprouter VM images (Alpine 3.21) too: it dies when it refuses the `asyncmap` that our pppd offers after the MRU ([operations.md](operations.md)). Other clients refuse it and go on. `mtu 1500` in the template leaves the MRU out |
 | Small packets pass, large ones do not | `mtu` of the template (default 1460, with IPsec 1380), or `ip tcp adjust-mss` on the LAN |
 | `the kernel has no PPP over L2TP` | Module `l2tp_ppp`; the VM image has it. The router also needs pppd's `pppol2tp.so` (Alpine: `ppp-l2tp`) |
 | `bridging PPP channels needs Linux 5.11 or later` | The LAC's kernel is too old |
@@ -218,14 +218,19 @@ do not survive a restart.
 ## Internals
 
 - [l2tp2.go](../l2tp2.go): the protocol, without I/O: messages come in through `Input`, time
-  through `Tick`, and everything it wants done goes through `l2tp2Env`. It uses the codec and
+  through `Tick`, and everything it wants done goes through `l2tp2Env`. A tunnel or session
+  that it orders there is answered later (`TunnelFailed`, `SessionStarted`, `SessionEnd`): the
+  engine never waits, because all tunnels' acknowledgements and hellos would wait too. It uses the codec and
   the reliable delivery of L2TPv3 ([l2tp_msg.go](../l2tp_msg.go), [l2tp_chan.go](../l2tp_chan.go)).
   `l2tp2_test.go` runs two engines over a network that loses, doubles and reorders packets.
 - [vpdn.go](../vpdn.go): model, validation, the reasons (`vpdnProblem`), grammar.
 - [vpdn_run.go](../vpdn_run.go): the runner. A listener per VRF takes the first messages of a
   tunnel. When a tunnel is up it gets a connected UDP socket, which is given to the kernel's
   L2TP code: from then on the kernel takes the data packets and hands us the control
-  messages. `vpdnKernel` is faked in `vpdn_test.go`.
+  messages. The slow work (sockets, `modprobe`, starting pppd) runs in a queue per tunnel, in
+  order and with no lock held: a kernel that is stuck with one tunnel holds up neither the
+  others nor the control messages of that one. Until the work is done a session shows as
+  `connecting`, for 20 seconds at most. `vpdnKernel` is faked in `vpdn_test.go`.
 - [vpdn_linux.go](../vpdn_linux.go): the sockets (`AF_PPPOX`), pppd, the channel bridge. The
   kernel's tunnel lives as long as our socket: nothing is left when the process dies.
 - **pppd** runs one process per session of an LNS, with the options, user files, session

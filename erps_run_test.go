@@ -574,7 +574,7 @@ func TestERPSOutlivesStuckKernel(t *testing.T) {
 		defer a.e.cfgMu.Unlock()
 		_ = a.e.maintain(true, false)
 	}()
-	within(t, func() { n.advance(20 * time.Second) })
+	inTime(t, func() { n.advance(20 * time.Second) })
 	if k.asked.Load() < 2 {
 		t.Fatal("nobody asked the stuck kernel")
 	}
@@ -583,7 +583,7 @@ func TestERPSOutlivesStuckKernel(t *testing.T) {
 	}
 	n.want("a stuck kernel", "A", 10, "B1 C1 D1")
 	n.cut("C", "eth2", true)
-	within(t, func() { n.advance(50 * time.Millisecond) })
+	inTime(t, func() { n.advance(50 * time.Millisecond) })
 	n.want("a failure elsewhere", "A", 10, "B1 C1 D1")
 	k.release()
 	<-done

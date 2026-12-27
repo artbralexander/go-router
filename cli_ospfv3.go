@@ -126,7 +126,7 @@ func (o *OSPF6) ClearProcess() {
 	now := time.Now()
 	for k, l := range o.lsdb {
 		if k.Adv == o.rid && l.Age() < ospf6MaxLSAAge {
-			o.flush(k)
+			o.flushWire(k)
 			o.seqs.flushed(k, l.Seq, now)
 		}
 	}
@@ -134,6 +134,7 @@ func (o *OSPF6) ClearProcess() {
 		o.detach(i)
 	}
 	o.lsdb, o.own, o.lastOrig, o.xlat = map[lsa6Key]*lsa6{}, map[lsa6Key]*lsa6{}, map[lsa6Key]time.Time{}, map[lsa6Key]bool{}
+	o.viewed, o.bases = nil, nil
 	o.pending = slices.Clone(o.cfg.Interfaces)
 	o.lastWatch = time.Time{}
 	o.dirty, o.spfDirty = true, true
@@ -374,6 +375,9 @@ func (c *cliCtx) ospfv3Neighbors(i OSPFv3Instance, ifn string, detail bool) {
 func (c *cliCtx) ospfv3Ifaces(i OSPFv3Instance, name string) {
 	for _, x := range i.Interfaces {
 		if name != "" && x.Name != name {
+			continue
+		}
+		if c.ospfDownIface(x.OSPFIfaceStatus, x.Area) {
 			continue
 		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", x.Name)

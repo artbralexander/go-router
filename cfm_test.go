@@ -816,7 +816,7 @@ func TestCFMOutlivesStuckKernel(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	within(t, func() {
+	inTime(t, func() {
 		for range 20 {
 			look()
 			n.advance(time.Second)

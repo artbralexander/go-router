@@ -31,24 +31,25 @@ unit|2|go|900|the whole Go suite (go test -count=1 .); unit:REGEX runs a subset
 race|2|lab|1800|the Go suite under the race detector on Linux with Go 1.24
 cli|2|go|600|CLI: transcripts, completion, help, commit mode, show output
 config|2|go|600|configuration: differential, lifecycle, round trip, validation, reconciler
+sweep|3|go|1800|every configuration command typed, saved, loaded and removed, and every pair of lines that could replace each other; reports only what no rule explains (LAB_SWEEP_JOBS processes)
 stateful|2|go|900|randomised configuration sequences with invariants (--seed, LAB_ITER)
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
 kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
 routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION runs a section or group
-reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfig.sh)
-scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
-firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
+reconfig|3|lab|3000|live configuration changes on the converged lab (lab/reconfig.sh)
+scenarios|3|lab|4800|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
+firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP), features next to the flowtable (firewall:hooks runs that one)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
-portmap|3|lab|1800|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
-wireguard|3|lab|1200|plain WireGuard interfaces through the CLI
+portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
+wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
-l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
-services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard switching ethernetoam macsec alerts history sla)
+l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
+services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
+containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
-management|3|lab|5400|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow)
-interop|3|lab|7200|small FRR labs: addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr igpinterop igpsecondary igpvrf isisopts lisp multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr vpnexport; interop:NAME runs one
+management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
+interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -60,9 +61,10 @@ ipsec|4|vm|5400|IPsec against strongSwan and between two routers in the VM (lab/
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 switching-vm|4|vm|2400|the switching lab (mirroring, storm control, private VLANs, CDP, UDLD) on the VM kernel
 rstp|4|vm|3600|spanning tree on a real kernel: RSTP (single VM and a pair), MSTP and Rapid PVST+ (a pair, and against mstpd)
+srv6|4|vm|3000|segment routing over IPv6 on the VM kernel: L3VPN and IS-IS with FRR, micro-SIDs, the border of the SR domain, and the kernel tests
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, OSPF sham links over MPLS, segment routing, L2TPv3 pseudowires, ring protection beside spanning tree; vmkernel:NAME runs one (qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm l2tp erps-stp)
-vpp|4|lab|5400|the VPP dataplane lab, router services, Ethernet over MPLS, MAP and fast reroute on VPP (builds a VPP image)
+vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, port access control, MACsec, second QoS lab, NAT outside source, MPLS with BGP labels, EVPN over MPLS, multicast VPN, OSPF sham links over MPLS, segment routing, flexible algorithms, traffic engineering, L2TPv3 pseudowires, ring protection beside spanning tree, PTP, the Go tests that need a kernel; vmkernel:NAME runs one (go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp)
+vpp|4|lab|5400|the VPP dataplane lab, router services, home router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
@@ -178,7 +180,7 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
   # the images kept on this host, then those its daemon has: saves downloads
   bash lab/images.sh load "$dind" || return 2
   local img miss=
-  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 golang:1.24; do
+  for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.25 golang:1.24; do
     docker exec "$dind" docker image inspect "$img" >/dev/null 2>&1 && continue
     docker image inspect "$img" >/dev/null 2>&1 && miss="$miss $img"
   done
@@ -261,8 +263,9 @@ s_quick() {
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
 s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
-# every configuration command swept (LAB_SWEEP=all), and every configuration compared (LAB_FULL), not a share of them as in the unit suite
-s_config() { LAB_SWEEP=all LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+# every configuration compared (LAB_FULL), not a share of them as in the unit suite; every command: the sweep suite
+s_config() { LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+s_sweep() { LAB_SWEEP=all gotest "$1" -count=1 -timeout 28m -run "${2:-^Test(Sweep|CLITypedLine|NoOverwrite)}"; }
 s_stateful() {
   local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
   echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."
@@ -324,7 +327,10 @@ wait_tests() {
     [ -f /.dockerenv ] && : > .image-tested
     return "$2"
   fi
-  tail -n 60 "$1/image-tests.log"
+  grep -E -A12 -- "--- FAIL|^[0-9.# ]*(panic|DATA RACE)" "$1/image-tests.log" | head -n 80
+  tail -n 30 "$1/image-tests.log"
+  # every one of them, and last: whoever keeps only the end of this output keeps the names
+  sed -nE 's/^#[0-9]+ [0-9.]+ ( *--- FAIL: .*)/\1/p' "$1/image-tests.log" | sort -u
   if go_failure "$1/image-tests.log"; then echo "  FAIL  go vet or go test; see image-tests.log"; return 1; fi
   infra "go vet and go test did not run; see image-tests.log"
   [ "$2" -eq 0 ] && return 2 || return "$2"
@@ -385,7 +391,11 @@ one_container() { # script: runs it in a disposable privileged router container
   docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 \
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
-s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
+s_firewall() {
+  ensure_image "$1" || return 2
+  case ${2:-} in hooks) run_each "bash lab/fwaccel/verify.sh --hooks"; return ;; esac
+  run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh" "bash lab/fwaccel/verify.sh --hooks"}
+}
 s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
 s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
@@ -414,7 +424,7 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard switching ethernetoam macsec alerts history sla}; do
+  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist nbar languard switching ethernetoam macsec alerts history sla twamp ptp}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
@@ -423,6 +433,7 @@ s_containers() {
       monitoring) list+=("docker run --rm -v '$PWD/lab/monitoring:/m' -w /m -e CGO_ENABLED=0 golang:1.24-alpine go build -o collector collector.go && docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/monitoring.sh") ;;
       svcvrf) list+=("bash lab/svcvrf/verify.sh") ;;
       addrlist) list+=("bash lab/addrlist/verify.sh") ;;
+      nbar) list+=("SKIP_BUILD=1 bash lab/nbar/verify.sh") ;;
       languard) list+=("bash lab/languard/verify.sh") ;;
       switching) list+=("bash lab/switching/verify.sh") ;;
       ethernetoam) list+=("bash lab/ethernetoam/verify.sh") ;;
@@ -430,6 +441,8 @@ s_containers() {
       alerts) list+=("SKIP_BUILD=1 bash lab/alerts/verify.sh") ;;
       history) list+=("SKIP_BUILD=1 bash lab/history/verify.sh") ;;
       sla) list+=("SKIP_BUILD=1 bash lab/sla/verify.sh") ;;
+      twamp) list+=("SKIP_BUILD=1 bash lab/twamp/verify.sh") ;;
+      ptp) list+=("SKIP_BUILD=1 bash lab/ptp/verify.sh") ;;
       *) echo "unknown container lab: $l"; return 3 ;;
     esac
   done
@@ -441,7 +454,7 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 fastreroute dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more}; do
+  for l in ${2:-mwan vrrp hsrp vrrp2 ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 v4overv6 fastreroute dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos qos-more qos-ingress}; do
     case $l in
       mwan|vrrp|hsrp|ha|gr|dns|dnssec|dnsblock|v4overv6|fastreroute) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
@@ -460,6 +473,7 @@ s_network() {
       secondary-addr) list+=("docker run --rm --privileged $router /lab/secondary-addr.sh") ;;
       qos) list+=("docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 $router /lab/qos.sh") ;;
       qos-more) list+=("docker run --rm --network none --privileged $router /lab/qos-more.sh") ;;
+      qos-ingress) list+=("docker run --rm --network none --privileged $router /lab/qos-ingress.sh" "docker run --rm --network none --privileged -e FWD=no $router /lab/qos-ingress.sh") ;;
       *) echo "unknown network lab: $l"; return 3 ;;
     esac
   done
@@ -469,9 +483,9 @@ s_management() {
   ensure_image "$1" || return 2
   local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf system sflow}; do
+  for l in ${2:-aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow}; do
     case $l in
-      aaa|acme|dot1x|automation|cfgmgmt|gnmi|netconf|restconf) list+=("bash lab/$l/verify.sh") ;;
+      aaa|acme|dot1x|automation|cfgmgmt|gnmi|netconf|restconf|subscriber) list+=("bash lab/$l/verify.sh") ;;
       diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
       pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
       system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
@@ -485,10 +499,12 @@ s_vmkernel() {
   kvm_note; ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-qos qos-more nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls shamlink-vm sr-vm l2tp erps-stp}; do
+  for l in ${2:-go qos qos-more qos-ingress nat-outside portsec firewall dot1x macsec mpls-bgp evpn-mpls mvpn shamlink-vm sr-vm flexalgo-vm te-vm l2tp ptp erps-stp}; do
     case $l in
+      go) list+=("SCRIPT=kernel/gotests.sh bash lab/qos-vm.sh") ;;
       qos) list+=("bash lab/qos-vm.sh") ;;
       qos-more) list+=("SCRIPT=qos-more.sh bash lab/qos-vm.sh") ;;
+      qos-ingress) list+=("SCRIPT=qos-ingress.sh bash lab/qos-vm.sh") ;;
       nat-outside) list+=("SCRIPT=nat/outside-inside.sh bash lab/qos-vm.sh") ;;
       portsec) list+=("SCRIPT=portsec.sh bash lab/qos-vm.sh") ;;
       firewall) list+=("bash lab/firewall/vm.sh") ;;
@@ -496,8 +512,12 @@ s_vmkernel() {
       macsec) list+=("bash lab/macsec/vm.sh") ;;
       mpls-bgp) list+=("bash lab/mpls-bgp/run.sh") ;;
       evpn-mpls) list+=("bash lab/evpn-mpls/run.sh") ;;
+      mvpn) list+=("bash lab/mvpn/run.sh") ;;
       shamlink-vm) list+=("bash lab/shamlink/vm.sh") ;;
       sr-vm) list+=("bash lab/sr/run.sh") ;;
+      flexalgo-vm) list+=("bash lab/flexalgo/run.sh") ;;
+      te-vm) list+=("bash lab/te/run.sh") ;;
+      ptp) list+=("bash lab/ptp/vm.sh") ;;
       l2tp) list+=("bash lab/l2tp-decode.sh" "bash lab/l2tp-freertr.sh" "SCRIPT=l2tp.sh bash lab/qos-vm.sh") ;;
       erps-stp) list+=("SCRIPT=ethernetoam/erps-stp.sh bash lab/qos-vm.sh") ;;
       *) echo "unknown VM lab: $l"; return 3 ;;
@@ -509,7 +529,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed evpngw evpnirb evpnmh evpnrtr igpinterop igpsecondary igpvrf isisopts lisp multicast ospf6af ospf6auth ospf6nssa ospf6parity ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rtrtr shamlink sr stayrtr vpnexport}; do
+  for l in ${2:-addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmh evpnrtr flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward stayrtr te tertr vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -524,7 +544,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr" "bash lab/vpp/verify.sh srv6"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
@@ -549,6 +569,7 @@ s_ipsec() { kvm_note; bash lab/ipsec/run.sh ${keep:+--keep} ${2:-}; }
 s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_switching-vm() { kvm_note; bash lab/switching/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh"; }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep flex.sh" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

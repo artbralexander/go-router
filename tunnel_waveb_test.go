@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -280,7 +282,8 @@ type fakeTunnelOps struct {
 	ups     []bool
 	remotes []string
 	addr    netip.Addr
-	echo    bool // the far end reflects keepalives
+	asked   []time.Time // lookups
+	echo    bool        // the far end reflects keepalives
 	conn    *fakeKAConn
 }
 
@@ -299,6 +302,10 @@ func (f *fakeTunnelOps) setRemote(_, _, r string) error {
 func (f *fakeTunnelOps) resolve(string, bool) (netip.Addr, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.asked = append(f.asked, time.Now())
+	if !f.addr.IsValid() {
+		return f.addr, errors.New("no such host")
+	}
 	return f.addr, nil
 }
 func (f *fakeTunnelOps) openKeepalive(string) (kaConn, error) {
@@ -374,6 +381,47 @@ func TestTunnelMonitorKeepaliveAndResolution(t *testing.T) {
 		u, r := ops.state()
 		return len(u) > 1 && u[len(u)-1] && r[len(r)-1] == "192.0.2.3"
 	})
+}
+
+// A tunnel whose first lookup fails, because the router's own forwarder or its uplink is not
+// up yet, asks again soon; without an address it does not ask all the time.
+func TestTunnelFirstLookupRetried(t *testing.T) {
+	ops := &fakeTunnelOps{}
+	g := GREConfig{Source: "192.0.2.1", Destination: "late.example.net"}
+	m := newTunnelMonitor("Tunnel7", g, ops, func() bool { return false })
+	if m.resolveT != time.Minute || m.retryT != time.Second {
+		t.Fatalf("every %s, first %s", m.resolveT, m.retryT)
+	}
+	m.resolveT, m.retryT = 640*time.Millisecond, 10*time.Millisecond // the same ratio
+	done := make(chan struct{})
+	start := time.Now()
+	go m.run(done)
+	defer close(done)
+	asked := func() []time.Time { ops.mu.Lock(); defer ops.mu.Unlock(); return slices.Clone(ops.asked) }
+	waitFor(t, 10*time.Second, "nine lookups", func() bool { return len(asked()) >= 9 })
+	at := asked()
+	for i, wait := 1, 10*time.Millisecond; i < len(at); i, wait = i+1, min(2*wait, m.resolveT) {
+		if d := at[i].Sub(at[i-1]); d < wait-time.Millisecond {
+			t.Errorf("lookup %d after %s, want %s", i, d, wait)
+		}
+	}
+	if u, _ := ops.state(); len(u) != 1 || u[0] {
+		t.Errorf("the tunnel must be down, once: %v", u)
+	}
+	t.Logf("%d lookups in %s", len(at), time.Since(start))
+
+	// resolves at the second lookup: long before the normal interval
+	ops2 := &fakeTunnelOps{}
+	m2 := newTunnelMonitor("Tunnel6", g, ops2, func() bool { return false })
+	m2.resolveT, m2.retryT = time.Hour, 10*time.Millisecond
+	done2 := make(chan struct{})
+	go m2.run(done2)
+	defer close(done2)
+	waitFor(t, 5*time.Second, "the first lookup", func() bool { ops2.mu.Lock(); defer ops2.mu.Unlock(); return len(ops2.asked) > 0 })
+	ops2.mu.Lock()
+	ops2.addr = netip.MustParseAddr("192.0.2.2")
+	ops2.mu.Unlock()
+	waitFor(t, 10*time.Second, "the line protocol", func() bool { rt, _ := tunnelRuntimeOf("Tunnel6"); return rt.LineProtocolUp })
 }
 
 // ---- NHRP

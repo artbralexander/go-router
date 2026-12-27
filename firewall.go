@@ -86,9 +86,21 @@ type FirewallConfig struct {
 	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
 	// (nat_routemap.go), bound by bindObjectGroups
 	natRouteMaps map[string][]RouteMapEntry
+	// qosIfs are the interfaces a service policy keeps out of the flowtable, and why, set
+	// by bindObjectGroups (qos_offload.go)
+	qosIfs map[string]string
+	// pbrSkips is what policy routing keeps from the flowtable (fw_ftskip.go)
+	pbrSkips []AccelSkip
 	// cryptoMapIfs are the interfaces with a crypto map, set by bindObjectGroups
 	cryptoMapIfs []string
-	getvpn       bool // some of them for a GETVPN group (gkm_config.go)
+	// subIfs are the interfaces with subscribers whose traffic no flowtable may take, subAll
+	// all of them (subscriber_config.go)
+	subIfs, subAll []string
+	// nbarIfs are the interfaces that application recognition keeps out of flowtables, and
+	// why; nbar: it is in use (nbar_config.go)
+	nbarIfs map[string]string
+	nbar    bool
+	getvpn  bool // some of them for a GETVPN group (gkm_config.go)
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -111,12 +123,17 @@ func bindObjectGroups(c *Config) error {
 	if f := c.Firewall; f != nil {
 		f.groups = s
 		f.natRouteMaps = natRouteMapsOf(c)
+		f.qosIfs = qosNoOffload(c)
+		f.pbrSkips = pbrSkips(c)
 		f.cryptoMapIfs, f.getvpn = nil, c.IPsec.gkmActive()
 		if c.IPsec != nil {
 			for _, b := range c.IPsec.MapBindings {
 				f.cryptoMapIfs = append(f.cryptoMapIfs, b.Interface)
 			}
 		}
+		f.subAll = subPorts(c)
+		f.subIfs = subNoShortcut(c)
+		f.nbarIfs, f.nbar = nbarNoOffload(c), nbarActive(c)
 		if err := f.normalize(); err != nil {
 			return err
 		}
@@ -428,6 +445,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if err != nil {
 		return "", nil, err
 	}
+	pol.Accel.setSkips(c.pbrSkips, zbf.skips(), c.cgnSkips())
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
 		return "", nil, err

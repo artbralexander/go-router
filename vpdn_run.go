@@ -6,7 +6,9 @@ package main
 // which the tests replace.
 //
 // Lock order: the engine's, then the runner's. The engine calls the runner with its lock
-// held; code that holds the runner's lock never calls the engine.
+// held; code that holds the runner's lock never calls the engine. Neither is ever held while
+// the operating system works (a socket, modprobe, pppd): each tunnel has a queue of such
+// jobs, which run one after the other in a goroutine of the tunnel (enqueue).
 
 import (
 	"bufio"
@@ -101,9 +103,15 @@ type vpdnSess struct {
 	address netip.Addr
 	tmpl    *vpdnTmpl
 	started time.Time
-	stop    func()
+	user    bool   // known to have logged in
+	stop    func() // set once it runs
 	source  string
-	call    *vpdnCall
+}
+
+// vpdnTun is a tunnel; its control messages go through the listener until the kernel has it.
+type vpdnTun struct {
+	info l2tp2TunInfo
+	k    vpdnTunnel
 }
 
 type vpdnRunner struct {
@@ -116,7 +124,8 @@ type vpdnRunner struct {
 
 	mu       sync.Mutex
 	listen   map[string]vpdnListener // by VRF
-	tunnels  map[uint16]vpdnTunnel
+	tunnels  map[uint16]*vpdnTun
+	jobs     map[uint16][]func() // by tunnel; the first is running
 	paths    map[l2tp2Path]uint16
 	sess     map[l2tp2ID]*vpdnSess
 	tmpls    map[string]*vpdnTmpl // by group; groups may share one
@@ -129,7 +138,7 @@ type vpdnRunner struct {
 }
 
 func newVPDNRunner(ctx context.Context, k vpdnKernel, dir string) *vpdnRunner {
-	x := &vpdnRunner{kernel: k, ctx: ctx, dir: dir, listen: map[string]vpdnListener{}, tunnels: map[uint16]vpdnTunnel{}, paths: map[l2tp2Path]uint16{},
+	x := &vpdnRunner{kernel: k, ctx: ctx, dir: dir, listen: map[string]vpdnListener{}, tunnels: map[uint16]*vpdnTun{}, jobs: map[uint16][]func(){}, paths: map[l2tp2Path]uint16{},
 		sess: map[l2tp2ID]*vpdnSess{}, tmpls: map[string]*vpdnTmpl{}, used: map[string]bool{}, shields: map[string]ipsecShield{}}
 	x.engine = newL2TP2Engine(x, slog.With("proto", "l2tp"))
 	x.binder = newVRFBinder("l2tp", nil, x.open)
@@ -271,6 +280,12 @@ func (x *vpdnRunner) apply(p *vpdnPlan) error {
 		kept[o] = true
 	}
 	for _, o := range old {
+		if !kept[o] { // its sessions go first
+			x.settle(5 * time.Second)
+			break
+		}
+	}
+	for _, o := range old {
 		if !kept[o] {
 			kept[o] = true
 			o.stop()
@@ -350,7 +365,7 @@ func (x *vpdnRunner) close() {
 	start := time.Now()
 	for time.Since(start) < 6*time.Second {
 		x.mu.Lock()
-		n := len(x.used)
+		n := len(x.used) + len(x.jobs)
 		x.mu.Unlock()
 		if n == 0 && (time.Since(start) > vpdnGoodbye || !x.engine.Unheard()) {
 			break
@@ -366,9 +381,46 @@ func (x *vpdnRunner) close() {
 
 // ---------------------------------------------------------------- what the engine calls
 
+// enqueue runs f after the earlier jobs of a tunnel. Caller holds x.mu.
+func (x *vpdnRunner) enqueue(tunnel uint16, f func()) {
+	x.jobs[tunnel] = append(x.jobs[tunnel], f)
+	if len(x.jobs[tunnel]) > 1 {
+		return
+	}
+	go func() {
+		for {
+			f()
+			x.mu.Lock()
+			q := x.jobs[tunnel][1:]
+			if len(q) == 0 {
+				delete(x.jobs, tunnel)
+				x.mu.Unlock()
+				return
+			}
+			x.jobs[tunnel], f = q, q[0]
+			x.mu.Unlock()
+		}
+	}()
+}
+
+// settle waits until all jobs are done, for d at most: one may be stuck in the kernel.
+func (x *vpdnRunner) settle(d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		x.mu.Lock()
+		idle := len(x.jobs) == 0 || x.shutdown // close has waited already
+		x.mu.Unlock()
+		if idle {
+			return
+		}
+	}
+}
+
 func (x *vpdnRunner) Send(p l2tp2Path, b []byte) {
 	x.mu.Lock()
-	t := x.tunnels[x.paths[p]]
+	var t vpdnTunnel
+	if r := x.tunnels[x.paths[p]]; r != nil {
+		t = r.k
+	}
 	l := x.listen[p.VRF]
 	x.mu.Unlock()
 	var err error
@@ -385,69 +437,133 @@ func (x *vpdnRunner) Send(p l2tp2Path, b []byte) {
 	}
 }
 
-func (x *vpdnRunner) TunnelUp(t l2tp2TunInfo) error {
-	k, err := x.kernel.Tunnel(t, x.input)
-	if err != nil {
-		slog.Error("l2tp: the kernel has no tunnel", "peer", t.Path.Remote.String(), "err", err)
-		return err
-	}
+func (x *vpdnRunner) TunnelUp(t l2tp2TunInfo) {
+	r := &vpdnTun{info: t}
 	x.mu.Lock()
-	x.tunnels[t.ID], x.paths[t.Path] = k, t.ID
-	x.mu.Unlock()
-	return nil
+	defer x.mu.Unlock()
+	x.tunnels[t.ID], x.paths[t.Path] = r, t.ID
+	x.enqueue(t.ID, func() {
+		x.mu.Lock()
+		wanted := x.tunnels[t.ID] == r
+		x.mu.Unlock()
+		if !wanted {
+			return
+		}
+		k, err := x.kernel.Tunnel(t, x.input)
+		if err != nil {
+			slog.Error("l2tp: the kernel has no tunnel", "peer", t.Path.Remote.String(), "err", err)
+			x.engine.TunnelFailed(t, err.Error(), time.Now())
+			return
+		}
+		x.mu.Lock()
+		r.k = k // TunnelDown's job closes it, also when that was called meanwhile
+		x.mu.Unlock()
+	})
 }
 
 func (x *vpdnRunner) TunnelDown(id uint16) {
 	x.mu.Lock()
-	t := x.tunnels[id]
+	defer x.mu.Unlock()
+	r := x.tunnels[id]
+	if r == nil {
+		return
+	}
 	delete(x.tunnels, id)
-	for p, i := range x.paths {
-		if i == id {
-			delete(x.paths, p)
+	if x.paths[r.info.Path] == id {
+		delete(x.paths, r.info.Path)
+	}
+	x.enqueue(id, func() {
+		x.mu.Lock()
+		k := r.k
+		x.mu.Unlock()
+		if k != nil {
+			k.Close()
 		}
-	}
-	x.mu.Unlock()
-	if t != nil {
-		t.Close()
-	}
+	})
 }
 
-func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
+func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) {
+	v := &vpdnSess{info: s, started: time.Now()}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	t := x.tunnels[s.Tunnel]
-	if t == nil || x.shutdown {
-		return errors.New("no tunnel")
+	x.sess[s.l2tp2ID] = v
+	x.enqueue(s.Tunnel, func() {
+		stop, err := x.startSession(v)
+		if err != nil {
+			x.engine.SessionEnd(s, err.Error(), time.Now())
+			return
+		}
+		x.mu.Lock()
+		v.stop = stop // SessionDown's job calls it, also when that was called meanwhile
+		x.mu.Unlock()
+		x.engine.SessionStarted(s, time.Now())
+	})
+}
+
+// startSession starts pppd or the bridge of a session.
+func (x *vpdnRunner) startSession(v *vpdnSess) (stop func(), err error) {
+	s := v.info
+	x.mu.Lock()
+	var t vpdnTunnel
+	if r := x.tunnels[s.Tunnel]; r != nil && x.sess[s.l2tp2ID] == v && !x.shutdown {
+		t = r.k
 	}
-	v := &vpdnSess{info: s, started: time.Now()}
+	x.mu.Unlock()
+	if t == nil {
+		return nil, errors.New("no tunnel")
+	}
 	if !s.Accept {
 		call, ok := s.Token.(*vpdnCall)
 		if !ok {
-			return errors.New("nothing to connect the call with")
+			return nil, errors.New("nothing to connect the call with")
 		}
-		stop, err := t.Bridge(s, *call)
-		if err != nil {
+		if stop, err = t.Bridge(s, *call); err != nil {
 			slog.Error("l2tp: PPPoE session not forwarded", "pppoe", call.String(), "err", err)
-			return err
+			return nil, err
 		}
-		v.stop, v.call, v.source = stop, call, call.String()
-		x.sess[s.l2tp2ID] = v
-		return nil
+		x.mu.Lock()
+		v.source = call.String()
+		x.mu.Unlock()
+		return stop, nil
 	}
+	args, release, err := x.reserve(v)
+	if err != nil {
+		return nil, err
+	}
+	stop, err = t.PPP(s, args, func(err error) {
+		release()
+		why := "the PPP session ended"
+		if err != nil {
+			why += ": " + err.Error()
+		}
+		x.engine.SessionEnd(s, why, time.Now())
+	})
+	if err != nil {
+		release()
+		slog.Error("l2tp: pppd not started", "err", err)
+	}
+	return stop, err
+}
+
+// reserve takes a device and an address for a session of an LNS group, until release is
+// called, and returns the arguments of its pppd.
+func (x *vpdnRunner) reserve(v *vpdnSess) (args []string, release func(), err error) {
+	s := v.info
+	x.findUsers(s.Path.Remote.Addr())
+	x.mu.Lock()
+	defer x.mu.Unlock()
 	m := x.tmpls[s.Group]
 	if m == nil {
-		return errors.New("the group has no virtual-template")
+		return nil, nil, errors.New("the group has no virtual-template")
 	}
 	pending := 0
 	for _, o := range x.sess {
-		if o.tmpl != nil && o.info.Path.Remote.Addr() == s.Path.Remote.Addr() && time.Since(o.started) < vpdnPendingTime {
-			if _, err := os.Stat(filepath.Join(o.tmpl.dir, o.device)); err != nil {
-				pending++
-			}
+		if o.waiting(s.Path.Remote.Addr()) {
+			pending++
 		}
 	}
 	if pending >= vpdnMaxPending {
-		return errors.New("too many sessions of this address wait for authentication")
+		return nil, nil, errors.New("too many sessions of this address wait for authentication")
 	}
 	device := func(slot int) string { return fmt.Sprintf("vt%d-%d", m.num, slot) }
 	owns := func(a netip.Addr) string { return m.conf.VRF + "/" + a.String() }
@@ -463,57 +579,83 @@ func (x *vpdnRunner) SessionUp(s l2tp2SessInfo) error {
 		}
 	}
 	if slot < 0 {
-		return fmt.Errorf("ip local pool %s has no address left", m.conf.Pool)
+		return nil, nil, fmt.Errorf("ip local pool %s has no address left", m.conf.Pool)
 	}
 	v.tmpl, v.address, v.device = m, addrs[slot], device(slot)
-	args := []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options}
+	args = []string{"ifname", v.device, "remotenumber", s.Path.Remote.Addr().String(), "file", m.options}
 	if m.conf.aaa {
 		args = append(args, pppPortArgs(v.device)...)
 		args = append(args, m.conf.Local+":")
 	} else {
 		args = append(args, m.conf.Local+":"+v.address.String())
 	}
-	id := s.l2tp2ID
-	stop, err := t.PPP(s, args, func(err error) {
-		x.mu.Lock()
-		if v.address.IsValid() {
-			delete(x.used, owns(v.address))
-		}
-		delete(x.used, v.device)
-		x.mu.Unlock()
-		why := "the PPP session ended"
-		if err != nil {
-			why += ": " + err.Error()
-		}
-		x.engine.Hangup(id, why, time.Now())
-	})
-	if err != nil {
-		slog.Error("l2tp: pppd not started", "err", err)
-		return err
-	}
+	keys := []string{v.device}
 	if v.address.IsValid() {
-		x.used[owns(v.address)] = true
+		keys = append(keys, owns(v.address))
 	}
-	x.used[v.device] = true
-	v.stop = stop
-	x.sess[id] = v
-	return nil
+	for _, k := range keys {
+		x.used[k] = true
+	}
+	return args, func() {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		for _, k := range keys {
+			delete(x.used, k)
+		}
+	}, nil
+}
+
+// waiting reports whether v is a session of a that may still log in.
+func (v *vpdnSess) waiting(a netip.Addr) bool {
+	return v.tmpl != nil && !v.user && v.info.Path.Remote.Addr() == a && time.Since(v.started) < vpdnPendingTime
+}
+
+// findUsers looks which of an address's sessions have a user by now: ip-up has written
+// their records.
+func (x *vpdnRunner) findUsers(a netip.Addr) {
+	files := map[*vpdnSess]string{}
+	x.mu.Lock()
+	for _, o := range x.sess {
+		if o.waiting(a) {
+			files[o] = filepath.Join(o.tmpl.dir, o.device)
+		}
+	}
+	x.mu.Unlock()
+	for o, f := range files {
+		if _, err := os.Stat(f); err == nil {
+			x.mu.Lock()
+			o.user = true
+			x.mu.Unlock()
+		}
+	}
 }
 
 func (x *vpdnRunner) SessionDown(s l2tp2SessInfo, reason string) {
-	x.mu.Lock()
-	v := x.sess[s.l2tp2ID]
-	delete(x.sess, s.l2tp2ID)
-	x.mu.Unlock()
-	if v != nil {
-		v.stop()
-	}
-	if call, ok := s.Token.(*vpdnCall); ok {
-		select {
-		case call.done <- reason:
-		default:
+	tell := func() {
+		if call, ok := s.Token.(*vpdnCall); ok {
+			select {
+			case call.done <- reason:
+			default:
+			}
 		}
 	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	v := x.sess[s.l2tp2ID]
+	if v == nil {
+		tell()
+		return
+	}
+	delete(x.sess, s.l2tp2ID)
+	x.enqueue(s.Tunnel, func() {
+		x.mu.Lock()
+		stop := v.stop
+		x.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		tell()
+	})
 }
 
 // ---------------------------------------------------------------- PPPoE sessions to forward
@@ -717,8 +859,8 @@ func (x *vpdnRunner) status() VPDNStatus {
 	var out VPDNStatus
 	out.Tunnels, out.Stats = x.engine.Status()
 	out.Groups = []VPDNGroupState{}
+	records := map[*VPDNSession]string{}
 	x.mu.Lock()
-	defer x.mu.Unlock()
 	for _, n := range x.names {
 		out.Groups = append(out.Groups, VPDNGroupState{n, x.idle[n]})
 	}
@@ -731,14 +873,17 @@ func (x *vpdnRunner) status() VPDNStatus {
 				continue
 			}
 			s.Device, s.Source = v.device, v.source
-			if v.tmpl == nil {
-				continue
+			if v.tmpl != nil && v.stop != nil {
+				records[s] = filepath.Join(v.tmpl.dir, v.device)
 			}
-			s.State = "authenticating"
-			if b, err := os.ReadFile(filepath.Join(v.tmpl.dir, v.device)); err == nil { // written by ip-up
-				if f := strings.Split(string(b), "\n"); len(f) >= 2 {
-					s.State, s.User, s.Address = l2tp2Up.String(), f[0], f[1]
-				}
+		}
+	}
+	x.mu.Unlock()
+	for s, file := range records {
+		s.State = "authenticating"
+		if b, err := os.ReadFile(file); err == nil { // written by ip-up
+			if f := strings.Split(string(b), "\n"); len(f) >= 2 {
+				s.State, s.User, s.Address = l2tp2Up.String(), f[0], f[1]
 			}
 		}
 	}

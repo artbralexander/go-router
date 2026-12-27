@@ -38,9 +38,9 @@ func testSite() *wgSiteAdvert {
 		PublicKey: k,
 		Epoch:     7,
 		VRFs: []wgVRFEntry{
-			{RT: mustRT("203873:100"), Port: 51821, TunnelAddr: netip.MustParsePrefix("100.64.1.1/24")},
-			{RT: mustRT("203873:200"), Port: 51822},
-			{RT: mustRT("203873:300"), Port: 51823, TunnelAddr: netip.MustParsePrefix("fd00:64::1/64")},
+			{RT: mustRT("65550:100"), Port: 51821, TunnelAddr: netip.MustParsePrefix("100.64.1.1/24")},
+			{RT: mustRT("65550:200"), Port: 51822},
+			{RT: mustRT("65550:300"), Port: 51823, TunnelAddr: netip.MustParsePrefix("fd00:64::1/64")},
 		},
 		Endpoints: []wgEndpoint{
 			{Flags: wgEPStatic, LocalPort: 51821, Addr: netip.MustParseAddr("198.51.100.10"), Port: 51821, Seq: 1000},

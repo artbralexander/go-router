@@ -12,7 +12,8 @@ type isisNodeInfo struct {
 	prefixes map[netip.Prefix]reachInfo
 	overload bool
 	att      bool
-	mt       isisMTInfo // what it says about the IPv6 topology (isis_mt.go)
+	srv6     *isisSRv6Info // srv6_isis.go
+	mt       isisMTInfo    // what it says about the IPv6 topology (isis_mt.go)
 }
 
 // parseNodes groups the live LSP fragments of a level per node and extracts
@@ -51,6 +52,10 @@ func (s *ISIS) parseNodes(lv *isisLevel) map[isisNode]*isisNodeInfo {
 				ni.prefixes[p] = reachInfo{m, down}
 			}
 		}
+		if ni.srv6 == nil {
+			ni.srv6 = &isisSRv6Info{}
+		}
+		ni.srv6.add(l.tlvs(), s.name) // srv6_isis.go
 		for _, t := range l.tlvs() {
 			switch t.t {
 			case tlvMTs, tlvMTISReach, tlvMTIPv6Reach:
@@ -176,8 +181,10 @@ func (s *ISIS) maxPaths() int {
 func (s *ISIS) spf(lv *isisLevel) {
 	lv.spfAt = timeNow()
 	lv.spfRuns++
+	lv.auto = nil
 	lv.lfa = nil // each topology adds its alternates
 	nodes := s.parseNodes(lv)
+	s.srv6Learn(lv, nodes) // srv6_isis.go
 	res := s.spfTree(lv, s.topoView(nodes, 0), 0)
 	lv.tree6 = nil
 	if s.multiTopology() { // IPv6 has its own tree (isis_mt.go)
@@ -203,7 +210,8 @@ func (s *ISIS) spf(lv *isisLevel) {
 			s.lv[1].dirty = true
 		}
 	}
-	s.srLevel(lv) // sr_isis.go
+	s.srLevel(lv)   // sr_isis.go
+	s.flexLevel(lv) // flexalgo_isis.go
 }
 
 // isisSPFResult is what one topology's shortest path tree gives.
@@ -408,6 +416,9 @@ func (s *ISIS) spfTree(lv *isisLevel, nodes map[isisNode]*isisNodeInfo, mt uint1
 		}
 	}
 	s.fastReroute(lv, mt, nodes, tree, ends, routes) // igp_lfa_proto.go
+	if mt == 0 {
+		s.teAutoLevel(lv, nodes, tree, ends, routes) // te_auto.go
+	}
 	return res
 }
 
@@ -464,8 +475,24 @@ func (s *ISIS) installRoutes() {
 			merged[p] = r
 		}
 	}
-	s.srPublish(merged)       // before the RIB asks for labels (sr_isis.go)
-	s.summaryDiscards(merged) // isis_summary.go
+	locators := s.flexLocRoutes(merged) // srv6_flex.go
+	s.tePublish()                       // te_isis.go
+	s.srPublish(merged)                 // before the RIB asks for labels (sr_isis.go)
+	s.summaryDiscards(merged)           // isis_summary.go
+	for n := 1; n <= 2; n++ {           // the same routes through tunnels (te_auto.go)
+		if lv := s.lv[n]; lv != nil {
+			for p, r := range lv.auto {
+				if merged[p] == lv.routes[p] && merged[p] != nil {
+					merged[p] = r
+				}
+			}
+		}
+	}
+	for p, r := range locators { // last: they are no ordinary prefixes to the others above
+		if merged[p] == nil {
+			merged[p] = r
+		}
+	}
 	s.mrib.Replace("isis", merged)
 }
 

@@ -178,6 +178,11 @@ func TestLDPPseudowire(t *testing.T) {
 		s := pwState(a, k)
 		return !s.Up && strings.Contains(s.Reason, "control word")
 	})
+	// and still says why when the peer has released the label
+	ldpWait(t, "control word refused", func() bool {
+		s := pwState(a, k)
+		return s.Reason == "the peer released our label: control word not supported by the peer"
+	})
 	a.l.SetPseudowires(map[string]PWSpec{k: pw128(bID, 100, 1500, pwCWAuto)})
 	b.l.SetPseudowires(map[string]PWSpec{k: pw128(aID, 100, 1500, pwCWAuto)})
 	ldpWait(t, "control word back on", func() bool { return pwState(a, k).Up && pwState(a, k).CW && pwState(b, k).CW })

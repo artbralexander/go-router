@@ -36,7 +36,8 @@ type yShape struct {
 // there and different in every entry. A type that is not here gets "index" (or "name",
 // when it has a string field of that name and nothing says otherwise in yIndexed).
 var yKeys = map[string][]string{
-	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
+	"NBARInterface": {"interface"}, "NBARCount": {"application"},
+	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "SRFlexMap": {"algorithm"}, "FlexAlgoConfig": {"algorithm"}, "AffinityBit": {"name"}, "PerfMeasureIface": {"interface"}, "LinkSRLG": {"interface"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
 	"EVPNSegment": {"id"}, "EVPNVNIConf": {"vni"}, "MACAccessGroup": {"interface"}, "NATSourceRule": {"rule"},
@@ -49,14 +50,17 @@ var yKeys = map[string][]string{
 	"PortSecurityConf": {"interface"}, "RAPrefixConf": {"prefix"}, "RARouteConf": {"prefix"}, "VRRPDelay": {"interface"},
 	"StormControlConf": {"interface"}, "NTPKey": {"id"}, "TrackConfig": {"id"}, "PDLANConf": {"interface"}, "SNMPCommunity": {"community"},
 	"TelemetrySub": {"id"}, "MACsecKey": {"ckn"}, "MACsecPort": {"interface"}, "SupplicantPort": {"interface"},
-	"OSPFShamConf": {"source", "destination"}, "PVLANSVI": {"interface"},
+	"OSPFShamConf": {"source", "destination"}, "TEHop": {"index"}, "TEPathOption": {"preference"}, "PVLANSVI": {"interface"},
+	"SubscriberIface": {"interface"}, "ControlClass": {"match", "event"}, "ControlAction": {"seq"},
+	"PTPPort": {"name"}, "PTPSource": {"address"},
 }
 
 // yIndexed have a field "name" that does not tell the entries apart.
 var yIndexed = map[string]bool{
 	"AAAList": true, "BGPPolicyRef": true, "DNSRecord": true, "DNSView": true, "DNSFilterView": true, "OSPFv3Iface": true,
 	"OSPFIfaceConf": true, "OSPF6IfaceConf": true, "ISISIfaceConf": true, "PIMIfaceConf": true, "OSPFv3IfaceConf": true, // may be named by a subnet
-	"SNMPGroup": true, "SNMPUser": true, "SNMPViewRule": true, "WANConfig": true,
+	"EIGRPProcess": true, // an AS may run for IPv4 and for IPv6
+	"SNMPGroup":    true, "SNMPUser": true, "SNMPViewRule": true, "WANConfig": true,
 }
 
 // yRepeats are arrays of simple values in which the same value twice means something. A

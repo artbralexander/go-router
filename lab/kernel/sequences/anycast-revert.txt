@@ -1,0 +1,4 @@
+# A second IPv6 address of a subnet, taken back while the kernel still checked it for
+# duplicates, took the subnet's anycast address along, which the first address needs.
+cfg: interface Loopback7
+revert: interface lan0 / ipv6 address 2001:db8:1::2/64
