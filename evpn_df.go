@@ -231,6 +231,45 @@ func (m *evpnMH) hasEVI(esi esiID, vtep netip.Addr, vni uint32) bool {
 	return false
 }
 
+// role is what the route per VNI says that this VTEP is for a segment, in the flags of the
+// Layer 2 Attributes community (RFC 8214). Single-active: primary or backup. On an
+// all-active segment all are primary, and receivers ignore the backup flag: here it marks
+// the designated forwarder. VTEPs that do not know this use never seem to be one.
+func (m *evpnMH) role(s *mhSeg, vni uint32) uint16 {
+	d := s.df[vni]
+	switch {
+	case !s.Single && d.DF:
+		return l2AttrP | l2AttrB
+	case !s.Single || d.DF:
+		return l2AttrP
+	case !d.Winner.IsValid():
+		return 0
+	}
+	cands, _ := m.peersOf(s.ESI)
+	cands = append(cands, m.self(s))
+	cands = slices.DeleteFunc(cands, func(c dfCandidate) bool { return c.Addr == d.Winner })
+	if next, _ := electDF(cands, s.ESI, s.tag(vni)); next.Addr == m.e.vtep {
+		return l2AttrB // it would be the forwarder without the winner
+	}
+	return 0
+}
+
+// claimed: another VTEP of the segment still says that it is the designated forwarder. It
+// says so until its port is shut.
+func (m *evpnMH) claimed(s *mhSeg, cands []dfCandidate, vni uint32) bool {
+	is := uint16(l2AttrP | l2AttrB)
+	if s.Single {
+		is = l2AttrP
+	}
+	for n := range m.index[s.ESI] {
+		r := m.routes[n]
+		if r.typ == evpnEthAD && r.vni != 0 && r.role&(l2AttrP|l2AttrB) == is && slices.Contains(r.uses(), vni) && m.others(cands, r.vtep) {
+			return true
+		}
+	}
+	return false
+}
+
 // elect runs the election for every segment and VNI and reports whether one changed, the
 // roles won and lost on single-active segments, and when to look again.
 func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
@@ -244,7 +283,7 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 	}
 	for _, s := range m.segs {
 		cands, _ := m.peersOf(s.ESI)
-		doubt := s.up && s.doubt.waits(m, now, func(t time.Time) { soon(t) }) // evpn_lease.go
+		doubt := s.up && s.doubt.waits(m, []*mhSeg{s}, now, func(t time.Time) { soon(t) }) // evpn_lease.go
 		if doubt {
 			s.stood, s.inUse = false, false
 		} else if s.up {
@@ -292,18 +331,20 @@ func (m *evpnMH) elect() (changed bool, flips []mhKey, next time.Duration) {
 				}
 				w, rule := electDF(all, s.ESI, s.tag(vni))
 				d = mhDF{DF: w.Addr == m.e.vtep, Winner: w.Addr, Why: rule}
-				there := m.others(cands, old.Winner) || !old.Winner.IsValid() && len(cands) > 0
+				claimed := m.claimed(s, cands, vni)
+				there := claimed || m.others(cands, old.Winner) || !old.Winner.IsValid() && len(cands) > 0
 				if bridged && d.DF && !old.DF && (there || careful && old.Winner.IsValid() && old.Winner != m.e.vtep) {
 					// the VTEP that has the role must stop first: two at once make a loop, or on an
 					// all-active segment every broadcast twice. One that is lost has stopped by now,
-					// or is about to (evpn_lease.go)
+					// or is about to (evpn_lease.go). One that is busy takes longer than the margin
+					// to hear of it: its own route says when it has stopped.
 					if d.gain = old.gain; d.gain.IsZero() {
 						d.gain = now.Add(mhLostMargin)
 						if there {
 							d.gain = now.Add(mhGainMargin)
 						}
 					}
-					if !soon(d.gain) {
+					if !soon(d.gain) || claimed && !soon(d.gain.Add(mhClaimMax)) {
 						d.DF, d.Winner, d.Why = false, old.Winner, "taking over: "+rule
 					} else {
 						d.gain = time.Time{}

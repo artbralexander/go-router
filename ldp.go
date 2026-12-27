@@ -131,7 +131,8 @@ type LDP struct {
 	fullWarn  bool
 	wg        sync.WaitGroup
 	closeDone bool
-	waiting   string // why the sockets are not open yet
+	early     map[netip.Addr]*ldpEarly // connections that came before a Hello
+	waiting   string                   // why the sockets are not open yet
 
 	// pseudowires (ldp_pw.go)
 	pws       map[string]*pwLocal
@@ -165,7 +166,8 @@ func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp m
 		mrib: mrib, net: &lateLDPNet{ldpNet: nw}, dp: dp, log: slog.Default().With("proto", "ldp"),
 		ifaces: map[string]*ldpIface{}, adjs: map[ldpAdjKey]*ldpAdj{}, sessions: map[ldpID]*ldpSession{},
 		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, labelsp: space,
-		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
+		early: map[netip.Addr]*ldpEarly{},
+		lfib:  map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
 	l.dpw.bulk = true
 	l.labels.Store(&ldpLabels{})
@@ -514,6 +516,10 @@ func (l *LDP) hello(iface string, id ldpID, src netip.Addr, h ldpHello, now time
 		}
 	}
 	a.source, a.transport, a.hold, a.expires = src, tr, hold, now.Add(hold)
+	if e := l.early[tr]; e != nil && e.id == id {
+		delete(l.early, tr)
+		close(e.done)
+	}
 	if l.sessions[id] == nil {
 		l.connect(now)
 	}
@@ -619,6 +625,58 @@ func (l *LDP) accept(ln net.Listener) {
 	}
 }
 
+// ldpEarly is a connection whose neighbor has sent no Hello yet.
+type ldpEarly struct {
+	id   ldpID
+	done chan struct{} // closed: look again
+}
+
+const (
+	// a neighbor that may connect has our Hello, and sends its own every 5 s by default. It
+	// must be less than the 15 s after which it gives up
+	ldpEarlyWait = 6 * time.Second
+	ldpEarlyMax  = 16
+)
+
+// waitHello waits for the Hello of a neighbor that has connected already. The two sides
+// find each other in any order: ours may have reached it while its own is still on the way,
+// or waits for mu. A refused neighbor tries again after 15 s, and twice as long each time
+// (RFC 5036 section 2.5.3). The caller holds mu, which is free meanwhile, and is a goroutine
+// of this connection.
+func (l *LDP) waitHello(id ldpID, remote netip.Addr) {
+	if l.ctx.Err() != nil || !remote.IsValid() || id.LSR == l.id.LSR {
+		return
+	}
+	if l.password(id, remote) != "" {
+		// Without an adjacency the listener had the key only if it is configured for the
+		// address of the connection: otherwise nothing has authenticated it.
+		if n := l.neighborConf(remote); n == nil || n.Password == "" {
+			return
+		}
+	}
+	old := l.early[remote]
+	if old == nil && len(l.early) >= ldpEarlyMax {
+		return
+	}
+	if old != nil {
+		close(old.done) // one for each address: the newest
+	}
+	e := &ldpEarly{id, make(chan struct{})}
+	l.early[remote] = e
+	l.mu.Unlock()
+	t := time.NewTimer(ldpEarlyWait)
+	defer t.Stop()
+	select {
+	case <-e.done:
+	case <-t.C:
+	case <-l.ctx.Done():
+	}
+	l.mu.Lock()
+	if l.early[remote] == e {
+		delete(l.early, remote)
+	}
+}
+
 // passive handles an incoming connection: the first PDU names the neighbor.
 func (l *LDP) passive(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
@@ -635,8 +693,14 @@ func (l *LDP) passive(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Time{})
 	l.mu.Lock()
 	remote := ldpAddrOf(conn.RemoteAddr())
-	a := l.adjacency(id)
-	if a == nil || a.transport != remote || l.ctx.Err() != nil {
+	known := func() bool {
+		a := l.adjacency(id)
+		return a != nil && a.transport == remote && l.ctx.Err() == nil
+	}
+	if !known() {
+		l.waitHello(id, remote) // releases mu meanwhile
+	}
+	if !known() {
 		l.mu.Unlock()
 		l.log.Info("rejecting session: no hello adjacency", "neighbor", id, "from", remote)
 		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))

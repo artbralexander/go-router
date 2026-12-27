@@ -294,7 +294,7 @@ needs. With `dataplane vpp` the kernel forwards these instances and their ports.
 |---|---|---|
 | Type 3, inclusive multicast | the instance's flood label, in the PMSI attribute (ingress replication) | Layer 2 attributes community with the MTU and, if set, the control word |
 | Type 2, MAC and IP | the instance's unicast label; with an IP address in a VRF also the VRF's | MAC mobility as over VXLAN |
-| Type 1 per instance | the unicast label | aliasing: other PEs also use a PE of the segment that has not learned the MAC |
+| Type 1 per instance | the unicast label | aliasing: other PEs also use a PE of the segment that has not learned the MAC. Layer 2 attributes: [who is the forwarder](evpn-multihoming.md#how-it-works), and the control word |
 | Type 1 per service (tag = source) | the service's label | Layer 2 attributes with the MTU, the control word, and primary (P) or backup (B) |
 | Type 1 per segment | the ESI label community, with a flag for single-active | withdrawn first when the segment fails |
 | Type 4 | none | the election of the designated forwarder |

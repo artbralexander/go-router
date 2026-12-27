@@ -28,6 +28,7 @@ import (
 
 const (
 	mhGainMargin  = 250 * time.Millisecond
+	mhClaimMax    = 2 * time.Second // longer, while the other one says that it forwards
 	mhLatelyFor   = 10 * time.Second
 	mhAnnounceMax = 2000
 )

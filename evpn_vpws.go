@@ -415,7 +415,7 @@ func (m *evpnMPLS) wireAdvert(w *evWire, s *mhSeg) mhAdvert {
 	if s != nil {
 		r.ESI = s.ESI
 		if s.Single {
-			flags = m.wireRole(w, s)
+			flags = m.e.mh.role(s, w.plan.ID)
 		}
 	}
 	if w.plan.CW {
@@ -423,25 +423,6 @@ func (m *evpnMPLS) wireAdvert(w *evWire, s *mhSeg) mhAdvert {
 	}
 	n, extra := r.nlri()
 	return mhAdvert{n, extra, &pathAttrs{Origin: originIGP, NextHop: m.e.vtep, ExtCommunities: append(slices.Clone(w.plan.Exp), l2AttrEC(flags, uint16(w.plan.MTU)))}}
-}
-
-// wireRole is what this PE is for a service on a single-active segment: the primary PE is
-// the designated forwarder, the backup the one that would be without it.
-func (m *evpnMPLS) wireRole(w *evWire, s *mhSeg) uint16 {
-	d := s.df[w.plan.ID]
-	if d.DF {
-		return l2AttrP
-	}
-	if !d.Winner.IsValid() {
-		return 0
-	}
-	cands, _ := m.e.mh.peersOf(s.ESI)
-	cands = append(cands, m.e.mh.self(s))
-	cands = slices.DeleteFunc(cands, func(c dfCandidate) bool { return c.Addr == d.Winner })
-	if next, _ := electDF(cands, s.ESI, s.tag(w.plan.ID)); next.Addr == m.e.vtep {
-		return l2AttrB
-	}
-	return 0
 }
 
 // announceWire advertises a service without a segment while its interface is up.
@@ -640,7 +621,7 @@ func (m *evpnMPLS) wireStatus(w *evWire) EVIServiceStatus {
 	if s := m.e.mh.onPort(p.ID, p.AC); s != nil {
 		x.ESI, x.Role = s.ESI.String(), "all-active"
 		if s.Single {
-			x.Role = map[uint16]string{l2AttrP: "primary", l2AttrB: "backup", 0: "standby"}[m.wireRole(w, s)]
+			x.Role = map[uint16]string{l2AttrP: "primary", l2AttrB: "backup", 0: "standby"}[m.e.mh.role(s, w.plan.ID)]
 		}
 	}
 	x.Counters, _ = m.counters(w.dev)

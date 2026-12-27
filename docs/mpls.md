@@ -107,7 +107,11 @@ when it stops. The labels of VRFs (`mpls label N`, default 1000 and up, see
   answered; otherwise only from configured targeted neighbors.
 - **Sessions.** TCP port 646 between transport addresses; the router with the higher
   address connects. Keepalive hold time 180 s by default (the lower of both ends wins).
-  Failed connections back off from 2 s to 30 s.
+  Failed connections back off from 2 s to 30 s. A neighbor can connect before its first Hello has
+  arrived here: the connection then waits for the Hello for up to 6 s, because a neighbor that is
+  refused may stay away for 15 s or longer (RFC 5036). At most 16 connections wait, one for each address, and
+  none whose TCP MD5 key could not be checked (a `password` for an LSR ID that is not the
+  address of the connection). What has no Hello by then is refused: `rejecting session: no hello adjacency`.
 - **Labels.** Downstream unsolicited advertisement, independent control, and liberal
   retention: every label a neighbor sends is kept, and used when the routing table's next
   hop belongs to that neighbor. The neighbor's addresses are those of its Address

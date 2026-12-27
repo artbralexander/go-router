@@ -496,6 +496,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.rec.check = r.checkStarted
 	r.rec.settle = r.flushFIBs
 	r.target = cfg
+	routerStarting.Store(true) // evpn_mh_config.go
+	defer routerStarting.Store(false)
 	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
 		cancel()
 		r.wg.Wait()
@@ -503,6 +505,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
+	routerStarting.Store(false)
 	bootFirst.Store(false)
 	r.gr.seal()       // every BGP instance of the startup has joined
 	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
