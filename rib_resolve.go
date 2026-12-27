@@ -301,6 +301,13 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			out.deep = out.deep || sub.deep
 			return
 		}
+		if ps := x.m.steered(r.Prefix, pa); len(ps) > 0 && r.VNI == 0 { // srte_rib.go: the labels are complete
+			out.used = append(out.used, sub.used...)
+			for _, s := range ps {
+				out.hops = append(out.hops, resHop{PathNH: PathNH{Addr: s.Addr, Ifindex: s.Ifindex}, under: slices.Concat(s.Labels, pa.Labels), onlink: true, bgp: true})
+			}
+			return
+		}
 		if bgp && (len(out.hops) == 0 || sub.metric < out.metric) {
 			out.metric = sub.metric // a BGP route's own metric is its MED
 		}
@@ -376,18 +383,36 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	// behind several gateways is split over them, and a gateway of several adds up
 	var shares []float64
 	weighted, mixed := slices.ContainsFunc(hops, func(h PathNH) bool { return h.Weight > 0 }), false
+	policy := false // of a segment routing policy: several segment lists may start at one gateway
 	add := func(h PathNH, share float64) {
-		if i := slices.IndexFunc(out, func(x PathNH) bool { return x.Addr == h.Addr && x.Ifindex == h.Ifindex }); i >= 0 {
+		if i := slices.IndexFunc(out, func(x PathNH) bool {
+			return x.Addr == h.Addr && x.Ifindex == h.Ifindex && (!policy || slices.Equal(x.Labels, h.Labels))
+		}); i >= 0 {
 			shares[i] += share
 			mixed = true
 			return
 		}
-		if n := len(out); len(appendPath(out, h)) > n {
+		if len(out) < maxNextHops {
 			out, shares = append(out, h), append(shares, share)
 		}
 	}
 	for _, h := range hops {
 		rs := m.resolvePath(r, h)
+		if ps := m.steered(p, h); rs.ok && len(ps) > 0 && (first || vni == 0) { // srte_rib.go
+			direct, onlink, first = false, true, false
+			mixed, policy = mixed || len(ps) > 1, true
+			total := 0.0
+			for _, x := range ps {
+				total += float64(max(x.Weight, 1))
+			}
+			for _, x := range ps {
+				weighted = weighted || x.Weight > 0
+				share := float64(max(h.Weight, 1)) * float64(max(x.Weight, 1)) / total
+				add(PathNH{Addr: x.Addr, Ifindex: x.Ifindex, Labels: slices.Concat(x.Labels, h.Labels), Weight: h.Weight}, share)
+			}
+			policy = false
+			continue
+		}
 		switch {
 		case !rs.ok:
 		case rs.direct:

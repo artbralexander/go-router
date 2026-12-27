@@ -228,7 +228,9 @@ func (m *MainRIB) transport(a netip.Addr, depth int) []PathNH {
 			nh := h.Addr.Unmap()
 			sub := m.transportIGP(nh)
 			if nh != a {
-				sub = m.transport(nh, depth+1)
+				sub = m.transportColor(nh, h.Color, depth+1)
+			} else if ps := m.policyPaths(h.Color, nh); len(ps) > 0 { // srte_rib.go
+				sub = ps
 			}
 			for _, p := range sub {
 				p.Labels = append(slices.Clone(p.Labels), h.Labels...)

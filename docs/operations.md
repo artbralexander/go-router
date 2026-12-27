@@ -1511,6 +1511,9 @@ with OSPFv2.
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
   of the RFC less independently than Holo does. freeRtr also announces an SRv6 locator (RFC
   9513), which the lab reads and sends to.
+- `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
+  in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
+  what is passed on. Control plane only, so any kernel will do.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1519,7 +1522,10 @@ with OSPFv2.
   and the lab counts the pings lost of packets the router labels and of packets that arrive
   with a label. At the end the other neighbor stops being an alternate, and the same is done with
   [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
-  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel.
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel. Its section on
+  [policies](segment-routing.md#policies) has FRR's BGP as the source of coloured routes: which
+  packets go through which router and with which labels, a binding SID, weights, a stack
+  deeper than the fast path pushes, a policy that goes down with its link and comes back.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1966,6 +1972,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
 | `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
+| A route with a colour does not take its policy | `show segment-routing traffic-eng policy`: down with a reason, or no policy with this colour **and** the route's next hop as end point (`show ip bgp PREFIX`: `Color:N` and the next hop; `next-hop-self` on the way changes it). IPv6 without a VPN label does not take a policy with an IPv4 end point |
+| A policy is up and its traffic is lost | A label behind the first one is wrong or gone: only the first segment is checked. Compare the list with `show segment-routing mpls connected-prefix-sid-map ipv4`; adjacency SIDs given as labels change with a restart, name the link with `mpls adjacency` |
+| A policy from BGP is in `show bgp ipv4 sr-policy` and not in use | `For this router: no`: the controller must send a route target `ROUTER-ID:0`, or `NO_ADVERTISE` and no route target. With `yes`, the policy's candidate path has a reason |
 | Routes use LDP's label although a SID exists | Expected: LDP goes first, as on IOS. Set `sr-label-preferred` ([segment-routing.md](segment-routing.md#sr-ldp-and-bgp-labels-for-one-prefix)). |
 | With LDP next to segment routing, some VPN flows are lost and others pass | A neighbor announces implicit null by LDP for a router it is not (`show mpls ldp bindings`: `imp-null`), because LDP is missing on its next link. Run LDP on the whole path, or set `sr-label-preferred` ([segment-routing.md](segment-routing.md#configuration)). |
 | An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |

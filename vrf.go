@@ -637,7 +637,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	var shares []float64
 	weighted := false
 	for _, h := range hops {
-		lsps := f.global.Transport(h.Addr)
+		lsps := f.global.TransportColor(h.Addr, h.Color)
 		if len(lsps) == 0 {
 			// normal while the IGP or LDP converges: not a warning
 			f.noteOnce(slog.LevelInfo, "nh "+h.Addr.String(), "VPN routes are not installed: no label switched path to their next hop", "nexthop", h.Addr)
@@ -645,13 +645,18 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		}
 		delete(f.warned, "nh "+h.Addr.String())
 		weighted = weighted || h.Weight > 0
+		total := 0.0
+		for _, p := range lsps { // a segment routing policy shares unevenly
+			total += float64(max(p.Weight, 1))
+			weighted = weighted || p.Weight > 0
+		}
 		for _, p := range lsps {
 			if len(paths) == maxNextHops {
 				break
 			}
 			p.Labels = append(slices.Clone(p.Labels), h.Labels...)
 			paths = append(paths, p)
-			shares = append(shares, float64(max(h.Weight, 1))/float64(len(lsps)))
+			shares = append(shares, float64(max(h.Weight, 1))*float64(max(p.Weight, 1))/total)
 		}
 	}
 	if len(paths) == 0 {
@@ -664,7 +669,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		}
 	}
 	cp := *r
-	cp.Onlink = true
+	cp.Onlink, cp.Color = true, 0
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Alt = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, paths[0].Weight, nil
 	if len(paths) > 1 {
 		cp.Alt = paths[1:]

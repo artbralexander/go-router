@@ -50,6 +50,7 @@ func srAFMode(mode string, v6 bool) string {
 func srDataplaneNodes() []*cliNode {
 	return []*cliNode{
 		kw("mpls", "Segment routing with the MPLS data plane").enter(modeSR).set(func(b *iosB, _ []string) error { b.srMPLS(); return nil }),
+		srteConfigNode(), // srte_config.go
 	}
 }
 
@@ -171,6 +172,7 @@ func addSRGrammar(g map[string]*cliNode) {
 			modePrompt[srAFMode(m, v6)] = m + "-af"
 		}
 	}
+	addSRTEGrammar(g)
 	srv6Keyword(g[modeGlobal], srDataplaneNodes()...) // beside "srv6" (srv6_config.go)
 
 	sr := func(p **SRIGPConfig) *SRIGPConfig {
@@ -210,6 +212,10 @@ func renderSegmentRouting(w func(int, string, ...any), sep func(), c *SegmentRou
 	}
 	if c.MPLS != nil {
 		renderSRMPLS(w, c.MPLS)
+		sep()
+	}
+	if c.TE != nil {
+		renderSRTE(w, c.TE)
 		sep()
 	}
 }

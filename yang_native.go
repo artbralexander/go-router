@@ -37,7 +37,7 @@ type yShape struct {
 // when it has a string field of that name and nothing says otherwise in yIndexed).
 var yKeys = map[string][]string{
 	"NBARInterface": {"interface"}, "NBARCount": {"application"},
-	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "SRFlexMap": {"algorithm"}, "FlexAlgoConfig": {"algorithm"}, "AffinityBit": {"name"}, "PerfMeasureIface": {"interface"}, "LinkSRLG": {"interface"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
+	"RPKIServer": {"address", "port"}, "SRMap": {"prefix"}, "SRTESegment": {"index"}, "SRTEPath": {"preference"}, "SRTEListRef": {"segment_list"}, "SRFlexMap": {"algorithm"}, "FlexAlgoConfig": {"algorithm"}, "AffinityBit": {"name"}, "PerfMeasureIface": {"interface"}, "LinkSRLG": {"interface"}, "AAAGroup": {"type", "name"}, "AggregateConfig": {"prefix"}, "ListenRange": {"prefix"},
 	"NeighborConfig": {"address"}, "CHMailServer": {"address"}, "DDNSInterface": {"interface"}, "DHCPOptionConf": {"code"},
 	"DHCPArchBoot": {"arch"}, "DHCPRouteConf": {"prefix"}, "DNSNameList": {"number"}, "EEMAction": {"label"},
 	"EVPNSegment": {"id"}, "EVPNVNIConf": {"vni"}, "MACAccessGroup": {"interface"}, "NATSourceRule": {"rule"},

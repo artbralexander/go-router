@@ -23,6 +23,7 @@ at once.
 - [How SIDs are advertised and used](#how-sids-are-advertised-and-used)
 - [OSPFv3](#ospfv3)
 - [Flexible algorithms](#flexible-algorithms)
+- [Policies](#policies)
 - [Conflicts](#conflicts)
 - [Forwarding backends](#forwarding-backends)
 - [Restarts](#restarts)
@@ -326,6 +327,138 @@ lost, and whether the algorithm runs; `... topology flex-algo N` the paths to th
 `... rib flex-algo N` the prefixes. The labels are in `show mpls forwarding-table`, as
 `192.0.2.4/32 algo 128`.
 
+## Policies
+
+A segment routing policy (RFC 9256) sends chosen traffic another way than the IGP's shortest
+path: over a list of segments, each a label of this network. A policy has a **colour** and an
+**end point**. A BGP route takes it when the route carries the colour, as an extended
+community, and its next hop is the end point. Nothing else changes: no tunnel interface, no
+state in the routers on the way.
+
+```
+segment-routing mpls
+!
+segment-routing traffic-eng
+ segment-list name VIA-P2
+  index 10 mpls label 16003                 ! the node SID of P2
+  index 20 mpls label 16004                 ! then that of PE2
+ policy TO-PE2
+  color 10 end-point ipv4 192.0.2.4
+  binding-sid mpls 15001                    ! optional
+  candidate-paths
+   preference 200
+    explicit segment-list VIA-P2
+   preference 100
+    dynamic
+!
+route-map GOLD permit 10
+ set extcommunity color 10
+router bgp 65000
+ address-family vpnv4 unicast
+  neighbor 192.0.2.4 route-map GOLD in
+```
+
+The colour can be set by the router that announces the route (`route-map ... out`), as is
+usual, or here on receipt. Check with `show segment-routing traffic-eng policy`.
+
+There are no policies unless you configure or receive one, and a colour without a policy
+means nothing.
+
+### Candidate paths
+
+A policy may have several candidate paths. The valid one with the highest preference is used;
+between equals one of the configuration goes before one of BGP, then the lower originator (AS,
+router ID), then the higher discriminator. The next best takes over when it becomes invalid.
+
+| Path | Meaning |
+|---|---|
+| `explicit segment-list NAME [weight W]` | The labels of the list. Several lists in one path share the traffic by weight. |
+| `dynamic` | The end point's own node SID: the IGP's path, but as a policy with a binding SID, and the usual last resort below explicit paths |
+| `dynamic` with `constraints`, `segments`, `algorithm N` | The end point's SID of a [flexible algorithm](#flexible-algorithms): the way with the lowest delay, or without certain links |
+
+`metric`, `type te` or `type delay` only works together with an algorithm that has this
+metric: the router does not compute paths by itself.
+
+A segment is a label (`mpls label L`) or the link to a neighbor (`mpls adjacency ADDRESS`, the
+neighbor's address on the link). Adjacency SIDs change when a router restarts, so name the link
+by its address. For a link of this router that always works. For one between other routers the
+IGP must tell the address: IS-IS does, OSPFv2 where there is a single point-to-point link
+between the two.
+
+A segment list is valid while the router knows how to reach its **first** segment. What
+happens to the labels behind it is not checked: RFC 9256 leaves that to whoever wrote the list. If the
+first segment has fast reroute, the policy uses its repair path too.
+
+### Which traffic takes a policy
+
+- IPv4 and IPv6 unicast, [VPNv4/VPNv6](vrf-vpn.md) and labeled unicast routes of BGP, also as
+  swaps at an inter-AS border and as transport for routes that resolve through a coloured
+  labeled unicast route. With several colours the highest counts.
+- Packets that arrive with the **binding SID**, from any router: one label for the whole list.
+  Take it from the local block (`binding-sid mpls 15001`), so that it survives a restart;
+  without the command the policy gets a dynamic label. A label somebody else holds, or one of
+  the global block, is refused and the policy works without a binding SID.
+
+**The order** of what can lead to a BGP next hop is: the policy of the route's colour, then a
+[traffic engineering tunnel](mpls-te.md), then the label switched path of LDP or segment
+routing.
+
+**When a policy is down** (no valid path, `shutdown`, an unknown end point), its routes go
+where they would go without it, as on IOS XE. The change is logged once with the reason, and
+the show command says so. Traffic that must not take the IGP's path under any circumstances
+needs something else: `steering invalid drop` is not implemented. The next hop must be reachable
+in the IGP in any case: a policy makes no route valid.
+
+### Policies from BGP
+
+A controller can send policies over BGP (SAFI 73, RFC 9830). The router uses them and passes
+them on; it does not originate any.
+
+```
+router bgp 65000
+ neighbor 192.0.2.99 remote-as 65000
+ address-family ipv4 sr-policy
+  neighbor 192.0.2.99 activate
+ address-family ipv6 sr-policy
+  neighbor 192.0.2.99 activate
+```
+
+- Only from neighbors with the family activated. Whoever can send policies decides where your
+  traffic goes: activate it for your controllers and route reflectors only, and use
+  `neighbor X maximum-prefix` there. Of all policies together the first 2000 are used; the show
+  command says how many are not.
+- A route is **for this router** if one of its route targets is `ROUTER-ID:anything` (type IPv4
+  address), or if it has the community `NO_ADVERTISE` and no route target. The others are only
+  passed on. `show bgp ipv4 sr-policy` has a column for it.
+- They are passed on to internal neighbors only, never to an external one.
+- A route with neither a route target of type IPv4 address nor `NO_ADVERTISE`, or without a well-formed Tunnel
+  Encapsulation attribute, is treated as withdrawn (RFC 9830 section 5). The session stays.
+- Paths from BGP join a configured policy with the same colour and end point.
+- Read: preference, binding SID and its S flag (no path without it), segment lists of labels (type A) with
+  weights, names. A list with a segment of another type is shown as not usable, and so
+  is a path with a sub-TLV this router does not know, or with an SRv6 binding SID. The Explicit
+  NULL policy and the priority are accepted and have no effect.
+
+### How many labels
+
+A segment list has at most 12 segments. With the labels of the route under it (VPN, labeled
+unicast) this stays below what the backends can push: 30 labels in Linux, 16 in VPP. The
+[eBPF fast path](mpls-ebpf.md) pushes 3. It is only asked for binding SIDs, because routes are
+always labelled by the kernel or VPP; a binding SID with more than 3 labels is left to
+the kernel, and `show mpls acceleration errors` says so. Routers in the way must read deep
+enough for load balancing, and the neighbors' MTU must have room for 4 bytes per label.
+
+### What is not there
+
+- Originating policies in BGP, and `steering invalid drop`.
+- The null end point (0.0.0.0) and the colour-only bits of the community (`CO`, RFC 9830 section 3).
+- Other segment types than labels, SRv6 binding SIDs, the I flag, the ENLP and priority of
+  BGP policies.
+- Static routes, IGP routes, pseudowires, EVPN over MPLS and multicast VPNs do not take policies.
+- IPv6 packets without a label of their own under them do not take a policy with an IPv4 end
+  point (and the reverse), because the last router might not expect them.
+- Policies in VRFs; per-flow steering.
+
 ## Conflicts
 
 Two prefixes with one SID, or two SIDs for one prefix, are configuration errors somewhere in
@@ -384,13 +517,16 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show isis flex-algo [N]`, `show ip ospf flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
 | `show isis topology flex-algo N`, `show ip ospf topology flex-algo N` | Paths to the routers that take part |
 | `show isis rib flex-algo N`, `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs with metric and paths |
+| `show segment-routing traffic-eng policy [all]`, `... policy name NAME`, `... policy summary` | [Policies](#policies): state and reason, binding SID, candidate paths with their labels, next hops |
+| `show bgp ipv4\|ipv6 sr-policy` | Policies in BGP, and which are for this router |
 | `show mpls forwarding-table` | The label table; a label that ends here has no next hop |
 | `show mpls interfaces` | `Yes (SR)`: segment routing takes labels from the interface |
 
 Flags of a prefix SID: `R` passed on from another level or protocol, `N` names a router, `P`
 do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 
-`GET /api/segment-routing` has all of it, with each node's links and adjacency SIDs.
+`GET /api/segment-routing` has all of it, with each node's links and adjacency SIDs;
+`GET /api/segment-routing/policies` has the policies.
 
 ## Limits
 
@@ -400,7 +536,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
   configuration with it is refused. A VRF's address family of `router ospfv3` ignores the
   command of its process.
-- No SR policies. Strict SPF SIDs (algorithm 1) and SIDs advertised as an
+- What policies leave out is [with them](#what-is-not-there). Strict SPF SIDs (algorithm 1) and SIDs advertised as an
   absolute label are read and not used.
 - Flexible algorithms: no fast reroute in an algorithm (it converges with SPF); no mapping
   server entries for one; no delay measurement; not over OSPF virtual or sham links. In
@@ -422,6 +558,10 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [sr.go](../sr.go), [sr_unit.go](../sr_unit.go) | The manager (`SR`), its reconciler unit, the LDP hand-over, status |
 | [sr_rib.go](../sr_rib.go) | How the RIB combines LDP's labels and segment routing's |
 | [ios_sr.go](../ios_sr.go), [cli_sr.go](../cli_sr.go) | Grammar and show commands |
+| [srte_config.go](../srte_config.go), [cli_srte.go](../cli_srte.go) | Policies: model, validation and grammar; show commands and API |
+| [srte.go](../srte.go) | `srteCompute`: configured and received candidate paths and the label table to active paths, pure; the manager's part in `SR.Run`, binding SIDs |
+| [srte_rib.go](../srte_rib.go) | Colours, and the policy as the first choice for a next hop |
+| [bgp_srpolicy.go](../bgp_srpolicy.go) | SAFI 73: codec, which routes are malformed and which are for this router |
 | [flexalgo.go](../flexalgo.go) | Flexible algorithms, pure: definitions, election, link attributes and their codec, which links a definition allows, SPF |
 | [flexalgo_isis.go](../flexalgo_isis.go), [flexalgo_ospf.go](../flexalgo_ospf.go) | The same in each IGP: what is advertised, the graph from the database, prefixes; the result goes into `srView.Flex` |
 | [flexalgo_config.go](../flexalgo_config.go), [cli_flexalgo.go](../cli_flexalgo.go) | Model, validation and grammar; show commands |
@@ -448,6 +588,15 @@ non-backbone area with the highest ID that reaches the ASBR, then the backbone.
 `TestFlex...` compares the paths with a brute-force search in random networks and follows
 packets label by label.
 
+**Policies.** `SR.Run` computes them on the label table it is about to write, repair paths
+included, so a policy moves together with its first segment. The outcome is an atomic
+snapshot that the RIB reads with its own lock held (`policyPaths`). A route keeps its colour
+(`Route.Color`, `PathNH.Color`); `resolveRoute` and `TransportColor` ask for the policy first,
+and `Relabel` resolves the routes again when a policy changes. The kernel never sees a colour
+(`plainColor`). The choice between candidate paths does not depend on which one was in use
+(RFC 9256 allows to prefer it), so that the same inputs always give the same path. BGP hands
+its candidates over with its own lock held: `setBGPPolicy` only stores.
+
 **Cost for an old configuration:** none. Without `segment-routing mpls` no block is taken and
 the IGPs send the same bytes as before.
 
@@ -460,7 +609,9 @@ segment routing. `bash lab/sr/verify.sh` is the control plane part, which needs 
 kernel. `bash lab/ospf6sr/verify.sh` is OSPFv3 with freeRtr (sparse) and Holo (extended LSAs
 only, IPv6 and IPv4). `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.sh sr` send labelled packets
 through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
-link failure costs with fast reroute. See [operations.md](operations.md#segment-routing-lab).
+link failure costs with fast reroute; policies have a section there: steering of IPv4 and VPN routes, binding
+SIDs, weights, more labels than the fast path pushes, and a policy that goes down. The labs for
+flexible algorithms and for traffic engineering tunnels have a policy too. See [operations.md](operations.md#segment-routing-lab).
 
 `bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
 see [operations.md](operations.md#flexible-algorithms-lab).

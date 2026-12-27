@@ -128,6 +128,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"cgnat state":          {[]byte(`{"subscribers":[{"pool":"P","inside":"10.0.0.1","address":"198.51.100.1","blocks":[{"global":"198.51.100.1","first":1024,"size":64,"since":"2026-01-02T03:04:05Z"}]}]}`)},
 		"address list":         {[]byte("192.0.2.0/24 # x\n198.51.100.1 - 198.51.100.9\n"), []byte("192.0.2.1,192.0.2.9,DE\n"), []byte(`{"a":[{"b":"192.0.2.1"}]}`)},
 		"dns blocklist":        {[]byte("0.0.0.0 ads.example\n||ads.example^\n@@||a.example^\n"), []byte("ads.example\n*.b.example\n")},
+		"sr policy":            {encodeSRPolicyAttr(srpTestPolicy())},
+		"sr policy routes":     {appendSRPolicyNLRI(nil, srPolicyNLRI(1, srteKey{10, ip("192.0.2.5")})), appendSRPolicyNLRI(nil, srPolicyNLRI(1, srteKey{10, ip("2001:db8::5")}))},
 		"tunnel encap":         {mustAttr(t, testSite())},
 		"upgrade package":      {signedPackage(t, "2.0", 5, nil, 1)},
 		"upgrade key":          {[]byte(testPubPEM(1)), []byte(upgradeKeyText(testPub(1)))},

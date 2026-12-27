@@ -36,6 +36,8 @@ type bgpLocalLabel struct {
 	// null, or a route received without a label).
 	NH  netip.Addr
 	Out []uint32
+	// Color: the route's, which may lead into a segment routing policy (srte_rib.go)
+	Color uint32
 
 	users map[*session]bool // the neighbors it is advertised to
 }
@@ -77,9 +79,9 @@ func labelOwnerOf(n nlri) string {
 }
 
 // swapOf is where a binding for best sends packets.
-func swapOf(n nlri, best *bgpPath) (netip.Addr, []uint32) {
+func swapOf(n nlri, best *bgpPath) (netip.Addr, []uint32, uint32) {
 	if best.src == nil { // originated here for a route the RIB forwards elsewhere
-		return n.Prefix.Addr(), nil
+		return n.Prefix.Addr(), nil, 0
 	}
 	nh := best.Attrs.NextHop.Unmap()
 	if !nh.IsValid() && best.Attrs.LinkLocal.IsValid() {
@@ -91,7 +93,7 @@ func swapOf(n nlri, best *bgpPath) (netip.Addr, []uint32) {
 			out = append(out, v)
 		}
 	}
-	return nh, out
+	return nh, out, routeColor(best.Attrs.ExtCommunities)
 }
 
 func (l *bgpLabels) signal() {
@@ -106,10 +108,10 @@ func (l *bgpLabels) signal() {
 func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	nh, out := swapOf(n, best)
+	nh, out, color := swapOf(n, best)
 	if e := l.byNLRI[n]; e != nil {
-		if e.NH != nh || !slices.Equal(e.Out, out) {
-			e.NH, e.Out = nh, out
+		if e.NH != nh || !slices.Equal(e.Out, out) || e.Color != color {
+			e.NH, e.Out, e.Color = nh, out, color
 			l.signal()
 		}
 		e.users[s] = true
@@ -124,7 +126,7 @@ func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 		}
 		return 0, false
 	}
-	l.byNLRI[n] = &bgpLocalLabel{Label: v, N: n, NH: nh, Out: out, users: map[*session]bool{s: true}}
+	l.byNLRI[n] = &bgpLocalLabel{Label: v, N: n, NH: nh, Out: out, Color: color, users: map[*session]bool{s: true}}
 	l.signal()
 	return v, true
 }
@@ -213,8 +215,8 @@ func (l *bgpLabels) follow(n nlri, best *bgpPath, fwd bool) {
 		l.signal()
 		return
 	}
-	if nh, out := swapOf(n, best); e.NH != nh || !slices.Equal(e.Out, out) {
-		e.NH, e.Out = nh, out
+	if nh, out, color := swapOf(n, best); e.NH != nh || !slices.Equal(e.Out, out) || e.Color != color {
+		e.NH, e.Out, e.Color = nh, out, color
 		l.signal()
 	}
 }

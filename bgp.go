@@ -60,6 +60,9 @@ type BGP struct {
 	// onMVPN is the same for the routes of multicast VPNs and for unicast VPN routes, which
 	// tell behind which PE a source is (mvpn.go).
 	onMVPN func(n nlri, best *bgpPath)
+	// onSRPolicy is called (with mu held) with the best path of a segment routing policy
+	// that is for this router, or nil (bgp_srpolicy.go).
+	onSRPolicy func(n nlri, c *srteBGPCand)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
 	pol   *routePolicy
 	netRM map[netip.Prefix]string
