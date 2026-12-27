@@ -384,7 +384,7 @@ policies() {
 	wait_for 60 "the link is back, and the policy" says "Status: up" policy
 	seen a eth0 p4 10 198.18.1.1
 	check "through a again" has "198.51.100.10 > 198.18.1.1: ICMP echo request"
-	[ $fail = $f0 ] || { head -6 /tmp/cap.bad; cli -c "show segment-routing traffic-eng policy" -c "show ip route" -c "show mpls forwarding-table" -c "show ip bgp summary" -c "show running-config"; grep -iE "msg=.*(bfd|adjacency|neighbor|session)" /tmp/router.log | tail -25; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	[ $fail = $f0 ] || { head -6 /tmp/cap.bad; cli -c "show segment-routing traffic-eng policy" -c "show ip route" -c "show mpls forwarding-table" -c "show ip bgp summary" -c "show running-config"; nbrlog; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
 	bgp_d_off
 	wait_for 10 "without policies their label is gone" lacks "^15001 " cli -c "show mpls forwarding-table"
 	lsend 203.0.113.4 16004
@@ -399,6 +399,8 @@ ready() {
 	! mine || { fib_via 16104 1 && p6 10 2001:db8:d::4 1 && p6 11 2001:db8:d::4 1; }
 }
 silent() { for x in s e; do ip link set br1-$x type bridge_slave isolated $1; done; }
+# nbrlog: what happened to the neighbors, for a check that lost packets
+nbrlog() { echo "neighbors, in the logs of s and e:"; grep -iE "msg=.*(bfd|adjacency|neighbor|session|circuit)" /tmp/router.log | tail -25; tail -n 15 /tmp/frr-e-isisd.log /tmp/frr-e-ospfd.log 2>/dev/null; }
 lost() { sed -nE 's/^([0-9]+) packets transmitted, ([0-9]+) .*received.*/\1 \2/p' "$1" | { read -r t r; echo $((t - r)); }; }
 # measure NAME carrier|silent: h1 pings d every 10 ms while br1 fails that way. l10: packets
 # s labels, l11: labelled packets; with IS-IS the worse of IPv4 and IPv6
@@ -459,10 +461,10 @@ for IGP in ${IGPS:-isis ospf}; do
 	wait_for 90 "$IGP: routes and labels, h1 reaches d with both" sh -c 'label_out() { bgprouter cli -c "show mpls forwarding-table" | awk -v l=$1 "\$1 == l"; }; label_out 16004 | grep -q "${I}1" && [ -n "$(label_out 16002)" ] && [ -n "$(label_out 16003)" ]'
 	lsend 203.0.113.4 16004; mine && lsend 2001:db8:d::4 16104
 	wait_for 60 "$IGP: h1 reaches d with s's label and its own" ready || {
-		cli -c "show mpls forwarding-table" -c "show ip route" -c "show segment-routing mpls state"; vtysh -N e -c "show mpls table"; echo "neighbors in s's log:"; grep -iE "msg=.*(bfd|adjacency|neighbor|session)" /tmp/router.log | tail -25; tail -5 /tmp/router.log; } 2>&1 | sed 's/^/    | /'
+		cli -c "show mpls forwarding-table" -c "show ip route" -c "show segment-routing mpls state"; vtysh -N e -c "show mpls table"; nbrlog; tail -5 /tmp/router.log; } 2>&1 | sed 's/^/    | /'
 	f0=$fail
 	forwarding
-	[ $fail = $f0 ] || { echo "the last capture that lacked something:"; head -8 /tmp/cap.bad; cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
+	[ $fail = $f0 ] || { echo "the last capture that lacked something:"; nbrlog; head -8 /tmp/cap.bad; cli -c "show mpls forwarding-table" -c "show mpls forwarding backend" -c "show dataplane"; [ "$B" = vpp ] && { V show mpls fib | head -150; V show errors; V show mpls interface; }; } 2>&1 | cut -c1-180 | sed 's/^/    | /'
 	policies
 	reroute
 	kill $pid; wait $pid 2>/dev/null
