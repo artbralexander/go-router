@@ -338,7 +338,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(ptpShowNode()).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), oamShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(ptpShowNode()).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -602,6 +602,7 @@ func cliTree() *cliNode {
 			dot1xClearNode(),      // port access control (cli_dot1x.go)
 			errDisableClearNode(), // errdisable.go
 			cdpClearNode(),        // cdp.go
+			oamClearNode(),        // Ethernet OAM (cli_cfm.go)
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go

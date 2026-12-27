@@ -113,6 +113,7 @@ func applyL2With(cfg *Config, run l2Runner) error {
 func planL2Held(cfg *Config, st l2State, index func(string) int) ([]l2Cmd, error) {
 	cfg = dot1xOverlay(cfg)
 	st.Held, st.Fenced = dot1xHeld(cfg, index, mhHeld(cfg)), pvlanFence.get()
+	st.Rings = erpsFence.get(index)
 	for p := range errDisabled.held() { // errdisable.go
 		if st.Held == nil {
 			st.Held = map[string]bool{}

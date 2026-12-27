@@ -302,6 +302,7 @@ snmp-server vrf mgmt                            ! answer only in this VRF; repea
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
 snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server enable traps ethernet cfm alarm     ! Ethernet CFM defects (dot1agCfmFaultAlarm)
 snmp-server enable traps ipsla                  ! reactions of ip sla operations (rttMonNotification)
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
@@ -696,7 +697,8 @@ and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or br
 interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
-`spanning-tree`, `storm-control`, `lldp`, `cdp` and `udld`; `private-vlan` is offered on VLAN
+`spanning-tree`, `storm-control`, `lldp`, `cdp`, `udld` and `ethernet` (which subinterfaces
+take too); `private-vlan` is offered on VLAN
 interfaces only. In BGP, `address-family ipv4` takes only IPv4 `network`
 prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn`, `l2vpn vpls` and `link-state`
 families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
@@ -1338,9 +1340,18 @@ ip sla 14
  path-echo 192.0.2.10
 ip sla 15
  dns www.example.com name-server 192.0.2.53
-ip sla 16
- twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 16                                       ! between two MEPs of Ethernet CFM (ethernet-oam.md)
+ ethernet y1731 delay DMM domain CUSTOMER vlan 10 mpid 3 cos 5 source mpid 1
+  frame interval 100                            ! ms, default 1000
+  frame size 128                                ! octets, default 64
+  aggregate interval 60                         ! seconds, default 900
+  max-delay 1000                                ! ms, default 5000
+  clock sync                                    ! both clocks agree: one-way delay
 ip sla 17
+ ethernet y1731 loss SLM domain CUSTOMER vlan 10 mac-address 0200.0000.0001
+ip sla 18
+ twamp 192.0.2.10 control-port 862 source-port 6000 num-packets 50 interval 20   ! a TWAMP server
+ip sla 19
  twamp-light 192.0.2.10 862 reflector-mode stateful num-packets 50 interval 20   ! TWAMP Light or STAMP; or stateless
 !
 ip sla reaction-configuration 11 react packetLossSD threshold-value 2 1 threshold-type xOfy 2 3 action-type trapAndTrigger
@@ -1374,7 +1385,9 @@ ip sla responder twamp-light test-session 2 local-ip 192.0.2.1 local-port 5000 r
 
 JSON: in `ip_sla` also `source_port`, `control_disabled`, `num_packets`, `interval_ms`, `codec`,
 `advantage_factor`, `name_server`, `request_data_size`, `tos`, `verify_data`, `tag`,
-`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`;
+`hours_of_statistics_kept`, `history_lives_kept`, `history_buckets_kept`, `history_filter`,
+`ethernet` (`domain`, `vlan`, `port`, `service`, `mpid`, `mac`, `cos`, `source_mpid`, `frame_interval`,
+`frame_size`, `aggregate_interval`, `max_delay`, `clock_sync`);
 `ip_sla_reactions` (`ip_sla`, `react`, `threshold_upper`, `threshold_lower`, `threshold_type`,
 `x`, `y`, `action_type`), `ip_sla_triggers` (`ip_sla`, `target`), `ip_sla_key_chain`,
 `ip_sla_responder` (`enabled`, `vrf`, `vrfs`, `ports` with `type`, `address`, `port`, `vrf`).
@@ -5961,7 +5974,7 @@ are off by default:
 | `monitor session N source interface IF\|vlan V [rx\|tx\|both]`, `... filter vlan LIST`, `... destination interface IF [encapsulation replicate]`, `... description TEXT` | `monitor_sessions` |
 | `monitor session N type erspan-source\|erspan-destination` with `source`, `filter vlan`, `header-type 3`, `destination` (`erspan-id`, `ip address`, `origin ip address`, `vrf`, `ip ttl`, `ip dscp`, `mtu`), `[no] shutdown` | the same, `erspan` |
 | on ports: `storm-control broadcast\|multicast\|unicast level [bps\|pps] RISING [FALLING]`, `storm-control action shutdown\|trap` | `storm_control` |
-| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|all`, `errdisable recovery interval S` | `errdisable` |
+| `errdisable recovery cause psecure-violation\|storm-control\|udld\|bpduguard\|security-violation\|coa-disable\|oam-remote-failure\|link-monitor-failure\|all`, `errdisable recovery interval S` | `errdisable` |
 | in `vlan N`: `private-vlan primary\|isolated\|community`, `private-vlan association LIST` | `l2.vlans[].private`, `private_association` |
 | on ports: `switchport mode private-vlan host\|promiscuous`, `switchport private-vlan host-association P S`, `switchport private-vlan mapping P LIST`; on `vlanN`: `private-vlan mapping LIST` | `l2.ports[]`, `l2.private_vlan_svis` |
 | `cdp run`, `cdp timer S`, `cdp holdtime S`, `no cdp advertise-v2`; on ports `[no] cdp enable` | `cdp` |
@@ -5980,6 +5993,73 @@ interface eth1
  storm-control broadcast level pps 1k
  storm-control action shutdown
  udld port
+```
+
+[Ethernet OAM](ethernet-oam.md) watches an Ethernet service from end to end. In JSON it is
+`ethernet_cfm`:
+
+| Command | JSON |
+|---|---|
+| `ethernet cfm global`, `ethernet cfm ieee` | `enabled`, `ieee` |
+| `ethernet cfm domain NAME level 0-7`; in it `id null\|dns NAME\|mac H.H.H N`, `mep archive-hold-time MIN`, `mip auto-create [lower-mep-only]` | `domains[]`: `id`, `archive_hold_time`, `mip_auto_create` |
+| in a domain `service NAME\|vlan-id N\|vpn-id OUI:N\|icc CODE ID vlan V\|port\|bridge-domain N\|xconnect [direction down]` | `domains[].services[]` |
+| in a service `continuity-check`, `continuity-check interval 100ms\|1s\|10s\|1m\|10m`, `continuity-check loss-threshold N`, `continuity-check static rmep`, `mep mpid N`, `maximum meps N`, `mip auto-create [lower-mep-only\|none]`, `cos N` | the same |
+| on ports: `ethernet cfm mep domain D mpid N vlan V\|port\|service NAME`, `ethernet cfm mip level N [vlan LIST]` | `meps`, `mips` |
+| `ethernet cfm alarm notification KIND`, `ethernet cfm alarm delay\|reset MS` | `alarm` |
+| `ethernet cfm traceroute cache size N\|hold-time MIN` | `traceroute_cache_size`, `traceroute_cache_hold` |
+
+```
+ethernet cfm global
+ethernet cfm domain CUSTOMER level 5
+ service S10 vlan 10
+  continuity-check
+  continuity-check interval 1s
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ ethernet cfm mep domain CUSTOMER mpid 1 vlan 10
+```
+
+[Link OAM](ethernet-oam.md#link-oam) (802.3ah) on an interface is `ethernet_oam`, with one entry in `ports` per interface:
+
+| Command | JSON |
+|---|---|
+| `ethernet oam` | `enabled` |
+| `ethernet oam mode active\|passive` | `passive` |
+| `ethernet oam max-rate N`, `ethernet oam min-rate S`, `ethernet oam timeout S` | `max_rate`, `min_rate`, `timeout` |
+| `no ethernet oam link-monitor on` | `no_monitor` |
+| `ethernet oam link-monitor frame\|frame-period\|frame-seconds\|receive-crc window N`, `... threshold low N`, `... threshold high N\|none` | `frame`, `frame_period`, `frame_seconds`, `receive_crc`, each with `window`, `low`, `high` |
+| `ethernet oam link-monitor high-threshold action error-disable-interface` | `high_threshold_disable` |
+| `ethernet oam remote-failure critical-event\|dying-gasp\|link-fault action error-disable-interface` | `remote_failure_disable` |
+| `ethernet oam remote-loopback supported`, `ethernet oam remote-loopback timeout S` | `remote_loopback`, `remote_loopback_timeout` |
+
+```
+interface eth1
+ ethernet oam
+ ethernet oam link-monitor frame threshold high 100
+ ethernet oam link-monitor high-threshold action error-disable-interface
+ ethernet oam remote-failure dying-gasp action error-disable-interface
+```
+
+[Ring protection](ethernet-oam.md#ring-protection) (G.8032) is `ethernet_ring`. VLANs of the ring ports that no line names do not pass:
+
+| Command | JSON |
+|---|---|
+| `ethernet ring g8032 profile NAME`; in it `timer guard MS`, `timer hold-off S`, `timer wtr MIN`, `non-revertive` | `profiles[]`: `guard_ms`, `hold_off_ms`, `wtr_minutes`, `non_revertive` |
+| `ethernet ring g8032 RING`; in it `open-ring`, `tcn-propagation`, `exclusion-list vlan-ids LIST` | `rings[]`: `open_ring`, `tcn_propagation`, `exclusion_vlans` |
+| in a ring `port0 interface IF`, `port1 interface IF\|none`; below a port `monitor track N` | `port0`, `port1`: `interface`, `none`, `track` |
+| in a ring `instance N`; in it `description TEXT`, `profile NAME`, `rpl port0\|port1 owner\|neighbor`, `inclusion-list vlan-ids LIST` | `instances[]`: `description`, `profile`, `rpl_port`, `rpl_role`, `vlans` |
+| in an instance `aps-channel`; in it `vlan N`, `level N` | `aps_vlan`, `aps_level` |
+
+```
+ethernet ring g8032 METRO
+ port0 interface eth1
+ port1 interface eth2
+ instance 1
+  rpl port1 owner
+  inclusion-list vlan-ids 10,20
+  aps-channel
+   vlan 99
 ```
 
 Protection against rogue hosts on switch and bridge-group ports, described in

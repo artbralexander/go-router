@@ -28,7 +28,7 @@ import (
 type IPSLAConfig struct {
 	ID int `json:"id"`
 	// Type is "icmp-echo", "tcp-connect", "http-get", "udp-echo", "udp-jitter",
-	// "icmp-jitter", "path-echo" or "dns".
+	// "icmp-jitter", "path-echo", "dns", "ethernet-delay" or "ethernet-loss".
 	Type string `json:"type"`
 	// Target is the address probed, the URL for http-get, the name for dns.
 	Target string `json:"target"`
@@ -60,7 +60,7 @@ type IPSLASchedule struct {
 // TrackConfig is one "track N" object.
 type TrackConfig struct {
 	ID int `json:"id"`
-	// Type is "ip-sla", "interface", "ip-route" or "list".
+	// Type is "ip-sla", "interface", "ip-route", "ethernet-cfm" or "list".
 	Type string `json:"type"`
 	// ip-sla: the operation, and "reachability" (OK or over threshold is up, the
 	// default) or "state" (only OK is up).
@@ -71,6 +71,11 @@ type TrackConfig struct {
 	// ip-route: up while the VRF's RIB has a usable route covering Route.
 	Route string `json:"route,omitempty"`
 	VRF   string `json:"vrf,omitempty"`
+	// ethernet-cfm: up while the remote MEP is heard, or with MPID 0 while the service has
+	// no defect (cfm_engine.go).
+	CFMDomain  string `json:"cfm_domain,omitempty"`
+	CFMService string `json:"cfm_service,omitempty"`
+	CFMMPID    int    `json:"cfm_mpid,omitempty"`
 	// list: "and" or "or" over Objects.
 	ListOp  string            `json:"list_op,omitempty"`
 	Objects []TrackListObject `json:"objects,omitempty"`
@@ -94,6 +99,9 @@ const (
 )
 
 func (s IPSLAConfig) frequency() time.Duration {
+	if s.Ethernet != nil {
+		return s.Ethernet.aggregate()
+	}
 	if s.Frequency == 0 {
 		return slaDefaultFrequency * time.Second
 	}
@@ -102,6 +110,9 @@ func (s IPSLAConfig) frequency() time.Duration {
 
 // timeout defaults to 5 s, or what the frequency leaves when that is shorter.
 func (s IPSLAConfig) timeout() time.Duration {
+	if s.Ethernet != nil {
+		return s.Ethernet.timeout()
+	}
 	if s.Timeout == 0 {
 		return min(slaDefaultTimeout*time.Millisecond, max(s.frequency()-s.stream(), time.Millisecond))
 	}
@@ -147,8 +158,12 @@ func (s IPSLAConfig) check() error {
 		if s.Port != 0 {
 			return fmt.Errorf("%s: give the port in the URL", where)
 		}
+	case slaEthDelay, slaEthLoss:
+		if err := s.checkEthernet(where); err != nil {
+			return err
+		}
 	case "":
-		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo, dns, twamp or twamp-light)", where)
+		return fmt.Errorf("%s: no operation type (icmp-echo, tcp-connect, http get, udp-echo, udp-jitter, icmp-jitter, path-echo, dns, twamp, twamp-light or ethernet y1731)", where)
 	default:
 		var err error
 		if v6, err = s.checkType(where); err != nil {
@@ -258,6 +273,11 @@ func (t TrackConfig) check() error {
 			seen[o.ID] = true
 		}
 		err = only(t.SLA == 0 && t.SLAMode == "" && t.Interface == "" && t.Route == "" && t.VRF == "", "ip sla, interface, route or vrf")
+	case "ethernet-cfm":
+		if t.CFMDomain == "" || t.CFMService == "" || t.CFMMPID < 0 || t.CFMMPID > cfmMaxMPID {
+			return fmt.Errorf("%s: needs a domain, a service and a MEP ID of at most %d", where, cfmMaxMPID)
+		}
+		err = only(t.SLA == 0 && t.SLAMode == "" && t.Interface == "" && t.Route == "" && t.VRF == "" && t.ListOp == "" && len(t.Objects) == 0, "ip sla, interface, route, vrf or list")
 	case "":
 		return fmt.Errorf("%s: no type", where)
 	default:
@@ -647,7 +667,7 @@ func sameTrackSource(a, b TrackConfig) bool {
 
 func (t *Tracker) newOp(s IPSLAConfig) *slaOp {
 	op := &slaOp{cfg: s}
-	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.Target, VRF: s.VRF, Tag: s.Tag, Port: s.Port, State: "pending", Code: slaUnknown,
+	op.st = SLAStatus{ID: s.ID, Type: s.Type, Target: s.target(), VRF: s.VRF, Tag: s.Tag, Port: s.Port, State: "pending", Code: slaUnknown,
 		Frequency: int(s.frequency().Seconds()), Timeout: int(s.timeout().Milliseconds()), Threshold: int(s.threshold().Milliseconds())}
 	return op
 }
@@ -749,7 +769,7 @@ func (t *Tracker) record(op *slaOp, start time.Time, res slaResult) {
 	t.mu.Unlock()
 	t.fire(fired)
 	if prev != res.code {
-		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.Target, "code", res.code, "detail", res.err)
+		t.log.Info("ip sla return code changed", "sla", op.cfg.ID, "target", op.cfg.target(), "code", res.code, "detail", res.err)
 	}
 	t.Evaluate()
 }
@@ -761,13 +781,15 @@ func (t *Tracker) Evaluate() {
 	// read the links and RIBs before taking t.mu: they take their own locks
 	t.mu.Lock()
 	var ifs []string
-	var routes []TrackConfig
+	var routes, cfms []TrackConfig
 	for _, o := range t.tracks {
 		switch o.cfg.Type {
 		case "interface":
 			ifs = append(ifs, o.cfg.Interface)
 		case "ip-route":
 			routes = append(routes, o.cfg)
+		case "ethernet-cfm":
+			cfms = append(cfms, o.cfg)
 		}
 	}
 	link := t.link
@@ -783,6 +805,10 @@ func (t *Tracker) Evaluate() {
 	routeUp := map[int]bool{}
 	for _, c := range routes {
 		routeUp[c.ID] = t.routeReachable(c)
+	}
+	cfmUp := map[int]bool{}
+	for _, c := range cfms {
+		cfmUp[c.ID] = cfmRT.trackUp(c)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -819,6 +845,8 @@ func (t *Tracker) Evaluate() {
 			}
 		case "ip-route":
 			raw = routeUp[id]
+		case "ethernet-cfm":
+			raw = cfmUp[id]
 		case "list":
 			raw = o.cfg.ListOp == "and"
 			for _, m := range o.cfg.Objects {

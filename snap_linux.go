@@ -8,13 +8,20 @@ import (
 )
 
 type snapPacket struct {
-	s   *sockFD
-	idx int
+	s     *sockFD
+	idx   int
+	group mac6
 }
 
-// openSNAPConn opens a packet socket for the frames to 01:00:0c:cc:cc:cc. It asks for
-// every protocol: only such sockets see a frame before the bridge takes it.
+// openSNAPConn opens a packet socket for the frames to 01:00:0c:cc:cc:cc.
 func openSNAPConn(i snapIface) (snapConn, error) {
+	return openGroupConn(i, mac6(snapMulticast), snapFilter())
+}
+
+// openGroupConn opens a packet socket on a port for the frames to a group address that a
+// filter lets through. It asks for every protocol: only such sockets see a frame before
+// the bridge takes it.
+func openGroupConn(i snapIface, group mac6, f [][4]uint32) (snapConn, error) {
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("packet socket: %w", err)
@@ -23,7 +30,6 @@ func openSNAPConn(i snapIface) (snapConn, error) {
 		syscall.Close(fd)
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	f := snapFilter()
 	filter := make([]syscall.SockFilter, len(f))
 	for n, x := range f {
 		filter[n] = syscall.SockFilter{Code: uint16(x[0]), Jt: uint8(x[1]), Jf: uint8(x[2]), K: x[3]}
@@ -39,7 +45,7 @@ func openSNAPConn(i snapIface) (snapConn, error) {
 	mreq := make([]byte, 16) // struct packet_mreq, PACKET_MR_MULTICAST
 	binary.NativeEndian.PutUint32(mreq, uint32(i.Index))
 	binary.NativeEndian.PutUint16(mreq[6:], 6)
-	copy(mreq[8:], snapMulticast)
+	copy(mreq[8:], group[:])
 	const packetAddMembership = 1
 	if err := syscall.SetsockoptString(fd, syscall.SOL_PACKET, packetAddMembership, string(mreq)); err != nil {
 		return fail("multicast membership", err)
@@ -49,12 +55,12 @@ func openSNAPConn(i snapIface) (snapConn, error) {
 		return nil, err
 	}
 	s.onPort(i.Name)
-	return &snapPacket{s, i.Index}, nil
+	return &snapPacket{s, i.Index, group}, nil
 }
 
 func (p *snapPacket) Send(f []byte) error {
 	var a [8]byte
-	copy(a[:], snapMulticast)
+	copy(a[:], p.group[:])
 	return p.s.sendto(f, &syscall.SockaddrLinklayer{Ifindex: p.idx, Halen: 6, Addr: a, Protocol: htons(uint16(len(f) - 14))})
 }
 

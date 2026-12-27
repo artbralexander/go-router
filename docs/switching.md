@@ -8,7 +8,7 @@ configured**, CDP too, which IOS runs by default.
 |---|---|---|
 | [Port mirroring](#port-mirroring) | `monitor session` | eBPF classifiers copy frames; the kernel's `erspan` devices for ERSPAN |
 | [Storm control](#storm-control) | `storm-control` | an eBPF classifier counts and drops |
-| [Err-disabled ports](#err-disabled-ports) | `errdisable recovery` | one registry for port security, storm control, UDLD and BPDU guard |
+| [Err-disabled ports](#err-disabled-ports) | `errdisable recovery` | one registry for port security, storm control, UDLD, BPDU guard and [link OAM](ethernet-oam.md#link-oam) |
 | [Private VLANs](#private-vlans) | `private-vlan` | two eBPF classifiers around the bridge |
 | [CDP](#cdp) | `cdp run` | an agent on packet sockets |
 | [UDLD](#udld) | `udld` | RFC 5171, on the same sockets |
@@ -150,6 +150,8 @@ errdisable recovery interval 300               ! seconds, 30-86400, default 300
 | `bpduguard` | [BPDU guard](layer2.md) |
 | `security-violation` | [802.1X or MAB](dot1x.md#host-modes): a device more than the port admits |
 | `coa-disable` | the RADIUS server's [disable-host-port](dot1x.md#requests-from-the-server-coa-and-disconnect) |
+| `oam-remote-failure` | [link OAM](ethernet-oam.md#link-oam): the other end reports a failure, and `ethernet oam remote-failure ... action` is set |
+| `link-monitor-failure` | [link OAM](ethernet-oam.md#link-oam): errors above a high threshold |
 
 A port with two causes stays down until both are gone. `show errdisable recovery` lists the
 causes and the time left, `show interfaces status err-disabled` the ports. API:
@@ -342,7 +344,8 @@ together with the classifiers of other features:
 |---|---|---|---|
 | 0x0500 | mirror | 7 | EVPN multihoming |
 | 0x0580 | mirror destination: drop | 0x4e50 | NPTv6 |
-| 0x0600 | storm control | 0x8000 | private VLANs |
+| 0x05c0 | [Ethernet CFM](ethernet-oam.md) | 0x8000 | private VLANs |
+| 0x0600 | storm control | 0xb800 | Ethernet CFM |
 | 0x0700 | CDP and UDLD frames end here | 0xf000 | mirror |
 | 0x0800 | private VLANs | 0xf100 | mirror destination |
 | 0x0b67 | LAN guard, then the others | | |

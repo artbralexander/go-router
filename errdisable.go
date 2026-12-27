@@ -28,6 +28,7 @@ const (
 	errBPDU    = "bpduguard"
 	errDot1x   = "security-violation"
 	errCoA     = "coa-disable"
+	// errOAMRemote and errOAMMonitor are in linkoam.go
 
 	errDisDefaultInterval = 300
 )
@@ -39,6 +40,8 @@ var errDisCauses = []struct{ name, help string }{
 	{errBPDU, "BPDU received on a port with BPDU guard"},
 	{errDot1x, "802.1X or MAB: more devices on the port than it admits"},
 	{errCoA, "Port disabled by the RADIUS server (CoA disable-host-port)"},
+	{errOAMRemote, "The other end of the link reported a failure (ethernet oam remote-failure)"},
+	{errOAMMonitor, "Too many errors on the link (ethernet oam link-monitor high-threshold)"},
 }
 
 // ErrDisableConfig is "errdisable recovery ...".

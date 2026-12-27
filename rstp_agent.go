@@ -145,6 +145,8 @@ func (r *RSTP) Run(ctx context.Context) error {
 			return fmt.Errorf("spanning-tree mode %s: this system has no port states per VLAN", mode)
 		}
 		r.vs = newVLANStates(vh, r.host.SetState, vlanTree(cfg))
+		runningVLANStates.Store(r.vs)
+		defer runningVLANStates.CompareAndSwap(r.vs, nil)
 	}
 	if mode == "rapid-pvst" {
 		if err := vh.DropSSTP(true); err != nil {
@@ -215,7 +217,11 @@ func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
 		return
 	}
 	seen, up := map[string]bool{}, map[string]int{}
+	rings := cfg.ERPS.ports()
 	for _, p := range ports {
+		if rings[p.Name] {
+			continue // the ring protection has it (erps_run.go)
+		}
 		seen[p.Name] = true
 		r.mu.Lock()
 		pc := r.conns[p.Name]

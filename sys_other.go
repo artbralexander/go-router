@@ -206,6 +206,9 @@ func applySSHListen(*SSHConfig) error { return errNotLinux }
 func sshRunning() bool                { return false }
 
 func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }
+func openGroupConn(snapIface, mac6, [][4]uint32) (snapConn, error) {
+	return nil, errNotLinux
+}
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
 func newRealRSTPHost(string) rstpHost { return nil }
@@ -425,6 +428,10 @@ func openTCBackend() (tcBackend, error) { return nil, errNotLinux } // tcprog_li
 func tcCleanupStale(*Config)            {}
 func monotonicNS() int64                { return time.Now().UnixNano() }
 func makeSVI(string) (bool, error)      { return false, errNotLinux }
+
+func openOAM() (oamIO, error)             { return nil, errNotLinux } // oam_linux.go
+func (sysERPS) Forwarding(string) error   { return errNotLinux }      // erps_linux.go
+func (sysERPS) Flush(string, []int) error { return errNotLinux }
 
 func establishedTCP() []coppTCP { return nil } // copp_linux.go
 

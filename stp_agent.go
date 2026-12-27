@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +66,21 @@ type vlanStates struct {
 
 func newVLANStates(h stpVLANHost, port func(string, int) error, tree func(int) int) *vlanStates {
 	return &vlanStates{host: h, port: port, tree: tree, ports: map[string]map[int]int{}, vids: map[string][]int{}, warn: map[string]bool{}}
+}
+
+// runningVLANStates are those of the switch while a spanning tree per VLAN runs.
+var runningVLANStates atomic.Pointer[vlanStates]
+
+// stpVLANBlocked says whether spanning tree keeps one VLAN from passing a port that
+// forwards others.
+func stpVLANBlocked(port string, vlan int) bool {
+	s := runningVLANStates.Load()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.ports[port]) > 0 && s.vlanWant(port, vlan) != kForwarding
 }
 
 func (s *vlanStates) vlanWant(port string, vlan int) int {
@@ -460,7 +476,8 @@ func stpSpec(c *Config) any {
 		STP   STPConf
 		VLANs []int
 		Ports []port
-	}{STP: *c.L2.STP}
+		Rings map[string]bool
+	}{STP: *c.L2.STP, Rings: c.ERPS.ports()}
 	if s.STP.Mode == "rapid-pvst" {
 		s.VLANs = stpVLANs(c)
 	}
