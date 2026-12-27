@@ -13,6 +13,8 @@ engineering. How the protocols work is in [routing.md](routing.md); every comman
 All three run in the default table and in VRFs, on both dataplanes, and take most changes
 in place.
 
+SRv6 in IS-IS (RFC 9352) is described in [srv6.md](srv6.md), with what is missing.
+
 ## Interoperability problems fixed
 
 Found while making this comparison, and fixed together with it or later. `lab/igpinterop` checks
@@ -174,7 +176,7 @@ have unit tests only.
 | Traffic engineering | `mpls-te` | `mpls traffic-eng level-1\|level-2` ([mpls-te.md](mpls-te.md)); `lab/te` | yes |
 | Segment routing (MPLS) | `segment-routing ...` | [`segment-routing mpls`](segment-routing.md) | yes |
 | Flexible algorithms | `flex-algo N`, `affinity-map` | [the same](segment-routing.md#flexible-algorithms) | yes, and `prefix-metric` |
-| SRv6 | yes | - | no |
+| SRv6 | `segment-routing srv6` | [`segment-routing srv6 locator NAME`](srv6.md) | yes, and locators of flexible algorithms |
 | Clearing | `clear isis neighbor` | `clear isis *`, `clear isis neighbors [WHO]` | yes |
 | Show | `show isis ...` | the same | partial: no database of one LSP, no `vrf all`; JSON through `/api/isis` |
 | Debugging | 14 topics | `debug isis` | partial: one topic |

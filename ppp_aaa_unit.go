@@ -147,6 +147,7 @@ type PPPUserStatus struct {
 	SpeedIn      string   `json:"speed_in,omitempty"` // for what the user sends: a policy or a rate
 	SpeedOut     string   `json:"speed_out,omitempty"`
 	SpeedProblem string   `json:"speed_problem,omitempty"` // why the session does not have it
+	SpeedNote    string   `json:"speed_note,omitempty"`    // which traffic does not meet all of it
 
 	Login       string `json:"login"`
 	Since       string `json:"since,omitempty"`
@@ -211,7 +212,7 @@ func (x *pppAAA) status() PPPStatus {
 			Calling: s.Calling, Auth: s.Kind, By: s.Method, Prefix: str(s.Net6.P), PD: str(s.PD.P), MTU: s.MTU, Login: stamp(s.Begun), Since: stamp(s.Up),
 			IdleTimeout: int64(s.Idle / time.Second), InBytes: s.In.Bytes, InPackets: s.In.Packets, OutBytes: s.Out.Bytes, OutPackets: s.Out.Packets,
 			AcctList: s.Line.Acct, AcctID: s.Acct.ID, AcctInterim: int64(s.Acct.Every / time.Second), Ignored: s.Grant.Ignored,
-			SpeedIn: s.Speed.In.String(), SpeedOut: s.Speed.Out.String(), SpeedProblem: orStr(s.slow, x.speed.problem(s.Device))}
+			SpeedIn: s.Speed.In.String(), SpeedOut: s.Speed.Out.String(), SpeedProblem: orStr(s.slow, x.speed.problem(s.Device)), SpeedNote: sessPassedBy(x.plan.QoS, s.Speed, x.plan.Queued)}
 		if s.Addr.P.IsValid() {
 			v.Address = s.Addr.P.Addr().String()
 		}
@@ -383,6 +384,7 @@ func showPPPUser(out io.Writer, s PPPUserStatus) {
 	line("Speed from him", "%s", s.SpeedIn)
 	line("Speed to him", "%s", s.SpeedOut)
 	line("Speed problem", "%s", s.SpeedProblem)
+	line("Speed note", "%s", s.SpeedNote)
 	if s.Since != "" {
 		line("Up", "%s, idle %s", fmtSecs(s.Uptime), fmtSecs(s.Idle))
 	}

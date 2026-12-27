@@ -470,7 +470,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: spanning-tree vlan WORD$`, "the default: takes \"no spanning-tree vlan\" back"},
 	{`^ACCEPTED-INVISIBLE config-router-lisp: locator-table default`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-ptp-port: delay-mechanism e2e$`, "the default"},
-	{`^NO-LEAVES config-if: babel split-horizon$`, "\"no babel split-horizon\" is a setting of its own: without a line the kind of link decides"},
+	{`^NO-LEAVES config-if: babel split-horizon`, "\"no babel split-horizon\" is a setting of its own: without a line the kind of link decides"},
 	{`^ACCEPTED-INVISIBLE config-if: (macsec access-control must-secure|standby version <1-2>)`, "the default (the sample is version 1)"},
 	{`^ACCEPTED-INVISIBLE config-mka-policy: (confidentiality-offset <0-0>|macsec-cipher-suite gcm-aes-128)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(dhcp-guard: device-role client|nd-raguard: device-role host)`, "the default"},

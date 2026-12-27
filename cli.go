@@ -563,7 +563,7 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis"))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis", isisSRv6ShowNode()))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
 			eigrpFamilyShowNode(), // eigrp_status.go
 			kw("babel", "Babel information", append(babelShowNodes(), vrfNode(func() *cliNode { // babel_status.go
 				return kw("", "", babelShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showBabel() })

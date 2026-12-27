@@ -728,7 +728,7 @@ func TestNBARScripts(t *testing.T) {
 	}
 	tb := newNBARTable(c.NBAR)
 	s := nbarScript(c)
-	for _, want := range []string{"ct label set ", "log group 187 snaplen 4096", "limit rate over 200/second", "limit rate over 3000/second",
+	for _, want := range []string{"ct label set ", "log group 187 snaplen 4096", "limit rate over 200/second", "limit rate over 3000/second", "add @hosts6 { ct original ip6 saddr and ffff:ffff:ffff:ffff:: limit rate",
 		"ct packets 1-12", `iifname "eth1" jump in0`, `oifname "eth1" jump out0`, "map seen4", "map asked6", "chain expect"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the table lacks %q\n%s", want, s)

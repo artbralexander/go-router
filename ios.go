@@ -134,6 +134,7 @@ type iosB struct {
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	telID    int          // management: current telemetry subscription (ios_telemetry.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
+	srv6Loc  string       // segment-routing srv6: current locator (srv6_config.go)
 	lispst   iosLISP      // router lisp: current block (ios_lisp.go)
 	tePath   string       // current "ip explicit-path" (ios_te.go)
 	v3       iosV3        // router ospfv3: current process and address family (ios_ospfv3.go)
@@ -1982,6 +1983,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addMACsecGrammar(g)      // MACsec, after the key chains (macsec_config.go)
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
+	addSRv6Grammar(g)        // segment-routing srv6 (srv6_config.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addRIPGrammar(g)         // router rip, ipv6 router rip (ios_rip.go)
@@ -2882,6 +2884,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}
+	srv6InterfaceLines(c, add)
+	renderSRv6(w, sep, c.SRv6) // srv6_config.go
 	renderMPLS(w, sep, c.MPLS)
 	renderSegmentRouting(w, sep, c.SegmentRouting) // ios_sr.go
 	renderTE(w, sep, c.TE)                         // ios_te.go
@@ -3602,6 +3606,7 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 			}
 			lines = append(lines, renderBackdoor(vb.Backdoor, fam)...) // bgp_afopts.go
 			lines = append(lines, renderBGPAFOptions(vb.AFOptions[fam])...)
+			lines = append(lines, renderVRFSRv6(vb.SRv6[fam])...) // srv6_config.go
 			if fam == "ipv4" || len(lines) > 0 {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))

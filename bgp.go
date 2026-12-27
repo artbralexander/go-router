@@ -823,45 +823,46 @@ func (p *Peer) resolveCollision(s *session) error {
 var bgpMaxQueue = 256 << 20
 
 type session struct {
-	bmp            *bmpPeer
-	rovIn          map[rovKey]rovRoute
-	leaks          map[pathKey]adjInRoute // refused as route leaks by the OTC attribute (bgp_role.go)
-	leakLog        time.Time
-	bfdFailed      atomic.Bool
-	extNH          bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
-	mdns           bool
-	wgRefresh      bool
-	wgIn           map[netip.Addr]*wgLearned
-	wgOut          map[netip.Addr][]byte
-	peer           *Peer
-	conn           net.Conn
-	outbound       bool
-	localAddr      netip.Addr
-	remoteAddr     netip.Addr // with its zone when link-local
-	offSource      bool       // the neighbor called another address than its update-source
-	replaced       atomic.Bool
-	gone           bool       // its routes are withdrawn; guarded by peer.mu
-	collided       bool       // lost a connection collision: must not come up any more; guarded by peer.mu
-	local4         netip.Addr // our IPv4 address on the interface toward the peer
-	local6         netip.Addr // our global IPv6 address on that interface
-	local6LL       netip.Addr // our link-local IPv6 address on that interface
-	ifindex        int
-	state          string // guarded by peer.mu
-	remoteID       netip.Addr
-	as4            bool
-	hold           time.Duration
-	refresh        bool
-	rtDropped      int // VPN routes the route-target filter dropped since the last refresh (bgp_labels.go)
-	rtc            rtcFilter
-	families       map[afiSafi]bool // negotiated
-	grFams         map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
-	grTime         time.Duration
-	grPeer         bool                        // the peer advertised graceful restart (we wait for its End-of-RIB)
-	grSent, grRecv *bgpOpenMsg                 // the OPENs exchanged, for the graceful restart status
-	nBit           bool                        // both sides set the N bit (RFC 8538)
-	eorIn          map[afiSafi]bool            // End-of-RIB received, by wire family; guarded by BGP.mu
-	eorOwed        bool                        // End-of-RIB kept back while the restart defers; guarded by BGP.mu
-	endNotif       atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
+	bmp                  *bmpPeer
+	rovIn                map[rovKey]rovRoute
+	leaks                map[pathKey]adjInRoute // refused as route leaks by the OTC attribute (bgp_role.go)
+	leakLog              time.Time
+	bfdFailed            atomic.Bool
+	extNH                bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
+	extNHVPN, noExtNHVPN bool // the same for VPNv4 routes; it was logged that they cannot (srv6_bgp.go)
+	mdns                 bool
+	wgRefresh            bool
+	wgIn                 map[netip.Addr]*wgLearned
+	wgOut                map[netip.Addr][]byte
+	peer                 *Peer
+	conn                 net.Conn
+	outbound             bool
+	localAddr            netip.Addr
+	remoteAddr           netip.Addr // with its zone when link-local
+	offSource            bool       // the neighbor called another address than its update-source
+	replaced             atomic.Bool
+	gone                 bool       // its routes are withdrawn; guarded by peer.mu
+	collided             bool       // lost a connection collision: must not come up any more; guarded by peer.mu
+	local4               netip.Addr // our IPv4 address on the interface toward the peer
+	local6               netip.Addr // our global IPv6 address on that interface
+	local6LL             netip.Addr // our link-local IPv6 address on that interface
+	ifindex              int
+	state                string // guarded by peer.mu
+	remoteID             netip.Addr
+	as4                  bool
+	hold                 time.Duration
+	refresh              bool
+	rtDropped            int // VPN routes the route-target filter dropped since the last refresh (bgp_labels.go)
+	rtc                  rtcFilter
+	families             map[afiSafi]bool // negotiated
+	grFams               map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
+	grTime               time.Duration
+	grPeer               bool                        // the peer advertised graceful restart (we wait for its End-of-RIB)
+	grSent, grRecv       *bgpOpenMsg                 // the OPENs exchanged, for the graceful restart status
+	nBit                 bool                        // both sides set the N bit (RFC 8538)
+	eorIn                map[afiSafi]bool            // End-of-RIB received, by wire family; guarded by BGP.mu
+	eorOwed              bool                        // End-of-RIB kept back while the restart defers; guarded by BGP.mu
+	endNotif             atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
 	writeMu sync.Mutex
 	sent    sentStamp // the last message that was written (evpn_lease.go)
@@ -1042,6 +1043,7 @@ func (s *session) run() error {
 	open := &bgpOpenMsg{BFDStrict: s.peer.bfdSettings().strict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
+	open.ExtNextHopVPN = s.peer.cfg.srv6VPN(famVPNv4) // srv6_bgp.go
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
 		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
@@ -1130,6 +1132,7 @@ func (s *session) run() error {
 	s.negotiateAddPath(open.AddPath, o.AddPath)
 	s.negotiateORF(open.ORF, decodeORFCap(o.Caps[capORF]))
 	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
+	s.extNHVPN = open.ExtNextHopVPN && offersExtNextHopVPN(o.Caps[capExtNextHop])
 	if s.peer.unnum != nil && !s.extNH && s.families[famIPv4] && !s.local4.IsValid() {
 		b.log.Warn("the neighbor does not offer extended next hops (RFC 8950) and the link has no IPv4 address: no IPv4 routes are sent to it", "peer", s.peer.name())
 	}

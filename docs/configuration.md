@@ -2345,6 +2345,51 @@ design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). 
 `forwarding_backend`, `forwarding_xdp_mode`, `forwarding_entries` and
 `interface_backends` (`[{"name": "eth3", "backend": "linux"}]`) in the `mpls` object.
 
+## Segment routing over IPv6 (SRv6)
+
+Off by default. [srv6.md](srv6.md) explains it, with a complete example and the security of
+the domain's border.
+
+```
+segment-routing srv6
+ encapsulation source-address 2001:db8:ffff::1
+ locators
+  locator MAIN
+   prefix fc00:0:1::/48 block-len 32 node-len 16 func-bits 16
+  locator MICRO
+   format usid-f3216
+   prefix fcbb:bb00:1::/48
+  locator FAST
+   algorithm 128                                  ! packets to it follow flexible algorithm 128
+   prefix fc00:80:1::/48 block-len 32 node-len 16
+!
+interface GigabitEthernet0/0
+ segment-routing srv6
+!
+router isis
+ flex-algo 128
+ segment-routing srv6 locator MAIN
+ segment-routing srv6 locator FAST
+!
+router bgp 65000
+ address-family vpnv4
+  neighbor 2001:db8:ffff::2 encapsulation-type srv6
+ address-family ipv4 vrf red
+  segment-routing srv6 locator MAIN
+  segment-routing srv6 alloc mode per-vrf
+```
+
+- `segment-routing srv6` on an interface makes it part of the SR domain. Packets to SIDs are
+  accepted there only, and dropped at every other interface.
+- A locator that is named before it is defined is no error; `show segment-routing srv6
+  manager` lists it as a problem.
+- A locator with `algorithm N` (JSON: `algorithm`) is announced only while `router isis` takes part in the
+  [flexible algorithm](srv6.md#flexible-algorithms).
+- Two locators may not overlap, and the encapsulation source may not be inside a micro-SID
+  locator.
+- A VRF whose locator is missing, or whose SID is not in the kernel, is announced with its
+  MPLS label as before.
+
 ## L2VPN: pseudowires and VPLS
 
 Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS (RFC 4761, 4762, 6074) run over the
