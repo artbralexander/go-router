@@ -293,3 +293,25 @@ func TestLiveTransport(t *testing.T) {
 		}
 	}
 }
+
+// Settings of "l2vpn evpn" keep their header when there is nothing else in the block.
+func TestEVPNHeaderOfSettingsAlone(t *testing.T) {
+	base := "hostname gw\nrouter bgp 65000\n bgp router-id 10.0.0.1\n!\n"
+	dup := "l2vpn evpn\n mac duplication limit 10 time 60 freeze permanent\n!\n"
+	for _, more := range []string{
+		"evpn multisite border-gateway 7\n!\n",
+		"l2vpn evpn instance 10 vlan-based\n route-target both 65000:10\n!\n",
+	} {
+		c, err := parseIOS(base + dup + more)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := renderIOS(c)
+		if !strings.Contains(text, "l2vpn evpn\n mac duplication limit 10 time 60") {
+			t.Fatalf("the setting has lost its header:\n%s", text)
+		}
+		if back, err := parseIOS(text); err != nil || back.EVPN == nil || back.EVPN.MACDuplication == nil {
+			t.Errorf("not read back: %v\n%s", err, text)
+		}
+	}
+}

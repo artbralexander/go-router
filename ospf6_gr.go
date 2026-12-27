@@ -121,7 +121,7 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 		if len(active) == 0 {
 			continue
 		}
-		pre := o.lsdb[lsa6Key{lsa6Router, 0, o.rid, a.id}]
+		pre := o.view()[lsa6Key{lsa6Router, 0, o.rid, a.id}]
 		if pre == nil || pre.Age() == ospf6MaxLSAAge {
 			nbrs := 0
 			for _, i := range active {
@@ -183,7 +183,7 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 
 // grAttached is OSPFv2's (ospf_gr.go).
 func (o *OSPF6) grAttached(i *ospf6Iface) bool {
-	pre := o.lsdb[lsa6Key{lsa6Network, i.id, o.rid, i.area}]
+	pre := o.view()[lsa6Key{lsa6Network, i.id, o.rid, i.area}]
 	if pre == nil || pre.Age() == ospf6MaxLSAAge || len(pre.body()) < 4 {
 		return true
 	}
@@ -199,7 +199,7 @@ func (o *OSPF6) grAttached(i *ospf6Iface) bool {
 // grInconsistent: a full neighbour's LSA no longer lists this router.
 func (o *OSPF6) grInconsistent() string {
 	for _, a := range o.areaList() {
-		pre := o.lsdb[lsa6Key{lsa6Router, 0, o.rid, a.id}]
+		pre := o.view()[lsa6Key{lsa6Router, 0, o.rid, a.id}]
 		if pre == nil {
 			continue
 		}
@@ -211,7 +211,7 @@ func (o *OSPF6) grInconsistent() string {
 				if n == nil || n.state != nbrFull {
 					continue
 				}
-				theirs := o.lsdb[lsa6Key{lsa6Router, 0, n.rid, a.id}]
+				theirs := o.view()[lsa6Key{lsa6Router, 0, n.rid, a.id}]
 				if theirs == nil {
 					continue
 				}
@@ -228,7 +228,7 @@ func (o *OSPF6) grInconsistent() string {
 				if n == nil || n.state != nbrFull {
 					continue
 				}
-				nl := o.lsdb[lsa6Key{lsa6Network, n.ifID, n.rid, a.id}]
+				nl := o.view()[lsa6Key{lsa6Network, n.ifID, n.rid, a.id}]
 				if nl == nil || nl.Age() == ospf6MaxLSAAge || len(nl.body()) < 4 {
 					continue
 				}

@@ -172,7 +172,7 @@ func TestEVPNSingleActiveFrozen(t *testing.T) {
 			steps(50 * time.Millisecond)
 			r.off[vB], session = true, false // the neighbors give it up
 			r.sync()
-			steps(100 * time.Millisecond)
+			steps(mhLostMargin + 50*time.Millisecond)
 			r.wantForwarder("taken over", vA)
 			steps(c.stop - c.hold)
 			// it runs again, with the routes of before; its sessions come back later

@@ -9,6 +9,9 @@
 #   bash lab/vpp/verify.sh l2    # pseudowires, VPLS, EVPN over MPLS and VPWS (l2.sh)
 #   bash lab/vpp/verify.sh te    # RSVP-TE: labels pushed, swapped and popped in VPP (te.sh)
 #   bash lab/vpp/verify.sh lfa   # fast reroute of OSPF and IS-IS on VPP (lab/fastreroute/inside.sh)
+#   bash lab/vpp/verify.sh sr    # segment routing, and fast reroute of labelled packets (lab/sr-forward)
+#   bash lab/vpp/verify.sh srv6  # SRv6: the ports of the domain are the kernel's, and the border
+#                                # holds against the ports of VPP (srv6.sh)
 #   bash lab/vpp/verify.sh map   # VPP as the provider: MAP and 6rd border relay (map.sh)
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
@@ -29,6 +32,11 @@ elif [ "$1" = lfa ]; then
     --entrypoint bash bgplab-vpp /lab/fastreroute/inside.sh vpp 2>&1)
 elif [ "$1" = te ]; then
   out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-te 2>&1)
+elif [ "$1" = sr ]; then
+  out=$(docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 -v "$PWD/lab:/lab:ro" -v "$PWD/lab/scenarios/lib.sh:/lib.sh:ro" \
+    --entrypoint bash bgplab-vpp /lab/sr-forward/inside.sh vpp 2>&1)
+elif [ "$1" = srv6 ]; then
+  out=$(docker run --rm --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 --entrypoint bash bgplab-vpp /usr/local/bin/vpp-srv6 2>&1)
 elif [ "$1" = map ]; then
   out=$(docker run --rm --privileged --network none --entrypoint bash bgplab-vpp /usr/local/bin/vpp-map 2>&1)
 else

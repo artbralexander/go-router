@@ -286,7 +286,8 @@ JSON: `GET /api/diag/debug`; `POST /api/diag/debug?topic=ip+bgp&on=true|false`.
   tracks, firewall, NAT translations, open ports, debugging, captures, the log buffer;
 - `kernel/`: `uname`, memory, disks, processes, links with statistics, addresses, every
   IPv4/IPv6 routing table and rule, neighbors, VRFs, bridge ports, FDB and VLANs, the
-  nftables ruleset, sysctls, `/proc/net/dev`, `dmesg`;
+  nftables ruleset (without the elements of application recognition's tables, which say
+  which host uses what), sysctls, `/proc/net/dev`, `dmesg`;
 - `logs/`: the log buffer.
 
 Without `FILE` it goes to `/var/lib/bgprouter/tech-support/`, which keeps the newest five.

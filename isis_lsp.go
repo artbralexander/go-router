@@ -124,6 +124,11 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 	newer := ours == nil || l.seq > ours.seq ||
 		(l.seq == ours.seq && l.checksum != ours.checksum && l.remaining() > 0) ||
 		(l.seq == ours.seq && l.remaining() == 0)
+	if !newer && lspNewer(l.seq, l.remaining(), ours.seq, ours.remaining()) < 0 {
+		cl.srm[l.id] = time.Time{} // the neighbor holds an old one (ISO 10589 7.3.16.4)
+		delete(cl.ssn, l.id)
+		return
+	}
 	if !newer {
 		delete(cl.srm, l.id) // the neighbor already holds our current LSP
 		if !c.lan {
@@ -141,15 +146,28 @@ func (s *ISIS) recvOwnLSP(lv *isisLevel, c *isisCircuit, cl *circLevel, l, ours 
 	if l.remaining() == 0 {
 		s.logPurge(l) // isis_purge.go
 	}
+	if ours == nil && l.id[6] == 0 && l.id[7] == 0 && !s.leaving {
+		lv.dirty, lv.ownAt = true, time.Time{} // there always is one, only not yet
+		return
+	}
 	if ours == nil || ours.remaining() == 0 {
 		if l.remaining() > 0 {
 			s.purgeOwn(lv, l.id, l.seq) // a fragment or pseudonode we no longer generate
 		}
 		return
 	}
-	delete(lv.lsdb, l.id) // regenerate with a higher sequence number
-	lv.dirty = true
-	lv.ownAt = time.Time{}
+	// Ours again, with a higher sequence number, at once: without it in the database another
+	// neighbor's copy of the old one would look like an LSP this router no longer has.
+	if len(ours.content) == 0 { // taken back after a restart (isis_gr.go): made anew by originate
+		lv.dirty, lv.ownAt = true, time.Time{}
+		return
+	}
+	seq := lv.seqs[l.id] + 1
+	lv.seqs[l.id] = seq
+	n := s.makeLSP(lv, l.id, seq, s.lspLife(), ours.content[0], ours.content[1:])
+	n.content = ours.content
+	lv.lsdb[l.id] = n
+	s.flood(lv, l.id)
 }
 
 func (s *ISIS) recordLSP(l *isisLSP) {
@@ -422,6 +440,11 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 			add(p.Masked(), reachInfo{metric: m})
 		}
 	}
+	for _, l := range s.srv6Locators() { // srv6_isis.go
+		if l.Algo == 0 { // else it would be reached the ordinary way (srv6_flex.go)
+			add(l.Prefix, reachInfo{})
+		}
+	}
 	if lv.n == 2 {
 		for p, m := range s.lv1Leak() {
 			add(p, reachInfo{metric: m})
@@ -536,9 +559,9 @@ func (s *ISIS) ownTLVs(lv *isisLevel) (fixed, items [][]byte) {
 	if s.mtOn() {
 		items = append(items, s.mtReach(lv, ip6)...) // isis_mt.go
 	}
-	items = append(items, s.srBindingTLVs()...)  // sr_isis.go
-	items = append(items, s.flexSRLGTLVs(lv)...) // flexalgo_isis.go
-	return fixed, items
+	items = append(items, s.srBindingTLVs()...)           // sr_isis.go
+	items = append(items, s.flexSRLGTLVs(lv)...)          // flexalgo_isis.go
+	return fixed, append(items, s.srv6LocatorTLVs(lv)...) // srv6_isis.go
 }
 
 // lspFlags is the flags byte of our LSPs: ATT, OL and the IS type.
@@ -581,6 +604,7 @@ func (s *ISIS) originate(lv *isisLevel) {
 	lv.dirty = false
 	lv.ownAt = time.Now()
 	active := map[lspID]bool{}
+	s.srv6Adjacencies() // srv6_isis.go
 	fixed, items := s.ownTLVs(lv)
 	s.installFragments(lv, 0, s.lspFlags(lv), fixed, items, active)
 	for _, c := range s.circuits {

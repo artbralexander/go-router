@@ -39,7 +39,9 @@ type OSPF6 struct {
 	lsdb     map[lsa6Key]*lsa6
 	own      map[lsa6Key]*lsa6
 	lastOrig map[lsa6Key]time.Time
-	seqs     lastSeqs[lsa6Key] // of our flushed LSAs (ospf_seq.go)
+	viewed   map[lsa6Key]*lsa6  // see view (ospf6_ext.go); nil: to be built
+	bases    map[lsa6Key][]byte // our LSAs as originate got them
+	seqs     lastSeqs[lsa6Key]  // of our flushed LSAs (ospf_seq.go)
 	dirty    bool
 	spfDirty bool
 	redist   map[netip.Prefix]igpExternal
@@ -59,6 +61,8 @@ type OSPF6 struct {
 	pe                ospfPE    // PE-CE protocol of a VPN (ospf6_pe.go)
 	sham              shamLinks // ospf6_sham.go
 	vl                vlinks6   // ospf6_vlink.go
+	sr                *SR       // sr_ospf6.go
+	srs               ospf6SR
 
 	bfd       *BFD
 	ctx       context.Context
@@ -539,7 +543,7 @@ func (o *OSPF6) timers() {
 	for k, l := range o.lsdb {
 		if l.Age() < ospf6MaxLSAAge {
 			if k.Adv == o.rid && l.Age() >= lsRefreshTime {
-				if k.Type == lsa6InterPfx || k.Type == lsa6InterRtr || o.xlat[k] {
+				if v, _ := o.viewKey(k); v.Type == lsa6InterPfx || v.Type == lsa6InterRtr || o.xlat[v] {
 					o.thr.wantSummaries(now) // the summary pass originates these
 				} else {
 					o.dirty = true
@@ -551,6 +555,7 @@ func (o *OSPF6) timers() {
 			continue
 		}
 		delete(o.lsdb, k)
+		o.viewed = nil
 		if k.Adv == o.rid {
 			o.seqs.flushed(k, l.Seq, now)
 		}
@@ -791,6 +796,7 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 	}
 	old := n.state
 	n.state = st
+	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) // sr_ospf6.go
 	if st >= nbrLoading {
 		n.guard.done()
 	}
@@ -1327,11 +1333,11 @@ func (o *OSPF6) removeFromRxmt(k lsa6Key) {
 
 func (o *OSPF6) install(l *lsa6) {
 	old := o.lsdb[l.lsa6Key]
-	o.lsdb[l.lsa6Key] = l
+	o.lsdb[l.lsa6Key], o.viewed = l, nil
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == ospf6MaxLSAAge) != (l.Age() == ospf6MaxLSAAge) {
 		o.spfDirty = true
 		o.grLSAChanged(l) // ospf6_gr.go
-		if l.Type == lsa6Link {
+		if l.Type == lsa6Link || l.Type == lsa6ELink {
 			o.dirty = true
 		}
 	}

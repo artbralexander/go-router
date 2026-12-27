@@ -295,6 +295,7 @@ Every scenario checks, with IPv4 and IPv6 customer traffic in both directions:
 | Option A: remote prefixes in the ASBR's VRF but not on the PE | the ASBR's VRF has no `rd` or no export route target | `show bgp ipv4 vpn` on the ASBR |
 | Option B: the ASBR receives nothing from the other ASBR | `bgp default route-target filter` is on (the default) and the ASBR has no VRF importing the routes | `show bgp ipv4 vpn` on the ASBR; add `no bgp default route-target filter` |
 | Option B/C: routes fine, labelled packets dropped at the ASBR | no `mpls bgp forwarding` on the inter-AS interface | `sysctl net.mpls.conf.ethN.input` must be 1 |
+| Option B with FRR 10.7 or newer on the other side: it has the VPN routes, but its VRF shows them as invalid and installs none | FRR takes VPN routes of a directly connected eBGP neighbor only with `mpls bgp forwarding` on that interface; FRR 10.2 did without | on FRR: `interface IF`, `mpls bgp forwarding` |
 | Option C: the VPN session between PEs stays down | no labelled route to the remote loopback (LU not received, or the ASBR does not set next hop self) | `ip route show REMOTE-LOOPBACK` must show `encap mpls` |
 | Option C: VPN routes present, traffic dropped in the other AS | the ASBR's BGP label for its PE is not swapped to the LDP label | `ip -f mpls route show LABEL` on the ASBR |
 | VPNv6 routes not installed | the next hop is not an IPv4-mapped address of a labelled IPv4 path | `ip -6 route show vrf NAME` |

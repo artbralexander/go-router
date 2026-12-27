@@ -42,6 +42,9 @@ func (r *Router) startVRFs(c *Config) error {
 	}
 	m := newVRFs(r.bgp, c.policy, dp, vtep)
 	m.followHosts(r.st.hosts)
+	m.srv6 = r.srv6.Load // srv6_vrf.go
+	r.srv6VRFs.Store(m)
+	r.onStop("vrfs", func() { r.srv6VRFs.Store(nil); r.srv6.Load().setRemote("bgp", nil) })
 	if !r.mplsOn.Load() {
 		for _, v := range c.VRFs {
 			if v.RD != "" {
@@ -84,6 +87,8 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name), GW: c.vrfGateways(name), Bord: c.borderPlan(),
 		Table: c.VRFs[i].tableID(), Label: c.VRFs[i].labelID()}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
+	s.V.RIP, s.V.RIPng = nil, nil                 // rip_config.go
+	s.V.Babel = nil                               // babel_config.go
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
 	}
@@ -222,12 +227,13 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: r.vppTee(newLateFIB(inner), p.table), global: r.mrib, on: &r.mplsOn, name: name}
+			fib = &vrfFIB{inner: r.vppTee(newLateFIB(inner), p.table), global: r.mrib, on: &r.mplsOn, srv6: r.srv6.Load, name: name}
 		}
 	}
 	v.mrib = newMainRIB(fib)
 	v.mrib.name = name
 	v.mrib.reach = r.mrib.Reaches // rib_pic.go
+	v.mrib.reachSID = func(sid netip.Addr) bool { return r.mrib.Reaches(sid, false) }
 	v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 	vctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})

@@ -884,6 +884,12 @@ func needBFD(c *Config) bool {
 	if vrfStaticBFD(c) {
 		return true
 	}
+	if eigrpWantsBFD(c) {
+		return true
+	}
+	if ripWantsBFD(c) { // rip_config.go
+		return true
+	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {
 			if c.BGP.effective(n).BFD { // also from its peer group
@@ -901,7 +907,7 @@ func needBFD(c *Config) bool {
 			}
 		}
 	}
-	if c.shamBFD() { // ospf_sham.go
+	if c.shamBFD() || babelWantsBFD(c) { // ospf_sham.go, babel_config.go
 		return true
 	}
 	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)

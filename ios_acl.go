@@ -183,7 +183,7 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 		kw("udp", "User Datagram Protocol", ported(plainOpts)...),
 		kw("icmp", "Internet Control Message Protocol", plain(icmpTail, plainOpts)...),
 	}
-	for _, p := range []string{"gre", "esp", "ahp", "ospf", "pim", "igmp"} {
+	for _, p := range []string{"gre", "esp", "ahp", "ospf", "eigrp", "pim", "igmp"} {
 		if v6 && p == "igmp" {
 			continue
 		}

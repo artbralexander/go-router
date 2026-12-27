@@ -70,6 +70,7 @@ type cliCtx struct {
 	cisco    bool                                // "interface-naming cisco": show and accept IOS interface names
 	priv     int                                 // session privilege from /api/system/session (0: not asked, full)
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
+	eigrpAS  int                                 // AS named in "show eigrp address-family" (0: any)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
@@ -175,6 +176,8 @@ func paramValid(word, tok string) bool {
 		return err == nil && p.Addr().Is6()
 	case "HOSTNAME": // a DNS name, never an address (tunnels area, tunnel_l2.go)
 		return validDNSName(tok)
+	case "EIGRP-NAME": // a number is the AS of classic mode (ios_eigrp.go)
+		return !isDigits(tok) && validProcessName(tok)
 	case "PREFIX-NAME": // a general prefix (sixrd.go)
 		return !strings.ContainsAny(tok, "/:")
 	case "PEER-GROUP":
@@ -200,6 +203,10 @@ func paramValid(word, tok string) bool {
 		return err == nil
 	}
 	if strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">") {
+		if lo, hi, ok := signedRange(word); ok {
+			v, err := strconv.ParseInt(tok, 10, 64)
+			return err == nil && v >= lo && v <= hi
+		}
 		lo, hi, ok := strings.Cut(word[1:len(word)-1], "-")
 		if !ok {
 			return true
@@ -210,6 +217,18 @@ func paramValid(word, tok string) bool {
 		return err == nil && v >= l && v <= h
 	}
 	return true
+}
+
+// signedRange reads "<-7-1>", a range that starts below zero.
+func signedRange(word string) (lo, hi int64, ok bool) {
+	rest, neg := strings.CutPrefix(word, "<-")
+	if !neg {
+		return 0, 0, false
+	}
+	l, h, _ := strings.Cut(strings.TrimSuffix(rest, ">"), "-")
+	lo, err1 := strconv.ParseInt("-"+l, 10, 64)
+	hi, err2 := strconv.ParseInt(h, 10, 64)
+	return lo, hi, err1 == nil && err2 == nil
 }
 
 func kw(word, help string, children ...*cliNode) *cliNode {
@@ -234,11 +253,17 @@ func cliTree() *cliNode {
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
 			repairPathsNode(fam), // igp_frr_show.go
 		}
-		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp", "pppoe"} {
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "rip", "eigrp", "babel", "dhcp", "pppoe"} {
 			p := p
 			proto := p
 			if fam == "ipv6" && p == "ospf" {
 				proto = "ospf6"
+			}
+			if fam == "ipv6" && p == "rip" {
+				proto = "ripng"
+			}
+			if fam == "ipv6" && p == "eigrp" {
+				proto = "eigrp6"
 			}
 			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, proto) }))
 			if p == "ospf" && fam == "ipv4" { // the IPv4 address family of OSPFv3
@@ -313,7 +338,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(historyShowNode()).with(telemetryShowNodes()...).with(netconfShowNode(), gnmiShowNode()).with(portSecShowNodes()...).with(monitorShowNode(), stormShowNode(), errDisableShowNode(), cdpShowNode(), udldShowNode()).with(dot1xShowNodes()...).with(subscriberShowNode()).with(macsecShowNodes()...).with(parserShowNode()).with(sflowShowNodes()...).with(ptpShowNode()).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status",
@@ -403,6 +428,10 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+				eigrpShowNode(false), // eigrp_status.go
+				kw("rip", "RIP information", append(ripShowNodes(false), vrfNode(func() *cliNode { // rip_status.go
+					return kw("", "", ripShowNodes(false)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) }),
 				kw("ospf", "OSPF information", append(flexShowNodes("ospf", append(ospfShowNodes(), srIGPShowNode("ospf"))), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
 					return kw("", "", ospfShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
@@ -411,6 +440,7 @@ func cliTree() *cliNode {
 				prefixList(false),
 				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 				natShowNode(),
+				nbarShowNode(), // nbar_unit.go
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -438,6 +468,10 @@ func cliTree() *cliNode {
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
+				eigrpShowNode(true), // eigrp_status.go
+				kw("rip", "RIPng information", append(ripShowNodes(true), vrfNode(func() *cliNode { // rip_status.go
+					return kw("", "", ripShowNodes(true)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) }),
 				kw("ospf", "OSPFv3 information", append(ospf6ShowNodes(), vrfNode(func() *cliNode {
 					return kw("", "", ospf6ShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
@@ -529,7 +563,11 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis"))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			kw("isis", "IS-IS information", append(flexShowNodes("isis", append(isisShowNodes(), srIGPShowNode("isis", isisSRv6ShowNode()))), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
+			eigrpFamilyShowNode(), // eigrp_status.go
+			kw("babel", "Babel information", append(babelShowNodes(), vrfNode(func() *cliNode { // babel_status.go
+				return kw("", "", babelShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showBabel() })
+			}))...).do(func(c *cliCtx, _ []string) error { return c.showBabel() }),
 		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
@@ -567,6 +605,7 @@ func cliTree() *cliNode {
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
+			babelClearNode(), // babel_status.go
 			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go
 			vpdnClearNode(),  // cli_vpdn.go
@@ -574,12 +613,14 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
+				nbarClearNode(), // nbar_unit.go
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 				ospfClearNode(), // ospf_show.go
 				lispClearCacheNode("ipv4"),
 				msdpClearNode(),
+				eigrpClearNode(false), // eigrp_status.go
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode(), lispClearCacheNode("ipv6")), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), clearIPv6OSPFNode(), eigrpClearNode(true), lispClearCacheNode("ipv6")), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			ospfv3ClearNode(), // cli_ospfv3.go
 			lispClearNode(),   // cli_lisp.go
@@ -592,6 +633,7 @@ func cliTree() *cliNode {
 			historyClearNode(),
 		),
 		clockExecNode(),
+		ptpExecNode(), // cli_ptp.go
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		ligNode(), // cli_lisp.go
@@ -861,7 +903,7 @@ func (c *cliCtx) script(root *cliNode) int {
 // interactive runs the CLI on a terminal with full line editing.
 func (c *cliCtx) interactive(root *cliNode, fd int) int {
 	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	last.Store(sinceStart(time.Now()))
 	idleWatch(&last, c.idle, c.out, c.restore)
 	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }

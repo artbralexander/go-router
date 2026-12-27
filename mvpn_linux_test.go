@@ -58,6 +58,7 @@ func TestMVPNKernel(t *testing.T) {
 		t.Cleanup(func() { _ = exec.Command("ip", "link", "del", vrf).Run() })
 		ip("link", "set", vrf, "up")
 		ip("link", "set", port, "master", vrf)
+		must(writeSysctl("net/ipv6/conf/"+port+"/disable_ipv6", "0")) // off in some environments
 		ip("addr", "add", []string{"10.97.1.1/24", "10.97.2.1/24"}[i], "dev", port)
 		ip("addr", "add", []string{"2001:db8:97:1::1/64", "2001:db8:97:2::1/64"}[i], "dev", port, "nodad")
 		_ = writeSysctl("net/ipv4/conf/"+port+"/rp_filter", "0")

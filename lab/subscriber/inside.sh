@@ -381,6 +381,19 @@ conf "policy-map GOLD" "class class-default" "shape average 6000000"
 sleep 2
 speed "a changed policy-map changes the session, 6 Mbit/s" 4700 6200 u2 -R
 
+echo "== queues for received traffic on the port =="
+conf "class-map match-any IQ" "match dscp ef" "policy-map INQ" "class IQ" "bandwidth 1000" "class class-default" "fair-queue" exit exit "interface p1" "service-policy input INQ"
+wait_for 20 "they are there" sh -c 'tc class show dev ifb-p1 | grep -q "4246:100 "'
+check "a session goes on" ping1 u1 10.9.0.2
+on u1 ping -Q 0xb8 -c10 -i0.1 -W1 10.9.0.2 >/dev/null 2>&1
+check "its packets take the queue of their class" sh -c 'tc -s class show dev ifb-p1 | grep -A1 "4246:100 " | tee /dev/stderr | grep -Eq "Sent [0-9]+ bytes 1[0-9] pkt"'
+check_not "a refused host still gets nowhere" ping1 x1 10.20.0.1
+check_not "the list of a session still stops what it names" ping1 u2 10.9.0.2
+check "... and only that" ping1 u2 10.20.0.1
+speed "what the host sends is still policed, 4 Mbit/s" 2300 4200 u1
+conf "interface p1" "no service-policy input INQ" "no policy-map INQ" "no class-map match-any IQ"
+check "without the queues" ping1 u1 10.9.0.2
+
 echo "== the server changes a session =="
 coa coa 'User-Name = "0200.0000.0011"
 WISPr-Bandwidth-Max-Down = 16000000' >/tmp/coa.out

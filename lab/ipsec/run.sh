@@ -40,16 +40,12 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -e EXTRA_PKGS="strongswan iperf3 conntrack-tools openssl busybox-extras frr freeradius freeradius-eap freeradius-utils xl2tpd" -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here/lib.sh" "$here/test.sh" "$here/vpn.sh" "$here/cmap.sh" "$here/gkm.sh" "$here/l2tp.sh" "$here/ppp.sh" "$work/in/bgprouter" "$work/files/"
 echo "$sections" > "$work/files/sections"
-# A subscriber with a newer pppd: that of Alpine up to 3.23 dies when it has to refuse an
-# LCP option after the MRU, as every PPPoE client refuses the asyncmap of an LNS (docs/l2tp.md).
-[ $script != l2tp.sh ] || docker run --rm alpine:3.24 sh -c \
-  'apk add -q ppp-pppoe >/dev/null && tar cz -C / bin sbin lib usr etc' > "$work/files/pppd.tgz"
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
@@ -73,7 +69,7 @@ expect eof
 X
   vm=$(basename "$root")-ipsecvm
   docker rm -f $vm >/dev/null 2>&1 || true
-  docker run -d --name $vm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+  docker run -d --name $vm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
     sh -c 'apk add -q qemu-system-x86_64 expect openssh-client sshpass >/dev/null && expect /work/shell.exp' >/dev/null
   echo "VM booting; when \"docker logs $vm\" shows SSH READY:"
   echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
@@ -89,7 +85,7 @@ expect {
 send "poweroff\r"
 sleep 3
 X
-docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== IPSEC VM START/,$p'
 grep -q "IPSEC VM DONE passed=[1-9][0-9]* failed=0 ===" "$work/out.txt"

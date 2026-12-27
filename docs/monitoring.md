@@ -231,7 +231,7 @@ the tool for *doing* something about an event.
 | Alert group | Problem and recovery | Severity |
 |---|---|---|
 | `bgp` | A session that is not established, in the default instance and every VRF (not neighbors that are `shutdown`). A dynamic neighbor counts once it has been up | errors |
-| `igp` | An OSPF, OSPFv3 or IS-IS adjacency that was up and is lost, as long as the protocol still runs on the interface. `OSPFv3-IPv4` is the IPv4 address family of `router ospfv3` | errors |
+| `igp` | An OSPF, OSPFv3, IS-IS, EIGRP or Babel adjacency that was up and is lost, as long as the protocol is still configured on the interface; also when the interface loses its link, but not when it is `shutdown`. `OSPFv3-IPv4` is the IPv4 address family of `router ospfv3`, `EIGRP-IPv6` is EIGRP for IPv6. RIP has no adjacencies | errors |
 | `interface` | A configured or physical interface that was up and goes down or disappears. `shutdown` is not a problem, and a port that never had a link is not reported | warnings |
 | `wan` | A `wan uplink` that fails its checks; without multi-WAN, a WAN port without a DHCP lease | errors; critical when no uplink is left |
 | `vrrp` | Each change to or from master, and faults (single events); split brain (problem) | notifications; fault errors; split brain critical |
@@ -685,10 +685,13 @@ scrape_configs:
 | `bgprouter_bgp_neighbor_up`, `_state` (1 idle .. 6 established), `_messages_{received,sent}_total`, `_prefixes_{received,sent}` | `vrf`, `neighbor`, `remote_as`, `family` |
 | `bgprouter_ospf_neighbor_full`, `_state` (1 down .. 8 full) | `version` (2 or 3), `neighbor`, `interface`; `address_family="ipv4"` for OSPFv3 neighbors of the IPv4 family |
 | `bgprouter_isis_adjacency_up` | `system`, `interface`, `level` |
+| `bgprouter_babel_neighbor_up`, `bgprouter_babel_neighbor_cost`, `bgprouter_babel_neighbor_rtt_seconds` | `vrf`, `neighbor`, `interface` |
 | `bgprouter_rib_routes` | `vrf`, `protocol` (selected routes) |
 | `bgprouter_conntrack_entries`, `bgprouter_conntrack_max` | |
 | `bgprouter_cgnat_subscribers`, `_port_blocks`, `_port_blocks_used`, `_refused_total`, `_exhausted_total` | `pool`: [carrier-grade NAT](cgnat.md). Alert when `_refused_total` grows |
 | `bgprouter_cgnat_log_lost_total` | log records dropped |
+| `bgprouter_ptp_aligned`, `_sets_system_clock`, `_offset_seconds`, `_path_delay_seconds`, `_master_changes_total` | [PTP](ptp.md), when configured; offset and delay while a master is followed |
+| `bgprouter_ptp_clock_steps_total`, `_masters_refused_total` | `clock` (`system`, `ptp0`). Alert when `_masters_refused_total` grows: a master is wrong, or this router |
 | `bgprouter_dhcp_leases` | `pool` (active DHCPv4 leases) |
 | `bgprouter_load_average`, `_cpu_utilization_percent`, `_memory_{total,available}_bytes`, `_process_heap_bytes`, `_goroutines`, `_system_uptime_seconds`, `_filesystem_{size,free}_bytes` | `minutes`, `mount` |
 | `bgprouter_snmp_{requests,bad_community,usm_errors,traps_sent,trap_errors}_total` | when the agent runs |
@@ -696,6 +699,7 @@ scrape_configs:
 | `bgprouter_dns_blocklist_names`, `_blocked_total`, `_last_success_timestamp_seconds`, `_failures_total` | `list`: [DNS blocklists](dns.md#blocklists) |
 | `bgprouter_dns_filter_queries_total`, `_blocked_total`, `_paused` | `filter`: DNS filters |
 | `bgprouter_flow_tracked_connections`, `_lost_events_total`, `_export_{packets,records,errors}_total` | `exporter`, when flow export runs |
+| `bgprouter_application_bytes_total`, `bgprouter_application_packets_total` | `interface`, `application`, `direction` (`in`, `out`): interfaces with `ip nbar protocol-discovery` ([nbar.md](nbar.md)), read every 30 seconds |
 
 Interface counters are the raw kernel (or VPP) counters, never reset by `clear counters`.
 

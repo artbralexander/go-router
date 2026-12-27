@@ -44,8 +44,9 @@ var grLinkWait = 10 * time.Second
 // igpLinks is what an instance knows about the links of its interfaces; guarded by the
 // instance's lock.
 type igpLinks struct {
-	away   map[string]bool // interfaces, by their key in lateIfaces, known to have no link
-	failed int             // the interface whose link just went, during linkEvent
+	away   map[string]bool   // interfaces, by their key in lateIfaces, known to have no link
+	names  map[string]string // interfaces that ran, by the same key
+	failed int               // the interface whose link just went, during linkEvent
 	back   backoff
 	timer  *time.Timer          // runs the pending work when the back-off allows it
 	lost   map[uint32]time.Time // attached interfaces lost, by their link data in the router LSA
@@ -98,6 +99,10 @@ func (l *igpLinks) setAway(k string) {
 // question: a kernel that takes its time would give the last answer, from before.
 func lookAttached[C any](l *igpLinks, i *ifaceInfo, late *lateIfaces[string, C], k string, resolve func() (*ifaceInfo, error)) (*ifaceInfo, error) {
 	delete(l.away, k) // it runs
+	if l.names == nil {
+		l.names = map[string]string{}
+	}
+	l.names[k] = i.Name
 	var err error
 	if l.fails(i.Index) {
 		i, err = nil, noLink(i)
@@ -496,9 +501,17 @@ func (r *Router) igps() []linkFollower {
 			out = append(out, s)
 		}
 	}
+	if r.babel != nil {
+		out = append(out, r.babel) // babel_late.go
+	}
+	out = append(out, r.dvIGP.linkFollowers()...) // rip_config.go
 	add(r.ospf, r.isis, r.ospf6, r.ospf6v4)
 	for _, h := range r.vrfIGPs {
 		add(h.ospf, h.isis, h.ospf6, h.ospf6v4)
+		if h.babel != nil {
+			out = append(out, h.babel)
+		}
+		out = append(out, h.dv.linkFollowers()...)
 	}
 	return out
 }

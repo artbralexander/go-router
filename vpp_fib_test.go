@@ -934,9 +934,9 @@ func TestVPPFIBInterfaces(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295",
-		"1001 224.0.0.0/24 local 4294967295", "1001 ff02::/16 local 4294967295",
-		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295",
+		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 224.0.1.129/32 accept 1", "0 224.0.1.129/32 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295", "0 ff0e::181/128 accept 1", "0 ff0e::181/128 local 4294967295",
+		"1001 224.0.0.0/24 local 4294967295", "1001 224.0.1.129/32 local 4294967295", "1001 ff02::/16 local 4294967295", "1001 ff0e::181/128 local 4294967295",
+		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 224.0.1.129/32 accept 2", "1002 224.0.1.129/32 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295", "1002 ff0e::181/128 accept 2", "1002 ff0e::181/128 local 4294967295",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("mfib %q", got)
@@ -960,6 +960,10 @@ func TestVPPLabelRoutes(t *testing.T) {
 	}
 	// the kernel pops VPN labels (one label for IPv4 and IPv6) and forwards
 	// what is not through a VPP port
+	lo := func(int) (string, bool) { return "lo", false }
+	if ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 16001, Paths: []lfibPath{{Ifindex: 1}}}, lo); !reflect.DeepEqual(ws, vppOwnLabel) {
+		t.Errorf("the router's own SID: %+v", ws)
+	}
 	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 1000, VRF: "red", VRFTable: 1001}, port)
 	if !reflect.DeepEqual(ws, vppKernelLabel) {
 		t.Errorf("vpn %+v", ws)

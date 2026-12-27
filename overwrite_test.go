@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"maps"
-	"math/rand"
 	"os"
 	"regexp"
 	"slices"
@@ -192,6 +194,19 @@ func TestNoOverwriteBetweenContexts(t *testing.T) {
 	}
 }
 
+// overwritePairs is how many of a million pairs of commands are taken, of an interface and of
+// the other blocks: with 877 commands on an interface about 1150 and 600. A new command adds pairs and leaves the others as they are.
+const (
+	overwritePairsIf    = 1500
+	overwritePairsOther = 1500
+)
+
+// pairHash decides about a pair of commands by their text alone.
+func pairHash(seed int, mode, a, b string) uint64 {
+	h := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s\x00%s\x00%s", seed, mode, a, b))
+	return binary.BigEndian.Uint64(h[:])
+}
+
 // TestNoOverwriteInTheBlock types random pairs of different commands into one block.
 // LAB_SEED picks the pairs, LAB_SWEEP=all takes twenty times as many.
 func TestNoOverwriteInTheBlock(t *testing.T) {
@@ -209,29 +224,38 @@ func TestNoOverwriteInTheBlock(t *testing.T) {
 	// addresses are what a pair most needs to hit, and the grammar names them once
 	byMode[modeIf] = append(byMode[modeIf], "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.8.3 255.255.255.0 secondary",
 		"ip address 10.9.6.1 255.255.255.0", "ip address 10.9.8.2 255.255.255.0")
-	n := 1500
+	times := uint64(1)
 	if os.Getenv("LAB_SWEEP") == "all" {
-		n *= 20
+		times = 20
 	}
-	seed := int64(envInt("LAB_SEED", 1))
-	rnd := rand.New(rand.NewSource(seed))
-	modes := slices.Sorted(maps.Keys(byMode))
-	type pair struct{ mode, a, b string }
+	seed := envInt("LAB_SEED", 1)
+	type pair struct {
+		mode, a, b string
+		v6         bool // on the interface with IPv6
+	}
 	pairs := []pair{ // the pairs of bugs that reached a release
-		{modeIf, "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.6.1 255.255.255.0"},
+		{modeIf, "ip address 10.9.5.1 255.255.255.0 secondary", "ip address 10.9.6.1 255.255.255.0", false},
 	}
-	for i := 0; i < n; i++ {
-		m := modes[rnd.Intn(len(modes))]
-		if rnd.Intn(2) == 0 {
-			m = modeIf
+	for _, m := range slices.Sorted(maps.Keys(byMode)) {
+		rate := uint64(overwritePairsOther)
+		if m == modeIf {
+			rate = overwritePairsIf
 		}
-		l := byMode[m]
-		pairs = append(pairs, pair{m, l[rnd.Intn(len(l))], l[rnd.Intn(len(l))]})
+		slices.Sort(byMode[m]) // the order of the grammar decides nothing
+		l := slices.Compact(byMode[m])
+		for _, a := range l {
+			for _, b := range l {
+				if h := pairHash(seed, m, a, b); h/2%1_000_000 < rate*times {
+					pairs = append(pairs, pair{m, a, b, h%2 == 1})
+				}
+			}
+		}
+		t.Logf("%s: %d commands", m, len(l))
 	}
 	ran := 0
 	seen := map[string]bool{}
-	for i, p := range pairs {
-		blocks[modeIf] = []string{[]string{"interface eth2", "interface eth1"}[i%2]} // without IPv6, and with it
+	for _, p := range pairs {
+		blocks[modeIf] = []string{map[bool]string{false: "interface eth2", true: "interface eth1"}[p.v6]}
 		if sameSubject(p.a, p.b) {
 			continue
 		}
@@ -307,18 +331,24 @@ var overwriteRules = []struct{ match, why string }{
 	{` / neighbor \S+ local-role .* // .* / neighbor \S+ local-role `, "one role per neighbor"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
 	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},
+	{` / neighbor \S+ interface v6only remote-as \S+ // .* / neighbor \S+ interface remote-as `, "one line, as in FRR: without v6only the session may use IPv4 again"},
+	{` / authentication event (\S+) .* // .* / authentication event `, "one line per event, with all its options"},
+	{` / authentication order .* // .* / authentication order `, "one order"},
+	{` / authentication priority .* // .* / authentication priority `, "one line with all methods"},
+	{` / area \S+ (virtual|sham)-link .* (authentication|message-digest)\S* .* // .* / area \S+ (virtual|sham)-link .* authentication`, "one type of authentication, as on an interface"},
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
 	{` / ipv6 nd (prefix|ra route) (\S+)\b.* // .* / ipv6 nd (prefix|ra route) `, "one line per prefix"},
 	{` / redistribute (\w+) .* // .* / redistribute `, "one line per source (IOS adds the options of the second line to the first)"},
 	{` / ospfv3 \d+ (ipv4 area \S+|area \S+ ipv4)( .*)? // .* / ospfv3 \d+ (ipv4 area|area \S+ ipv4)`, "one area per interface and address family"},
 	{` / ospfv3 \d+ (ipv6 area \S+|area \S+ ipv6)( .*)? // .* / ospfv3 \d+ (ipv6 area|area \S+ ipv6)`, "one area per interface and address family"},
 	{` / ipv6 ospf \S+ area \S+ instance .* // .* / ipv6 ospf \S+ area `, "one area per interface"},
-	{` / ospfv3 (\d+ (ipv[46] )?)?neighbor \S+ .* // .* / ospfv3 (\d+ (ipv[46] )?)?neighbor `, "one line per neighbor"},
+	{` / (ipv6 ospf|ospfv3) (\d+ (ipv[46] )?)?neighbor \S+ .* // .* / (ipv6 ospf|ospfv3) (\d+ (ipv[46] )?)?neighbor `, "one line per neighbor"},
 	{` / default-information originate .* // .* / default-information originate`, "one line"},
 	{` / distance ospf .* // .* / distance ospf `, "one line"},
 	{`router ospf 1 / area \S+ (stub\b.* // .* / area \S+ nssa|nssa\b.* // .* / area \S+ stub)`, "an area has one type"},
 	{`router ospf 1 / nsf ietf // .* / graceful-restart (grace-period|restart-interval) `, "two spellings of one line, which now has the interval"},
 	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
+	{` / standby (\d+ )?authentication .* // .* / standby (\d+ )?authentication `, "one kind of authentication per group"},
 	{` / vrrp delay .* // .* / vrrp delay `, "one line: minimum and reload"},
 	{` / network 10\.9\.8\.0.* // .* / network 10\.9\.8\.0`, "one line per prefix"},
 	{` / area \S+ range (\S+)\b.* // .* / area \S+ range `, "one line per prefix"},
@@ -326,7 +356,12 @@ var overwriteRules = []struct{ match, why string }{
 	{` / area \S+ nssa .* // .* / area \S+ nssa (no-|default-)`, "the options of an NSSA add up in one line"},
 	{` / summary-address (\S+)\b.* // .* / summary-address `, "one line per prefix"},
 	{` / neighbor PG1 remote-as .* // .* / neighbor PG1 interface remote-as `, "one remote AS per neighbor"},
+	{` / neighbor PG1 interface remote-as .* // .* / neighbor PG1 (interface v6only )?remote-as `, "one remote AS per neighbor"},
+	{` / standby (\d+ )?preempt delay .* // .* / standby (\d+ )?preempt delay `, "one line"},
+	{` / standby (\d+ )?authentication .* // .* / standby (\d+ )?authentication `, "one authentication per group"},
+	{` / standby timers .* // .* / standby timers `, "one line of timers per group"},
 	{` / ip ospf (authentication|message-digest)\S* .* // .* / ip ospf (authentication|message-digest)`, "one type of authentication"},
+	{` / authentication priority .* // .* / authentication priority `, "one order of the methods"},
 	{` / ip(v6)? verify unicast .* // .* / ip(v6)? verify unicast `, "one mode"},
 	{`^interface \S+ / ip address \S+ \S+ // interface \S+ / ip address \S+ \S+$`, "one primary address"},
 }

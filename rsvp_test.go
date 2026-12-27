@@ -673,6 +673,60 @@ func TestRSVPFastReroute(t *testing.T) {
 	}
 }
 
+// TestRSVPFastRerouteTopologyFirst: the failed link's addresses leave b's topology while the
+// tunnel still depends on the repair, or before b notices that its link is gone. Neither may
+// cost the path its backup.
+func TestRSVPFastRerouteTopologyFirst(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("topology before link %v", first), func(t *testing.T) {
+			n, l := diamond(t, 6)
+			n.link("b", "c", 50, 10000)
+			n.link("e", "f", 10, 10000)
+			a, b := n.nodes["a"], n.nodes["b"]
+			b.conf.Paths["around"] = []TEHop{{Index: 1, Addr: l["bd"].addr[1].String(), Exclude: true}}
+			b.tunnel(9, "d", TETunnel{Options: []TEPathOption{{Pref: 1, Explicit: "around"}}})
+			for i := range b.conf.Ifaces {
+				if b.conf.Ifaces[i].Name == l["bd"].name[0] {
+					b.conf.Ifaces[i].Backup = []string{"Tunnel9"}
+				}
+			}
+			a.tunnel(1, "f", TETunnel{Kbps: 1000, FRR: true, Record: true})
+			n.apply()
+			n.run(40 * time.Second)
+			a.mustReach(1)
+			if a.route(1) != "b d e f" {
+				t.Fatalf("path %q", a.route(1))
+			}
+			topology := func() {
+				l["bd"].gone = true
+				n.tell()
+				b.te.step(n.now)()
+			}
+			if first {
+				topology()
+				a.mustReach(1)
+			}
+			l["bd"].cut, l["bd"].down = true, true
+			b.te.linkEvent(2, false)
+			a.mustReach(1)
+			if !first {
+				topology()
+				a.mustReach(1)
+			}
+			n.watch = func() {
+				if err := a.reach(1); err != nil {
+					t.Fatalf("at %s: %v", n.now.Format("05.000"), err)
+				}
+			}
+			n.nodes["d"].te.linkEvent(2, false)
+			n.run(time.Minute)
+			if a.route(1) != "c d e f" {
+				t.Errorf("path %q", a.route(1))
+			}
+		})
+	}
+}
+
 // TestRSVPExplicitAndTransitErrors: explicit paths, a router without room that the IGP does
 // not tell about in time, a router that dies.
 func TestRSVPExplicitAndTransitErrors(t *testing.T) {

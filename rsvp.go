@@ -128,8 +128,9 @@ type rsvpLSP struct {
 	RRODown  []rsvpRR
 	LastErr  *rsvpError
 
-	Backup *rsvpBackup // te_frr.go
-	Repair bool        // traffic takes the backup
+	Backup   *rsvpBackup // te_frr.go
+	backedUp netip.Addr  // the next hop Backup was found to end at
+	Repair   bool        // traffic takes the backup
 }
 
 func (l *rsvpLSP) shared() bool { return l.Attr.Flags&rsvpAttrSE != 0 }

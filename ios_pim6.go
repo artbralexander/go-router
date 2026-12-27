@@ -146,7 +146,7 @@ func pim6Interface() *cliNode {
 		i := b.pim6If()
 		i.Disabled, i.On = t[0] == "no", t[0] != "no"
 		return nil
-	})
+	}).many() // beside its options, which are lines of their own
 }
 
 func mldInterface() *cliNode {
