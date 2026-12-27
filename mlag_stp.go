@@ -74,6 +74,10 @@ const (
 	vpcMaxTrees   = 4096
 	vpcMaxBPDU    = 1500
 	vpcTreesBatch = 4096
+
+	// how long a daemon that starts over open legs waits for its role: longer than hellos
+	// take, and shorter than the neighbors wait for its BPDUs
+	vpcRoleWait = 2 * time.Second
 )
 
 // ---------------------------------------------------------------- messages
@@ -218,6 +222,9 @@ type vpcTrees struct {
 	bit      int
 	mac      [6]byte // the bridge ID's now
 	now      func() time.Time
+	started  time.Time // when the agent started with this domain; zero: the domain came later
+	viewed   bool      // the domain's engine runs
+	ready    func()    // the wait for the role is over; it must not block
 }
 
 func newVPCTrees(p vpcPlan, e stpPairEngine, mac [6]byte, io vpcTreesIO, out func(*vpcSTPMsg) bool) *vpcTrees {
@@ -336,15 +343,54 @@ func (t *vpcTrees) gone(port string) {
 	}
 }
 
+func (v vpcSTPView) anyOpen() bool {
+	for _, on := range v.Open {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+// waits: the daemon has started, and the legs that the last one left open are not in the
+// engine yet, because the role of this router is not known. The engine must get no port
+// before them: it would open another way to the devices behind the legs, and close the loop.
+// Until then the kernel forwards as it did while no daemon ran.
+func (t *vpcTrees) waits() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case t.started.IsZero() || t.view.Run || t.view.Follow:
+		return false
+	case !t.viewed:
+		return t.now().Sub(t.started) < vpcRoleWait
+	}
+	return t.view.anyOpen()
+}
+
 // update takes the domain's view.
 func (t *vpcTrees) update(v vpcSTPView) {
 	if t == nil {
 		return
 	}
+	waited := t.waits()
 	t.op.Lock()
 	defer t.op.Unlock()
 	t.mu.Lock()
+	waited = waited || !t.viewed // the wait for the first view may have run out
+	t.viewed = true
+	if !v.Run && !v.Follow && !t.started.IsZero() && v.anyOpen() && t.now().Sub(t.started) >= vpcRoleWait {
+		v.Run = true // nobody else does. If the other router turns up as the primary, this one follows it
+	}
 	old := t.view
+	defer func() {
+		if waited && t.ready != nil && !t.waits() {
+			t.ready()
+		}
+	}()
 	if v.equal(old) {
 		t.mu.Unlock()
 		return
@@ -934,7 +980,7 @@ func (io rstpAgentIO) Busy(port string, tree int) bool {
 var vpcTreesRT atomic.Pointer[vpcTrees]
 
 // pairUp joins the agent to the vPC domain the configuration has, if it can run.
-func (r *RSTP) pairUp(cfg *Config, e stpEngine, mac [6]byte) {
+func (r *RSTP) pairUp(cfg *Config, e stpEngine, mac [6]byte, start bool) {
 	var t *vpcTrees
 	if p, idle := planVPC(cfg); idle == "" {
 		if pe, ok := e.(stpPairEngine); ok {
@@ -942,6 +988,14 @@ func (r *RSTP) pairUp(cfg *Config, e stpEngine, mac [6]byte) {
 				x := vpcRT.Load()
 				return x != nil && x.core.sendSTP(m)
 			})
+			if start {
+				t.started, t.ready = time.Now(), func() {
+					select {
+					case r.again <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}
 	}
 	r.mu.Lock()
@@ -1019,7 +1073,7 @@ func (r *RSTP) pairChange(cfg *Config, e stpEngine) {
 	case idle == "":
 		mac, err := r.host.BridgeMAC()
 		if err == nil {
-			r.pairUp(cfg, e, mac)
+			r.pairUp(cfg, e, mac, false)
 		}
 	case t != nil:
 		r.mu.Lock()

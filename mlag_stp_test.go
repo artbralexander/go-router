@@ -669,3 +669,74 @@ func TestVPCFlushOrder(t *testing.T) {
 		t.Fatal(did)
 	}
 }
+
+// A daemon that starts over legs that are still open gives its engine no other port before
+// the role is known: the engine opened a second way to the switch behind the leg, for as long
+// as it did not know of the peer link and the legs.
+func TestVPCRestartWaitsForRole(t *testing.T) {
+	cfg := mustIOS(t, strings.Replace(vpcTestConfig, "vlan 20\n", "vlan 20\n!\nspanning-tree mode rstp\n", 1))
+	open := map[string]bool{"po1": true}
+	for _, x := range []struct {
+		name  string
+		late  bool
+		views []vpcSTPView // the last one ends the wait
+		run   bool
+	}{
+		{"secondary", false, []vpcSTPView{{}, {LinkUp: true, Open: open}, {Follow: true, LinkUp: true, Open: open}}, false},
+		{"primary", false, []vpcSTPView{{LinkUp: true, Open: open}, {Run: true, LinkUp: true, Open: open}}, true},
+		{"nothing is open", false, []vpcSTPView{{}}, false},
+		{"the other router is silent", true, []vpcSTPView{{LinkUp: true, Open: open}}, true},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			h := newFakeRHost("a", 1, "eth9", "po1", "po10")
+			for i := range h.ports {
+				h.ports[i].State = "3" // as the last daemon left them
+			}
+			r := newRSTP(cfg, h)
+			r.tick = time.Hour // nothing here waits for the next look
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { r.Run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+			rstpWait(t, "running", func() bool { return r.pair() != nil })
+			p := r.pair()
+			known := func() (out []string) {
+				for _, y := range r.Status().Ports {
+					out = append(out, y.Name)
+				}
+				return out
+			}
+			if x.late {
+				p.mu.Lock()
+				p.started = p.started.Add(-2 * vpcRoleWait)
+				p.mu.Unlock()
+			}
+			for i, v := range x.views {
+				if i == 0 && len(v.Open) == 0 && len(x.views) > 1 {
+					continue // the domain's engine does not run yet
+				}
+				if !x.late {
+					r.sync(ctx, r.engine())
+					if got := known(); len(got) != 0 || h.state("eth9") != -1 {
+						t.Fatalf("before the role is known the engine has %v, eth9 was set to %d", got, h.state("eth9"))
+					}
+				}
+				p.update(v)
+			}
+			rstpWait(t, "eth9 in the engine", func() bool { return slices.Contains(known(), "eth9") })
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if len(x.views[len(x.views)-1].Open) > 0 && !p.linkIn {
+				t.Error("the peer link is not in the engine")
+			}
+			if p.legs["po1"].running != x.run {
+				t.Errorf("the engine runs the leg: %v, want %v", !x.run, x.run)
+			}
+		})
+	}
+	// without the domain's engine the ports do not wait for ever
+	x := &vpcTrees{started: time.Unix(1e9, 0), now: func() time.Time { return time.Unix(1e9, 0).Add(vpcRoleWait) }}
+	if x.waits() {
+		t.Error("waits for ever")
+	}
+}

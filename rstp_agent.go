@@ -51,6 +51,8 @@ type RSTP struct {
 	tick time.Duration
 	vs   *vlanStates // modes with a tree per VLAN or instance
 
+	again chan struct{} // look at the ports now
+
 	syncMu sync.Mutex // one pass over the ports, or change of the settings, at a time
 
 	mu    sync.Mutex
@@ -68,7 +70,7 @@ type rstpPortConn struct {
 }
 
 func newRSTP(cfg *Config, host rstpHost) *RSTP {
-	return &RSTP{cfg: cfg, host: host, tick: time.Second, conns: map[string]*rstpPortConn{}, want: map[string]int{}}
+	return &RSTP{cfg: cfg, host: host, tick: time.Second, conns: map[string]*rstpPortConn{}, want: map[string]int{}, again: make(chan struct{}, 1)}
 }
 
 // rstpConfFrom turns the configuration into engine settings.
@@ -188,7 +190,7 @@ func (r *RSTP) Run(ctx context.Context) error {
 	r.mu.Lock()
 	r.br = br
 	r.mu.Unlock()
-	r.pairUp(cfg, br, mac)
+	r.pairUp(cfg, br, mac, true)
 	r.syncMu.Unlock()
 	slog.Info(mode+" started", "proto", "stp", "bridge", switchBridge, "id", makeBridgeID(rstpConfFrom(cfg.L2).Priority, mac).String())
 	defer func() {
@@ -224,6 +226,11 @@ func (r *RSTP) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-r.again:
+			select {
+			case look <- struct{}{}:
+			default: // one is due already
+			}
 		case <-t.C:
 			select {
 			case look <- struct{}{}:
@@ -243,11 +250,25 @@ func (r *RSTP) sync(ctx context.Context, br stpEngine) {
 }
 
 func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
+	if r.pair().waits() {
+		return
+	}
 	cfg := r.config()
 	ports, err := r.host.Ports()
 	if err != nil {
 		return
 	}
+	// the ports shared with the other router of a vPC domain first: the engine must know them
+	// before it opens another way to the devices behind them
+	slices.SortStableFunc(ports, func(a, b rstpPortInfo) int {
+		first := func(p rstpPortInfo) int {
+			if r.pair().owns(p.Name) {
+				return 0
+			}
+			return 1
+		}
+		return first(a) - first(b)
+	})
 	seen, up := map[string]bool{}, map[string]int{}
 	rings := cfg.ERPS.ports()
 	for _, p := range ports {

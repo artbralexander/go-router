@@ -124,6 +124,8 @@ With `spanning-tree mode rstp`, `rapid-pvst` or `mst` on both routers:
 - While a daemon is dead, the other router repeats the BPDUs on the vPCs. On a cable to a switch that is **no vPC** nobody can:
   after three hello times (6 s) the switch takes the router for gone and may open a port that it blocked, which is a loop, because the
   router's kernel goes on forwarding. That is so on any router with a user-space spanning tree; the daemon is back sooner, unless `hello-time` is 1.
+- A daemon that starts again takes part in the spanning tree when it knows its role, a hello or two later. Until then
+  every port forwards or blocks as it did. If a vPC is open and the other router is silent for 2 s, this one runs the vPCs itself.
 - When the peer link is lost, the trees change only after the secondary has closed its vPCs.
 
 A device behind a vPC sees one bridge: the primary. If the primary fails, the secondary sends BPDUs with its own bridge ID
@@ -347,7 +349,8 @@ only, and are there as long as one of the two halves is open; the secondary carr
 BPDUs. Before the engine promises a bridge behind a leg that a port blocks, it waits for the other router's confirmation (`Busy`). The peer link is a port
 of both engines with cost 0, and one rule replaces the comparison there: it is the root port of the router with the worse root, so exactly one end has its root port on it. Port
 numbers of legs are `1024 + N` on both routers; with `peer-switch` the numbers of the other ports get the bit 2048 on one of them, or two ports of
-one bridge would have the same number. `TestVPCSpanningTreeRandom` runs random networks of two routers and other switches through failures and looks for loops,
+one bridge would have the same number. After a restart the engine gets no port before the peer link and the legs (`waits`): it would open another way to a switch
+behind an open leg. `TestVPCSpanningTreeRandom` runs random networks of two routers and other switches through failures and looks for loops,
 and for places that cannot be reached.
 
 **Multicast** ([mlag_mcast.go](../mlag_mcast.go)). A packet socket on each member link hears the messages. To play one back, the router sends it on the leg with
