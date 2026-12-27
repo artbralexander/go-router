@@ -309,7 +309,7 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 		{"not DF, broadcast of the router itself", bcast, false, 0, port, 0, true},
 		{"another port", bcast, false, vx, 8, mk, true},
 	} {
-		ports.hash[string(nlU32(port))] = mhPortValue(vx, x.df)
+		ports.hash[string(nlU32(port))] = mhPortValue(vx, x.df, 0)
 		res, err := vm.runProg(code, vmRun{frame: frame(x.dst), tc: true, ifindex: x.out, iif: x.in, mark: x.mark})
 		if err != nil {
 			t.Fatalf("%s: %v", x.name, err)
@@ -319,7 +319,7 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 		}
 	}
 	// without its daemon the forwarder drops what it would send as such, and nothing else
-	ports.hash[string(nlU32(port))] = mhPortValue(vx, true)
+	ports.hash[string(nlU32(port))] = mhPortValue(vx, true, 0)
 	for _, dead := range []func(){func() { vm.now = 100 }, func() { vm.now, vm.progs[5] = 50, false }} {
 		dead()
 		for dst, want := range map[string]bool{bcast: false, unknown: false, host.String(): true} {
@@ -327,6 +327,25 @@ func TestEVPNMHFilterProgram(t *testing.T) {
 			if err != nil || (int32(res.verdict) == tcActUnspec) != want {
 				t.Errorf("no daemon, to %s: verdict %d %v, want pass %v", dst, res.verdict, err, want)
 			}
+		}
+	}
+	// a muted port: nothing that this VTEP's hosts send to a group, for a time
+	vm.now, vm.progs[5] = 50, true
+	ports.hash[string(nlU32(port))] = mhPortValue(vx, true, 60)
+	for _, x := range []struct {
+		dst  string
+		in   int
+		now  uint64
+		pass bool
+	}{
+		{bcast, 3, 50, false}, {"01:00:5e:01:02:03", 3, 50, false}, {"33:33:00:00:00:16", 0, 50, false},
+		{unknown, 3, 50, true}, {"01:80:c2:00:00:00", 0, 50, true}, {"01:00:0c:cc:cc:cc", 0, 50, true},
+		{bcast, vx, 50, true}, {bcast, 3, 60, true},
+	} {
+		vm.now = x.now
+		res, err := vm.runProg(code, vmRun{frame: frame(x.dst), tc: true, ifindex: port, iif: x.in})
+		if err != nil || (int32(res.verdict) == tcActUnspec) != x.pass {
+			t.Errorf("muted, %s from %d at %d: verdict %d %v, want pass %v", x.dst, x.in, x.now, res.verdict, err, x.pass)
 		}
 	}
 	rules := mhRules(map[netip.Addr]uint32{ip("10.0.0.2"): 0x5e01, ip("10.0.0.10"): 0x5e02})
@@ -701,6 +720,43 @@ func prefSeg(p uint16) mhSegPlan { return mhSegPlan{Alg: dfAlgPref, Pref: p} }
 func TestEVPNMHAliasingAndFailover(t *testing.T) {
 	t.Run("ipv4", func(t *testing.T) { testMHFailover(t, vA, vB, vC) })
 	t.Run("ipv6", func(t *testing.T) { testMHFailover(t, v6A, v6B, v6C) })
+}
+
+// While the others serve the segment in this VTEP's place, its port is quiet, and a moment
+// longer; a daemon that dies leaves it so for a bounded time.
+func TestEVPNMHMutedPort(t *testing.T) {
+	r := newMHRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)})
+	left := func(v string) time.Duration { return max(0, r.nodes[v].dp.filter["po1"].Mute.Sub(r.clock)) }
+	want := func(step, v string, lo, hi time.Duration) {
+		t.Helper()
+		if d := left(v); d < lo || d > hi {
+			t.Errorf("%s: %s is muted for %v, want %v to %v", step, v, d, lo, hi)
+		}
+	}
+	r.pass0(time.Second)
+	want("both up", vA, 0, 0)
+	want("both up", vB, 0, 0)
+	r.link(vA, "po1", false)
+	want("link down", vA, mhMuteFor/2, mhMuteFor)
+	want("link down", vB, 0, 0)
+	for range 12 {
+		r.pass0(4 * time.Second)
+		want("link down for long", vA, 1, mhMuteFor)
+	}
+	r.link(vA, "po1", true)
+	want("link back", vA, 1, mhMuteGrace)
+	r.pass0(mhMuteGrace)
+	want("link back for a while", vA, 0, 0)
+	for range 5 {
+		r.pass0(4 * time.Second)
+		want("still", vA, 0, 0)
+	}
+	// nobody else serves it: no moment is lost
+	r.link(vB, "po1", false)
+	r.link(vA, "po1", false)
+	want("both down", vA, 0, 0)
+	r.link(vA, "po1", true)
+	want("the only one", vA, 0, 0)
 }
 
 func testMHFailover(t *testing.T, vA, vB, vC string) {

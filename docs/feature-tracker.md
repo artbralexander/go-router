@@ -107,7 +107,7 @@ unchanged. The change that finishes a feature updates its row here.
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
 | Multicast VPN, IPv4 and IPv6: BGP (RFC 6514), ingress replication, source trees | `mdt`, `address-family ipv4 mvpn` ([mvpn.md](mvpn.md)) | done |
-| Multicast VPN with GRE (draft-rosen); EVPN multicast | `mdt default A.B.C.D` | wave 3 |
+| Multicast VPN with GRE (draft-rosen) | `mdt default A.B.C.D` | open, not started |
 
 ## Gateway redundancy
 
@@ -305,15 +305,15 @@ Runs containers on the router, for small services next to the network. Off by de
 
 Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
 IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
-[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)), and so is selective multicast with
+route types 6 to 8 ([evpn-multicast.md](evpn-multicast.md)). In the order of work:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
 | VPLS and EVPN interworking. In one MPLS network (RFC 8560): a PE speaks both for the same service, uses EVPN toward the PEs that have it and pseudowires toward the others, so that a VPLS moves to EVPN one PE at a time. Between networks: a gateway joins a VPLS to an EVPN over VXLAN. No loops or duplicate frames between the two, and a MAC address may move from one side to the other. All-active multihoming does not work across the VPLS side: RFC 8560 allows single-active there. IOS commands to be looked up; against FRR for the VPLS side | L | EVPN over MPLS |
 | EVPN over VXLAN and EVPN over MPLS stitched at layer 2: a gateway has one bridge domain on both, so that a VLAN and its subnet reach from a VXLAN fabric into an MPLS network. It passes type 2 and 3 routes on with its own next hop and with the VNI or label of the other side, translates the route targets, never floods a frame back to the side it came from, and lets a MAC address move between the sides. Two gateways for one domain: one forwarder for flooded frames, and no loop. Built together with the VPLS interworking, which needs the same parts (split horizon between sides, one forwarder). What can run in VPP is to be found out; the rest stays in the kernel with its reason in `show dataplane`. IOS XE commands to be looked up; layer 3 is the border gateway row below | L | EVPN over MPLS, border gateways |
 | VNIs between sites: border gateways that pass type 2 routes on between two fabrics (type 5 routes are done, also from VXLAN to an MPLS VPN), route targets for stitching, and an L3VNI that differs between the fabrics | L | - |
-| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
-| Multicast underlay instead of ingress replication | M | multicast branch |
+| Multicast underlay instead of ingress replication (type 3 with a PIM tunnel) | M | open, not started |
 
 ### Building since 2026-12-23, and what follows
 

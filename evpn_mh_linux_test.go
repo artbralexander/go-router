@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestEVPNMHKernel runs the Ethernet segment dataplane against a real kernel: the
@@ -74,8 +75,8 @@ func TestEVPNMHKernel(t *testing.T) {
 
 	a, b := ip("10.0.0.1"), ip("10.0.0.2")
 	peers := map[netip.Addr]uint32{a: 0x5e01, b: 0x5e02}
-	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", false, []uint32{0x5e01, 0x5e02}}}, peers))
-	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}}}, peers))
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", false, []uint32{0x5e01, 0x5e02}, time.Time{}}}, peers))
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}, time.Time{}}}, peers))
 	wantCmd("tc filter show dev mhk0 egress", true, "bgpr_evpn_mh", "pref 7", "direct-action")
 	wantCmd("nft list table ip bgprouter_evpnmh", true, "10.0.0.2 : 0x00005e02", "udp dport 4789")
 	idx, _ := ifIndex("mhk0")
@@ -83,6 +84,12 @@ func TestEVPNMHKernel(t *testing.T) {
 	if val == nil || val[mhPortDF] != 1 || binary.NativeEndian.Uint32(val) != uint32(v.vxIdx) {
 		t.Errorf("port value %x", val)
 	}
+
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}, time.Now().Add(time.Hour)}}, peers))
+	if left := int64(binary.NativeEndian.Uint64(d.portValue(idx)[mhPortMute:])) - monotonicNS(); left < int64(59*time.Minute) || left > int64(time.Hour) {
+		t.Errorf("muted for %v, want an hour", time.Duration(left))
+	}
+	must(d.SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}, time.Time{}}}, peers))
 
 	m1, m2 := hwaddr("02:00:00:00:00:01"), hwaddr("02:00:00:00:00:02")
 	must(d.SetGroup(mhGroupBase+1, []netip.Addr{a, b}))
@@ -123,7 +130,7 @@ func TestEVPNMHKernel(t *testing.T) {
 	wantCmd("ip nexthop show", false, "fdb")
 	wantCmd("tc filter show dev mhk0 egress", false, "bgpr_evpn_mh")
 	wantCmd("nft list tables", false, "bgprouter_evpnmh")
-	must(d2.(*linuxEVPNDataplane).SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}}}, peers))
+	must(d2.(*linuxEVPNDataplane).SetFilter([]mhFilterPort{{"mhk0", "mhvx", true, []uint32{0x5e02}, time.Time{}}}, peers))
 	d2.(*linuxEVPNDataplane).StopMH()
 	wantCmd("tc filter show dev mhk0 egress", false, "bgpr_evpn_mh")
 	wantCmd("nft list tables", false, "bgprouter_evpnmh")
@@ -240,7 +247,7 @@ func TestEVPNMHKernelIPv6(t *testing.T) {
 	must(d.AddGroupMAC(v, m2, mhGroupBase+1))
 	want("bridge fdb show dev vxlan79", "00:00:00:00:00:00 dst 2001:db8::2 self permanent", "02:00:00:00:00:01 dst 2001:db8::2 self", "02:00:00:00:00:02 nhid")
 	want("ip nexthop show", "via 2001:db8::2", "fdb")
-	must(d.SetFilter([]mhFilterPort{{"u6p", "vxlan79", true, []uint32{0x5e01}}}, map[netip.Addr]uint32{ip(v6B): 0x5e01}))
+	must(d.SetFilter([]mhFilterPort{{"u6p", "vxlan79", true, []uint32{0x5e01}, time.Time{}}}, map[netip.Addr]uint32{ip(v6B): 0x5e01}))
 	want("nft list table ip6 bgprouter_evpnmh", "2001:db8::2 : 0x00005e01", "ip6 saddr map @vteps")
 	must(d.AddRMAC(v.brIdx, v.vxIdx, ip(v6C), hwaddr("02:00:0a:00:06:03")))
 	want("ip -6 neigh show dev br79", "2001:db8::3 lladdr 02:00:0a:00:06:03 ", "PERMANENT")

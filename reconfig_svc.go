@@ -111,6 +111,7 @@ func (e *EVPN) Withdraw(keep []uint32) {
 		e.bgp.onEVPN = nil
 	}
 	e.bgp.mu.Unlock()
+	e.mcast.halt(keep)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.mh.stopAdverts()

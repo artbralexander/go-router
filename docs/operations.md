@@ -726,6 +726,15 @@ addresses, a network behind a moving host, a static MAC and a VTEP that fails. S
 `gateway`, `routes`, `moves`, `silent`, `suppression`, `central`, `segment`, `gatewayip`, `static`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
 as above. See [evpn-irb.md](evpn-irb.md#lab).
 
+## EVPN multicast lab
+
+`bash lab/evpnmcast/verify.sh` (about 15 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:evpnmcast`; Linux 6.4) runs selective multicast between three
+bgprouter VTEPs, an FRR one without it and a route reflector: who gets which group, IGMPv2, IGMPv3
+and MLD, a multihomed host, failures, a dead and a frozen daemon, turning it off and on under
+traffic, and PIM on the VNI. Sections and what is measured:
+[evpn-multicast.md](evpn-multicast.md#lab). `KEEP=1` as above.
+
 ## EVPN border gateway lab
 
 `bash lab/evpngw/verify.sh` (in your private Docker daemon after the lab image is built; suite
@@ -2321,6 +2330,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Large packets between hosts are lost with an IPv6 underlay, small ones pass | VXLAN over IPv6 adds 70 bytes, 20 more than over IPv4: the underlay's `mtu` must be 1570 or more for hosts with 1500. |
 | Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
 | Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
+| A device in a VNI stopped receiving a multicast group after `multicast advertise enable` | It does not report the group with IGMP or MLD: `show l2vpn evpn multicast` does not list it on its port. Make it join, or use `multicast router interface` for its port ([evpn-multicast.md](evpn-multicast.md)). |
+| `show l2vpn evpn multicast` says `flooding` | The reason is beside it: a kernel before Linux 6.4, no BGP session yet, more groups than the limit, or the daemon stood still. Nothing is lost, groups only go to every VTEP. |
+| Every VTEP is `selective`, but the groups of other VTEPs are missing and their receivers get nothing | The route reflector drops EVPN route types 6 to 8 (FRR does). `show bgp l2vpn evpn` on the reflector must list them. |
 | Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>`, `net.ipv4.conf.all.rp_filter` not 0 (on the L3VNI's bridge, which has no address, loose mode drops too), or a VTEP without the VRF's `redistribute connected`. |
 | Hosts reach their gateway, but no other VNI, perhaps only in IPv6 | Forwarding is off: configure `ip routing` and `ipv6 unicast-routing`. An EVPN gateway does not turn it on. |
 | Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s (with `freeze permanent` only clearing helps). |

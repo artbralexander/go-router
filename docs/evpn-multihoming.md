@@ -160,6 +160,13 @@ from a VTEP that shares it: that one has served the segment itself. The forwarde
 does not matter here. A VTEP whose routes have all disappeared counts as one that shares the
 segment until it is heard of again, because its kernel may still flood what the server sends it.
 
+While a VTEP's port-channel is not up, the others serve the segment in its place, also with
+what that VTEP's own hosts send. When the port-channel returns, the others learn so from BGP
+a moment later. Until 250 ms after its announcement, the VTEP therefore keeps the broadcasts
+and multicasts of its own hosts from the segment; without this the server got them twice.
+The hold ends by itself after at most 10 s if the daemon dies. Unknown unicast is not held,
+and neither is anything in [EVPN over MPLS](evpn-mpls.md), which has a filter of its own.
+
 **The filter.** Both rules are a small eBPF program at the egress of the port-channel (tc,
 `bgpr_evpn_mh`, priority 7). It needs to know which VTEP a frame came from, which the
 kernel forgets when it removes the VXLAN header, so an nftables rule (table

@@ -61,6 +61,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/evpn-irb.md](docs/evpn-irb.md) | EVPN gateways: distributed anycast gateway, host routes (symmetric IRB), ARP/ND suppression |
+| [docs/evpn-multicast.md](docs/evpn-multicast.md) | Selective multicast in EVPN (RFC 9251): IGMP and MLD proxy, groups only to VTEPs with receivers |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/evpn-mpls.md](docs/evpn-mpls.md) | EVPN over MPLS: bridge domains over an LDP or BGP labelled core, segments, type 5 routes and symmetric IRB |
 | [docs/mvpn.md](docs/mvpn.md) | Multicast VPN: IPv4 and IPv6 multicast of VRFs over an MPLS core, with BGP (RFC 6514) and ingress replication |

@@ -248,6 +248,16 @@ func wireParsers() map[string]func([]byte) {
 		"dns question": func(b []byte) { parseQuestion(b) },
 		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": isisFuzzLSP, "isis restart": func(b []byte) { parseRestart(b) }, // isis_opts_test.go
+		"evpn igmp": func(b []byte) { mcParseFrame(b) },
+		"evpn nlri": func(b []byte) {
+			x := map[nlri][]byte{}
+			ns, _ := decodeEVPNNLRI(b, x)
+			for _, n := range ns {
+				if r, err := evpnFromKey(n.EVPN, x[n]); err == nil {
+					_ = r.String()
+				}
+			}
+		},
 		"evpn arp": func(b []byte) { parseARP(b) }, "ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"cdp": func(b []byte) { ParseCDP(b); ParseCDP(snapResum(b)) }, "udld": func(b []byte) { ParseUDLD(b); ParseUDLD(snapResum(b)) }, "snap frame": func(b []byte) { parseSNAP(b) },
 		"ethernet oam": oamFuzz, // oam_msg_test.go

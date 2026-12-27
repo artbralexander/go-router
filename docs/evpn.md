@@ -30,6 +30,7 @@ netlink).
 | 2 with an IP address | Per address of a local host, where the VNI learns addresses ([evpn-irb.md](evpn-irb.md)) | Neighbour entry, and a host route in the VRF |
 | 1: Ethernet auto-discovery, 4: Ethernet segment | Per Ethernet segment ([evpn-multihoming.md](evpn-multihoming.md)) | Next hop groups toward the segment's VTEPs, designated forwarder election |
 | 5: IP prefix | Per VRF route, when the VRF has a `vni` | Route in the VRF over the L3VNI ([vrf-vpn.md](vrf-vpn.md)) |
+| 6, 7, 8: selective multicast, join and leave synch | Per group with receivers, where the VNI has `multicast advertise enable` ([evpn-multicast.md](evpn-multicast.md)) | Groups go only to VTEPs with receivers |
 
 A received route is used only if one of its route targets is in the VNI's import list.
 

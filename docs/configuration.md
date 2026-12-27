@@ -4469,6 +4469,20 @@ JSON: `fabric.anycast_gateway_mac`; `anycast_gateway` on the interface; `rd`,
 `ip_local_learning`, `suppress_arp`, `advertise_svi_ip` and `default_gateway_advertise` on the
 VNI. See [evpn-irb.md](evpn-irb.md).
 
+Multicast groups only to the VTEPs and ports that have receivers (off by default):
+
+```
+l2vpn evpn
+ vni 10100
+  multicast advertise enable|disable        ! also turns on IGMP and MLD snooping in the VNI
+  multicast router interface eth4           ! a multicast router there: it gets every group
+  multicast leave-sync-delay 2              ! 0-20 seconds, on Ethernet segments (default 2)
+  multicast group-limit 4096                ! per port, 1-65535 (default 4096)
+```
+
+JSON: `multicast` on the VNI, with `advertise`, `router_interfaces`, `leave_sync_delay` and
+`group_limit`. See [evpn-multicast.md](evpn-multicast.md).
+
 A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
 
 ```

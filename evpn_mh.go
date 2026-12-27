@@ -63,7 +63,8 @@ type mhDataplane interface {
 type mhFilterPort struct {
 	Port, VXLAN string
 	DF          bool
-	Peers       []uint32 // marks of the VTEPs that share the segment
+	Peers       []uint32  // marks of the VTEPs that share the segment
+	Mute        time.Time // no groups from this VTEP's own hosts before
 }
 
 type mhKey struct {
@@ -110,6 +111,8 @@ type mhSeg struct {
 	carrier time.Time // since when the port has one
 	fresh   bool      // the LACP state is of this carrier, not of the one before
 	waitEnd time.Time // no election before
+	mute    time.Time // no groups from this VTEP's hosts before (evpnMH.muted)
+	quiet   bool      // it was not up with others there
 	sent    map[nlri]string
 	df      map[uint32]mhDF
 	// the election (evpn_df.go, evpn_single.go)
@@ -467,7 +470,7 @@ func (m *evpnMH) run() {
 	}
 	m.syncBlocks() // before the MACs move, and before a gained role is announced
 	m.flipped(flips)
-	if elected || changed {
+	if muted := m.muted(); elected || changed || muted {
 		m.syncFilter()
 	}
 	for _, s := range m.segs {
@@ -477,6 +480,8 @@ func (m *evpnMH) run() {
 	}
 	if m.e.mpls != nil {
 		m.e.mpls.syncWires()
+	} else {
+		m.e.mcast.setSegs(m.mcSegs())
 	}
 	if next > 0 {
 		if m.timer == nil {
@@ -569,9 +574,47 @@ func (m *evpnMH) links() (next time.Duration) {
 		}
 		if s.up {
 			at(s.waitEnd)
+		} else if !s.Single {
+			at(now.Add(mhMuteFor / 2)) // muted
 		}
 	}
 	return next
+}
+
+// The broadcasts and multicasts of this VTEP's own hosts go straight to an all-active
+// segment, and the other VTEPs of the segment drop their copies of them, as they know that
+// this one serves it. While the segment is not up here they do not: they serve it in this
+// one's place, and its port must stay quiet, also in the moment between the return of the
+// link and the arrival of the routes that say so. The time is short and moved while it is
+// needed, so a daemon that dies leaves no port muted.
+const (
+	mhMuteFor   = 10 * time.Second
+	mhMuteGrace = 250 * time.Millisecond // from the announcement until the others act on it
+)
+
+// muted sets until when each port is quiet, and reports whether the filter must be told.
+func (m *evpnMH) muted() (changed bool) {
+	now := m.e.now()
+	for _, s := range m.segs {
+		was := s.mute
+		_, others := m.peersOf(s.ESI)
+		switch {
+		case s.Single || len(others) == 0:
+			s.mute = time.Time{}
+		case !s.up:
+			if s.mute.Sub(now) <= mhMuteFor/2 {
+				s.mute = now.Add(mhMuteFor)
+			}
+			s.quiet = true
+		case s.quiet:
+			s.mute = now.Add(mhMuteGrace)
+		}
+		if s.up {
+			s.quiet = false
+		}
+		changed = changed || !s.mute.Equal(was)
+	}
+	return changed
 }
 
 // holdLinks takes the member links down (why not "") or gives them back.
@@ -843,7 +886,7 @@ func (m *evpnMH) syncFilter() {
 		}
 		for vni, port := range s.Access {
 			if v := m.e.vnis[vni]; v != nil {
-				ports = append(ports, mhFilterPort{port, v.vxlan, s.df[vni].DF, marks})
+				ports = append(ports, mhFilterPort{port, v.vxlan, s.df[vni].DF, marks, s.mute})
 			}
 		}
 	}
@@ -1018,6 +1061,7 @@ func evpnBaseOf(c *Config) evpnBase {
 	vnis := slices.Clone(c.EVPN.VNIs)
 	for i := range vnis { // these change in place (evpn_irb.go)
 		vnis[i].StaticMACs = nil // evpn_mobility.go
+		vnis[i].Multicast = nil  // evpn_mcast.go
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}
 	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}

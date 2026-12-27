@@ -18,6 +18,9 @@ import (
 //   - broadcast, multicast and unknown unicast from any VTEP, if this one is not the
 //     designated forwarder, or was it when its daemon died (evpn_lease.go).
 //
+// Of the frames that did not, it drops broadcast and multicast for as long as the port is
+// muted (evpnMH.muted): the VTEPs that share the segment still serve it in this one's place.
+//
 // A VXLAN frame does not say that it was flooded, nor, once the tunnel header is gone,
 // who sent it. "Unknown" is therefore every unicast MAC the control plane has not put
 // behind the port: such a frame can only have been flooded, because no VTEP was told of
@@ -40,18 +43,20 @@ const (
 	mhPortDF      = 4
 	mhPortNotDF   = 8 // counters
 	mhPortHorizon = 16
-	mhPortLen     = 24
+	mhPortMute    = 24 // until when, on the kernel's monotonic clock
+	mhPortLen     = 32
 
 	mhPeerKeyLen  = 8
 	mhKnownKeyLen = 12
 )
 
-func mhPortValue(vxlan uint32, df bool) []byte {
+func mhPortValue(vxlan uint32, df bool, mute uint64) []byte {
 	b := make([]byte, mhPortLen)
 	binary.NativeEndian.PutUint32(b[mhPortVXLAN:], vxlan)
 	if df {
 		b[mhPortDF] = 1
 	}
+	binary.NativeEndian.PutUint64(b[mhPortMute:], mute)
 	return b
 }
 
@@ -91,8 +96,32 @@ func mhFilterProgram(ports, peers, known, lease, progs int) *bpfAsm {
 	a.movX(r9, r0)
 	a.ldx(bpfW, r1, r6, 36) // ingress_ifindex: 0 for frames of this router
 	a.ldx(bpfW, r2, r9, mhPortVXLAN)
-	a.jX(bpfJNE, r1, r2, "pass") // local bias: what comes from here goes to the segment
+	a.jX(bpfJEQ, r1, r2, "tunnel")
 
+	// Local bias: what comes from here goes to the segment, unless the port is muted.
+	a.ldx(bpfDW, r8, r9, mhPortMute)
+	a.jK(bpfJEQ, r8, 0, "pass")
+	a.call(fnKtimeGetNS)
+	a.jX(bpfJGE, r0, r8, "pass")
+	a.st(bpfW, rFP, keyKnown+4, 0)
+	a.movX(r1, r6)
+	a.movK(r2, 0)
+	a.movX(r3, rFP)
+	a.addK(r3, keyKnown+4)
+	a.movK(r4, 3)
+	a.call(fnSkbLoadBytes)
+	a.jK(bpfJNE, r0, 0, "pass")
+	a.ldx(bpfB, r1, rFP, keyKnown+4)
+	a.jK(bpfJEQ, r1, 1, "group")
+	a.jK(bpfJSET, r1, 1, "muted")
+	a.ja("pass")
+	a.label("group") // 01:00:5e is IPv4 multicast; the others are for the neighbor on the link
+	a.ldx(bpfB, r1, rFP, keyKnown+6)
+	a.jK(bpfJNE, r1, 0x5e, "pass")
+	a.label("muted")
+	drop(mhPortHorizon)
+
+	a.label("tunnel")
 	a.st(bpfW, rFP, keyKnown+4, 0)
 	a.st(bpfW, rFP, keyKnown+8, 0)
 	a.stx(bpfW, rFP, keyKnown, r7)

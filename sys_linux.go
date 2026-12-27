@@ -63,6 +63,16 @@ func (s *nlSock) send(typ, flags uint16, body []byte) (uint32, error) {
 	return s.seq, syscall.Sendto(s.fd, append(hdr, body...), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK})
 }
 
+// recv goes on after a signal: with a receive timeout the kernel does not do so itself
+// (signal(7)), and the runtime sends signals to its own threads.
+func (s *nlSock) recv(buf []byte) (n int, from syscall.Sockaddr, err error) {
+	for {
+		if n, from, err = syscall.Recvfrom(s.fd, buf, 0); err != syscall.EINTR {
+			return n, from, err
+		}
+	}
+}
+
 // request sends a message and waits for its ACK.
 func (s *nlSock) request(typ, flags uint16, body []byte) error {
 	s.mu.Lock()
@@ -73,7 +83,7 @@ func (s *nlSock) request(typ, flags uint16, body []byte) error {
 	}
 	buf := make([]byte, 16384)
 	for {
-		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		n, _, err := s.recv(buf)
 		if err != nil {
 			return err
 		}
@@ -106,7 +116,7 @@ func (s *nlSock) query(typ uint16, body []byte) ([]byte, error) {
 	}
 	buf := make([]byte, 65536)
 	for {
-		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		n, _, err := s.recv(buf)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +152,7 @@ func (s *nlSock) dump(typ uint16, body []byte) ([]syscall.NetlinkMessage, error)
 	var out []syscall.NetlinkMessage
 	buf := make([]byte, 65536)
 	for {
-		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		n, _, err := s.recv(buf)
 		if err != nil {
 			return nil, err
 		}
