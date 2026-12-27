@@ -299,7 +299,7 @@ func TestEVPNMobilityConfig(t *testing.T) {
 // the block before it the saved configuration would not load.
 func TestEVPNDuplicationBesideInstances(t *testing.T) {
 	for _, line := range []string{"mac duplication limit 9 time 60", "ip duplication limit 9 time 60 freeze permanent"} {
-		c, err := parseIOS("router bgp 65001\nl2vpn evpn\n " + line + "\nl2vpn evpn instance 7 vlan-based\n rd 65001:100\n")
+		c, err := parseIOS("router-id 192.0.2.1\nrouter bgp 65001\nl2vpn evpn\n " + line + "\nl2vpn evpn instance 7 vlan-based\n rd 65001:100\n")
 		if err != nil {
 			t.Fatal(err)
 		}
