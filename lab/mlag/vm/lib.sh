@@ -29,6 +29,8 @@ conf() { # a|b|d LINE...
 all() { conf a "$@"; conf b "$@"; conf d "$@"; }
 both() { conf a "$@"; conf b "$@"; }
 vpc_up() { on $1 'bgprouter cli -c "show vpc"' | grep -Eq '^1 +po1 +up'; }
+# the role stays where it is when a router comes back
+secondary() { on a 'bgprouter cli -c "show vpc"' | grep -Eq '^Role +: secondary' && echo a || echo b; }
 session() { on $1 'bgprouter cli -c "show vpc"' | grep -Eq '^State +: up'; }
 bundle() { [ "$(grep -A1 'Active Aggregator' /proc/net/bonding/po1 >/dev/null; sed -n 's/.*Number of ports: //p' /proc/net/bonding/po1)" = "$1" ]; }
 ready() { session a && session b && vpc_up a && vpc_up b && bundle 2; }
@@ -37,15 +39,16 @@ ping_() { ip netns exec h$2 ping -c1 -W1 10.10.$2.$(ip_of $1) >/dev/null; }
 pings() { ping_ a 10 && ping_ b 10 && ping_ a 20 && ping_ b 20 && on a "ip netns exec h10 ping -c1 -W1 10.10.10.2" | grep -q ' 0% '; }
 # flood FROM VLAN: 20 broadcasts reach both other hosts once, and never come back
 flood() {
-  local s=$(ip_of $1) v=$2 r c
+  local s=$(ip_of $1) v=$2 r c w=
   for r in a b d; do
-    c="timeout 5 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s and dst 10.10.$v.255' 2>/dev/null | grep -c 'echo request'"
+    c="timeout 8 ip netns exec h$v tcpdump -nn -Q in -i eth0 'icmp[0] = 8 and src 10.10.$v.$s and dst 10.10.$v.255' 2>/dev/null | grep -c 'echo request'"
     if [ $r = d ]; then eval "$c" > /tmp/n.$r & else on $r "$c" > /tmp/n.$r & fi
+    w="$w $!"
   done
   sleep 2
   c="ip netns exec h$v ping -c20 -i 0.05 -W1 -b 10.10.$v.255 >/dev/null 2>&1"
   if [ $1 = d ]; then eval "$c"; else on $1 "$c"; fi
-  sleep 4
+  wait $w # each ends by itself
   for r in a b d; do
     c=20; [ $r = $1 ] && c=0
     [ "$(cat /tmp/n.$r)" = $c ] || { echo "$1 floods VLAN $v: $(cat /tmp/n.a) at a, $(cat /tmp/n.b) at b, $(cat /tmp/n.d) at d"; return 1; }

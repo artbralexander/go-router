@@ -41,8 +41,9 @@ for mode in $MODES; do
   done
 
   echo "--- $mode: the peer link"
+  sec=$(secondary); pri=b; [ $sec = b ] && pri=a
   watch a 10; watch b 10; sleep 1; cable down peer
-  want 20 "$mode: b leaves its vPC, and hangs on its single cable" "! vpc_up b && vpc_up a && [ \$(dstate xb 10) = forwarding ] && pings"
+  want 20 "$mode: the secondary leaves its vPC, and hangs on its single cable" "! vpc_up $sec && vpc_up $pri && [ \$(dstate x$sec 10) = forwarding ] && pings"
   chk "$mode: every broadcast arrives once" floods
   cable up peer
   want 60 "$mode: the peer link is back" tidy
@@ -79,8 +80,8 @@ for mode in $MODES; do
   B=$(lost b 10); echo "lost, of 0.1 s: $B"
   power a
   want 90 "$mode: a returns" tidy
-  cable down peer
-  want 20 "$mode: the peer link fails: every broadcast arrives once" "! vpc_up b && pings && floods"
+  sec=$(secondary); cable down peer
+  want 20 "$mode: the peer link fails: every broadcast arrives once" "! vpc_up $sec && pings && floods"
   cable up peer
   want 60 "$mode: the peer link is back" tidy
   prio b 8192
