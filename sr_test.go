@@ -308,7 +308,7 @@ func TestSRLabelers(t *testing.T) {
 	}
 }
 
-// TestSRRepairPaths: a label another router put on follows the RIB to the repair path when
+// TestSRRepairPaths: a label another router put on takes the repair path when
 // the link or the neighbor fails, before the IGP computes again, and back.
 func TestSRRepairPaths(t *testing.T) {
 	t.Parallel()
@@ -318,7 +318,8 @@ func TestSRRepairPaths(t *testing.T) {
 	p := pfx("192.0.2.5/32")
 	v := srTestView()
 	v.Nodes["r3"].SRGB = []SRBlock{{30000, 30999}}
-	v.Prefixes[p] = &srPrefix{Paths: []PathNH{{Addr: ip("10.0.0.2"), Ifindex: 2}}, Adverts: []srAdvert{srAd("r5", 5, 20)}}
+	v.Prefixes[p] = &srPrefix{Paths: []PathNH{{Addr: ip("10.0.0.2"), Ifindex: 2}}, Adverts: []srAdvert{srAd("r5", 5, 20)},
+		Guard: true, Repair: &PathNH{Addr: ip("10.0.0.3"), Ifindex: 3}}
 	s.publish("isis", v, nil)
 	route := func(nh string, i int) *Route {
 		return &Route{Prefix: p, Proto: "isis", Distance: 115, NextHop: ip(nh), Ifindex: i}

@@ -116,8 +116,7 @@ func TestMicroloopGoodbyeISIS(t *testing.T) {
 // that works, and labelled ones that the tail would not know never the tunnel.
 func TestTILFAUnderAutoroute(t *testing.T) {
 	m, f, tun := teRIB()
-	testConnected(m, "10.0.2.0/24")
-	testConnected(m, "10.0.3.0/24")
+	testConnected(m, "10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24")
 	p := pfx("192.0.2.5/32")
 	m.SetSRLabeler(func(q netip.Prefix, nh netip.Addr) (uint32, bool) { return 16005, q == p && nh != ip("192.0.2.4") },
 		func(q netip.Prefix, end string) (uint32, bool) { return 16005, q == p && end == "ospf d" }, [2]bool{})
@@ -180,7 +179,7 @@ func TestTILFAEndOfAnotherIGP(t *testing.T) {
 		v := srTestView()
 		v.Proto, v.Distance = proto, uint8(dist)
 		v.Nodes["r3"].SRGB = []SRBlock{{lo, lo + 999}}
-		v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r3", 3, 20)}, Guard: true}
+		v.Prefixes[p] = &srPrefix{Paths: via("10.0.0.2"), Adverts: []srAdvert{srAd("r5", 3, 20)}, Guard: true}
 		return v
 	}
 	two, three := mk("ospf", 110, 17000), mk("ospf6", 110, 18000)
