@@ -379,8 +379,10 @@ func (m *evpnMH) joinAfterBGP(after time.Time) {
 // adjacent tells whether an IGP that has interfaces to speak on has a neighbor that it heard
 // after since. The kernel's routes of before a restart carry this router's BGP sessions, but
 // the others have no route back to its address until the IGP is up: they do not count it as a
-// VTEP, and would go on forwarding beside it. used: there is such an interface.
+// VTEP, and would go on forwarding beside it. used: there is such an interface, or it is not
+// known yet.
 func (o *OSPF) adjacent(since time.Time) (used, ok bool) {
+	used = o.ctx == nil || o.asking
 	for _, i := range o.ifaces {
 		if i.passive || i.sham != nil {
 			continue
@@ -394,6 +396,7 @@ func (o *OSPF) adjacent(since time.Time) (used, ok bool) {
 }
 
 func (o *OSPF6) adjacent(since time.Time) (used, ok bool) {
+	used = o.ctx == nil || o.asking
 	for _, i := range o.ifaces {
 		if i.passive || i.virtual() {
 			continue
@@ -407,6 +410,7 @@ func (o *OSPF6) adjacent(since time.Time) (used, ok bool) {
 }
 
 func (s *ISIS) adjacent(since time.Time) (used, ok bool) {
+	used = s.ctx == nil || s.asking
 	for _, c := range s.circuits {
 		if c.passive {
 			continue
@@ -421,9 +425,16 @@ func (s *ISIS) adjacent(since time.Time) (used, ok bool) {
 
 // igpReady returns a function that tells whether one of the IGPs has a neighbor, or none is
 // in use. One that is busy has the answer of before.
-func (r *Router) igpReady() func(since time.Time) bool {
+// c is the configuration at the start: an IGP that has not begun yet is in use.
+func (r *Router) igpReady(c *Config) func(since time.Time) bool {
 	type answer struct{ used, ok bool }
-	last := map[string]answer{}
+	last, begun := map[string]answer{}, map[string]bool{}
+	conf := map[string]bool{"ospf": c.OSPF != nil, "ospfv3": c.ospf6In("", false) != nil, "ospfv3 ipv4": c.ospf6In("", true) != nil, "isis": c.ISIS != nil}
+	missing := func(name string) {
+		if delete(last, name); conf[name] && !begun[name] {
+			last[name] = answer{used: true}
+		}
+	}
 	return func(since time.Time) bool {
 		ask := func(name string, mu interface {
 			TryLock() bool
@@ -432,25 +443,25 @@ func (r *Router) igpReady() func(since time.Time) bool {
 			if mu.TryLock() {
 				used, ok := f(since)
 				mu.Unlock()
-				last[name] = answer{used, ok}
+				last[name], begun[name] = answer{used, ok}, true
 			}
 		}
 		if o := r.ospf; o != nil {
 			ask("ospf", &o.mu, o.adjacent)
 		} else {
-			delete(last, "ospf")
+			missing("ospf")
 		}
 		for name, o := range map[string]*OSPF6{"ospfv3": r.ospf6, "ospfv3 ipv4": r.ospf6v4} {
 			if o != nil {
 				ask(name, &o.mu, o.adjacent)
 			} else {
-				delete(last, name)
+				missing(name)
 			}
 		}
 		if s := r.isis; s != nil {
 			ask("isis", &s.mu, s.adjacent)
 		} else {
-			delete(last, "isis")
+			missing("isis")
 		}
 		used := false
 		for _, a := range last {
@@ -464,20 +475,20 @@ func (r *Router) igpReady() func(since time.Time) bool {
 }
 
 // speaksVXLAN tells whether the other VTEPs and this one know of each other by now.
-func (r *Router) speaksVXLAN() func(since time.Time) bool {
-	igp := r.igpReady()
+func (r *Router) speaksVXLAN(c *Config) func(since time.Time) bool {
+	igp := r.igpReady(c)
 	return func(since time.Time) bool { return r.bgp.speaksEVPN() && igp(since) }
 }
 
 // speaksMPLS: with labels it takes a label switched path too, and LDP comes up after the IGP.
 // An LDP that is busy has the answer of before.
-func (r *Router) speaksMPLS() func(since time.Time) bool {
-	last, igp := false, r.igpReady()
+func (r *Router) speaksMPLS(c *Config) func(since time.Time) bool {
+	last, igp := false, r.igpReady(c)
 	return func(since time.Time) bool {
 		if l := r.ldp; l == nil {
 			last = true // the labels come from BGP
 		} else if l.mu.TryLock() {
-			last = len(l.ifaces) == 0
+			last = l.ctx != nil && len(l.ifaces) == 0
 			for _, s := range l.sessions {
 				last = last || s.state == "operational"
 			}
@@ -487,11 +498,22 @@ func (r *Router) speaksMPLS() func(since time.Time) bool {
 	}
 }
 
-func (d *mhDoubt) waits(m *evpnMH, now time.Time, at func(time.Time)) bool {
+// reaches: this router can take over a segment from another VTEP, which is no use without a
+// way to the others that need it. If no other serves the segment there is nothing to lose.
+func (m *evpnMH) reaches(s *mhSeg) bool {
+	if m.e.mpls == nil {
+		return true
+	}
+	cands, _ := m.peersOf(s.ESI)
+	return len(cands) == 0 || m.e.mpls.reaches(s)
+}
+
+// waits is for segs: is the doubt still there?
+func (d *mhDoubt) waits(m *evpnMH, segs []*mhSeg, now time.Time, at func(time.Time)) bool {
 	if d.lim.IsZero() {
 		return false
 	}
-	if now.Before(d.lim) && !m.speaks(d.since) {
+	if now.Before(d.lim) && (!m.speaks(d.since) || slices.ContainsFunc(segs, func(s *mhSeg) bool { return !m.reaches(s) })) {
 		d.from = now
 	}
 	end := d.from.Add(time.Duration(d.wait) * time.Second)

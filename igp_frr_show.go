@@ -26,6 +26,7 @@ type FRRStatus struct {
 	RouterID string    `json:"router_id,omitempty"`
 	Level    int       `json:"level,omitempty"`
 	Enabled  bool      `json:"enabled"`
+	TILFA    string    `json:"ti_lfa,omitempty"` // "on", or why it is not
 	TookUS   int64     `json:"computation_us"`
 	Routes   []lfaView `json:"routes,omitempty"`
 }
@@ -44,6 +45,9 @@ func (o *OSPF) FRRStatus() []FRRStatus {
 	defer o.mu.Unlock()
 	s := FRRStatus{Protocol: "ospf", RouterID: u32ToAddr(o.rid).String(), Family: "ipv4"}
 	s.add(o.cfg.FastReroute != nil && len(o.cfg.FastReroute.Areas) > 0, o.lfa)
+	if f := o.cfg.FastReroute; f != nil && len(f.TIAreas) > 0 {
+		s.ti(o.sr, o.srOn() != nil)
+	}
 	return []FRRStatus{s}
 }
 
@@ -62,10 +66,38 @@ func (s *ISIS) FRRStatus() (out []FRRStatus) {
 		if lv := s.lv[n]; lv != nil {
 			x := FRRStatus{Protocol: "isis", Level: n}
 			x.add(s.cfg.FastReroute != nil && s.cfg.FastReroute.Levels[fmt.Sprintf("level-%d", n)] != "", lv.lfa)
+			if f := s.cfg.FastReroute; f != nil && f.TILFA[fmt.Sprintf("level-%d", n)] != nil {
+				x.ti(s.sr, s.srOn() != nil)
+			}
 			out = append(out, x)
 		}
 	}
 	return out
+}
+
+// ti says whether TI-LFA works, and adds the label of the prefix to the segments: it is
+// known to segment routing, not to the computation.
+func (s *FRRStatus) ti(sr *SR, on bool) {
+	switch {
+	case !on:
+		s.TILFA = "segment routing is not running for this protocol"
+		return
+	case !sr.pushes():
+		s.TILFA = "this router cannot forward labels (show mpls)"
+		return
+	}
+	s.TILFA = "on"
+	s.Routes = slices.Clone(s.Routes)
+	for i := range s.Routes {
+		v := &s.Routes[i]
+		p, err := netip.ParsePrefix(v.Prefix)
+		if v.end == "" || err != nil {
+			continue
+		}
+		if l, ok := sr.endLabel(p, v.end); ok && l != ldpImplicitNull {
+			v.Labels = append(slices.Clone(v.Labels), l)
+		}
+	}
 }
 
 // registerFRRAPI serves GET /api/fast-reroute?protocol=ospf|ospf6|isis, with vrf, and for
@@ -165,6 +197,9 @@ func (c *cliCtx) showFRR(q url.Values, arg string, summary bool) error {
 			fmt.Fprintln(c.out, "  Fast reroute is not enabled")
 			continue
 		}
+		if s.TILFA != "" && s.TILFA != "on" {
+			fmt.Fprintf(c.out, "  TI-LFA is configured but not used: %s\n", s.TILFA)
+		}
 		if summary {
 			c.frrSummary(s)
 			continue
@@ -218,6 +253,9 @@ func frrPrefix(c *cliCtx, v lfaView) {
 			l = ", label " + labelsText(v.Labels)
 		}
 		fmt.Fprintf(c.out, "      repair path via %s%s, router %s, metric %d\n", v.Repair, l, v.RepairVia, v.RMetric)
+		if len(v.Segments) > 0 {
+			fmt.Fprintf(c.out, "      TI-LFA segments: %s\n", strings.Join(v.Segments, ", "))
+		}
 		if len(v.Attrs) > 0 {
 			fmt.Fprintf(c.out, "      attributes: %s\n", strings.Join(v.Attrs, ", "))
 		}
@@ -229,7 +267,7 @@ func frrPrefix(c *cliCtx, v lfaView) {
 }
 
 func (c *cliCtx) frrSummary(s FRRStatus) {
-	type count struct{ all, prot, high, highProt, node int }
+	type count struct{ all, prot, high, highProt, node, ti int }
 	per := map[string]*count{}
 	for _, v := range s.Routes {
 		n := per[v.Area]
@@ -248,12 +286,13 @@ func (c *cliCtx) frrSummary(s FRRStatus) {
 		add(&n.high, v.High)
 		add(&n.highProt, v.High && prot)
 		add(&n.node, slices.Contains(v.Attrs, "node-protecting"))
+		add(&n.ti, len(v.Segments) > 0)
 	}
 	w := c.tab()
-	fmt.Fprintln(w, "Area\tPrefixes\tProtected\t%\tHigh priority\tProtected\tNode-protecting")
+	fmt.Fprintln(w, "Area\tPrefixes\tProtected\t%\tHigh priority\tProtected\tNode-protecting\tWith segments")
 	for _, a := range sortedKeys(per) {
 		n := per[a]
-		fmt.Fprintf(w, "%s\t%d\t%d\t%d%%\t%d\t%d\t%d\n", a, n.all, n.prot, n.prot*100/n.all, n.high, n.highProt, n.node)
+		fmt.Fprintf(w, "%s\t%d\t%d\t%d%%\t%d\t%d\t%d\t%d\n", a, n.all, n.prot, n.prot*100/n.all, n.high, n.highProt, n.node, n.ti)
 	}
 	w.Flush()
 	fmt.Fprintf(c.out, "Computed in %d us with the last SPF run\n", s.TookUS)

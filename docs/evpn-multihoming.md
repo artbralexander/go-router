@@ -141,7 +141,18 @@ a remote VTEP. Only the designated forwarder, one per segment and VNI, passes it
 server.
 
 A VTEP that takes the role from one that still runs waits 250 ms, so that the other can give it up
-first; broadcasts from the tunnels can be missing at the server for that moment.
+first; broadcasts from the tunnels can be missing at the server for that moment. If the other one is
+busy, 250 ms are not enough: the wait goes on, for up to 2 s more, until its type 1 route for the VNI no longer
+says that it is the forwarder. The route says it in the flags of the Layer 2 Attributes community
+(RFC 8214), after the port is open or shut:
+
+| Segment | The forwarder | The one that would be next | Others |
+|---|---|---|---|
+| single-active | P | B | none |
+| all-active | P and B | P | P |
+
+On an all-active segment RFC 8214 tells receivers to ignore B, so no other VTEP is misled. A VTEP of
+another vendor, or an older release, does not say it, and then the 250 ms are all there is.
 
 **Split horizon by local bias.** A broadcast from the server, or from another local port,
 goes from VTEP to VTEP too. A VTEP drops flooded frames toward the segment when they come
@@ -183,8 +194,15 @@ VTEP without any session serves its site in the end. It takes:
   neighbor without graceful restart. An established session alone is no proof: after a restart it can
   come up over routes that are still in the kernel while the neighbor cannot answer;
 - a neighbor of OSPF, OSPFv3 or IS-IS (one is enough), if one of them runs in the default table with
-  an interface that is not passive. Without it the others have no route to this VTEP, and do not count it;
-- over MPLS, an LDP session if LDP has interfaces.
+  an interface that is not passive. Without it the others have no route to this VTEP, and do not count it.
+  One that is configured and has not opened its interfaces yet counts as running;
+- over MPLS, an LDP session if LDP has interfaces, and, if another PE serves the segment, a labelled path to
+  every PE that has routes for the segment's instances. LDP can be ready seconds after the IGP, and
+  a forwarder without labels is a hole.
+
+This also holds if the start itself takes longer than `delay-restore`, as on an overloaded machine. The port
+of a single-active segment that comes up later, while another PE serves the segment and a labelled path is missing,
+stays blocked in the same way: until the paths have been there for the wait time, or for a minute and the wait time.
 
 So a VTEP whose IGP has no neighbor at all, because it runs only towards hosts for example, waits the
 minute at each start: make such interfaces passive. `delay-restore time 0` turns all of this off.
@@ -272,7 +290,8 @@ without spanning tree; its two uplinks are one broadcast domain.
   behind the tunnels and from the anycast gateway, so that the site's switch finds the
   new way without waiting for traffic.
 - **When a VTEP joins**, it stays blocked for `df-election wait-time`, in which the one in charge hears
-  of it and gives the role up; the winner then opens its port 250 ms after its routes say so.
+  of it and gives the role up; the winner then opens its port 250 ms after its routes say so, or when
+  the other's route says that it has stopped, if that is later (by 2 s at most).
   Both are there so that two VTEPs never forward at once. A non-revertive VTEP that finds
   nobody waits twice as long: first to hear of others, then for others to hear of it.
   Configure the same wait time on all VTEPs of the segment: with a shorter one a VTEP opens

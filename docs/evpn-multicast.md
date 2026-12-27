@@ -126,7 +126,8 @@ VNI 10100, bridge br10100: selective
 - When it has to flood, the frame crosses the tunnel with the broadcast MAC address. The IP packet is
   unchanged, and hosts take it.
 - More than 128 sources for one group on one port: the port gets the group from all sources.
-- VNIs only. [EVPN over MPLS](evpn-mpls.md) floods multicast to every PE.
+- VNIs only. Instances of [EVPN over MPLS or SRv6](evpn-mpls.md) do not have the command, ignore route types 6 to 8 and do
+  not say that they are a proxy, so they flood multicast to every PE, and every PE floods to them.
 - The lab tests bgprouter VTEPs with each other and beside an FRR VTEP that does not have the
   feature; Wireshark decodes types 6 and 7 (its reader of type 8 lacks the fields before the flags). It has not been tested against another implementation of RFC 9251:
   neither FRR nor freeRtr has these routes.

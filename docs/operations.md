@@ -793,6 +793,9 @@ image is built; suite `interop:igpgoodbye`) stops a bgprouter that carries the t
 two FRR routers with a second path, once each for OSPFv2, OSPFv3 and IS-IS on point-to-point and
 broadcast networks, all with default timers. It prints the longest gap of a ping every 20 ms and
 fails from 3 s on; without the [goodbye](routing.md#stopping-an-igp) it is the dead or hold time.
+Three more triangles (`ospf-fast`, `ospf6-fast`, `isis-fast`) have a bgprouter with
+[fast reroute and microloop avoidance](routing.md#microloop-avoidance) next to the one that stops:
+its route must be on the repair path at once and wait there, and at most 0.3 s may be lost.
 
 ## Sham link lab
 
@@ -1463,14 +1466,17 @@ with OSPFv2.
   prefix and adjacency SIDs, an external prefix, traffic with the labels on the wire (with
   MPLS in the kernel), a link failure, a new index. freeRtr sends OSPFv2's sub-TLV numbers in
   OSPFv3; the lab's `freertr/patch.sh` gives it those of RFC 8666, so it checks our reading
-  of the RFC less independently than Holo does.
+  of the RFC less independently than Holo does. freeRtr also announces an SRv6 locator (RFC
+  9513), which the lab reads and sends to.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
   stacked, its own SID and adjacency SIDs among them, IPv4 and IPv6; the backend's counters
   must show that it forwarded. Then the link in use fails, by loss of carrier and silently,
   and the lab counts the pings lost of packets the router labels and of packets that arrive
-  with a label. SKIP without MPLS in the kernel.
+  with a label. At the end the other neighbor stops being an alternate, and the same is done with
+  [TI-LFA](routing.md#ti-lfa) and microloop avoidance: loss, both labels of the repair on the
+  wire, and on VPP that VPP itself forwards them. SKIP without MPLS in the kernel.
 - `bash lab/sr/run.sh` (`bash lab/test.sh vmkernel:sr-vm`; `--keep`, `--shell` as for the
   inter-AS lab), in the VM, with traffic: kernel labels over both paths, labels on the wire,
   a VPN whose only transport is segment routing, own and adjacency SIDs, explicit null, a
@@ -1527,7 +1533,12 @@ measured loss, the attempts to get into a VRF
 from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
 `bash lab/srv6/vm.sh flex.sh`) has five bgprouters with
 [locators of a flexible algorithm](srv6.md#flexible-algorithms): which way the packets of each VRF
-take, two IS-IS levels, failures, and the border. Then `TestSRv6Kernel` runs as root in the
+take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
+[EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) between three PEs: it counts broadcasts at every host of an
+instance with a server on two PEs, routes between subnets, joins two ports, sends frames to the SIDs
+from inside and outside the domain, and changes a locator. `lab/srv6/ospf6.sh` has SRv6 in
+[OSPFv3](srv6.md#ospfv3) over FRR, which only floods the LSAs, and a border router between two
+areas: VPN traffic, the border, a crash, a planned restart, failures and changes. Then `TestSRv6Kernel` runs as root in the
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).
@@ -1550,6 +1561,9 @@ route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on V
 |---|---|---|
 | A prefix has no repair path | `show ip ospf fast-reroute PREFIX` (`show isis fast-reroute PREFIX`) gives the reason | `no loop-free alternate`: every other neighbor would send the packets back. Lower the metric between that neighbor and the destination, raise the one of its link to this router, or add a link. |
 | `show ... fast-reroute` lists nothing | `Fast reroute is not enabled` for the area or level, or `prefix-priority high` without a route-map, which protects host routes only | Add the `fast-reroute per-prefix` line; use `prefix-priority low` for every prefix |
+| `TI-LFA is configured but not used` | The reason follows on the same line | Usually `segment-routing mpls` is missing for the protocol, or the kernel has no MPLS |
+| `no repair path` although TI-LFA is on | `show isis segment-routing`: does every router on the way round have a label block, a node SID and adjacency SIDs? | Enable segment routing there and give each router its own index; two routers with the same prefix SID are not used as segments |
+| Traffic is lost a moment *after* the switch to the repair path | The other routers were slower than this one | `microloop avoidance protected`; a longer `rib-update-delay` if it happens when that ends |
 | Traffic stops for the dead interval although there is a repair path | The log line `backup paths: forwarding changed` is missing; `show bfd peers` | Nobody noticed the failure: the link stayed up. Configure BFD with the IGP neighbor. |
 | OSPF or IS-IS does not run on an interface, or its network is not advertised | `show ip ospf interface` or `show isis interface` says down; the log has `interface changed or gone` or `interface not ready` with `has no link` | The interface has no carrier or is shut down. A bridge or VLAN interface needs an active port. |
 | Loss after a switch, longer than expected | `show ip route PREFIX`: `in use`, and the other router's route for the prefix | The way back may fail over the same link: the router at the other end needs fast reroute and BFD too |
@@ -1591,6 +1605,30 @@ Behind a switch almost all of the loss is BFD's detection time, which fast rerou
 shorten: use shorter BFD intervals for that. What it saves there is the SPF run and the
 update of the routes, which is little in a network of four routers. In one of the runs made while the
 lab was written, IS-IS on VPP lost 520 ms without it and 530 ms with it.
+
+## TI-LFA lab
+
+`bash lab/tilfa/run.sh` (`bash lab/test.sh vmkernel:tilfa`; `--keep`, `--shell` as for the
+inter-AS lab) runs in the VM, once with IS-IS and once with OSPFv2: a ring of one bgprouter
+and four FRR 10 routers in which no neighbor can be a loop-free alternate, with a second
+bgprouter behind it as PE. Two of the FRR routers wait two seconds before their SPF, so that
+a microloop shows. It measures one way, with a packet every 10 to 20 ms, a VPN that passes through the
+repairing router by label, and that router's own IPv4 and (IS-IS) IPv6 packets: loss of carrier without
+TI-LFA, with it, and with microloop avoidance too; then, still with it, a loss of carrier at the
+other end only, and a failure that only BFD notices. `isis` or `ospf` as an argument runs one
+protocol, `repeat=N` the last three failures N times. FRR's ospfd 10.2.1 can crash when it starts
+with an SPF delay of seconds and segment routing LSAs arrive before its first SPF, so the lab
+sets that delay after the network has converged.
+
+Measured there (traffic lost): about 2 s without TI-LFA, and the same with TI-LFA alone, because of
+the microloop; 0 to 20 ms with microloop avoidance as well. A loss of carrier at the other end
+only costs 0.05 to 0.8 s, until its link state arrives or BFD (3 x 300 ms) notices, and a failure
+that only BFD notices 0.6 to 0.9 s.
+
+The captures that count the packets are kept in memory, and one that dropped a packet fails the run.
+On the disk they once showed 3 to 11 s of loss that no router had: the disk of the VM waited for a
+busy host, `tcpdump` waited with its file, and the kernel dropped what it did not read. A failed
+check prints the changes in the routers' kernels and the times when the machine stood still.
 
 ## BGP options lab
 
@@ -1892,6 +1930,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
 | VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
 | A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
+| An EVPN instance over SRv6 is up, but a PE is missing or gets no frames | `show l2vpn evpn evi N detail`: no PE at all means that `encapsulation-type srv6` is missing for the neighbor in `address-family l2vpn evpn`, or the route targets differ; a reason beside the PE is about the way to its SID. If only large frames are lost, the core MTU is below 1554. Spanning tree and CDP frames never cross. See [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6) |
 | Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
 | `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
@@ -2222,6 +2261,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | Normal with `redundancy single-active`. Else: `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
 | Nothing passes on one of the ports of a single-active segment | Normal on every VTEP that is not the designated forwarder: `show evpn es detail` says `blocked`. If **no** VTEP forwards, it is the first `df-election wait-time` seconds after a start, or the VTEPs disagree about who is in the election: compare the lists of VTEPs. |
+| After a start the links of Ethernet segments stay down: `ethernet segments: member links held down`, `waiting until BGP with EVPN routes and the IGP have been up` | Something that the others need is missing: `show bgp l2vpn evpn summary`, a neighbor of the IGP, and over MPLS the LDP session and a labelled path to every PE (`show l2vpn evpn`). After a minute the router serves the segments anyway. See [evpn-multihoming.md](evpn-multihoming.md#how-it-works) |
 | Log line `ethernet segments: this router stood still, its ports stopped forwarding for them` | The daemon did not run for longer than a neighbor waits (`expected` names the timer, `late` says by how much): a paused or migrated VM, no CPU, or a deadlock. Another VTEP has taken over meanwhile, and this one joins the election again by itself. If it comes again: look at the host's load, and use a longer BGP hold time or BFD interval ([why](evpn-multihoming.md#when-the-daemon-dies-or-stands-still)). |
 | Log line `ethernet segments: the time until which this router may forward cannot be set, so it stops forwarding` | The kernel refused an eBPF map operation (the error says why). The ports stay shut, and another VTEP should forward: give it the role with a higher `df-election preference`, and restart this daemon. |
 | Log line `single-active ethernet segment not blocked: frames can loop through the site` | The kernel refused the tc program that blocks the port (the error says why; `CONFIG_NET_CLS_BPF` and `clsact` are needed). Shut the port until it is fixed. |

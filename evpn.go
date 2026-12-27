@@ -289,6 +289,12 @@ func (e *EVPN) Run(ctx context.Context) error {
 		go e.mcast.loop(ctx)
 	}
 	keep, _ := e.dp.(evpnPortKeeper)
+	var sr *evSRv6
+	var sids chan struct{}
+	if e.mpls != nil && e.mpls.sr != nil {
+		sr = e.mpls.sr
+		sids = sr.kick
+	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	e.pollLocal()
@@ -308,6 +314,11 @@ func (e *EVPN) Run(ctx context.Context) error {
 			}
 		case <-rib:
 			e.mu.Lock()
+			e.mpls.flush()
+			e.mu.Unlock()
+		case <-sids: // evpn_srv6.go
+			e.mu.Lock()
+			sr.sync()
 			e.mpls.flush()
 			e.mu.Unlock()
 		case <-e.irb.sig: // a host spoke (evpn_irb.go)
@@ -330,6 +341,9 @@ func (e *EVPN) Run(ctx context.Context) error {
 				e.process(ev)
 			}
 			e.mh.run()
+			if sr != nil {
+				sr.neighbors(false)
+			}
 			e.mu.Unlock()
 		}
 	}
@@ -351,7 +365,7 @@ func (e *EVPN) imetNLRI(v *evpnVNI) nlri {
 
 func (e *EVPN) imets() {
 	for _, v := range e.sortedVNIs() {
-		e.bgp.SetLocal(e.imetNLRI(v), e.attrs(v, true), nil)
+		e.announce(e.imetNLRI(v), e.attrs(v, true), nil)
 	}
 }
 
@@ -434,6 +448,11 @@ func (p *evpnProg) macIP(r *evpnRoute, ecs []uint64) {
 }
 
 func (e *EVPN) process(ev evpnEvent) {
+	if e.mpls != nil && e.mpls.sr != nil {
+		best, done := e.mpls.sr.receive(ev.n, ev.best)
+		ev.best = best
+		defer done()
+	}
 	remote := ev.best != nil && ev.best.src != nil
 	if t := ev.n.EVPN; len(t) > 0 && (t[0] == evpnEthAD || t[0] == evpnES) {
 		if !remote {

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -485,7 +486,11 @@ func TestISISGracefulRestart(t *testing.T) {
 			slack = 500 * time.Millisecond // the designated router's hold time is 1.7 s
 		}
 		try := func(t *testing.T) error {
-			g := newGRRig(t, network, true)
+			g := newGRRig(t, network, true, func(r *isisRouter) {
+				r.s.cfg.FastReroute = &FRRConfig{Levels: map[string]string{"level-1": "all", "level-2": "all"}, Microloop: true}
+			})
+			var failed atomic.Bool // of what the restart does to microloop avoidance
+			g.r1.rib.OnFailure(func() { failed.Store(true) })
 			done := make(chan struct{})
 			lost := make(chan string, 1)
 			go func() {
@@ -508,6 +513,9 @@ func TestISISGracefulRestart(t *testing.T) {
 				return within(20*time.Second, "route "+p+" via "+via, func() bool { x, ok := r.route(p); return ok && x.NextHop.String() == via })
 			}
 			err := errors.Join(route(r2, "3.3.3.3/32", "10.0.23.3"), route(r2, "1.1.1.1/32", "10.0.12.1"))
+			if failed.Load() {
+				err = errors.Join(err, errors.New("microloop avoidance took the restart for a failure"))
+			}
 			if told == 0 {
 				err = errors.Join(err, errors.New("no neighbor told"))
 			}

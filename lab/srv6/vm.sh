@@ -37,7 +37,7 @@ if [ -z "$keep" ] || [ ! -f "$work/base.cpio.gz" ]; then
     K=$(ls /r/lib/modules); M=/r/lib/modules/$K/kernel
     for d in $M/*; do case ${d##*/} in net|drivers|lib|crypto|arch) ;; *) rm -rf $d ;; esac; done
     for d in $M/drivers/*; do [ ${d##*/} = net ] || rm -rf $d; done
-    for d in $M/drivers/net/*; do case ${d##*/} in veth*|vrf*|dummy*|tun*|vxlan) ;; *) rm -rf $d ;; esac; done
+    for d in $M/drivers/net/*; do case ${d##*/} in veth*|vrf*|dummy*|tun*|vxlan|bonding) ;; *) rm -rf $d ;; esac; done
     rm -rf $M/net/bluetooth $M/net/mac80211 $M/net/wireless $M/net/batman-adv $M/net/ceph $M/net/tipc $M/net/sctp $M/net/rxrpc
     depmod -b /r $K
     rm -rf /r/var/cache/apk /r/usr/share/man
@@ -49,7 +49,7 @@ mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /run /tmp /dev/shm; mount -t devpts pts /dev/pts; mount -t tmpfs run /run; mount -t tmpfs tmp /tmp
 stty -onlcr 2>/dev/null
 ip link set lo up
-for m in veth vrf dummy ip6_tunnel tunnel6 nf_tables nft_ct; do modprobe \$m; done
+for m in veth vrf dummy bonding bridge ip6_tunnel tunnel6 nf_tables nft_ct; do modprobe \$m; done
 echo "=== SRV6 VM START \$(uname -r) ==="
 cd /lab && bash ./run </dev/null 2>&1
 echo "=== SRV6 VM END ==="

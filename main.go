@@ -116,8 +116,10 @@ type Router struct {
 	bgpRef  atomic.Pointer[BGP]      // for readers outside stateMu
 	srv6    atomic.Pointer[srv6Node] // segment routing over IPv6 (srv6.go)
 	// who follows its state (srv6Changed)
-	srv6VRFs atomic.Pointer[VRFs]
-	srv6ISIS atomic.Pointer[ISIS]
+	srv6VRFs  atomic.Pointer[VRFs]
+	srv6ISIS  atomic.Pointer[ISIS]
+	srv6OSPF6 atomic.Pointer[OSPF6]
+	srv6EVPN  atomic.Pointer[evSRv6]
 	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
 	raIfaces atomic.Pointer[[]string]
 	cfgPath  string
@@ -494,6 +496,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.rec.check = r.checkStarted
 	r.rec.settle = r.flushFIBs
 	r.target = cfg
+	routerStarting.Store(true) // evpn_mh_config.go
+	defer routerStarting.Store(false)
 	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
 		cancel()
 		r.wg.Wait()
@@ -501,6 +505,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
+	routerStarting.Store(false)
 	bootFirst.Store(false)
 	r.gr.seal()       // every BGP instance of the startup has joined
 	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)

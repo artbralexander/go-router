@@ -6,11 +6,11 @@ package main
 // neighbors use the SIDs it announced, End.X included, and the kept routes lead to the SIDs
 // of others, so the border has to know them.
 //
-// The next process has neither: IS-IS originates no LSP and runs no SPF before its restart
-// is over, and BGP learns its routes again one by one. So the runtime keeps what it was told
-// in a file next to the API socket, which a full stop removes. The next process takes the
-// adjacencies as IS-IS's until IS-IS replaces them, with its first LSP after the restart (or
-// at once, when it does not restart gracefully). The locators of others stay in the border
+// The next process has neither: IS-IS and OSPFv3 originate nothing and run no SPF before their
+// restart is over, and BGP learns its routes again one by one. So the runtime keeps what it was
+// told in a file next to the API socket, which a full stop removes. The next process takes the
+// adjacencies as the IGP's until the IGP replaces them, when it first originates after the
+// restart (or at once, when it does not restart gracefully). The locators of others stay in the border
 // for srv6RestartHold, beside those learned anew: one too many only drops packets from
 // outside to an address in the SR domain.
 
@@ -31,6 +31,8 @@ type srv6Handover struct {
 	Remote   []netip.Prefix `json:"remote,omitempty"`
 	Adj      []srv6Adj      `json:"isis_adjacencies,omitempty"`
 	Locators []string       `json:"isis_locators,omitempty"`
+	Adj3     []srv6Adj      `json:"ospf6_adjacencies,omitempty"`
+	Loc3     []string       `json:"ospf6_locators,omitempty"`
 }
 
 // saveHandover writes what the next process needs, when it has changed.
@@ -39,7 +41,7 @@ func (s *srv6Node) saveHandover() {
 		return
 	}
 	s.mu.Lock()
-	h := srv6Handover{Adj: s.adjs["isis"], Locators: s.adjLoc["isis"]}
+	h := srv6Handover{Adj: s.adjs["isis"], Locators: s.adjLoc["isis"], Adj3: s.adjs[srv6OSPF6Name], Loc3: s.adjLoc[srv6OSPF6Name]}
 	all := map[netip.Prefix]struct{}{}
 	for _, m := range s.remote {
 		maps.Copy(all, m)
@@ -85,6 +87,9 @@ func (s *srv6Node) resume(path string, c *Config) {
 	s.mu.Unlock()
 	if c.ISIS != nil && c.ISIS.NET != "" && len(h.Locators) > 0 && slices.Equal(c.ISIS.SRv6Locators, h.Locators) {
 		s.setAdjacencies("isis", h.Locators, h.Adj)
+	}
+	if o := c.ospf6In("", false); o != nil && len(h.Loc3) > 0 && !slices.ContainsFunc(h.Loc3, func(n string) bool { return !slices.Contains(o.SRv6Locators, n) }) {
+		s.setAdjacencies(srv6OSPF6Name, h.Loc3, h.Adj3)
 	}
 }
 

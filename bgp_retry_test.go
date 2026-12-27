@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -36,10 +37,26 @@ func TestBGPRejectedOpenWaitsForConnectRetry(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go b.Run(ctx)
-	ldpWait(t, "first connection", func() bool { return dials.Load() > 0 })
+	// Run logs before it calls the neighbor, and a disk with too much to do keeps a write to
+	// the test's output for seconds: that is not what is measured here.
+	b.log = slog.New(slog.DiscardHandler)
+	ended := make(chan error, 1)
+	start := time.Now()
+	go func() { ended <- b.Run(ctx) }()
+	if err := within(8*time.Second, "the first connection", func() bool { return dials.Load() > 0 }); err != nil {
+		p := b.peerAt(netip.MustParseAddr("127.0.0.1"))
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		select {
+		case e := <-ended:
+			t.Fatalf("%v: BGP ended: %v", err, e)
+		default:
+			t.Fatalf("%v after %v: %s, %q", err, time.Since(start), p.state, p.lastError)
+		}
+	}
 	time.Sleep(time.Second)
-	if n := dials.Load(); n > 2 {
-		t.Errorf("%d connections in one second", n)
+	n, most := dials.Load(), 2+int32(time.Since(start)/(3*time.Second)) // an interval is 3.75 s or more
+	if n > most {
+		t.Errorf("%d connections in %v", n, time.Since(start))
 	}
 }

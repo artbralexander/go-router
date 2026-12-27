@@ -47,7 +47,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/interas.md](docs/interas.md) | Inter-AS MPLS VPNs: options A, B and C, BGP-only MPLS, side by side with IOS, status and the multi-AS VM lab |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
-| [docs/srv6.md](docs/srv6.md) | Segment routing over IPv6: locators, SIDs and micro-SIDs, L3VPN over SRv6, IS-IS, the border of the SR domain |
+| [docs/srv6.md](docs/srv6.md) | Segment routing over IPv6: locators, SIDs and micro-SIDs, L3VPN over SRv6, IS-IS and OSPFv3, the border of the SR domain |
 | [docs/mpls-bgp.md](docs/mpls-bgp.md) | MPLS with BGP labels: inter-AS options B and C, transit labels, BGP-only MPLS without LDP or IGP |
 | [docs/mpls-te.md](docs/mpls-te.md) | MPLS traffic engineering: RSVP-TE tunnels, the TE database in OSPF and IS-IS, fast reroute, limits |
 | [docs/segment-routing.md](docs/segment-routing.md) | Segment routing with MPLS (IS-IS, OSPFv2, OSPFv3): SIDs, label blocks, how it meets LDP, mapping server, limits |

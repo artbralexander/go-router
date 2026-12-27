@@ -42,6 +42,7 @@ func (h *vppL2Homes) get(id int) (string, bool) {
 const (
 	vppNoCWAdd  = "a control word, which VPP can remove but not add"
 	vppNoL2TP   = "L2TPv3, which VPP has over IPv6 only"
+	vppNoEVSRv6 = "EVPN over SRv6: the kernel has the SIDs"
 	vppPeerCWEr = "the PE asks for a control word, which VPP cannot add: with control-word on this instance the kernel forwards it"
 )
 
@@ -58,7 +59,7 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 		return nil
 	}
 	reasons := vppModeReasons(c)
-	h := &vppL2Homes{Core: c.vppL2Core(ev != nil, reasons), BD: map[int]string{}, AC: map[string]string{}}
+	h := &vppL2Homes{Core: c.vppL2Core(ev != nil && !ev.SRv6, reasons), BD: map[int]string{}, AC: map[string]string{}}
 	port := func(n string) string {
 		_, ok := c.VPP.port(n)
 		_, _, sub := subInterface(n)
@@ -88,6 +89,9 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 			for _, x := range ev.EVIs {
 				if x.Bridge != b.ID {
 					continue
+				}
+				if ev.SRv6 {
+					why = vppNoEVSRv6
 				}
 				if x.CW {
 					why = orStr(why, vppNoCWAdd)
@@ -138,6 +142,9 @@ func (c *Config) vppL2Homes() *vppL2Homes {
 			why := orStr(port(w.AC), segment[w.ID])
 			if w.CW {
 				why = orStr(why, vppNoCWAdd)
+			}
+			if ev.SRv6 {
+				why = vppNoEVSRv6
 			}
 			h.AC[w.AC] = why
 		}
@@ -797,4 +804,10 @@ func vppHeard(ns []vppNeigh) (out []arpHeard) {
 		}
 	}
 	return out
+}
+
+func (s *splitL2DP) KeepNeighbors(l []evNear) {
+	if s.kev != nil {
+		s.kev.KeepNeighbors(l)
+	}
 }

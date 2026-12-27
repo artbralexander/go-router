@@ -83,7 +83,7 @@ func (m *MainRIB) teLabelled(r *Route) *Route {
 	for _, h := range r.paths() {
 		if f, ok := m.teTunnel(h.Ifindex); ok {
 			if _, ok := m.teLabel(r.Prefix, f); !ok {
-				return r.Backup
+				return m.livePaths(m.active(r.Backup)) // over its repair path if that is what works
 			}
 		}
 	}

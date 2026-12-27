@@ -49,6 +49,7 @@ const (
 
 	seg6ActEnd     = 1
 	seg6ActEndX    = 2
+	seg6ActEndDX2  = 4
 	seg6ActEndDX6  = 5
 	seg6ActEndDX4  = 6
 	seg6ActEndDT6  = 7
@@ -70,6 +71,7 @@ type srv6Action struct {
 	Action   int
 	VRFTable uint32     // End.DT4, End.DT6, End.DT46
 	NextHop  netip.Addr // End.X, End.DX4, End.DX6
+	OutIf    int        // End.DX2
 	// NEXT-CSID (micro-SIDs): the lengths of the block and of what this SID consumes
 	Block, NodeFn int
 }
@@ -84,6 +86,9 @@ func seg6LocalEncap(a srv6Action) []byte {
 		b = rtattr(b, seg6LocalNH4, a.NextHop.AsSlice())
 	} else if a.NextHop.Is6() {
 		b = rtattr(b, seg6LocalNH6, a.NextHop.AsSlice())
+	}
+	if a.OutIf != 0 {
+		b = rtattr(b, seg6LocalOIF, nlU32(uint32(a.OutIf)))
 	}
 	if a.Block != 0 {
 		f := rtattr(nil, seg6LocalFlvOp, nlU32(seg6FlvNextCSID))

@@ -706,7 +706,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mobil = planMobility(c)
 			e.mcast.plan, e.mcast.toRouter = planMcast(c), r.mcToPIM
 			e.mh.watch = (&leaseWatch{r: r}).end
-			e.mh.speaks = r.speaksVXLAN()
+			e.mh.speaks, e.mh.starting = r.speaksVXLAN(c), routerStarting.Load()
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {

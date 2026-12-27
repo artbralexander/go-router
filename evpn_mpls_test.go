@@ -28,6 +28,7 @@ type evFake struct {
 	xcs      map[string]string
 	acDown   map[string]bool
 	acIdx    int
+	near     []evNear
 }
 
 func newEVFake() *evFake {
@@ -139,6 +140,7 @@ func (d *evFake) SetXconnect(ac, pw string) error {
 func (d *evFake) DelXconnect(ac string) error { delete(d.xcs, ac); return nil }
 func (d *evFake) ACUp(ac string) bool         { return !d.acDown[ac] }
 func (d *evFake) ACIndex(string) int          { return d.acIdx }
+func (d *evFake) KeepNeighbors(l []evNear)    { d.near = slices.Clone(l) }
 func (d *evFake) Close()                      { d.closed = true }
 
 func hwText(m []byte) string {
@@ -152,8 +154,9 @@ type evRig struct {
 	ev     map[string]*evFake
 	bgp    map[string]*BGP
 	labels map[string]*labelSpace
-	push   map[string][]uint32 // transport labels toward a PE
-	lost   map[string]bool     // PEs without a labelled path
+	push   map[string][]uint32  // transport labels toward a PE
+	lost   map[string]bool      // PEs without a labelled path
+	sr     map[string]*srv6Node // over SRv6 (evpn_srv6_test.go)
 }
 
 func evTestPlan(pe string, evis ...int) *evMPLSPlan {
@@ -186,11 +189,18 @@ func evTestMH(s mhSegPlan, on bool, evis ...int) mhPlan {
 }
 
 func newEVRig(t *testing.T, pes []string, on map[string]mhSegPlan, evis ...int) *evRig {
+	return newEVRigOver(t, false, pes, on, evis...)
+}
+
+func newEVRigOver(t *testing.T, srv6 bool, pes []string, on map[string]mhSegPlan, evis ...int) *evRig {
 	if len(evis) == 0 {
 		evis = []int{mhVNI}
 	}
 	r := &evRig{mhRig: &mhRig{t: t, clock: time.Unix(1700000000, 0), nodes: map[string]*mhNode{}, off: map[string]bool{}},
 		ev: map[string]*evFake{}, bgp: map[string]*BGP{}, labels: map[string]*labelSpace{}, push: map[string][]uint32{}, lost: map[string]bool{}}
+	if srv6 {
+		r.overSRv6()
+	}
 	now := func() time.Time { return r.clock }
 	for i, a := range pes {
 		b, _, _ := policyBGP(t, nil, NeighborConfig{})
@@ -206,7 +216,7 @@ func newEVRig(t *testing.T, pes []string, on map[string]mhSegPlan, evis ...int) 
 		for j := 0; j < 100*i; j++ { // the PEs' numbers differ
 			ls.Alloc("other")
 		}
-		e := newEVPNMPLS(evTestPlan(a, evis...), b, n.dp, ev, ls.For(labelOwnerEVPN))
+		e := newEVPNMPLS(r.plan(a, evis...), b, n.dp, ev, ls.For(labelOwnerEVPN))
 		e.log, e.now = discardLogger(), now
 		e.mpls.transport = func(pe netip.Addr) []PathNH {
 			if r.lost[pe.String()] {
@@ -215,6 +225,9 @@ func newEVRig(t *testing.T, pes []string, on map[string]mhSegPlan, evis ...int) 
 			return []PathNH{{Addr: pe, Ifindex: 2, Labels: r.push[pe.String()]}}
 		}
 		e.mpls.core = func() []string { return []string{"core0"} }
+		if srv6 {
+			r.addSRv6(a, i, e, ev)
+		}
 		e.mh.member = &mhLinkState{}
 		e.mh.linkUp = func(name string) bool { return n.up[name] }
 		e.mh.lacpUp = func([]string) bool { return true }
@@ -239,6 +252,9 @@ func newEVRig(t *testing.T, pes []string, on map[string]mhSegPlan, evis ...int) 
 
 // arrive is where a labelled frame comes out at a PE.
 func (r *evRig) arrive(tx pwTxValue) (pe string, pw l2PWPlan) {
+	if r.sr != nil {
+		return r.arriveSID(tx)
+	}
 	pe = tx.NextHop.String()
 	ls := tx.Labels
 	push := r.push[pe]
@@ -480,8 +496,10 @@ func TestEVPNMPLSRoutesNotForUs(t *testing.T) {
 	}
 }
 
-func TestEVPNMPLSMultihoming(t *testing.T) {
-	r := newEVRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)}, mhVNI, 20)
+func TestEVPNMPLSMultihoming(t *testing.T) { evTestMultihoming(t, false) }
+
+func evTestMultihoming(t *testing.T, srv6 bool) {
+	r := newEVRigOver(t, srv6, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)}, mhVNI, 20)
 	// B is the designated forwarder: one copy reaches the site, whoever sends
 	r.wantFlood("from C", vC, "s1", vA+" s1", vB+" po1", vB+" s1", vC+" po1")
 	r.wantFlood("from a single-homed port of A", vA, "s1", vB+" po1", vB+" s1", vC+" po1", vC+" s1")
@@ -520,20 +538,22 @@ func TestEVPNMPLSMultihoming(t *testing.T) {
 	r.wantFlood("B lost", vC, "s1", vA+" po1", vA+" s1", vC+" po1")
 
 	st := r.nodes[vA].e.MPLSStatus()
-	if len(st.ESILabels) != 1 || len(st.Segments.Segments) != 1 || !st.Segments.Segments[0].VNIs[0].DF {
+	if len(st.ESILabels) != int(b2i(!srv6)) || len(st.Segments.Segments) != 1 || !st.Segments.Segments[0].VNIs[0].DF {
 		t.Errorf("status %+v", st)
 	}
 }
 
 // Leaving the segment and instances, in place, leaves nothing behind.
-func TestEVPNMPLSSetPlanAndStop(t *testing.T) {
-	r := newEVRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)}, mhVNI, 20)
+func TestEVPNMPLSSetPlanAndStop(t *testing.T) { evTestPlanAndStop(t, false) }
+
+func evTestPlanAndStop(t *testing.T, srv6 bool) {
+	r := newEVRigOver(t, srv6, []string{vA, vB, vC}, map[string]mhSegPlan{vA: prefSeg(100), vB: prefSeg(200)}, mhVNI, 20)
 	r.hear(vA, "po1", mhHost)
 	r.poll(2 * time.Second)
 	a, d := r.nodes[vA].e, r.ev[vA]
 	uni := d.pws[evMainName(mhVNI)].RxLabel
 
-	a.SetPlan(evTestPlan(vA, mhVNI), evTestMH(prefSeg(100), true, mhVNI))
+	a.SetPlan(r.plan(vA, mhVNI), evTestMH(prefSeg(100), true, mhVNI))
 	r.sync()
 	if d.pws[evMainName(20)].Name != "" || d.pws[evMainName(mhVNI)].RxLabel != uni {
 		t.Errorf("devices %v", slices.Sorted(maps.Keys(d.pws)))
@@ -541,7 +561,7 @@ func TestEVPNMPLSSetPlanAndStop(t *testing.T) {
 	r.wantFlood("without instance 20", vC, "s1.20", vB+" po1.20", vB+" s1.20", vC+" po1.20")
 	r.wantAt("without instance 20", vC, vA+" po1", vB+" po1")
 
-	a.SetPlan(evTestPlan(vA, mhVNI), evTestMH(prefSeg(100), false, mhVNI))
+	a.SetPlan(r.plan(vA, mhVNI), evTestMH(prefSeg(100), false, mhVNI))
 	r.sync()
 	r.poll(2 * time.Second)
 	if len(d.segs) != 0 || len(a.mpls.esi) != 0 {
@@ -554,7 +574,7 @@ func TestEVPNMPLSSetPlanAndStop(t *testing.T) {
 	}
 	r.wantFlood("A is not in the segment", vC, "s1", vA+" po1", vA+" s1", vB+" po1", vB+" s1", vC+" po1")
 
-	a.SetPlan(evTestPlan(vA, 20, mhVNI), evTestMH(mhSegPlan{}, false))
+	a.SetPlan(r.plan(vA, 20, mhVNI), evTestMH(mhSegPlan{}, false))
 	r.nodes[vA].seen = map[string]map[nlri]string{}
 	r.sync()
 
@@ -637,4 +657,35 @@ func TestEVPNMPLSCommunities(t *testing.T) {
 	if !found {
 		t.Error("no Ethernet A-D route per segment")
 	}
+}
+
+// Over MPLS a PE takes no role from another one while it has no labelled path to the PEs that
+// need it, but not for ever.
+func TestEVPNMPLSNoPathNoRole(t *testing.T) {
+	for _, comes := range []bool{true, false} {
+		r := newEVRig(t, []string{vA, vB, vC}, map[string]mhSegPlan{vA: oneSeg(100), vB: oneSeg(200)})
+		r.nodes[vB].e.mh.speaks = func(time.Time) bool { return true }
+		r.link(vB, "po1", false)
+		r.pass(5 * time.Second)
+		r.wantForwarder("alone", vA)
+		r.lost[vC] = true
+		r.link(vB, "po1", true)
+		r.pass(20 * time.Second)
+		r.wantForwarder("the new one has no path", vA)
+		if comes {
+			delete(r.lost, vC)
+			r.pass(8 * time.Second)
+			r.wantForwarder("it has one", vB)
+			continue
+		}
+		r.pass(50 * time.Second)
+		r.wantForwarder("the limit", vB)
+	}
+	// nobody else serves the segment: nothing to wait for
+	r := newEVRig(t, []string{vA, vC}, map[string]mhSegPlan{vA: oneSeg(100)})
+	r.link(vA, "po1", false)
+	r.lost[vC] = true
+	r.link(vA, "po1", true)
+	r.pass(4 * time.Second)
+	r.wantForwarder("the only one", vA)
 }

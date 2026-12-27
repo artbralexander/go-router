@@ -84,6 +84,7 @@ type mhRoute struct {
 	// the label is the one that keeps broadcasts of the segment off it (split horizon)
 	vnis  []uint32
 	label uint32
+	role  uint16 // per VNI: what the VTEP says that it is (evpnMH.role)
 }
 
 // uses are the VNIs a route per VNI is for.
@@ -161,6 +162,7 @@ type evpnMH struct {
 	// the lease (evpn_lease.go): watch says when the neighbors may give this router up
 	watch    func(time.Time) leaseEnd
 	speaks   func(since time.Time) bool // the routes of the others are here, and ours can be there
+	starting bool                       // made while the router starts: nothing is known yet
 	leaseEnd atomic.Pointer[leaseEnd]
 	leaseBad bool
 	hasSegs  atomic.Bool
@@ -407,6 +409,7 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 		return mhRoute{}, false
 	}
 	out := mhRoute{typ: r.Type, esi: r.ESI, vtep: vtep}
+	out.role, _, _ = l2AttrFromEC(a.ExtCommunities)
 	imports := func(v *evpnVNI) bool {
 		return slices.ContainsFunc(a.ExtCommunities, func(c uint64) bool { return isRouteTarget(c) && v.importRT[c] })
 	}
@@ -504,14 +507,17 @@ func (m *evpnMH) links() (next time.Duration) {
 	}
 	delay := time.Duration(m.plan.Delay) * time.Second
 	m.member.Lock()
+	join := m.starting
 	if !m.member.set {
 		m.member.set = true
 		if m.member.until.IsZero() {
 			m.member.until = mhProcStart.Add(delay)
-			if delay > 0 && now.Before(m.member.until) {
-				m.joinAfterBGP(m.member.until)
-			}
+			join = join || now.Before(m.member.until)
 		}
+	}
+	if m.starting = false; join && delay > 0 {
+		// also after a start so slow that the delay is over: BGP has only just begun
+		m.joinAfterBGP(maxTime(m.member.until, now))
 	}
 	if m.lost && !lost {
 		m.member.until = now.Add(delay)
@@ -525,7 +531,7 @@ func (m *evpnMH) links() (next time.Duration) {
 		until = lim
 	}
 	m.lost = lost
-	why, still := "", m.still.waits(m, now, at)
+	why, still := "", m.still.waits(m, m.segs, now, at)
 	switch {
 	case len(m.segs) == 0:
 	case lost:
@@ -558,6 +564,9 @@ func (m *evpnMH) links() (next time.Duration) {
 		case up && !s.up:
 			s.up, s.since = true, now
 			s.waitEnd = now.Add(time.Duration(s.Wait) * time.Second)
+			if s.Single && !m.reaches(s) { // the link of another kind of segment is up only after m.still
+				s.doubt = mhDoubt{max(s.Wait, 1), now, now, now.Add(doubtMax)}
+			}
 			m.e.log.Info("ethernet segment up", "segment", s.ID, "esi", s.ESI, "port", s.Port)
 			m.dirty[s.ESI] = true
 		case !up && s.up:
@@ -931,7 +940,11 @@ func (m *evpnMH) adverts(s *mhSeg) (out []mhAdvert) {
 			continue
 		}
 		if s.forwards(v.vni) || e.mpls != nil || s.AC { // evpn_single.go
-			add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, slices.Clone(v.exportRT))
+			flags := m.role(s, v.vni)
+			if v.mpls != nil && v.mpls.plan.CW {
+				flags |= l2AttrC
+			}
+			add(&evpnRoute{Type: evpnEthAD, RD: v.rd, ESI: s.ESI, Labels: []uint32{v.labelField()}}, append(slices.Clone(v.exportRT), l2AttrEC(flags, 0)))
 		}
 		all := v.exportRT
 		if p := e.irb.vni(v); p.L3VNI|p.L3Label != 0 {
@@ -978,13 +991,13 @@ func (m *evpnMH) advertise(s *mhSeg) {
 		want[a.n] = true
 		if sig := fmt.Sprint(a.attrs.ExtCommunities, a.extra); s.sent[a.n] != sig {
 			s.sent[a.n] = sig
-			m.e.bgp.SetLocal(a.n, a.attrs, a.extra)
+			m.e.announce(a.n, a.attrs, a.extra)
 		}
 	}
 	for n := range s.sent {
 		if !want[n] {
 			delete(s.sent, n)
-			m.e.bgp.RemoveLocal(n)
+			m.e.retract(n)
 		}
 	}
 }
@@ -996,7 +1009,7 @@ func (m *evpnMH) withdraw(s *mhSeg) {
 			r, _ := evpnFromKey(n.EVPN, nil)
 			if (r != nil && r.Type == evpnEthAD && r.EthTag == ethTagES) == first {
 				delete(s.sent, n)
-				m.e.bgp.RemoveLocal(n)
+				m.e.retract(n)
 			}
 		}
 	}

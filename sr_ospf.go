@@ -19,6 +19,7 @@ type ospfSR struct {
 	ids   map[string]uint32    // instance numbers of our opaque LSAs
 	adjs  []srOwnAdj           // as last published
 	read  *ospfSRRead          // of the last SPF run
+	lfa   *ospfSRRead          // the same, read earlier for TI-LFA
 	flex  map[uint32]*flexArea // per area (flexalgo_ospf.go)
 }
 
@@ -550,6 +551,71 @@ func (o *OSPF) srAdverts(r *areaRoute) []srAdvert {
 	return out
 }
 
+// tiTopo gives TI-LFA (igp_tilfa.go) the SIDs of an area's routers.
+func (o *OSPF) tiTopo(ar *ospfArea, a *lfaArea, rd *ospfSRRead) *tiTopo {
+	t := newTITopo(len(a.idx))
+	routers := map[uint32]int{}
+	for k, i := range a.idx {
+		v := k.(*spfVertex)
+		if t.lan[i] = v.key.Type == lsaNetwork; t.lan[i] {
+			t.ids[i] = "net " + u32ToAddr(v.key.ID).String()
+			continue
+		}
+		t.ids[i], routers[v.key.Adv] = u32ToAddr(v.key.Adv).String(), i
+	}
+	for k, i := range a.idx {
+		v := k.(*spfVertex)
+		if t.lan[i] {
+			continue
+		}
+		if inf := rd.info[v.key.Adv]; inf != nil {
+			t.srgb[i] = inf.SRGB
+		}
+		_, links := decodeRouterLSA(v.lsa.body())
+		for _, lk := range links {
+			lan, dr := -1, uint32(0)
+			switch lk.Type {
+			case linkP2P:
+			case linkTransit:
+				w := ar.tree.verts[vkey{lsaNetwork, lk.ID}]
+				j, ok := a.idx[w]
+				if w == nil || !ok {
+					continue
+				}
+				lan, dr = j, w.key.Adv
+			default:
+				continue
+			}
+			for _, e := range rd.links[v.key.Adv] {
+				if e.Type != lk.Type || e.ID != lk.ID || e.Data != lk.Data {
+					continue
+				}
+				for _, x := range e.SIDs {
+					nbr := lk.ID
+					if lan >= 0 {
+						if nbr = dr; x.LAN {
+							nbr = x.NbrRID
+						}
+					}
+					if to, ok := routers[nbr]; ok {
+						t.adjs[i] = append(t.adjs[i], tiAdj{to: to, lan: lan, cost: uint32(lk.Metric), label: x.Label, backup: x.Backup})
+					}
+				}
+			}
+		}
+	}
+	sids := newTISIDs()
+	for q, sid := range rd.pfx {
+		i, ok := routers[q.adv]
+		if !ok || q.as || q.area != ar.id || q.rt != ospfRTIntra && q.rt != ospfRTAny {
+			continue
+		}
+		sids.add(i, q.p.String(), sid.Index, sid.Node && q.p.IsSingleIP())
+	}
+	sids.into(t.sid[0])
+	return t
+}
+
 // ---------------------------------------------------------------- the view
 
 // srPublish hands the SR manager what this instance knows, before the routes go to the
@@ -665,6 +731,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 			continue // a discard route
 		}
 		pr := &srPrefix{Paths: r.paths(), Adverts: o.srAdverts(t)}
+		pr.guard(r)
 		if t.kind == routeIntra {
 			pr.Owners = attached[p]
 		}

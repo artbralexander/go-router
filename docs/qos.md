@@ -230,8 +230,6 @@ eth0 receives -> nftables chooses the class -> ifb-eth0 (the HTB or cake tree) -
   gives the reason. A port with [port access control](dot1x.md) or
   [subscriber sessions](subscribers.md) gets no queues there: its packets would pass by the
   access lists of its hosts.
-- What was in these queues does not meet the classes, `police` and `set` of the policy that a
-  [PPP user](aaa.md#speed) has for what he gets; his rate holds. `show ppp interface` says so.
 - In `show policy-map interface` and `tc` the classes have the handle `4246:` (output: `4242:`).
 - Shaping what has already crossed the line works because senders slow down: set the
   rate a little below the line's, so that the queue builds here and not at the provider. It does
@@ -276,8 +274,13 @@ rate for the device of the session. Such a policy uses the same commands; a `ser
 is not needed.
 
 How it works ([qos_session.go](../qos_session.go)): the queues are the same HTB tree under the handle `4242:`,
-on the session's device. Classification, policing and marking are in a table per session,
-`netdev bgprouter_sq_DEVICE`, whose chains hang on the ingress and egress hooks of that device. So
+on the session's device. Classification, policing and marking are nftables. For what the user sends
+there is a table per session, `netdev bgprouter_sq_DEVICE`, on the ingress hook of its device. For
+what he gets, all sessions share the table `inet bgprouter_sqout` on `postrouting`, after NAT: a map
+finds the chain `s_DEVICE` by the output device. The device's egress hook would be the obvious
+place, but the kernel skips it for packets that waited in the [queues for received
+traffic](#shaping-received-traffic) of a port. No packet to a session passes by `postrouting`,
+because its device is never in the flowtable. So
 a packet meets the rules of its own session only, however many there are. Policies are compiled
 once, and one worker applies the changes of many sessions in one `nft` and one `tc` call.
 

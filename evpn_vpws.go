@@ -76,11 +76,12 @@ type evWirePlan struct {
 	AC             string
 	MTU            int
 	VPP            bool // VPP has it (runPlanEVPNMPLS)
+	Loc            string
 }
 
 func (a evWirePlan) equal(b evWirePlan) bool {
 	return a.ID == b.ID && a.EVI == b.EVI && a.Name == b.Name && a.RD == b.RD && a.CW == b.CW && a.Source == b.Source && a.Target == b.Target &&
-		a.AC == b.AC && a.MTU == b.MTU && a.VPP == b.VPP && slices.Equal(a.Imp, b.Imp) && slices.Equal(a.Exp, b.Exp)
+		a.AC == b.AC && a.MTU == b.MTU && a.VPP == b.VPP && a.Loc == b.Loc && slices.Equal(a.Imp, b.Imp) && slices.Equal(a.Exp, b.Exp)
 }
 
 // planWires adds the services of a point-to-point instance.
@@ -102,7 +103,7 @@ func (c *Config) planWires(p *evMPLSPlan, in *EVPNInstance, x evInstPlan) (idle 
 			idle = append(idle, evIdle{ID: in.ID, Service: s.Name, Why: why})
 			continue
 		}
-		w := evWirePlan{EVI: x.ID, Name: s.Name, RD: x.RD, Imp: x.Imp, Exp: x.Exp, CW: x.CW, Source: s.Source, Target: s.Target, AC: s.Interface, MTU: l2vpnDefaultMTU}
+		w := evWirePlan{EVI: x.ID, Name: s.Name, RD: x.RD, Imp: x.Imp, Exp: x.Exp, CW: x.CW, Source: s.Source, Target: s.Target, AC: s.Interface, MTU: l2vpnDefaultMTU, Loc: x.Loc}
 		if ic := c.ifaceByName(s.Interface); ic != nil && ic.MTU != 0 {
 			w.MTU = ic.MTU
 		}
@@ -298,7 +299,7 @@ func (m *evpnMPLS) wireRouteOf(n nlri, best *bgpPath) (wireRoute, bool) {
 	if f, mtu, ok := l2AttrFromEC(a.ExtCommunities); ok {
 		x.flags, x.mtu = f, mtu
 	}
-	if !x.pe.Is4() || x.pe == m.e.vtep || x.flags&(l2AttrP|l2AttrB) == l2AttrP|l2AttrB {
+	if !m.usablePE(x.pe) || x.flags&(l2AttrP|l2AttrB) == l2AttrP|l2AttrB {
 		return wireRoute{}, false // both flags: treated as withdrawn (RFC 8214 section 3.1)
 	}
 	for _, c := range a.ExtCommunities {
@@ -366,7 +367,7 @@ func (m *evpnMPLS) setWires(plans []evWirePlan) {
 		}
 		w := &evWire{plan: p, dev: m.deviceName("l2ew")}
 		var ok bool
-		if w.label, ok = m.labels.Alloc(); !ok {
+		if w.label, ok = m.alloc(evUse(p.EVI, p.Loc, "service:"+p.Name, sidEndDX2)); !ok {
 			m.errs["labels of "+w.String()] = "none left"
 			m.e.log.Error("no MPLS labels left: the service cannot run", "evi", p.EVI, "service", p.Name)
 		}
@@ -380,7 +381,7 @@ func (m *evpnMPLS) removeWire(w *evWire) {
 		n := m.wireNLRI(w, s.ESI)
 		if _, had := s.sent[n]; had {
 			delete(s.sent, n)
-			m.e.bgp.RemoveLocal(n)
+			m.e.retract(n)
 		}
 	}
 	m.announceWire(w, false)
@@ -414,7 +415,7 @@ func (m *evpnMPLS) wireAdvert(w *evWire, s *mhSeg) mhAdvert {
 	if s != nil {
 		r.ESI = s.ESI
 		if s.Single {
-			flags = m.wireRole(w, s)
+			flags = m.e.mh.role(s, w.plan.ID)
 		}
 	}
 	if w.plan.CW {
@@ -422,25 +423,6 @@ func (m *evpnMPLS) wireAdvert(w *evWire, s *mhSeg) mhAdvert {
 	}
 	n, extra := r.nlri()
 	return mhAdvert{n, extra, &pathAttrs{Origin: originIGP, NextHop: m.e.vtep, ExtCommunities: append(slices.Clone(w.plan.Exp), l2AttrEC(flags, uint16(w.plan.MTU)))}}
-}
-
-// wireRole is what this PE is for a service on a single-active segment: the primary PE is
-// the designated forwarder, the backup the one that would be without it.
-func (m *evpnMPLS) wireRole(w *evWire, s *mhSeg) uint16 {
-	d := s.df[w.plan.ID]
-	if d.DF {
-		return l2AttrP
-	}
-	if !d.Winner.IsValid() {
-		return 0
-	}
-	cands, _ := m.e.mh.peersOf(s.ESI)
-	cands = append(cands, m.e.mh.self(s))
-	cands = slices.DeleteFunc(cands, func(c dfCandidate) bool { return c.Addr == d.Winner })
-	if next, _ := electDF(cands, s.ESI, s.tag(w.plan.ID)); next.Addr == m.e.vtep {
-		return l2AttrB
-	}
-	return 0
 }
 
 // announceWire advertises a service without a segment while its interface is up.
@@ -455,9 +437,9 @@ func (m *evpnMPLS) announceWire(w *evWire, on bool) {
 	}
 	w.sent = sig
 	if sig == "" {
-		m.e.bgp.RemoveLocal(a.n)
+		m.e.retract(a.n)
 	} else {
-		m.e.bgp.SetLocal(a.n, a.attrs, a.extra)
+		m.e.announce(a.n, a.attrs, a.extra)
 	}
 }
 
@@ -579,7 +561,7 @@ func (m *evpnMPLS) syncWire(w *evWire) {
 		if h := m.nhs[k]; h.value != nil {
 			ids = append(ids, h.id)
 		} else {
-			why = fmt.Sprintf("%s: %s", k.pe, orStr(m.path(k.pe).why, vppPeerCWEr))
+			why = fmt.Sprintf("%s: %s", k.pe, orStr(m.path(k.pe, k.label).why, vppPeerCWEr))
 		}
 	}
 	switch {
@@ -622,12 +604,14 @@ type EVIServiceStatus struct {
 	Source    uint32   `json:"source,omitempty"`
 	Target    uint32   `json:"target,omitempty"`
 	Label     uint32   `json:"label,omitempty"`
+	SID       string   `json:"sid,omitempty"`
 	MTU       int      `json:"mtu,omitempty"`
 	ESI       string   `json:"esi,omitempty"`
 	Role      string   `json:"role,omitempty"` // of this PE, on a segment
 	PEs       []string `json:"pes,omitempty"`
 	// Labels are what each PE is sent, transport labels first.
 	Labels   [][]uint32   `json:"labels,omitempty"`
+	SIDs     []string     `json:"sids,omitempty"`
 	Counters l2PWCounters `json:"counters"`
 }
 
@@ -637,10 +621,10 @@ func (m *evpnMPLS) wireStatus(w *evWire) EVIServiceStatus {
 	if s := m.e.mh.onPort(p.ID, p.AC); s != nil {
 		x.ESI, x.Role = s.ESI.String(), "all-active"
 		if s.Single {
-			x.Role = map[uint16]string{l2AttrP: "primary", l2AttrB: "backup", 0: "standby"}[m.wireRole(w, s)]
+			x.Role = map[uint16]string{l2AttrP: "primary", l2AttrB: "backup", 0: "standby"}[m.e.mh.role(s, w.plan.ID)]
 		}
 	}
-	x.Counters, _ = m.dp.Counters(w.dev)
+	x.Counters, _ = m.counters(w.dev)
 	x.Counters.addTx(w.gone)
 	for _, k := range w.keys {
 		h := m.nhs[k]
@@ -648,6 +632,12 @@ func (m *evpnMPLS) wireStatus(w *evWire) EVIServiceStatus {
 		var ls []uint32
 		if h.value != nil {
 			ls = h.value.Labels
+		}
+		if m.sr != nil {
+			x.SIDs = append(x.SIDs, "")
+			if h.value != nil {
+				x.SIDs[len(x.SIDs)-1] = h.value.SID.String()
+			}
 		}
 		x.Labels = append(x.Labels, ls)
 		x.Counters.addTx(m.dp.NexthopCounters(h.id))
@@ -666,11 +656,20 @@ func (c *cliCtx) showServices(l []EVIServiceStatus) {
 		if s.Source == 0 || s.Interface == "" {
 			continue
 		}
-		fmt.Fprintf(c.out, "    Interface %s, service target %d source %d, label %d, MTU %d\n", s.Interface, s.Target, s.Source, s.Label, s.MTU)
+		fmt.Fprintf(c.out, "    Interface %s, service target %d source %d, %s, MTU %d\n", s.Interface, s.Target, s.Source,
+			map[bool]string{true: "SID " + s.SID, false: "label " + strconv.Itoa(int(s.Label))}[s.SID != ""], s.MTU)
 		if s.ESI != "" {
 			fmt.Fprintf(c.out, "    Ethernet segment %s, this PE is %s\n", s.ESI, s.Role)
 		}
 		for i, pe := range s.PEs {
+			if len(s.Labels) == 0 { // over SRv6
+				sid := "none: no way to the PE's SID"
+				if i < len(s.SIDs) {
+					sid = orStr(s.SIDs[i], sid)
+				}
+				fmt.Fprintf(c.out, "    PE %s, SID %s\n", pe, sid)
+				continue
+			}
 			fmt.Fprintf(c.out, "    PE %s, labels %s\n", pe, orStr(labelStack(s.Labels[i]), "none: no labelled path to the PE"))
 		}
 		k := s.Counters

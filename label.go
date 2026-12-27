@@ -29,6 +29,11 @@ func (m *MainRIB) labelRoute(p netip.Prefix, r *Route) *Route {
 	hops := r.paths()
 	changed := false
 	for i := range hops {
+		if hops[i].end != "" {
+			hops[i], _ = m.repairLabels(p, hops[i])
+			changed = true
+			continue
+		}
 		if v, ok := m.labeler(p, srNH(hops[i])); ok {
 			var want []uint32
 			if v != ldpImplicitNull {
@@ -48,6 +53,22 @@ func (m *MainRIB) labelRoute(p netip.Prefix, r *Route) *Route {
 		cp.Alt = hops[1:]
 	}
 	return &cp
+}
+
+// repairLabels completes a TI-LFA repair path for prefix p: the router at the end of the
+// segments gets the label it expects for p. It returns false when that router has none:
+// the packet then arrives there as it is, which only the prefix's own IP packets survive.
+func (m *MainRIB) repairLabels(p netip.Prefix, h PathNH) (PathNH, bool) {
+	end := h.end
+	h.end = ""
+	if m.srEnd == nil {
+		return h, false
+	}
+	l, ok := m.srEnd(p, end)
+	if ok && l != ldpImplicitNull {
+		h.Labels = append(slices.Clone(h.Labels), l)
+	}
+	return h, ok
 }
 
 // Relabel reprograms every route after the label bindings changed, and tells
@@ -232,7 +253,12 @@ func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 	var out []PathNH
 	for _, x := range rs.hops {
 		p := x.PathNH
-		if f, ok := m.teTunnel(p.Ifindex); ok { // te_rib.go
+		if x.end != "" {
+			var ok bool
+			if p, ok = m.repairLabels(x.fec, PathNH{Addr: x.Addr, Ifindex: x.Ifindex, Labels: x.segs, end: x.end}); !ok {
+				continue // what is under the labels would come out at the wrong router
+			}
+		} else if f, ok := m.teTunnel(p.Ifindex); ok { // te_rib.go
 			if p.Labels, ok = m.teLabel(x.fec, f); !ok {
 				continue
 			}
@@ -240,8 +266,7 @@ func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 				out = append(out, p)
 			}
 			continue
-		}
-		if m.labeler != nil {
+		} else if m.labeler != nil {
 			v, ok := m.labeler(x.fec, srNH(p))
 			if !ok {
 				continue
@@ -275,7 +300,7 @@ func (m *MainRIB) ConnectedIfindex(a netip.Addr) (int, bool) {
 type ForwardingRoute struct {
 	Route
 	// Paths have labels only where a static route resolves over a BGP route: the
-	// ones that lead to the BGP next hop.
+	// ones that lead to the BGP next hop, and on a TI-LFA repair.
 	Paths []PathNH
 }
 
@@ -293,6 +318,16 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 			hops := r.paths()
 			if r.guarded() {
 				hops = m.livePaths(m.active(r)).paths() // rib_pic.go: transit traffic follows a repair
+				for i := range hops {
+					if hops[i].end == "" {
+						continue
+					}
+					var ok bool
+					if hops[i], ok = m.repairLabels(r.Prefix, hops[i]); !ok {
+						hops = r.paths() // no label switched path: as without a repair
+						break
+					}
+				}
 			}
 			for _, h := range hops {
 				if f, ok := m.teTunnel(h.Ifindex); ok { // te_rib.go
@@ -306,7 +341,7 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 					continue
 				}
 				if h.Ifindex != 0 {
-					fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: h.Ifindex})
+					fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: h.Ifindex, Labels: h.Labels})
 					continue
 				}
 				switch rs := m.resolvePath(r, h); {
@@ -323,7 +358,7 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 							}
 							continue
 						}
-						if x.bgp {
+						if x.bgp || x.end != "" {
 							// a static route over a BGP route: the labels toward the BGP
 							// next hop, as the RIB pushes them
 							via, ok := m.labelHop(x)
