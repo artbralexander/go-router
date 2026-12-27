@@ -21,7 +21,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -v "$work/in:/in:ro" -v "$work/out:/out" \
-    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
+    -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
@@ -39,7 +39,7 @@ echo "=== FIREWALL VM START ==="
 sleep 1; kill $tl
 echo "=== FIREWALL VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 X
-docker run --rm -v "$work:/work" alpine:3.21 sh -c \
+docker run --rm -v "$work:/work" alpine:3.25 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
 kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
@@ -61,7 +61,7 @@ expect {
 send "poweroff\r"
 sleep 3
 X
-docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+docker run --rm $kvm -e QEMU="$qemu" -v "$work:/work" alpine:3.25 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== FIREWALL VM START/,$p'
 grep -q "FIREWALL VM DONE passed=[1-9][0-9]* failed=0" "$work/out.txt"

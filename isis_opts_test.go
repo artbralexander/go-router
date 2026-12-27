@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -478,8 +480,11 @@ func (g *grRig) restart(planned bool) (*isisRouter, int) {
 // A graceful restart leaves the routes and adjacencies of the neighbors alone.
 func TestISISGracefulRestart(t *testing.T) {
 	for _, network := range []string{"", "broadcast"} {
-		t.Run(orStr(network, "p2p"), func(t *testing.T) {
-			t.Parallel()
+		slack := 3 * time.Second // of the 5 s the neighbors wait for a hello, sent every second
+		if network != "" {
+			slack = 500 * time.Millisecond // the designated router's hold time is 1.7 s
+		}
+		try := func(t *testing.T) error {
 			g := newGRRig(t, network, true)
 			done := make(chan struct{})
 			lost := make(chan string, 1)
@@ -499,23 +504,30 @@ func TestISISGracefulRestart(t *testing.T) {
 				}
 			}()
 			r2, told := g.restart(true)
-			if told == 0 {
-				t.Error("no neighbor told")
+			route := func(r *isisRouter, p, via string) error {
+				return within(20*time.Second, "route "+p+" via "+via, func() bool { x, ok := r.route(p); return ok && x.NextHop.String() == via })
 			}
-			wantRoute(t, r2, "3.3.3.3/32", "10.0.23.3")
-			wantRoute(t, r2, "1.1.1.1/32", "10.0.12.1")
+			err := errors.Join(route(r2, "3.3.3.3/32", "10.0.23.3"), route(r2, "1.1.1.1/32", "10.0.12.1"))
+			if told == 0 {
+				err = errors.Join(err, errors.New("no neighbor told"))
+			}
 			if st := r2.s.Status().GR; st.Restarting || st.ExitReason != "databases synchronized" {
-				t.Errorf("restart: %+v", st)
+				err = errors.Join(err, fmt.Errorf("restart: %+v", st))
 			}
 			<-done
 			select {
 			case why := <-lost:
-				t.Error(why)
+				err = errors.Join(err, errors.New(why))
 			default:
 			}
-			eventually(t, 5*time.Second, "helper mode to end", func() bool { return g.r1.s.Status().GR.Helping == 0 && g.r3.s.Status().GR.Helping == 0 })
-			// the restarted router's LSPs are its own again
-			wantRoute(t, g.r1, "2.2.2.2/32", "10.0.12.2")
+			return errors.Join(err,
+				within(5*time.Second, "helper mode to end", func() bool { return g.r1.s.Status().GR.Helping == 0 && g.r3.s.Status().GR.Helping == 0 }),
+				// the restarted router's LSPs are its own again
+				route(g.r1, "2.2.2.2/32", "10.0.12.2"))
+		}
+		t.Run(orStr(network, "p2p"), func(t *testing.T) {
+			t.Parallel()
+			steady(t, 5*time.Second, slack, func() error { return try(t) })
 		})
 	}
 }

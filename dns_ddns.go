@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,46 @@ type ddnsMethodState struct {
 	result    string
 	blocked   string // a permanent refusal: no retry until the configuration changes
 	configSig string
+	// by is where and how the last successful RFC 2136 update was made: v4 and v6 stand there
+	by *ddnsTarget
+	// left are records written with earlier settings, to be deleted once their address is gone
+	left []*ddnsLeft
+	succ *ddnsMethodState // took over at a configuration change
+}
+
+type ddnsTarget struct {
+	DDNSUpdate
+	vrf, host string
+}
+
+// ddnsLeft is one record that the settings of now do not reach any more.
+type ddnsLeft struct {
+	ddnsTarget
+	addr  netip.Addr
+	next  time.Time
+	tries int
+}
+
+const (
+	ddnsLeftMax   = 16 // records per method; the oldest are given up
+	ddnsLeftTries = 20 // about 8 hours: an old server may be gone for good
+)
+
+// leave adds the records of a target to those to be deleted later.
+func (st *ddnsMethodState) leave(t ddnsTarget, addrs ...netip.Addr) {
+	for _, a := range addrs {
+		if a.IsValid() && !slices.ContainsFunc(st.left, func(l *ddnsLeft) bool { return l.ddnsTarget == t && l.addr == a }) {
+			st.left = append(st.left, &ddnsLeft{ddnsTarget: t, addr: a})
+		}
+	}
+	st.left = st.left[max(0, len(st.left)-ddnsLeftMax):]
+}
+
+// drop forgets left records, also in the states that have taken over meanwhile.
+func (st *ddnsMethodState) drop(which func(*ddnsLeft) bool) {
+	for ; st != nil; st = st.succ {
+		st.left = slices.DeleteFunc(st.left, which)
+	}
 }
 
 type ddnsBinding struct {
@@ -70,6 +111,8 @@ type DDNSClient struct {
 	bindings map[string]*ddnsBinding
 	// send performs one update; tests replace it
 	send func(ctx context.Context, m *DDNSMethod, vrf, host string, v4, v6 netip.Addr, st *ddnsMethodState) (string, error)
+	// forget deletes one record; tests replace it
+	forget func(ctx context.Context, l *ddnsLeft) error
 }
 
 // errDDNSPermanent wraps refusals that must not be retried.
@@ -78,13 +121,14 @@ var errDDNSPermanent = errors.New("permanent")
 func newDDNSClient(cfg *DDNSConfig, ifVRF map[string]string) *DDNSClient {
 	c := &DDNSClient{log: slog.With("svc", "ddns"), now: time.Now, addrs: runtimeIfAddrs, kick: make(chan struct{}, 1),
 		bindings: map[string]*ddnsBinding{}}
-	c.send = c.sendUpdate
+	c.send, c.forget = c.sendUpdate, ddnsForget
 	c.Reconfigure(cfg, ifVRF)
 	return c
 }
 
 // Reconfigure takes a new configuration, keeping what is known about bindings and
-// methods that did not change.
+// methods that did not change. The records a changed method has written are remembered with
+// the settings they were written with.
 func (c *DDNSClient) Reconfigure(cfg *DDNSConfig, ifVRF map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -95,12 +139,20 @@ func (c *DDNSClient) Reconfigure(cfg *DDNSConfig, ifVRF map[string]string) {
 		old := c.bindings[b.Interface]
 		nb := &ddnsBinding{b: b, vrf: ifVRF[b.Interface], methods: map[string]*ddnsMethodState{}}
 		for _, m := range b.Methods {
-			sig := fmt.Sprintf("%s|%v", b.Hostname, c.method(m))
+			sig := b.Hostname + "|" + jsonOf(c.method(m)) // by value: the method holds a pointer
 			if old != nil && old.b.Hostname == b.Hostname && old.methods[m] != nil && old.methods[m].configSig == sig {
 				nb.methods[m] = old.methods[m]
 				continue
 			}
-			nb.methods[m] = &ddnsMethodState{method: m, configSig: sig}
+			st := &ddnsMethodState{method: m, configSig: sig}
+			if old != nil && old.methods[m] != nil {
+				was := old.methods[m]
+				was.succ, st.left = st, slices.Clone(was.left)
+				if was.by != nil {
+					st.leave(*was.by, was.v4, was.v6)
+				}
+			}
+			nb.methods[m] = st
 		}
 		c.bindings[b.Interface] = nb
 	}
@@ -167,6 +219,11 @@ type ddnsJob struct {
 func (c *DDNSClient) poll(ctx context.Context) {
 	now := c.now()
 	var jobs []ddnsJob
+	type gone struct {
+		st *ddnsMethodState
+		l  *ddnsLeft
+	}
+	var clear []gone
 	c.mu.Lock()
 	for name, b := range c.bindings {
 		ps, err := c.addrs(name)
@@ -175,6 +232,11 @@ func (c *DDNSClient) poll(ctx context.Context) {
 		}
 		b.v4, b.v6 = pickAddrs(ps)
 		for mn, st := range b.methods {
+			for _, l := range st.left {
+				if l.addr != b.v4 && l.addr != b.v6 && !now.Before(l.next) {
+					clear = append(clear, gone{st, l})
+				}
+			}
 			m := c.method(mn)
 			if m == nil || st.blocked != "" {
 				continue
@@ -217,6 +279,25 @@ func (c *DDNSClient) poll(ctx context.Context) {
 		}
 	}
 	c.mu.Unlock()
+	for _, g := range clear {
+		err := c.forget(ctx, g.l)
+		if ctx.Err() != nil {
+			return
+		}
+		c.mu.Lock()
+		if g.l.tries++; err != nil && !errors.Is(err, errDDNSPermanent) && g.l.tries < ddnsLeftTries {
+			g.l.next = c.now().Add(min(time.Minute<<min(g.l.tries-1, 10), ddnsMaxBackoff))
+		} else {
+			g.st.drop(func(l *ddnsLeft) bool { return l == g.l })
+		}
+		c.mu.Unlock()
+		if err != nil {
+			c.log.Warn("dynamic DNS: a record written with the earlier settings is not deleted", "host", g.l.host, "address", g.l.addr,
+				"server", g.l.Server, "err", err, "tries", g.l.tries)
+		} else {
+			c.log.Info("dynamic DNS: record written with the earlier settings deleted", "host", g.l.host, "address", g.l.addr, "server", g.l.Server)
+		}
+	}
 	for _, j := range jobs {
 		res, err := c.send(ctx, &j.m, j.vrf, j.host, j.v4, j.v6, j.st)
 		c.mu.Lock()
@@ -240,6 +321,23 @@ func (c *DDNSClient) poll(ctx context.Context) {
 			st.lastOK = c.now()
 			st.updates++
 			st.result = res
+			if j.m.DDNS != nil {
+				t := ddnsTarget{*j.m.DDNS, j.vrf, j.host}
+				st.by = &t
+				last := st
+				for last.succ != nil { // the settings changed while the update was on its way
+					last = last.succ
+				}
+				if last != st {
+					last.leave(t, j.v4, j.v6)
+				} else {
+					// the update has replaced what earlier settings wrote in the same place
+					st.drop(func(l *ddnsLeft) bool {
+						return l.Server == t.Server && l.Port == t.Port && strings.EqualFold(l.Zone, t.Zone) && l.vrf == t.vrf && strings.EqualFold(l.host, t.host) &&
+							(l.addr.Is4() && j.v4.IsValid() || l.addr.Is6() && j.v6.IsValid())
+					})
+				}
+			}
 			c.log.Info("dynamic DNS updated", "host", j.host, "method", j.m.Name, "ipv4", j.v4, "ipv6", j.v6, "result", res)
 		}
 		c.mu.Unlock()
@@ -373,6 +471,34 @@ func ddnsUpdateMsg(id uint16, zone, host string, ttl uint32, v4, v6 netip.Addr, 
 	}
 	binary.BigEndian.PutUint16(b[8:], uint16(n)) // UPCOUNT
 	return b
+}
+
+// ddnsForgetMsg builds the update that deletes one record, and only that one (RFC 2136
+// 2.5.4): what somebody else has put there since stays.
+func ddnsForgetMsg(id uint16, zone, host string, a netip.Addr) []byte {
+	b := make([]byte, 12, 256)
+	binary.BigEndian.PutUint16(b, id)
+	binary.BigEndian.PutUint16(b[2:], dnsOpUpdate<<11)
+	binary.BigEndian.PutUint16(b[4:], 1) // ZOCOUNT
+	binary.BigEndian.PutUint16(b[8:], 1) // UPCOUNT
+	b = append(b, mustNameWire(strings.ToLower(zone))...)
+	b = binary.BigEndian.AppendUint16(b, dnsTypeSOA)
+	b = binary.BigEndian.AppendUint16(b, dnsClassIN)
+	b = append(b, mustNameWire(strings.ToLower(host))...)
+	typ := uint16(dnsTypeA)
+	if a.Is6() {
+		typ = dnsTypeAAAA
+	}
+	b = binary.BigEndian.AppendUint16(b, typ)
+	b = binary.BigEndian.AppendUint16(b, 254) // class NONE
+	b = binary.BigEndian.AppendUint32(b, 0)
+	b = binary.BigEndian.AppendUint16(b, uint16(a.BitLen()/8))
+	return append(b, a.AsSlice()...)
+}
+
+func ddnsForget(ctx context.Context, l *ddnsLeft) error {
+	id := newQueryID()
+	return ddnsSend(ctx, &l.DDNSUpdate, l.vrf, id, ddnsForgetMsg(id, l.Zone, l.host, l.addr))
 }
 
 func ddnsRFC2136(ctx context.Context, u *DDNSUpdate, vrf, host string, v4, v6 netip.Addr, st *ddnsMethodState) (string, error) {

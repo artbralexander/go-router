@@ -38,7 +38,7 @@ if (-not $VMPhase) {
   docker run --rm -v "${root}:/src:ro" -v "${files}:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go test -c -o /o/bgprouter.test .
   if ($LASTEXITCODE) { throw "go test -c failed" }
   "building the data disk"
-  docker run --rm -v "${Work}:/work" alpine:3.21 sh -c "apk add -q e2fsprogs qemu-img >/dev/null && truncate -s 96M /work/data.img && mkfs.ext4 -q -F -L mplsbench -d /work/files /work/data.img && qemu-img convert -f raw -O vhdx -o subformat=dynamic /work/data.img /work/data.vhdx && rm /work/data.img"
+  docker run --rm -v "${Work}:/work" alpine:3.25 sh -c "apk add -q e2fsprogs qemu-img >/dev/null && truncate -s 96M /work/data.img && mkfs.ext4 -q -F -L mplsbench -d /work/files /work/data.img && qemu-img convert -f raw -O vhdx -o subformat=dynamic /work/data.img /work/data.vhdx && rm /work/data.img"
   if ($LASTEXITCODE) { throw "data disk failed" }
   Copy-Item $Image (Join-Path $Work "boot.vhdx") -Force
   "starting the elevated part; its console log is $Work\console.log"

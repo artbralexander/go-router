@@ -801,6 +801,13 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
   peer's next OPEN decides: families without the F bit are flushed at once, the others on
   End-of-RIB or after `stalepath-time`.
+- **A NOTIFICATION is always read.** A neighbor that stops for good sends one and closes
+  the connection. If a message of ours cannot be written because of that, the session
+  still reads what the neighbor sent before it ends, so the routes of a router that is
+  gone are not kept as those of one that restarts.
+- **Connection collisions.** When both routers connect at once, the connection that loses
+  (by router ID) never comes up, even if the neighbor's KEEPALIVE arrives before it is
+  closed: it cannot leave stale routes behind.
 - **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
   neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
@@ -890,8 +897,8 @@ list or map permits (a route-map's sets applied to the copy shown).
 
 ### A link that goes down
 
-OSPFv2, OSPFv3 and IS-IS follow the link of their interfaces, always; there is no command for
-it. When an interface loses its carrier, is shut down or is deleted
+OSPFv2, OSPFv3, IS-IS, Babel, EIGRP and RIP follow the link of their interfaces, always; there is
+no command for it. When an interface loses its carrier, is shut down or is deleted
 ([igp_linkdown.go](../igp_linkdown.go)):
 
 - **Its neighbors go down at once,** without waiting for the dead interval or the hold time.
@@ -899,6 +906,8 @@ it. When an interface loses its carrier, is shut down or is deleted
   LSA or LSP, a network LSA of this router is flushed, and SPF runs. In the
   [lab](operations.md#fast-reroute-lab) the traffic moves to the other path in well under a
   second, as with FRR.
+  Babel drops the routes through those neighbors and tells the others in the same moment. EIGRP
+  goes on with its feasible successors, or asks the other neighbors; RIP sends a triggered update.
 - **When the link returns** the interface starts over: hellos at once, and on a broadcast
   network the state `Waiting`, so that the router does not take the DR's role from another.
 - **Covered:** the default table and VRFs, subinterfaces, bundles, bridges and unnumbered
@@ -1197,7 +1206,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering routers without taking part.
   It originates and reads the grace LSA and, with [segment routing](segment-routing.md) on,
-  router information, extended prefix and extended link LSAs.
+  router information, extended prefix and extended link LSAs, and with
+  [traffic engineering](mpls-te.md) on, TE LSAs.
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
 - **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
@@ -1265,7 +1275,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies, traffic engineering.
+- Not implemented: demand circuits, multi-area adjacencies.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1373,12 +1383,13 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
   for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
 - **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
   IPv4 address of its interface. It need not be in one of our subnets: the route is then
-  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
-  this only when its own address on the link is a /32: with different subnets on the two
-  ends it has no routes through us.
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD 3
+  does the same; BIRD 2 only when its own address on the link is a /32: with different
+  subnets on the two ends it has no routes through us.
 - **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
   link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
-  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  Linux and VPP forward. BIRD 3 announces another address of its own instead, if it has
+  one, and we use that. RFC 5838 leaves this case open, and others may not do it: BIRD 2
   drops the routes through a router without IPv4 on the link. Give both ends an address,
   or borrow a loopback's with `ip unnumbered`.
 - **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
@@ -1399,7 +1410,7 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
 - **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
   IPv6 MTU TLV.
 
-Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+Tested against BIRD 2 and 3, which implement RFC 5838 (FRR does not), as DR and not, on a LAN
 and a point-to-point link, with areas and externals in both directions:
 `bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 
@@ -1831,9 +1842,15 @@ For received IPv4 and IPv6 unicast routes, including labeled unicast, the router
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
-A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again at once. The waits start again at 1 second once a connection has brought records and lasted longer than the last wait. A cache that lost its session (after a restart it answers `corrupt data` to the old session ID) is asked for the whole table after 1 second, however long the waits had become; its records are not used until they have arrived. After any other error report or malformed answer the router waits for the cache's Retry Interval (30 seconds before the first answer).
+A cache that closes the connection or cannot be reached is tried again after 1 second, then after 2, 4 and so on up to a minute, so one that restarts is used again soon. The waits start again at 1 second once a connection has brought records and lasted longer than the last wait. The same waits apply to a cache that reports `no data available`, a restart or `corrupt data`. Each new connection asks for the whole table, so a cache that restarted, and has another session ID, need not refuse the query: the old records stay in use until the new ones have all arrived, or until they expire. After any other error report the router waits for the cache's Retry Interval (30 seconds before the first answer).
 
-A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
+**Version.** Every connection asks for the highest version first. A cache that refuses it with an error report, or answers in a lower version, is asked in that version at once. One that only closes the connection (or says nothing for 3 minutes) may be older than the version negotiation, or may be starting:
+
+- A version that the cache has served before is not given up because of closed connections, unless it has closed every one for 10 minutes and its records have expired.
+- A cache not seen before is asked twice, a second apart, before a lower version is tried. If a lower one then works, the router asks once more from the top after 10 minutes, so that a cache which was only starting does not stay without ASPA records.
+- When a cache serves a lower version than before, the log says `RPKI cache serves an older RTR version than before`, with the number of ASPA records that are left.
+
+A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval, also while the cache restarts; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 
 ### BGP roles and Only to Customer
 

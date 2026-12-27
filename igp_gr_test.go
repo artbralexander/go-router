@@ -384,8 +384,14 @@ func TestOSPFGracefulRestart(t *testing.T) {
 			if n := lost.Load(); n != 0 {
 				t.Errorf("r2 lost r1's loopback %d times", n)
 			}
+			var post int32
+			polls(10*time.Second, 100*time.Millisecond, func() bool { // it may arrive after the grace LSA's flush
+				r2.mu.Lock()
+				defer r2.mu.Unlock()
+				post = r2.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
+				return post > pre
+			})
 			r2.mu.Lock()
-			post := r2.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
 			var grace *ospfLSA
 			for k, x := range r2.lsdb {
 				if k.Type == lsaOpaqueLink && k.Adv == r1.rid {

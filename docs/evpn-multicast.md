@@ -61,7 +61,8 @@ forwarder and split horizon) are separate, come first and stay in force.
 
 **All VTEPs of a segment need the feature.** One without it keeps to itself what it hears from the
 segment's hosts. While there is one, and while one is still learning, the others ask for every
-group and give the segment every group.
+group and give the segment every group, and for 8 seconds after it has gone, until its hosts have
+answered the others.
 
 **A receiver that joins at a VTEP whose own daemon stands still** is not known to the other
 VTEPs until their BGP session with it ends; they then stop sending it anything selectively. How long
@@ -155,7 +156,7 @@ In the lab, with 200 packets a second (VM, no other load on the links):
 |---|---|
 | Feature turned off or on at the sender's or the receiver's VTEP | 10 to 160 ms |
 | Link of the designated forwarder down | 0.2 s |
-| Designated forwarder killed | 0.2 to 0.4 s, twice 2 to 3 s |
+| Designated forwarder killed | 0.2 s (nine runs) |
 | Sender's VTEP killed and started | 0.1 s |
 | Receiver joins while the sender's VTEP stands still | 8 to 10 s (the 10 seconds above) |
 | VTEP restarted in order | 0.6 to 1 s at the receiver's VTEP, 0.8 to 3.7 s at the sender's: EVPN sets up its devices again, with or without this feature |

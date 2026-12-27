@@ -39,6 +39,7 @@ type OSPF6IfaceOpts struct {
 	DatabaseFilter     bool           `json:"database_filter_all_out,omitempty"`
 	PrefixSuppression  *bool          `json:"prefix_suppression,omitempty"` // nil: as the instance says
 	Neighbors          []OSPF6NbrConf `json:"neighbors,omitempty"`
+	NoNodeSID          bool           `json:"n_flag_clear,omitempty"` // sr_ospf6.go
 	FRRIface                          // igp_frr.go
 }
 
@@ -51,6 +52,7 @@ func (o *OSPF6IfaceOpts) override(s OSPF6IfaceOpts) {
 		o.TransmitDelay = s.TransmitDelay
 	}
 	o.DatabaseFilter = o.DatabaseFilter || s.DatabaseFilter
+	o.NoNodeSID = o.NoNodeSID || s.NoNodeSID
 	o.NoCandidate, o.NoProtection = o.NoCandidate || s.NoCandidate, o.NoProtection || s.NoProtection
 	if s.PrefixSuppression != nil {
 		o.PrefixSuppression = s.PrefixSuppression
@@ -255,6 +257,9 @@ func (o *OSPF6IfaceOpts) lines() (out []string) {
 	if o.DatabaseFilter {
 		add("database-filter all out")
 	}
+	if o.NoNodeSID {
+		add("prefix-attributes n-flag-clear") // sr_ospf6.go
+	}
 	if v := o.PrefixSuppression; v != nil && *v {
 		add("prefix-suppression")
 	} else if v != nil {
@@ -331,6 +336,8 @@ func ospf6IfOptNodes(at int, of func(b *iosB, t []string) *OSPF6IfaceOpts) []*cl
 		kw("prefix-suppression", "Leave the prefixes of this interface out of the LSAs",
 			kw("disable", "Announce them, whatever the router configuration says").set(set(func(o *OSPF6IfaceOpts, _ []string) { o.PrefixSuppression = &no })).key(at+1)).
 			set(set(func(o *OSPF6IfaceOpts, _ []string) { o.PrefixSuppression = &yes })).key(at + 1),
+		kw("prefix-attributes", "Attributes of the interface's prefixes",
+			kw("n-flag-clear", "The address does not name this router: an anycast address").set(set(func(o *OSPF6IfaceOpts, _ []string) { o.NoNodeSID = true }))),
 		kw("neighbor", "OSPFv3 neighbor of a non-broadcast network",
 			param("X:X::X", "Link-local address of the neighbor", opts...).set(nbr).many().key(at+2)),
 	}

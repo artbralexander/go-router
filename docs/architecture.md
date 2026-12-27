@@ -121,7 +121,10 @@ must not wait with them: the neighbors would take the router for dead.
 |---|---|
 | All routing protocols | The routes the RIB writes to the kernel ([fib_late.go](../fib_late.go)) |
 | OSPF, OSPFv3, IS-IS, PIM, IGMP, MLD | Looking at interfaces, opening and closing sockets, group memberships ([late_iface.go](../late_iface.go)); PIM also the forwarding entries ([pim_late.go](../pim_late.go)) |
+| RIP, RIPng, EIGRP | Looking at interfaces, opening and closing sockets, EIGRP also the speed of links ([dv_iface.go](../dv_iface.go)) |
+| Babel | Interfaces, opening and closing sockets ([babel_late.go](../babel_late.go)) |
 | LDP | Interfaces, addresses, hello sockets, the label table ([ldp_late.go](../ldp_late.go)) |
+| Segment routing | The label table, in the kernel, the eBPF maps or VPP, which OSPF, IS-IS and LDP would otherwise wait for ([sr_late.go](../sr_late.go)) |
 | VRRP, HSRP | The checks of the interface once a second, and the subnets a message may come from (`fhrpWatch`) |
 | UDLD, CDP | Links, sockets, classifiers, and taking a port down or up |
 | MACsec key agreement | Links, classifiers, counters, the IP MTU ([macsec_late.go](../macsec_late.go)) |

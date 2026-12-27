@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -28,16 +29,22 @@ func srShowNode() *cliNode {
 			}),
 			kw("connected-prefix-sid-map", "SIDs of this router's prefixes, and the SIDs in use", fam((*cliCtx).showSRConnected)...),
 			kw("mapping-server", "Mapping server entries, configured and received", fam((*cliCtx).showSRMapping)...),
-		))
+		),
+		srv6ShowNode()) // cli_srv6.go
 }
 
 // withSR fetches the status and hands it to f, unless segment routing is off.
 func (c *cliCtx) withSR(f func(st SRStatus)) error {
+	return c.withSRStatus(func(st SRStatus) bool { return st.State != "disabled" }, f)
+}
+
+// withSRStatus runs f on the status when there is something to show.
+func (c *cliCtx) withSRStatus(runs func(SRStatus) bool, f func(SRStatus)) error {
 	var st SRStatus
 	if err := c.get("/api/segment-routing", &st); err != nil {
 		return err
 	}
-	if st.State == "disabled" {
+	if !runs(st) {
 		fmt.Fprintln(c.out, "% Segment routing is not configured (segment-routing mpls)")
 		return nil
 	}
@@ -73,7 +80,7 @@ func (c *cliCtx) showSRState(st SRStatus) {
 	list("SR label preferred", st.Preferred)
 	list("Explicit null", st.ExplicitNul)
 	if len(st.IGPs) == 0 {
-		fmt.Fprintln(w, "% No IGP runs segment routing (segment-routing mpls in router isis or router ospf)")
+		fmt.Fprintln(w, "% No IGP runs segment routing (segment-routing mpls in router isis, router ospf or ipv6 router ospf)")
 	}
 	for _, g := range st.IGPs {
 		n := 0
@@ -101,7 +108,7 @@ func (c *cliCtx) showSRBlock(b SRBlock, held bool) {
 }
 
 func srProtoName(p string) string {
-	return map[string]string{"isis": "IS-IS", "ospf": "OSPF"}[p]
+	return map[string]string{"isis": "IS-IS", "ospf": "OSPF", "ospf6": "OSPFv3", ospf6IPv4: "OSPFv3 IPv4"}[p]
 }
 
 func (c *cliCtx) showSRConnected(v6 bool) error {
@@ -209,18 +216,31 @@ func (c *cliCtx) showSRMapping(v6 bool) error {
 }
 
 // srIGPShowNode is "segment-routing" under show isis and show ip ospf.
-func srIGPShowNode(proto string) *cliNode {
-	return kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs").do(func(c *cliCtx, _ []string) error {
-		return c.withSR(func(st SRStatus) {
-			for _, g := range st.IGPs {
-				if g.Proto == proto {
-					c.showSRIGP(st, g)
-					return
-				}
-			}
-			fmt.Fprintf(c.out, "%% %s does not run segment routing in the default table\n", srProtoName(proto))
-		})
+func srIGPShowNode(proto string, sub ...*cliNode) *cliNode {
+	return kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs", sub...).do(func(c *cliCtx, _ []string) error {
+		return c.showSROf(proto)
 	})
+}
+
+func (c *cliCtx) showSROf(proto string) error {
+	return c.withSR(func(st SRStatus) {
+		for _, g := range st.IGPs {
+			if g.Proto == proto {
+				c.showSRIGP(st, g)
+				return
+			}
+		}
+		fmt.Fprintf(c.out, "%% %s does not run segment routing in the default table\n", srProtoName(proto))
+	})
+}
+
+// srNameOf is the name the segment routing manager knows the IGP by that has the SID of p:
+// OSPFv3 runs once for each address family.
+func srNameOf(proto string, p netip.Prefix) string {
+	if proto == "ospf6" && p.Addr().Is4() {
+		return ospf6IPv4
+	}
+	return proto
 }
 
 func (c *cliCtx) showSRIGP(st SRStatus, g SRIGPStatus) {
@@ -251,6 +271,6 @@ func (c *cliCtx) showSRIGP(st SRStatus, g SRIGPStatus) {
 	}
 	t.Flush()
 	fmt.Fprint(w, "\nPrefix SIDs\n")
-	c.srSIDTable(st, func(s srSIDStatus) bool { return s.Proto == g.Proto })
+	c.srSIDTable(st, func(s srSIDStatus) bool { return srNameOf(s.Proto, s.Prefix) == g.Proto })
 	c.srProblems(st)
 }

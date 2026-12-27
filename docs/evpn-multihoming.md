@@ -197,7 +197,7 @@ the designated forwarder may do ends by itself, without the daemon. Nothing has 
 
 | | The other VTEPs notice | This router's ports |
 |---|---|---|
-| The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 50 ms before it opens its own |
+| The daemon is killed or crashes | At once: its BGP sessions close, and graceful restart never keeps EVPN's Ethernet segment routes | The kernel shuts them when the process is gone. The new forwarder waits 150 ms before it opens its own |
 | The daemon stands still (stopped, starved of CPU, a paused VM, a deadlock) | When the first timer runs out: BGP hold time, BFD, the dead interval or hold time of OSPF and IS-IS, LDP with MPLS | They go on forwarding until shortly before that moment, then they are shut. A pause that no neighbor notices costs nothing |
 | The daemon is stopped or upgraded, also with BGP graceful restart | At once | The segments' links go down first, see above |
 
@@ -267,7 +267,7 @@ without spanning tree; its two uplinks are one broadcast domain.
   that does not know the flag, like FRR, spreads flows over all that do. (`access-driven` needs that
   route from everybody, so do not use it here with FRR in the fabric.)
 - **When the forwarder is lost** (its link, its uplink with core tracking, its power), the next in the
-  election opens its port, 50 ms after it has heard of it. It knows the site's MACs from the routes it had until then,
+  election opens its port, 150 ms after it has heard of it. It knows the site's MACs from the routes it had until then,
   puts them on its port and advertises them. To the site it sends one frame (RARP) from every host
   behind the tunnels and from the anycast gateway, so that the site's switch finds the
   new way without waiting for traffic.
@@ -344,7 +344,7 @@ Route-maps can match the new types: `match evpn route-type ead` and
 - **When the link of an all-active segment returns**, some of the server's broadcasts can come back to it
   for up to 300 ms: the server uses the link as soon as LACP agrees, and the other VTEPs hear a
   moment later that this one serves the segment again.
-- **FRR takes the role of a dead forwarder at once**, without the 50 ms: for a moment
+- **FRR takes the role of a dead forwarder at once**, without the 150 ms: for a moment
   broadcasts can reach the server from both.
 - A daemon that stands still while much is sent to it can be given up before the hold time: a
   bgprouter neighbor closes a session that takes no data for 30 s. With a longer hold time and

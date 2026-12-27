@@ -21,7 +21,9 @@ import (
 // ============================================================================
 
 var routeCodes = map[string]string{
-	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "babel": "A", "dhcp": "D", "kernel": "K",
+	"rip": "R", "ripng": "R", // rip.go
+	"eigrp": "D", "eigrp6": "D", // eigrp.go; the letter is IOS's, which has none for DHCP
 	"leak":   "V", // routing: leaked from another VRF on this router (vrfleak.go)
 	ownProto: "L", // this router's address in another VRF (vrf_own.go)
 
@@ -31,14 +33,15 @@ var routeCodes = map[string]string{
 	protoAccess: "N", // tunnels area: the way back into 464XLAT and MAP interfaces, 6rd prefixes (v6access.go)
 	protoLISP:   "l", // what a proxy ITR attracts (lisp_dp.go)
 	protoIKEv2:  "U", // IPsec: a pool of VPN clients (ipsec_access.go)
+	srv6Proto:   "s", // the SIDs of an SRv6 locator of this router (srv6.go)
 	protoSub:    "U", // a subscriber's Framed-Route (subscriber.go)
 	protoPPP:    "U", // a PPP user's Framed-Route or delegated prefix (ppp_aaa_run.go)
 }
 
-const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
+const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - EIGRP or DHCP,
+       B - BGP, O - OSPF, i - IS-IS, R - RIP, A - Babel, V - leaked from a VRF, P - PPPoE,
        L - this router's own address in another VRF, U - routes of VPN clients, PPP users and subscribers,
-       N - 464XLAT, MAP and 6rd, l - LISP proxy ITR,
+       N - 464XLAT, MAP and 6rd, l - LISP proxy ITR, s - SRv6 locator,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -134,6 +137,8 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	switch e.Encap {
 	case "mpls":
 		via += " (vrf default), label " + labelsText(e.Labels)
+	case "srv6": // srv6_vrf.go
+		via += " (vrf default), sid " + e.SID.String()
 	case "vxlan":
 		via += fmt.Sprintf(" onlink, vni %d", e.VNI)
 	case "":
@@ -158,6 +163,9 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		if len(p.Labels) > 0 {
 			alt += ", label " + labelsText(p.Labels)
+		}
+		if p.SID.IsValid() {
+			alt += ", sid " + p.SID.String()
 		}
 		if age != "" {
 			alt += ", " + age
@@ -270,14 +278,31 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		}
 		if e.Type != "" {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
-		} else if e.Proto == "connected" || !e.NextHop.IsValid() && e.Iface != "" {
+		} else if e.Proto == "connected" || !e.NextHop.IsValid() && e.Iface != "" && len(e.Alt) == 0 {
 			leak := ""
 			if e.LeakFrom != "" {
 				leak = " (vrf " + e.LeakFrom + ")"
 			}
 			fmt.Fprintf(c.out, "  %s directly connected, %s%s\n\n", fib, orDash(e.Iface), leak)
 		} else {
-			fmt.Fprintf(c.out, "  %s %s, via %s\n", fib, e.NextHop, orDash(e.Iface))
+			hop := func(a netip.Addr, ifn string, weight int, labels []uint32) {
+				s := "directly connected"
+				if a.IsValid() {
+					s = a.String()
+				}
+				s += ", via " + orDash(ifn)
+				if weight > 1 {
+					s += fmt.Sprintf(", weight %d", weight)
+				}
+				if len(labels) > 0 {
+					s += ", label " + labelsText(labels)
+				}
+				fmt.Fprintf(c.out, "  %s %s\n", fib, s)
+			}
+			hop(e.NextHop, e.Iface, int(e.Weight), e.Labels)
+			for _, p := range e.Alt {
+				hop(p.Addr, p.Iface, int(p.Weight), p.Labels)
+			}
 			if b := backupText(e); b != "" {
 				fmt.Fprintf(c.out, "    %s\n", b)
 			}
@@ -801,6 +826,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.LargeComm != "" {
 			fmt.Fprintf(c.out, "      Large Community: %s\n", r.LargeComm)
+		}
+		if r.SID != "" { // srv6_bgp.go
+			fmt.Fprintf(c.out, "      SRv6 SID: %s%s\n", r.SID, map[bool]string{true: " (" + r.SIDBehavior + ")"}[r.SIDBehavior != ""])
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)

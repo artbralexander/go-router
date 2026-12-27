@@ -227,8 +227,9 @@ func igpPolicySpec(c *Config, maps []string) string {
 // igpExternal is one route an OSPF instance redistributes.
 type igpExternal struct {
 	Route
-	e1 bool // metric type 1
-	dn bool // from the VPN: its LSA carries the DN bit (ospf_pe.go)
+	e1    bool         // metric type 1
+	dn    bool         // from the VPN: its LSA carries the DN bit (ospf_pe.go)
+	eigrp *EIGRPMetric // "set metric" of the route-map with EIGRP's five values
 }
 
 func (x igpExternal) sameExt(y igpExternal) bool {
@@ -272,7 +273,7 @@ func igpApply(r Route, metric *uint32, mtype int, rm string, pol *routePolicy, d
 		if !pol.Apply(rm, pr) {
 			return x, false
 		}
-		x.Metric, x.Tag = min(pr.a.MED, 16777214), pr.tag
+		x.Metric, x.Tag, x.eigrp = min(pr.a.MED, 16777214), pr.tag, pr.eigrp
 		switch pr.metricType {
 		case "type-1":
 			x.e1 = true
@@ -319,7 +320,7 @@ func ribDefault(m *MainRIB, pfx netip.Prefix, proto string) *Route {
 }
 
 // routeSourceProtocols are the values of "match source-protocol".
-var routeSourceProtocols = []string{"bgp", "connected", "static", "ospf", "ospf6", "isis", "dhcp", "kernel", "leak"}
+var routeSourceProtocols = []string{"bgp", "connected", "static", "ospf", "ospf6", "isis", "rip", "ripng", "eigrp", "eigrp6", "babel", "dhcp", "kernel", "leak"}
 
 // ospfQoL is the OSPFv2 state of this file. It is guarded by OSPF.mu.
 type ospfQoL struct {

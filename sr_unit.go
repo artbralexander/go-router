@@ -99,6 +99,9 @@ func (r *Router) labelInstalled(label uint32) (lfibEntry, bool) {
 	if e, ok := r.sr.installed(label); ok {
 		return e, true
 	}
+	if e, ok := r.te.installed(label); ok {
+		return e, true
+	}
 	if l := r.ldp; l != nil {
 		return l.installed(label)
 	}
@@ -146,9 +149,14 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for l, e := range s.res.Load().lfib {
+		if x, ok := s.lfib[l]; ok { // as written: a repair path while a link has failed
+			e = x
+		}
 		e.Paths = slices.Clone(e.Paths)
 		if st.Kernel { // else the kernel has no label at all, which "show mpls" says once
-			e.Reason = s.failed[l]
+			if e.Reason = s.failed[l]; e.Reason == "" && s.dpw.pending(l) {
+				e.Reason = "waiting for the kernel"
+			}
 		}
 		st.Forwarding = append(st.Forwarding, e)
 	}
@@ -294,6 +302,9 @@ func srFailures(failed map[uint32]string) []string {
 func (r *Router) registerSRAPI(mux *apiMux) {
 	mux.HandleFunc("/api/segment-routing", func(w http.ResponseWriter, _ *http.Request) {
 		st := r.sr.Status()
+		if r.isis != nil {
+			st.addSRv6Flex(r.isis.FlexStatus()) // srv6_flex.go
+		}
 		names := map[int]string{}
 		for i := range st.SIDs {
 			for j := range st.SIDs[i].Paths {

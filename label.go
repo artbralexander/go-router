@@ -55,6 +55,9 @@ func (m *MainRIB) labelRoute(p netip.Prefix, r *Route) *Route {
 func (m *MainRIB) Relabel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tunnels != nil {
+		m.resGen++ // a tail's labels decide what may use its tunnel (te_rib.go)
+	}
 	for p, e := range m.table {
 		if e.sel != nil && e.sel.Proto != "bgp" {
 			m.syncFIB(e, p, e.sel)
@@ -114,7 +117,7 @@ func (m *MainRIB) ResyncMPLS() {
 			}
 			act = act.fibRoute()
 		}
-		if act.Encap != "mpls" {
+		if act.Encap != "mpls" && act.Encap != "srv6" {
 			continue
 		}
 		program := m.fib.Replace
@@ -229,6 +232,15 @@ func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 	var out []PathNH
 	for _, x := range rs.hops {
 		p := x.PathNH
+		if f, ok := m.teTunnel(p.Ifindex); ok { // te_rib.go
+			if p.Labels, ok = m.teLabel(x.fec, f); !ok {
+				continue
+			}
+			if p, ok = m.teExpand(p); ok {
+				out = append(out, p)
+			}
+			continue
+		}
 		if m.labeler != nil {
 			v, ok := m.labeler(x.fec, srNH(p))
 			if !ok {
@@ -283,6 +295,13 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 				hops = m.livePaths(m.active(r)).paths() // rib_pic.go: transit traffic follows a repair
 			}
 			for _, h := range hops {
+				if f, ok := m.teTunnel(h.Ifindex); ok { // te_rib.go
+					h.Labels, _ = m.teLabel(r.Prefix, f)
+					if h, ok = m.teExpand(h); ok {
+						fr.Paths = append(fr.Paths, h)
+					}
+					continue
+				}
 				if proto == "connected" || !h.Addr.IsValid() {
 					continue
 				}
@@ -297,6 +316,13 @@ func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
 				default:
 					for _, x := range rs.hops {
 						p := PathNH{Addr: x.Addr.Unmap(), Ifindex: x.Ifindex}
+						if f, ok := m.teTunnel(p.Ifindex); ok {
+							p.Labels, _ = m.teLabel(x.fec, f)
+							if p, ok = m.teExpand(p); ok {
+								fr.Paths = append(fr.Paths, p)
+							}
+							continue
+						}
 						if x.bgp {
 							// a static route over a BGP route: the labels toward the BGP
 							// next hop, as the RIB pushes them

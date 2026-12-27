@@ -45,6 +45,8 @@ func ospfSpelling(mode string, t []string) []string {
 			area(4)
 		case at(0, "fast-reroute") && at(3, "area"): // igp_frr.go
 			area(4)
+		case at(0, "mpls") && at(1, "traffic-eng") && at(2, "area"): // ios_te.go
+			area(3)
 		case at(0, "area"):
 			area(1)
 			if mode == modeOSPF && at(2, "range") {

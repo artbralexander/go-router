@@ -30,5 +30,7 @@ COPY lab/vpp/inside.sh /usr/local/bin/vpp-lab
 COPY lab/vpp/home.sh /usr/local/bin/vpp-home
 COPY lab/vpp/services.sh /usr/local/bin/vpp-services
 COPY lab/vpp/l2.sh /usr/local/bin/vpp-l2
+COPY lab/vpp/te.sh /usr/local/bin/vpp-te
+COPY lab/vpp/srv6.sh /usr/local/bin/vpp-srv6
 COPY lab/vpp/map.sh /usr/local/bin/vpp-map
 ENTRYPOINT ["sh", "/usr/local/bin/vpp-lab"]
