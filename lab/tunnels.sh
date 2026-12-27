@@ -64,7 +64,7 @@ ip -n peer route add 10.10.0.0/24 via 10.0.3.1
 ip -n peer -6 route add 2001:db8:10::/64 via 2001:db8:4::1
 # count the SYNs that arrive with the clamped MSS (nobody listens: the peer resets them)
 $P nft -f - <<'EOF'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		tcp dport 8080 tcp flags & (syn | ack) == syn tcp option maxseg size 1360 counter comment "v4"
@@ -151,16 +151,17 @@ wait_for 20 "ipv6: IPv4 inside" ping -c1 -W1 10.0.5.2
 wait_for 20 "ipv6: IPv6 inside" ping -6 -c1 -W1 2001:db8:5::2
 wait_for 20 "ipip over the transit VRF" ping -c1 -W1 10.0.6.2
 check "gre ipv6 frames carry DSCP 46 (tclass 0xb8)" sh -c '
-	timeout 5 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6" >/tmp/tc.out 2>&1 & sleep 1
-	ping -c2 -W1 10.0.2.2; wait; grep -q "class 0xb8" /tmp/tc.out'
+	timeout 20 ip netns exec peer tcpdump -c2 -nvi underlay "ip6 and not icmp6 and ip6[0:2] & 0x0ff0 = 0x0b80" >/tmp/tc.out 2>&1 &
+	for i in $(seq 50); do grep -q "listening on" /tmp/tc.out && break; sleep .2; done
+	ping -c2 -W1 10.0.2.2; wait; grep "2 packets captured" /tmp/tc.out || { cat /tmp/tc.out >&2; exit 1; }'
 
 echo "== tcp adjust-mss"
 wait_for 20 "forwarded LAN traffic crosses ipip" $L ping -c1 -W1 10.0.3.2
 wait_for 20 "forwarded LAN traffic crosses ipv6ip" $L ping -6 -c1 -W1 2001:db8:4::2
 $L wget -q -T 2 -O /dev/null http://10.0.3.2:8080/ 2>/dev/null
 $L wget -q -T 2 -O /dev/null "http://[2001:db8:4::2]:8080/" 2>/dev/null
-check "IPv4 SYN clamped to 1360" sh -c "$P nft list table inet count | grep 'comment \"v4\"' | grep -qv 'packets 0 '"
-check "IPv6 SYN clamped to 1340" sh -c "$P nft list table inet count | grep 'comment \"v6\"' | grep -qv 'packets 0 '"
+check "IPv4 SYN clamped to 1360" sh -c "$P nft list table inet tally | grep 'comment \"v4\"' | grep -qv 'packets 0 '"
+check "IPv6 SYN clamped to 1340" sh -c "$P nft list table inet tally | grep 'comment \"v6\"' | grep -qv 'packets 0 '"
 check "show tunnel lists every tunnel and the clamping counters" sh -c 'out=$(bgprouter cli -c "show tunnel"); echo "$out";
 	for t in Tunnel2 Tunnel3 Tunnel4 Tunnel5 Tunnel6; do echo "$out" | grep -q "^$t "; done
 	echo "$out" | grep -Eq "^Tunnel3 +ipv4 +out +1360 +[1-9]"'

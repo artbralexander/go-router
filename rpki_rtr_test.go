@@ -224,15 +224,17 @@ type rtrCache struct {
 	max  byte
 	deny string // to a query above max: "error" (code 4), "close" or "answer" (in its own version)
 
-	mu      sync.Mutex
-	serial  uint32
-	vrps    map[netip.Prefix]uint32
-	aspas   aspaTable
-	conns   map[net.Conn]byte
-	queries []byte // the version of each query
-	errors  []uint16
-	broken  bool // answers with a malformed record
-	forgets bool // refuses a serial query as one of another session, as StayRTR does after a restart
+	mu       sync.Mutex
+	serial   uint32
+	vrps     map[netip.Prefix]uint32
+	aspas    aspaTable
+	conns    map[net.Conn]byte
+	queries  []byte // the version of each query
+	errors   []uint16
+	broken   bool // answers with a malformed record
+	starting int  // closes this many queries without an answer, every second one with a reset
+	loading  int  // then answers this many with "no data available"
+	forgets  bool // refuses a serial query as one of another session, as StayRTR does after a restart
 }
 
 func newRTRCache(t *testing.T, max byte, deny string) *rtrCache {
@@ -282,6 +284,19 @@ func (f *rtrCache) serve(c net.Conn) {
 			return
 		}
 		f.queries = append(f.queries, q[0])
+		if f.starting > 0 {
+			if f.starting--; f.starting%2 == 1 {
+				c.(*net.TCPConn).SetLinger(0)
+			}
+			f.mu.Unlock()
+			return
+		}
+		if f.loading > 0 {
+			f.loading--
+			c.Write(encodeRTRError(q[0], &rtrError{rtrNoData, "", nil}))
+			f.mu.Unlock()
+			return
+		}
 		v := q[0]
 		var out []byte
 		if v > f.max {
@@ -392,15 +407,15 @@ func TestRTRVersionFallback(t *testing.T) {
 		{2, "", true, "2", "valid/valid"},
 		{2, "", false, "1", "valid/"}, // as before: ASPA off asks for version 1
 		{1, "error", true, "21", "valid/unknown"},
-		{1, "close", true, "21", "valid/unknown"},
+		{1, "close", true, "221", "valid/unknown"}, // a close is believed the second time,
 		{1, "answer", true, "21", "valid/unknown"},
 		{0, "error", true, "20", "valid/unknown"},
-		{0, "close", true, "210", "valid/unknown"},
+		{0, "close", true, "22110", "valid/unknown"},
 		{0, "answer", false, "10", "valid/"},
 	} {
 		f := newRTRCache(t, c.max, c.deny)
 		b, _ := rtrSpeaker(t, c.aspa, f.server(1))
-		waitFor(t, 5*time.Second, "state "+c.want, func() bool { return rpkiStates(b) == c.want })
+		waitFor(t, 15*time.Second, "state "+c.want, func() bool { return rpkiStates(b) == c.want })
 		q, errs := f.seen()
 		if q != c.queries {
 			t.Errorf("%+v: queries in versions %s", c, q)
@@ -488,7 +503,7 @@ func sessionOf(b *BGP, addr string) *session {
 }
 
 // A cache that restarts is used again in seconds: its Retry Interval, 600 s with StayRTR,
-// is not for a lost connection. After an error report it counts.
+// is not for a lost connection. After an error report that refuses us it counts.
 func TestRTRReconnectsAfterRestart(t *testing.T) {
 	t.Parallel()
 	f := newRTRCache(t, 1, "error")
@@ -508,9 +523,10 @@ func TestRTRReconnectsAfterRestart(t *testing.T) {
 	f.mu.Unlock()
 	f.drop()
 	wait("valid/")
-	for err, want := range map[error]bool{io.EOF: false, &rtrReported{code: rtrNoData}: true, &rtrError{rtrCorrupt, "", nil}: true,
-		fmt.Errorf("dial: %w", net.ErrClosed): false} {
-		if rtrAnswered(err) != want {
+	for err, want := range map[error]bool{io.EOF: false, &rtrReported{code: rtrNoData}: false, &rtrReported{code: rtrRestart}: false,
+		&rtrReported{code: rtrCorrupt}: false, &rtrError{rtrCorrupt, "", nil}: false, &rtrError{rtrInternal, "", nil}: true,
+		&rtrReported{code: rtrBadVersion}: true, fmt.Errorf("dial: %w", net.ErrClosed): false} {
+		if rtrRefused(err) != want {
 			t.Errorf("%v: %v", err, !want)
 		}
 	}
@@ -528,16 +544,238 @@ func TestRTRBackoff(t *testing.T) {
 		}
 	}
 	for _, exp := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
-		want("unreachable", w.next(ms, retry, false, false, false), exp*time.Second)
+		want("unreachable", w.next(ms, retry, false, false), exp*time.Second)
 	}
-	want("back, with a new session", w.next(ms, retry, false, true, true), time.Second)
-	want("ends right after each answer", w.next(ms, retry, true, false, false), time.Minute)
-	want("again a new session: once a second at most", w.next(ms, retry, false, true, true), time.Second)
-	want("sends records, then something malformed", w.next(ms, retry, true, true, true), time.Minute)
-	want("refuses us", w.next(ms, retry, false, true, false), retry)
-	want("worked longer than the last wait", w.next(61*time.Second, retry, true, false, false), time.Second)
-	want("then lost", w.next(ms, retry, false, false, false), 2*time.Second)
-	want("worked for five seconds", w.next(5*time.Second, retry, true, false, false), time.Second)
-	want("hung without an answer for ten", w.next(10*time.Second, retry, false, false, false), 2*time.Second)
-	want("a short retry interval of the cache", w.next(ms, 2*time.Second, false, false, false), 2*time.Second)
+	want("ends right after each answer", w.next(ms, retry, true, false), time.Minute)
+	want("refuses us", w.next(ms, retry, false, true), retry)
+	want("worked longer than the last wait", w.next(61*time.Second, retry, true, false), time.Second)
+	want("then lost", w.next(ms, retry, false, false), 2*time.Second)
+	want("worked for five seconds", w.next(5*time.Second, retry, true, false), time.Second)
+	want("hung without an answer for ten", w.next(10*time.Second, retry, false, false), 2*time.Second)
+	want("a short retry interval of the cache", w.next(ms, 2*time.Second, false, false), 2*time.Second)
+}
+
+// watchRPKI fails the test when the state of the route is ever another than want, until the
+// function it returns is called.
+func watchRPKI(t *testing.T, b *BGP, want string) func() {
+	stop, bad := make(chan struct{}), make(chan string, 1)
+	go func() {
+		defer close(bad)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				if v := rpkiStates(b); v != want {
+					bad <- v
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		t.Helper()
+		close(stop)
+		if v, ok := <-bad; ok {
+			t.Errorf("the state was %s in between, want %s", v, want)
+		}
+	}
+}
+
+// A cache of version 2 restarts: it has a new session ID, closes or resets the first
+// connections without an answer and then has no data yet. The old records stay in use all
+// the time, and the cache is not taken for one of an older version, which has no ASPA.
+func TestRTRRestartKeepsDataAndVersion(t *testing.T) {
+	t.Parallel()
+	for _, starting := range []int{1, 2} {
+		f := newRTRCache(t, 2, "")
+		b, _ := rtrSpeaker(t, true, f.server(1))
+		waitFor(t, 5*time.Second, "start", func() bool { return rpkiStates(b) == "valid/valid" })
+		done := watchRPKI(t, b, "valid/valid")
+		f.mu.Lock()
+		f.forgets, f.starting, f.loading, f.queries, f.serial = true, starting, 1, nil, 77
+		f.mu.Unlock()
+		f.drop()
+		waitFor(t, 25*time.Second, "synchronized again", func() bool {
+			s := b.RPKIStatus().Servers[0]
+			return s.State == "synchronized" && s.Serial == 77
+		})
+		done()
+		q, errs := f.seen()
+		if q != strings.Repeat("2", starting+2) || len(errs) > 0 {
+			t.Errorf("%d closes: queries in versions %s, errors %v", starting, q, errs)
+		}
+		if s := b.RPKIStatus().Servers[0]; s.Version != 2 || s.ASPA != 1 {
+			t.Errorf("%d closes: %+v", starting, s)
+		}
+	}
+}
+
+// The same when the router has no data yet, or had to drop it.
+func TestRTRFirstContactWhileStarting(t *testing.T) {
+	t.Parallel()
+	f := newRTRCache(t, 2, "")
+	f.starting, f.loading = 1, 1
+	b, _ := rtrSpeaker(t, true, f.server(1))
+	waitFor(t, 10*time.Second, "version 2", func() bool { return rpkiStates(b) == "valid/valid" })
+
+	// an error report drops the data, but not the knowledge of the version
+	f = newRTRCache(t, 2, "")
+	b, _ = rtrSpeaker(t, true, f.server(1))
+	waitFor(t, 10*time.Second, "version 2", func() bool { return rpkiStates(b) == "valid/valid" })
+	f.set(func() { f.forgets = true })
+	waitFor(t, 10*time.Second, "data dropped", func() bool { return rpkiStates(b) == "not-found/unknown" })
+	f.mu.Lock()
+	f.starting, f.queries = 2, nil
+	f.mu.Unlock()
+	waitFor(t, 30*time.Second, "version 2 again", func() bool { return rpkiStates(b) == "valid/valid" })
+	if q, _ := f.seen(); strings.Trim(q, "2") != "" {
+		t.Errorf("queries in versions %s", q)
+	}
+}
+
+// Data of a cache that stays away is used until it expires, not longer.
+func TestRTRDataExpires(t *testing.T) {
+	t.Parallel()
+	f := newRTRCache(t, 2, "")
+	b, _ := rtrSpeaker(t, true, f.server(1))
+	waitFor(t, 5*time.Second, "start", func() bool { return rpkiStates(b) == "valid/valid" })
+	table := roaTable{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &rtrState{table: table, ownTable: true}
+	if err := s.change(rtrVRPPDU(2, true, pfx("10.1.0.0/16"), 100)); err != nil {
+		t.Fatal(err)
+	}
+	s.ver, s.gen, s.expires, s.retry = 2, 1, time.Now().Add(4*time.Second), time.Minute
+	f.mu.Lock()
+	f.starting = 1000
+	f.mu.Unlock()
+	addr := f.ln.Addr().String()
+	b.rpki.mu.Lock()
+	end1 := b.rpki.caches[addr].cancel // this test runs the session itself
+	b.rpki.mu.Unlock()
+	end1()
+	b.rpkiSynced(addr, s, nil)
+	end := s.expires
+	go b.runRTR(ctx, addr, *s, 2)
+	waitFor(t, 5*time.Second, "old data in use", func() bool { return rpkiStates(b) == "valid/unknown" })
+	waitFor(t, 15*time.Second, "expired", func() bool {
+		if rpkiStates(b) != "not-found/unknown" {
+			return false
+		}
+		if early := time.Until(end); early > 0 {
+			t.Errorf("the data went %v too early", early)
+		}
+		return true
+	})
+}
+
+// What the end of each connection leads to.
+func TestRTRVersions(t *testing.T) {
+	now := time.Unix(1000, 0)
+	closed := func(v *rtrVersions) error { return &errRTRStepDown{v.ask - 1, true, io.EOF} }
+	step := func(v *rtrVersions, what string, err error, data bool, again bool, ask byte) {
+		t.Helper()
+		if got := v.ended(err, data, now); got != again || v.ask != ask {
+			t.Errorf("%s: again %v version %d, want %v %d", what, got, v.ask, again, ask)
+		}
+	}
+	v := newRTRVersions(2, -1)
+	step(v, "unknown cache, first close", closed(v), false, false, 2)
+	step(v, "second close", closed(v), false, true, 1)
+	if v.synced() || v.probe() != rtrProbeAfter {
+		t.Error("a guess must be checked")
+	}
+	step(v, "checked", errRTRProbe, true, true, 2)
+	step(v, "the check closes too", closed(v), true, true, 1)
+	if v.synced() || v.probe() != 0 {
+		t.Error("checked once only")
+	}
+	step(v, "connection lost", io.EOF, true, false, 2)
+	step(v, "from the top, down to what worked", closed(v), true, true, 1)
+	step(v, "not below it", closed(v), true, false, 2)
+
+	v = newRTRVersions(2, 2)
+	for range 100 { // 50 minutes
+		step(v, "restarting", closed(v), true, false, 2)
+		now = now.Add(30 * time.Second)
+	}
+	step(v, "replaced by an old one, data expired", closed(v), false, true, 1)
+	if !v.synced() {
+		t.Error("the loss of version 2 must be told")
+	}
+
+	v = newRTRVersions(2, 2)
+	step(v, "closed", closed(v), false, false, 2)
+	now = now.Add(time.Hour)
+	step(v, "not reachable", io.ErrUnexpectedEOF, false, false, 2)
+	step(v, "closed when it is back after an hour", closed(v), false, false, 2)
+	step(v, "refuses the version", &errRTRStepDown{0, false, io.EOF}, true, true, 0)
+	if v.probe() != 0 {
+		t.Error("it said so: nothing to check")
+	}
+	step(v, "lost", io.EOF, true, false, 2)
+	if v = newRTRVersions(1, 2); v.synced() {
+		t.Error("ASPA was turned off: version 1 is no loss")
+	}
+}
+
+// A guessed version is checked while the connection lasts.
+func TestRTRGuessIsChecked(t *testing.T) {
+	t.Parallel()
+	f := newRTRCache(t, 2, "")
+	b, _ := rtrSpeaker(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v := newRTRVersions(2, -1)
+	v.ask, v.guessed, v.after = 1, true, 100*time.Millisecond
+	s := rtrState{}
+	if err := b.rtrSession(ctx, f.ln.Addr().String(), &s, v); err != errRTRProbe || s.ver != 1 || s.table == nil {
+		t.Fatalf("%v, %+v", err, s)
+	}
+}
+
+// Notifications that arrive in one piece with the answer, or in several, are not lost.
+func TestRTRBufferedReads(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	asked := make(chan byte, 3)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for serial := uint32(1); ; serial++ {
+			q, err := readRTR(c)
+			if err != nil {
+				return
+			}
+			asked <- q[1]
+			out := append(rtrPDU(2, rtrCacheResponse, 1), rtrEnd(2, 1, serial)...)
+			note := rtrPDU(2, rtrSerialNotify, 1, serial+1)
+			c.Write(append(out, note[:5]...))
+			time.Sleep(20 * time.Millisecond)
+			c.Write(note[5:])
+		}
+	}()
+	b, _ := rtrSpeaker(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.rtrSession(ctx, ln.Addr().String(), &rtrState{}, newRTRVersions(2, -1))
+	for i, want := range []byte{rtrResetQuery, rtrSerialQuery, rtrSerialQuery} {
+		select {
+		case got := <-asked:
+			if got != want {
+				t.Errorf("query %d has type %d", i, got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no query %d", i)
+		}
+	}
 }

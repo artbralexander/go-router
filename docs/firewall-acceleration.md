@@ -156,7 +156,32 @@ An interface is excluded from the flowtable, with the reason, when:
 | It has an outbound access list (`ip access-group ... out`, `ipv6 traffic-filter ... out`) | Outbound lists run in `postrouting`, after source NAT and after the forward hook where connections are offloaded. After a change flushes the flowtable, the next packet of a connection would be offloaded first and denied by the new list only afterwards, and its later packets would skip the list. Use inbound lists on members. |
 | One of its access lists has a `log` entry | Offloaded packets would not be logged. |
 | One of its access lists has an `established` entry | Offloaded packets would not have their TCP flags checked. |
+| It has a `service-policy` that classifies, polices or marks | The rules of a service policy run in `prerouting` and `postrouting`, which offloaded packets skip: they would be forwarded without the class's queue, `police` or `set`. A policy that needs none of this does not exclude the interface: see [Next to a flowtable](qos.md#next-to-a-flowtable). |
+| It has `ip nbar protocol-discovery`, or a service-policy with `match protocol APPLICATION` | Offloaded packets would not be counted or classified ([nbar.md](nbar.md)). Policy routing by application does not exclude an interface: a connection is then offloaded once its application is known. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
+
+Some connections stay on the normal path although both their interfaces are members, because
+a feature decides about every packet of theirs. `show firewall acceleration` lists them under
+`Not offloaded between members of the flowtable`:
+
+| Connections | Why |
+|---|---|
+| That leave through an interface with `ip policy route-map` (IPv4) or `ipv6 policy route-map` (IPv6) | Their replies arrive on that interface and must meet the policy. |
+| That come in on such an interface, when the route-map has `match length` or an access list that matches DSCP, flags or something else that differs between packets | The policy decides for each packet. Without such a match an offloaded connection keeps the way that the policy chose, until the policy, a next hop or a route changes. |
+| From the source to the destination zone of a zone-pair whose policy has `police`, `log` with `inspect` or `pass`, or a class with such an access list | The policy must see every packet. |
+| From `ip nat inside` to `ip nat outside`, translated, with [endpoint-independent mapping](cgnat.md#endpoint-independent-mapping) | Their packets keep the mapping alive. |
+
+What offloaded packets are missing in:
+
+- the hit counters of access lists, zone policies and forward rules: they count a connection's
+  packets until it is offloaded. The packets of a connection are complete in
+  `show conntrack` and in flow exports, because the flowtable counts for them;
+- the packet counter of the class in `show policy-map interface`, where a service policy
+  allows the flowtable ([qos.md](qos.md#next-to-a-flowtable)).
+
+NAT counters count connections, not packets, and are not affected. sFlow samples packets as
+they arrive, before the flowtable. The reverse path check (`ip verify unicast`) of a running
+connection still follows the routes: when a route changes, the connection leaves the flowtable.
 
 Why the remaining access-list entries are safe to offload:
 
@@ -455,6 +480,7 @@ in use.
 | `TestXDPKernel*` | `docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 go test -run XDPKernel .` | the generated program in the kernel verifier and `BPF_PROG_TEST_RUN`: verdicts, deferrals, 10 to 16382 entries |
 | `bash lab/fwaccel/verify.sh` | Docker, in the private daemon | the full scenario on real veths with all three backends; no flowtable (WSL2 kernel) |
 | `bash lab/fwaccel/vm.sh` | QEMU, the VM image | the same scenario on the VM image's kernel, with the flowtable |
+| `bash lab/fwaccel/vm.sh --hooks`, `bash lab/fwaccel/verify.sh --hooks` | QEMU, or Docker on a kernel with `nf_flow_table` | [lab/fwaccel/hooks.sh](../lab/fwaccel/hooks.sh): each feature that works on packets one by one, measured under plain nftables and with the flowtable; the numbers must be the same |
 | `bash lab/fwaccel/vm.sh --bench`, `lab/fwaccel/bench.sh` | QEMU or Docker | the benchmarks below |
 
 The scenario in [lab/fwaccel/accel.sh](../lab/fwaccel/accel.sh) runs the same probes under

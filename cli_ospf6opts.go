@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -203,8 +204,81 @@ func (o *OSPF6) lsaText(l *lsa6) (out []string) {
 		t, id, adv, ps := decodeIntraPfx6LSA(b)
 		p("Referenced LSA Type: 0x%04x, Link State ID: %d, Advertising Router: %s", t, id, u32ToAddr(adv))
 		pfxs(ps)
+	case lsa6RI:
+		out = append(out, ospfRIText(b)...)
 	default:
-		p("Data: %x", b)
+		if !lsa6Extended(l.Type) {
+			p("Data: %x", b)
+			break
+		}
+		if c := contractLSA6(l, o.v4); c != nil { // what RFC 5340's LSA says, then the SIDs
+			out = append(out, o.lsaText(c)[1:]...)
+		} else {
+			p("Malformed: not used")
+		}
+		out = append(out, o.extendedText(l)...)
+	}
+	return out
+}
+
+func srBlocksText(rs []SRBlock) string {
+	var s []string
+	for _, r := range rs {
+		s = append(s, r.String())
+	}
+	return strings.Join(s, ", ")
+}
+
+func ospfRIText(b []byte) (out []string) {
+	i, err := decodeOSPFRI(b)
+	if err != nil {
+		return []string{"Malformed: not used"}
+	}
+	p := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+	if len(i.SRGB) > 0 {
+		p("Segment Routing Global Block: %s", srBlocksText(i.SRGB))
+	}
+	if len(i.SRLB) > 0 {
+		p("Segment Routing Local Block: %s", srBlocksText(i.SRLB))
+	}
+	if i.Algos != nil {
+		p("Algorithms: %s", strings.Trim(fmt.Sprint(i.Algos), "[]"))
+	}
+	if i.Pref != nil {
+		p("SRMS Preference: %d", *i.Pref)
+	}
+	return out
+}
+
+// extendedText lists what only an extended LSA says.
+func (o *OSPF6) extendedText(l *lsa6) (out []string) {
+	p := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+	_, tlvs, _ := e6Body(l.Type, l.body())
+	for _, t := range tlvs {
+		switch t.t {
+		case e6RouterLink:
+			k, _ := decodeE6Link(t.v)
+			for _, s := range k.SIDs {
+				if s.LAN {
+					p("LAN Adjacency SID: label %d, Local Interface ID: %d, Neighbor Router ID: %s", s.Label, k.IfaceID, u32ToAddr(s.NbrRID))
+				} else {
+					p("Adjacency SID: label %d, Local Interface ID: %d, Neighbor Router ID: %s", s.Label, k.IfaceID, u32ToAddr(k.NbrRouterID))
+				}
+			}
+		case e6InterPfx, e6External, e6IntraPfx:
+			e, ok := parseE6Prefix(t.v)
+			x, _ := o.familyPfx(e.Prefix)
+			for _, s := range e.Subs {
+				if sid, is := decodeOSPF6PrefixSID(s.v); ok && is && s.t == e6SubPrefixSID {
+					sid.Node = e.Opts&ospf6PfxN != 0
+					p("Prefix SID: %s, Index: %d, Algorithm: %d, Flags: %s", x, sid.Index, sid.Algo, orDash(srFlagText(sid)))
+				}
+			}
+		case e6PrefixRange:
+			if m, ok := decodeOSPF6Range(t.v); ok {
+				p("Prefix Range: %s, Range Size: %d, Index: %d", m.Prefix, m.Range, m.Index)
+			}
+		}
 	}
 	return out
 }
@@ -288,6 +362,17 @@ func ospfv3MoreShow(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)
 		kw("sham-links", "Sham link information").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) {
 			c.ospfv3Head(i)
 			writeShamLinks(c.out, i.ShamLinks, i.ShamRoutes)
+		})),
+		kw("segment-routing", "Segment routing: SIDs, nodes and adjacency SIDs").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) { // sr_ospf6.go
+			name := "ospf6"
+			if i.Family == "ipv4" {
+				name = ospf6IPv4
+			}
+			if i.VRF != "" {
+				fmt.Fprintln(c.out, "% Segment routing runs in the default table only")
+			} else if err := c.showSROf(name); err != nil {
+				fmt.Fprintf(c.out, "%% %v\n", err)
+			}
 		})),
 	}
 }

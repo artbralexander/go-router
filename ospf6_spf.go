@@ -147,7 +147,8 @@ type idKey6 struct {
 
 // ---------------------------------------------------------------- origination
 
-func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
+// originateWire is originate for an LSA as it goes on the wire (ospf6_ext.go).
+func (o *OSPF6) originateWire(k lsa6Key, body []byte) bool {
 	cur, own := o.lsdb[k], o.own[k]
 	if own != nil && cur == own && bytes.Equal(own.body(), body) && own.Age() < lsRefreshTime {
 		return true
@@ -172,7 +173,7 @@ func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
 	return true
 }
 
-func (o *OSPF6) flush(k lsa6Key) {
+func (o *OSPF6) flushWire(k lsa6Key) {
 	l := o.lsdb[k]
 	if l == nil || l.Age() == ospf6MaxLSAAge {
 		return
@@ -292,7 +293,7 @@ func (o *OSPF6) originateAll() {
 			seen := map[netip.Prefix]bool{}
 			var np []pfx6
 			collect := func(adv, ifid uint32) {
-				l := o.lsdb[lsa6Key{lsa6Link, ifid, adv, i.id}]
+				l := o.view()[lsa6Key{lsa6Link, ifid, adv, i.id}]
 				if l == nil || l.Age() == ospf6MaxLSAAge {
 					return
 				}
@@ -379,17 +380,21 @@ func (o *OSPF6) originateAll() {
 		}
 	}
 	for k, l := range o.lsdb {
-		if k.Adv != o.rid || gen[k] || o.xlat[k] || l.Age() == ospf6MaxLSAAge || k.Type == lsa6InterPfx || k.Type == lsa6InterRtr {
+		if k.Adv != o.rid || l.Age() == ospf6MaxLSAAge || o.srLSA(k) {
 			continue
 		}
-		o.flush(k)
+		if v, ok := o.viewKey(k); ok && (gen[v] || o.xlat[v] || v.Type == lsa6InterPfx || v.Type == lsa6InterRtr) {
+			continue
+		}
+		o.flushWire(k)
 	}
+	o.srs.dirty = true // sr_ospf6.go
 }
 
 // ---------------------------------------------------------------- SPF
 
 func (o *OSPF6) areaLSA(a *ospf6Area, typ uint16, id, adv uint32) *lsa6 {
-	l := o.lsdb[lsa6Key{typ, id, adv, a.id}]
+	l := o.view()[lsa6Key{typ, id, adv, a.id}]
 	if l == nil || l.Age() == ospf6MaxLSAAge {
 		return nil
 	}
@@ -567,7 +572,7 @@ func (o *OSPF6) spf() {
 			}
 			offerRtr(k.rid, r)
 		}
-		for _, l := range o.lsdb {
+		for _, l := range o.view() {
 			if l.Type != lsa6IntraPfx || l.Scope != a.id || l.Age() == ospf6MaxLSAAge {
 				continue
 			}
@@ -602,7 +607,7 @@ func (o *OSPF6) spf() {
 		if len(a.ifaces) == 0 || (abr && a.id != 0) {
 			continue
 		}
-		for _, l := range o.lsdb {
+		for _, l := range o.view() {
 			if l.Scope != a.id || l.Adv == o.rid || l.Age() == ospf6MaxLSAAge || (l.Type != lsa6InterPfx && l.Type != lsa6InterRtr) {
 				continue
 			}
@@ -621,7 +626,7 @@ func (o *OSPF6) spf() {
 			}
 		}
 	}
-	for _, l := range o.lsdb {
+	for _, l := range o.view() {
 		if l.Type != lsa6External || l.Adv == o.rid || l.Age() == ospf6MaxLSAAge {
 			continue
 		}
@@ -648,7 +653,7 @@ func (o *OSPF6) spf() {
 		if !a.nssa || a.tree == nil {
 			continue
 		}
-		for _, l := range o.lsdb {
+		for _, l := range o.view() {
 			if l.Type != lsa6NSSA || l.Scope != a.id || l.Adv == o.rid || l.Age() == ospf6MaxLSAAge {
 				continue
 			}
@@ -713,6 +718,7 @@ func (o *OSPF6) spf() {
 	o.routes = routes
 	moved := !maps.Equal(via, o.sham.via)
 	o.sham.via = via // before the RIB moves (ospf_area.go)
+	o.srPublish()    // before the RIB asks for labels (sr_ospf6.go)
 	o.mrib.SetAttachedFamily("ospf6", o.v4, attached)
 	o.mrib.ReplaceFamily("ospf6", o.v4, routes)
 	if moved {
@@ -756,7 +762,7 @@ func (o *OSPF6) translateNSSA(areas []*ospf6Area) {
 		if !o.isTranslator(a) || a.tree == nil {
 			continue
 		}
-		for _, l := range o.lsdb {
+		for _, l := range o.view() {
 			if l.Type != lsa6NSSA || l.Scope != a.id || l.Adv == o.rid || l.Age() == ospf6MaxLSAAge || !nssa6Propagate(l.body()) {
 				continue
 			}
@@ -879,7 +885,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 			o.thr.summariesLimited(time.Now())
 		}
 	}
-	for k, l := range o.lsdb {
+	for k, l := range o.view() {
 		if k.Adv != o.rid || (k.Type != lsa6InterPfx && k.Type != lsa6InterRtr) || l.Age() == ospf6MaxLSAAge {
 			continue
 		}
@@ -969,6 +975,11 @@ func lsa6TypeName(t uint16) string {
 		return "Link"
 	case lsa6IntraPfx:
 		return "Intra-Area-Prefix"
+	case lsa6RI:
+		return "Router-Information"
+	}
+	if lsa6Extended(t) {
+		return "E-" + lsa6TypeName(lsa6BaseType(t))
 	}
 	return fmt.Sprintf("0x%04x", t)
 }

@@ -563,6 +563,7 @@ Entries are tried in sequence order. The first entry whose match clauses all mat
 | `match ip address NAME [NAME...]` | IPv4 packets an access list permits: standard (`access-list 1-99`), extended (`ip access-list extended`, `access-list 100-199`), with object groups. Several lists: any of them. A `deny` entry of the list means "this entry of the route-map does not match" |
 | `match ipv6 address NAME` | IPv6 packets an `ipv6 access-list` permits |
 | `match length MIN MAX` | The packet length, 0-65535 |
+| `match protocol NAME...` | Connections of any of these applications (`show ip nbar protocol-id`), as expected from the first packet: what the host reached there before, what the router's DNS server answered it, or the port ([nbar.md](nbar.md#policy-routing)). Not in `ip local policy` |
 | no match clause | Every packet of the family |
 
 An IPv4 policy skips entries that only match IPv6 (`match ipv6 address`), and an IPv6
@@ -614,6 +615,10 @@ hop falls back to the VRF's table. The rules must come before the VRFs' `l3mdev`
 priority 1000; the configuration is rejected when `rule-priority` plus two per action
 would reach it and an interface with a policy is in a VRF. `set vrf` moves packets from the
 global table into a VRF (or between VRFs).
+
+**Flowtable.** Connections that leave through an interface with a policy are not offloaded,
+because their replies must meet the policy, nor those that come in there when the policy
+matches packet lengths or DSCP ([firewall-acceleration.md](firewall-acceleration.md#flowtable)).
 
 **Limits.** At most 255 forwarding actions (entries times families and VRFs of the
 interfaces that use them). `ip local policy` matches before the router's own routing

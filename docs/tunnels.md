@@ -56,10 +56,15 @@ tunnels with the same endpoints would take each other's packets.
 
 ## Settings
 
+The lines of a tunnel interface can be typed in any order and at different times: `ip
+address` or `ip nat outside` on a tunnel without any `tunnel` line is accepted, as on IOS, and
+the interface appears when the tunnel is described. A block with a part of the tunnel only
+(`tunnel source` without `tunnel destination`) is refused when it is left.
+
 | Command | Default | Notes |
 |---|---|---|
 | `tunnel source A.B.C.D \| X:X::X \| INTERFACE` | required | An interface name uses the first address of the transport family in that interface's configuration (global unicast for IPv6). An address learnt by DHCP or SLAAC does not count: the tunnel is created before it exists |
-| `tunnel destination A.B.C.D \| X:X::X \| HOSTNAME` | required (none with `gre multipoint`) | Unicast, of the transport family, different from the source. A host name is resolved through the system resolver (the router's name servers, `/etc/hosts`) when the tunnel is created and again every minute; see [below](#host-name-destinations) |
+| `tunnel destination A.B.C.D \| X:X::X \| HOSTNAME` | required (none with `gre multipoint`) | Unicast, of the transport family, different from the source. A host name is resolved through the system resolver (the router's name servers, `/etc/hosts`) when the tunnel is created and again every minute (sooner until the first answer); see [below](#host-name-destinations) |
 | `tunnel vrf NAME` | global table | The underlay VRF: the outer destination is looked up there (the device is bound to the VRF device). `vrf forwarding` on the tunnel sets the overlay VRF independently |
 | `tunnel key <0-4294967295>` | none | GRE modes only. Identifies the tunnel in both directions; no security |
 | `tunnel ttl <1-255>` | inherit (IPv4 transport), 64 (IPv6 transport) | The outer TTL or hop limit |
@@ -246,8 +251,10 @@ are withdrawn and the routing protocols react; the first reply brings it back up
 `tunnel destination HOSTNAME` (point-to-point modes) is resolved when the tunnel is
 created and every minute after, for the transport family of the mode. Until the first
 answer the device exists with a placeholder destination (`0.0.0.1` or `100::1`) and
-is kept down; when the address changes, the device's destination is changed in place
-(addresses, bridge membership and routes stay). If resolution fails later, the last
+is kept down, and the router asks again after 1, 2, 4 ... seconds, up to a minute (after a
+boot, its own DNS forwarder or uplink may come up later than the tunnel). When the
+address changes, the device's destination is changed in place (addresses, bridge
+membership and routes stay). If resolution fails later, the last
 address stays in use and `show tunnel` reports the error. The name is looked up in the
 default VRF, through the system resolver.
 

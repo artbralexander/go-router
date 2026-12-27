@@ -194,7 +194,7 @@ func (x *nat64Xlat) hostTo4(s *nat64Snap, a, dst netip.Addr, alloc bool) (netip.
 	if v4, ok := s.static6[a]; ok {
 		return v4, true
 	}
-	now := x.now().UnixNano()
+	now := sinceStart(x.now())
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if b := x.by6[a]; b != nil {
@@ -221,7 +221,7 @@ func (x *nat64Xlat) hostTo4(s *nat64Snap, a, dst netip.Addr, alloc bool) (netip.
 			}
 			x.unbind(old)
 		}
-		b := &nat64Binding{v6: a, v4: v4, created: time.Unix(0, now)}
+		b := &nat64Binding{v6: a, v4: v4, created: processStart.Add(time.Duration(now))}
 		b.used.Store(now)
 		x.by6[a], x.by4[v4] = b, b
 		if x.fast != nil {
@@ -241,13 +241,13 @@ func (x *nat64Xlat) hostTo6(s *nat64Snap, a netip.Addr) (netip.Addr, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if b := x.by4[a]; b != nil {
-		b.used.Store(x.now().UnixNano())
+		b.used.Store(sinceStart(x.now()))
 		return b.v6, true
 	}
 	return netip.Addr{}, false
 }
 
-// lastUsed is when a binding last carried a packet, in either path. x.mu is held.
+// lastUsed is when a binding last carried a packet (sinceStart), in either path. x.mu is held.
 func (x *nat64Xlat) lastUsed(b *nat64Binding) int64 {
 	u := b.used.Load()
 	if x.fast != nil {
@@ -267,7 +267,7 @@ func (x *nat64Xlat) unbind(b *nat64Binding) {
 
 // expire removes bindings idle for longer than nat64Idle.
 func (x *nat64Xlat) expire() {
-	now := x.now().UnixNano()
+	now := sinceStart(x.now())
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, b := range x.by4 {

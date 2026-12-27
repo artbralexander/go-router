@@ -17,7 +17,7 @@
 # L2TPv3 pseudowires from vpp6 run over vpp4 (forwarded by VPP) and vpp1 (kernel).
 # After each change "show dataplane" must name the new port modes, and
 # the daemon must not have restarted. Prints PASS/FAIL.
-check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=$((failed+1)); sed 's/^/    /' /tmp/check.err | head -5; fi; }
+check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; failed=$((failed+1)); sed 's/^/    /' /tmp/check.err | head -30; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
@@ -312,6 +312,38 @@ kill $twpid; wait $twpid 2>/dev/null
 out=$(cfg "no ip sla 90" "no ip sla responder twamp-light test-session 1" "no ip sla responder twamp" "no ip sla server twamp")
 check "removed" applied "$out"
 check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(862|5000) "'
+
+echo "== PTP through a VPP port (live) =="
+# both read the machine's clock, and neither sets it: only the messages are checked; the
+# difference is what the machine takes to hand them over, some ms when it is busy
+ptpat() { bgprouter cli $1 -c "show ptp clock dataset parent" -c "show ptp clock dataset current" -c "show ptp port counters" 2>&1 | tee /tmp/ptp.out >&2
+  grep -q "Parent Port Identity" /tmp/ptp.out && awk '/Offset From Master/ { o = $4 < 0 ? -$4 : $4 } /Mean Path Delay/ { d = $4 } END { exit !(o > 0 && o < 50000000 && d > 0) }' /tmp/ptp.out; }
+export -f ptpat
+printf 'hostname srv\nrouter-id 192.168.20.5\napi socket /run/srv.sock\n' >/tmp/ptp.cfg
+ip netns exec srv sh -c 'mkdir -p /var/lib/bgprouter /run/bgprouter
+  mount -t tmpfs tmpfs /var/lib/bgprouter && mount -t tmpfs tmpfs /run/bgprouter &&
+  exec bgprouter -config /tmp/ptp.cfg' >/tmp/ptp.log 2>&1 &
+ptpid=$!
+wait_for 30 "srv is up" bgprouter cli -a /run/srv.sock -c "show version"
+srvcfg() { { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | bgprouter cli -a /run/srv.sock 2>&1; }
+PF="sync interval -3|announce interval -1|delay-req interval -3"
+IFS='|' read -ra PF <<<"$PF"
+for t in ipv4 ipv6 ethernet; do
+  out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface eth0" "${PF[@]}")
+  out=$(cfg "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface vpp4" "${PF[@]}")
+  check "$t: accepted" applied "$out"
+  if [ $t = ethernet ]; then wait_for 10 "$t: the port is the kernel's" bash -c 'mode vpp4 | grep -q "PTP over Ethernet"'
+  else check "$t: vpp4 is forwarded by VPP" vppmode vpp4; fi
+  wait_for 30 "$t: srv follows the router" ptpat "-a /run/srv.sock"
+  out=$(srvcfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port M master" "transport $t multicast interface eth0" "${PF[@]}")
+  out=$(cfg "no ptp clock" "ptp clock ordinary domain 3" "clock-port S slave" "transport $t multicast interface vpp4" "${PF[@]}")
+  wait_for 30 "$t: the router follows srv" ptpat ""
+  out=$(cfg "no ptp clock")
+done
+kill $ptpid; wait $ptpid 2>/dev/null
+check "removed" applied "$out"
+wait_for 10 "vpp4 is forwarded by VPP again" vppmode vpp4
+check "nothing listens any more" no bash -c 'ss -lnutH | tee /dev/stderr | grep -E ":(319|320) "'
 
 echo "== VRF isolation in VPP =="
 check "host6 reaches its gateway in VRF red" nsx host6 ping -c 2 -W 2 192.168.60.1

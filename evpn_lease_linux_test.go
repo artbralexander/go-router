@@ -184,7 +184,7 @@ func TestEVPNLeaseKernel(t *testing.T) {
 		}
 	}
 	t.Logf("the port was open for %v after the TCP session closed (worst of 20)", worst)
-	if worst > mhLostMargin {
+	if worst > mhLostMargin/3 { // the rest is for a machine under load
 		t.Errorf("open for %v after the session closed: another VTEP takes over after %v", worst, mhLostMargin)
 	}
 

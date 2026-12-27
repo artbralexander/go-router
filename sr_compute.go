@@ -125,6 +125,22 @@ func (v *srView) out(p netip.Prefix, pr *srPrefix, i uint32, mapped bool, nh net
 	return srLabelOf(n.SRGB, i)
 }
 
+// addMapping adds the entries of a mapping server.
+func (v *srView) addMapping(node string, pref uint8, ms []srMapping) {
+	for _, m := range ms {
+		m.Node, m.Pref = node, pref
+		if !slices.Contains(v.Mapping, m) {
+			v.Mapping = append(v.Mapping, m)
+		}
+	}
+}
+
+func (v *srView) sortMapping() {
+	slices.SortFunc(v.Mapping, func(a, b srMapping) int {
+		return cmp.Or(cmp.Compare(a.Node, b.Node), a.Prefix.Addr().Compare(b.Prefix.Addr()), a.Prefix.Bits()-b.Prefix.Bits(), cmp.Compare(a.Index, b.Index))
+	})
+}
+
 // mapped returns the index the mapping servers give p: the highest preference, then
 // the lowest server ID (RFC 8661). Preference 0 is never used.
 func (v *srView) mapped(p netip.Prefix) (srMapping, uint32, bool) {

@@ -151,6 +151,12 @@ the interface stays closed, and the log, `show crypto gkm` and `show crypto gkm 
 The interface must be in the global table and have an Ethernet header: not a tunnel, not PPPoE,
 not in a VRF. On such an interface the group does not work and the interface is closed.
 
+Whoever authenticates to the member as its profile demands is its key server and decides what is
+encrypted and with which key. So let `match identity remote` of the member's profile match the key
+servers only: with certificates, or one pre-shared key for all sites, a wider match lets another
+site stand in for the key server if it can intercept the packets. A member never answers an
+IKE_SA_INIT, and takes keys only on an IKE SA on which the key server has authenticated.
+
 ## What happens when
 
 | When | What happens |
@@ -160,6 +166,7 @@ not in a VRF. On such an interface the group does not work and the interface is 
 | The key server restarts | It has forgotten its keys. The members notice within a minute, register again and get new ones. A member that has a working key goes on sending with it for 90 s, until the others have the new one too |
 | The key server is lost | The keys work until their lifetime ends. The member asks the servers in turn all the time. When the last key has expired, protected traffic is dropped; what the policy leaves in clear still passes. With `no activate` protected traffic then passes in clear |
 | The member's daemon is killed or restarted for an upgrade | SAs, programs and tables stay in the kernel. After a crash traffic goes on; a regular stop takes the static routes away, as always, and with them the traffic. When the daemon is back it closes the interface, registers and opens it: about a second without traffic |
+| The key server refuses the member, or the member cannot use the policy | The member asks again after 1, 2, 4 ... seconds, then once a minute (with several key servers, that is the wait after each round). After you have corrected the configuration of the key server it can take a minute; `clear crypto gkm` on the member asks at once. Other algorithms or another access list are in force only after the activation delay (4 minutes with the default lifetime), as for all members. The key server lists a member that cannot use the policy for the moment until the member has told it |
 | The router boots | Closed from before the interface is up until the registration |
 | The access list or profile on the key server changes | A rekey with the new policy. While it goes around, members with the old and the new policy can disagree about packets that only one of them protects: these are dropped |
 | The interface disappears and comes back | Closed at once, and opened when the programs are on the new device |

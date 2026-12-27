@@ -67,7 +67,7 @@ cat >/tmp/kea4.json <<'EOF'
 }}
 EOF
 mkdir -p /run/kea /var/lib/kea /var/run/kea
-export KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none
+export KEA_PIDFILE_DIR=/tmp KEA_LOCKFILE_DIR=none KEA_LOG_FILE_DIR=/tmp
 nsx isp kea-dhcp6 -c /tmp/kea6.json >/tmp/kea6.out 2>&1 &
 # DHCPv4 for the WAN comes from kea (an ISP-grade server, which answers a broadcast
 # DISCOVER by broadcast); dnsmasq does RA and DNS only. See the DISCOVER check below.

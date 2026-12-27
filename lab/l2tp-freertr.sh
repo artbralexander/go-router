@@ -9,14 +9,14 @@ set -eu
 export MSYS_NO_PATHCONV=1
 root=$(cd "$(dirname "$0")/.." && pwd)
 img=bgplab-l2tp-freertr
-if ! docker run --rm --privileged alpine:3.21 sh -c \
+if ! docker run --rm --privileged alpine:3.25 sh -c \
   'apk add -q iproute2; apk add -q iproute2-l2tp 2>/dev/null; ip l2tp show tunnel >/dev/null 2>&1'; then
   echo "  SKIP  L2TPv3 against freeRtr (this kernel has no L2TPv3)"; exit 77
 fi
 # freeRtr is compiled from its source at a fixed commit, which git verifies
 log=$(mktemp); trap 'rm -f "$log"' EXIT
 docker build --progress=plain -t $img -f - "$root" <<'D' >"$log" 2>&1 || { tail -40 "$log"; exit 2; }
-FROM alpine:3.21 AS freertr
+FROM alpine:3.25 AS freertr
 RUN apk add -q git openjdk21-jdk gcc musl-dev linux-headers
 RUN git init -q /f && cd /f && git remote add origin https://github.com/mc36/freeRtr \
  && git config core.sparseCheckout true && printf '/src/org/\n/misc/iface/\n/misc/forward/\n' >.git/info/sparse-checkout \
@@ -26,7 +26,7 @@ RUN cd /f && mkdir /out && find src/org -name '*.java' >/l && javac -nowarn -enc
 FROM golang:1.24-alpine AS go
 COPY . /src
 RUN cd /src && CGO_ENABLED=0 go build -o /bgprouter .
-FROM alpine:3.21
+FROM alpine:3.25
 RUN apk add -q openjdk21-jre-headless iproute2 iputils nftables tcpdump tshark && (apk add -q iproute2-l2tp || true)
 COPY --from=freertr /out /freertr
 COPY --from=go /bgprouter /usr/local/bin/bgprouter

@@ -145,6 +145,14 @@ a=$(($(ns srv cat /sys/class/net/s-a/statistics/rx_packets) - a0)) b=$(($(ns srv
 echo "    packets to the server: $a from pe1, $b from pe2"
 wait_for 1 "aliasing: 64 flows to the server use both PEs" "[ $a -gt 900 ] && [ $b -gt 900 ]"
 
+echo "== queues for received traffic on the ports"
+configure pe1 "policy-map INQ" "class class-default" "shape average 100000000" "fair-queue" exit exit "interface eth0" "service-policy input INQ" "interface po1" "service-policy input INQ" >/dev/null
+sleep 3
+bum "queues: broadcast from srv: everyone once" srv ff:ff:ff:ff:ff:ff
+bum "queues: broadcast from h1: everyone once" h1 ff:ff:ff:ff:ff:ff
+wait_for 5 "queues: frames of the access port were in them" "ns pe1 tc -s qdisc show dev ifb-po1 | grep -A1 ' root ' | grep -Eq 'Sent [1-9]'"
+configure pe1 "interface eth0" "no service-policy input INQ" "interface po1" "no service-policy input INQ" "no policy-map INQ" >/dev/null
+sleep 2
 echo "== routing (type 5 and symmetric IRB)"
 wait_for 60 "pe1: vrf red has h3's subnet with an MPLS label" "ns pe1 ip route show vrf red 192.168.30.0/24 | grep -q 'encap mpls'"
 wait_for 30 "sa -> its gateway" "ns sa ping -c2 -W1 192.168.10.254"

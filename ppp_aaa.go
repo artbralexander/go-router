@@ -211,6 +211,7 @@ type pppPlan struct {
 	Other  map[string]string     // "VRF ADDRESS": who else gives it out
 	Every  time.Duration         // aaa accounting update periodic
 	QoS    map[string]sessPolicy // every policy-map, for sessions
+	Queued []string              // ports whose received packets wait in queues
 }
 
 func pppKey(vrf string, a netip.Addr) string { return vrf + " " + a.String() }
@@ -305,7 +306,7 @@ func planPPP(c *Config) *pppPlan {
 	}
 	for _, l := range p.Lines {
 		if l.Author != nil && p.QoS == nil {
-			p.QoS = sessPolicies(c)
+			p.QoS, p.Queued = sessPolicies(c), qosQueuedPorts(c)
 		}
 	}
 	if c.AAA != nil {

@@ -28,6 +28,8 @@ type systemRuntime struct {
 	ntp       *ntpEngine
 	ntpServer atomic.Pointer[ntpServer]
 	webAuth   atomic.Pointer[webAuth]
+	clockOnce sync.Once
+	clock     *sysClock // who sets the system clock (sysclock.go)
 }
 
 // sshPrivileges are the SSH users' levels for the local API socket (mgmt.go), set
@@ -173,7 +175,7 @@ func (r *Router) systemUnits(old, target *Config, add func(*unit) *unit) {
 			return &x
 		},
 		start: func(c *Config) error {
-			return r.startNTP(c, newNTPEngine(c.System.NTP, newKernelClock()))
+			return r.startNTP(c, r.newNTP(c.System.NTP))
 		}})
 	ntp.update = func(_, c *Config) error {
 		r.sys.mu.Lock()
@@ -181,7 +183,7 @@ func (r *Router) systemUnits(old, target *Config, add func(*unit) *unit) {
 		r.sys.mu.Unlock()
 		r.stopUnit("ntp")
 		if e == nil {
-			e = newNTPEngine(c.System.NTP, newKernelClock())
+			e = r.newNTP(c.System.NTP)
 		} else {
 			e.setConfig(c.System.NTP) // servers that stay keep their samples
 		}
@@ -432,15 +434,19 @@ type ClockStatus struct {
 	Time          string `json:"time"`
 	Zone          string `json:"zone"`
 	OffsetSeconds int    `json:"utc_offset"`
-	Source        string `json:"source"` // ntp, kernel, none
+	Source        string `json:"source"` // ptp, ntp, kernel, none
 	Synchronized  bool   `json:"synchronized"`
 }
 
-func clockStatus(e *ntpEngine) ClockStatus {
+func (r *Router) clockStatus() ClockStatus {
 	now := time.Now().In(sysLocation())
 	name, off := now.Zone()
 	st := ClockStatus{Time: now.Format(time.RFC3339Nano), Zone: name, OffsetSeconds: off, Source: "none"}
-	if e != nil {
+	if r.sysClock().ownedByPTP() {
+		st.Source, st.Synchronized = "ptp", r.sysClock().ref.Load() != nil
+		return st
+	}
+	if e := r.ntpEngine(); e != nil {
 		s := e.status()
 		if s.Synchronized {
 			st.Source, st.Synchronized = "ntp", true
@@ -475,11 +481,15 @@ func (r *Router) registerSystemAPI(mux *apiMux) {
 	bad := func(w http.ResponseWriter, err error) { http.Error(w, err.Error(), http.StatusBadRequest) }
 	r.registerMacroAPI(mux)   // climacro.go
 	r.registerSystem2API(mux) // wave B: watchdog, kron (system2.go)
-	mux.HandleFunc("GET /api/system/clock", func(w http.ResponseWriter, _ *http.Request) { js(w, clockStatus(r.ntpEngine())) })
+	mux.HandleFunc("GET /api/system/clock", func(w http.ResponseWriter, _ *http.Request) { js(w, r.clockStatus()) })
 	mux.Handle("POST /api/system/clock", localOnly(func(w http.ResponseWriter, req *http.Request) {
 		t, err := time.Parse(time.RFC3339, req.URL.Query().Get("time"))
 		if err != nil {
 			bad(w, fmt.Errorf("time must be RFC 3339"))
+			return
+		}
+		if r.sysClock().ownedByPTP() {
+			bad(w, errors.New("the clock is set by PTP; use \"clock protocol ntp\" first"))
 			return
 		}
 		if e := r.ntpEngine(); e != nil && e.status().Synchronized {
@@ -491,7 +501,7 @@ func (r *Router) registerSystemAPI(mux *apiMux) {
 			return
 		}
 		slog.Warn("clock set by hand", "time", t.Format(time.RFC3339))
-		js(w, clockStatus(r.ntpEngine()))
+		js(w, r.clockStatus())
 	}))
 	mux.HandleFunc("GET /api/ntp", func(w http.ResponseWriter, _ *http.Request) {
 		e := r.ntpEngine()

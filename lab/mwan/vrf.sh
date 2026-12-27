@@ -68,13 +68,13 @@ ip -n inet route add 10.1.0.0/24 via 10.91.1.1
 # what each ISP forwards towards the server
 reset_counts() {
 	for n in isp1 isp2; do
-		ns $n nft delete table inet count 2>/dev/null
-		ns $n nft add table inet count
-		ns $n nft add chain inet count c '{ type filter hook forward priority 0; }'
-		ns $n nft add rule inet count c ip daddr 203.0.113.11 icmp type echo-request counter
+		ns $n nft delete table inet tally 2>/dev/null
+		ns $n nft add table inet tally
+		ns $n nft add chain inet tally c '{ type filter hook forward priority 0; }'
+		ns $n nft add rule inet tally c ip daddr 203.0.113.11 icmp type echo-request counter
 	done
 }
-count() { ns "$1" nft list chain inet count c | sed -n 's/.*counter packets \([0-9]*\).*/\1/p'; }
+count() { ns "$1" nft list chain inet tally c | sed -n 's/.*counter packets \([0-9]*\).*/\1/p'; }
 burst() { j=0; while [ "$j" -lt "$1" ]; do ns lan ping -c 1 -W 1 203.0.113.11 >/dev/null 2>&1; j=$((j + 1)); done; }
 reset_counts
 

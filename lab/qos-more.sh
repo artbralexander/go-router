@@ -49,10 +49,10 @@ has() { show "$1" | tee /dev/stderr | grep -Eq "$2"; }
 # class POLICY-OUTPUT CLASS LINE: the first number of a line of a class of a show command
 class() { show "$1" | sed -n "/Class-map: $2 /,/Class-map:/p" | sed -n "s/^ *$3 \([0-9]*\).*/\1/p" | head -1; }
 pkts() { show "$1" | sed -n "/Class-map: $2 /,\$p" | sed -n '2s/^ *\([0-9]*\) packets.*/\1/p'; }
-nft_count() { ns "$1" nft list table inet count | sed -n "s/.*counter packets \([0-9]*\) bytes \([0-9]*\) .*\"$2\".*/\\$3/p"; }
+nft_count() { ns "$1" nft list table inet tally | sed -n "s/.*counter packets \([0-9]*\) bytes \([0-9]*\) .*\"$2\".*/\\$3/p"; }
 got() { nft_count "$1" "$2" 1; }
 bytes() { nft_count "$1" "$2" 2; }
-zero() { ns "$1" nft reset counters table inet count >/dev/null 2>&1; ns "$1" nft flush chain inet count in; ns "$1" nft -f "/tmp/count-$1"; }
+zero() { ns "$1" nft reset counters table inet tally >/dev/null 2>&1; ns "$1" nft flush chain inet tally in; ns "$1" nft -f "/tmp/count-$1"; }
 
 echo "== setup"
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.disable_ipv6=0 2>/dev/null
@@ -77,7 +77,7 @@ ns lan ip route add default via 10.20.0.1 table 20
 for n in peer red; do ns $n ip addr add 192.0.2.2/24 dev eth0; done
 ns peer ip route add 10.0.0.0/8 via 192.0.2.1
 cat >/tmp/count-peer <<'X'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		ip protocol icmp ip saddr 10.10.0.2 ip dscp ef counter comment "v10ef"
@@ -95,7 +95,7 @@ table inet count {
 }
 X
 cat >/tmp/count-lan <<'X'
-table inet count {
+table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
 		tcp sport 7001 counter comment "down"
@@ -280,7 +280,7 @@ r=$(down 6); echo "     without a policy: $r bit/s"
 check "the download is fast without a policy" between "$r" 50000000 1000000000000
 check "service-policy input with queues" cfg "policy-map INCHILD" "class EF" "priority 500" "class class-default" "fair-queue" exit exit \
 	"policy-map INSHAPE" "class class-default" "shape average 4000000" "service-policy INCHILD" exit exit "interface wan0" "service-policy input INSHAPE"
-wait_for 15 "the ifb device has the tree" sh -c 'tc qdisc show dev ifb-wan0 | grep -q "htb 4242: root"'
+wait_for 15 "the ifb device has the tree" sh -c 'tc qdisc show dev ifb-wan0 | grep -q "htb 4246: root"'
 r=$(down 10); echo "     shaped: $r bit/s"
 check "the download has the shaped rate (3.4-4.1 Mbit/s)" between "$r" 3400000 4100000
 check "show has the queues" has "show policy-map interface wan0" 'Queueing: htb'
@@ -305,7 +305,7 @@ kill -9 $pid; wait $pid 2>/dev/null
 check "a killed router leaves the ifb" ip link show ifb-eth9
 start
 wait_for 40 "a router whose configuration has no policy removes it" sh -c '! ip link show ifb-eth9'
-check "with the redirect" sh -c '! tc filter show dev eth9 ingress | grep -q mirred'
+check "with what sent packets there" sh -c '! tc filter show dev eth9 ingress | grep -q mirred && ! nft list tables | grep bgprouter_ifb'
 wait_for 40 "BGP again" estab peer
 wait_for 40 "BGP again in VRF RED" estab red
 wait_for 40 "OSPF again" full

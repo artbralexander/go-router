@@ -173,6 +173,16 @@ reach hc3 "hc1 hc2 hs1 hs2"
 reach hd1 "hs1"
 reach hs1 "hi1 hi2 hc1 hc2 hd1 hi3 hc3 hs2"
 reach hs2 "hi1 hi2 hc1 hc2 hd1 hs1 hc3"
+conf r1 "policy-map INQ" "class class-default" "shape average 100000000" "fair-queue" exit exit "interface i1" "service-policy input INQ" "interface c1" "service-policy input INQ" "interface s1" "service-policy input INQ" "interface t1" "service-policy input INQ"
+sleep 3
+echo "  ---- the same with queues for received traffic on i1, c1, s1 and the trunk"
+reach hi1 "hs1"
+reach hc1 "hc2 hs1 hc3 hs2"
+reach hs1 "hi1 hi2 hc1 hc2 hd1 hi3 hc3 hs2"
+reach hc3 "hc1 hc2 hs1 hs2"
+reach hs2 "hi1 hi2 hc1 hc2 hd1 hs1 hc3"
+check "their frames went through the queues" sh -c 'for p in i1 c1 s1 t1; do tc -s qdisc show dev ifb-$p | grep -A1 " root " | grep -Eq "Sent [1-9]" || exit 1; done'
+conf r1 "interface i1" "no service-policy input INQ" "interface c1" "no service-policy input INQ" "interface s1" "no service-policy input INQ" "interface t1" "no service-policy input INQ" "no policy-map INQ"
 check "an isolated host reaches the gateway" ping4 hi1 10.100.0.1
 check "... from the other switch" ping4 hi3 10.100.0.1
 check "a community host reaches its community across the trunk" ping4 hc1 10.100.0.23

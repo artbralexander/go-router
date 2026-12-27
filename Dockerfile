@@ -19,7 +19,9 @@ FROM code AS tests
 COPY lab ./lab
 COPY vm/config.json ./vm/config.json
 COPY testdata ./testdata
-RUN go vet ./... && CGO_ENABLED=0 go test -timeout 30m ./...
+# the names of the failed tests come last: a long build log is cut off, by docker and by its readers
+RUN go vet ./... && { CGO_ENABLED=0 go test -timeout 30m ./... > /tmp/test.log 2>&1 && tail -n 5 /tmp/test.log || \
+  { tail -c 1000000 /tmp/test.log; echo "failed tests:"; grep -E '^ *--- FAIL: |^panic:' /tmp/test.log; exit 1; }; }
 
 FROM ${TESTED} AS checked
 
@@ -27,7 +29,7 @@ FROM build AS binary
 COPY --from=checked /src/go.mod /checked
 
 # ---- runtime ----
-FROM alpine:3.21 AS runtime
+FROM alpine:3.25 AS runtime
 RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp ppp-radius rp-pppoe openssh-client-default busybox-extras
 
 FROM ${RUNTIME}

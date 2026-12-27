@@ -230,7 +230,7 @@ func (d *vppDP) want(r *Route) *vppRouteWant {
 			return w
 		}
 	}
-	if r.Encap == "vxlan" || r.Encap == "wireguard" {
+	if r.Encap == "vxlan" || r.Encap == "wireguard" || r.Encap == "srv6" {
 		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
 	if r.Type != "" {
@@ -817,8 +817,9 @@ func (d *vppDP) tableOps(t uint32, ops []vppOp, after []func(error)) ([]vppOp, [
 // vppPuntGroups are the link-local multicast groups VPP hands to the mirrors:
 // OSPF, OSPFv3, RIP, VRRP, PIM, IS-IS over IP and the rest live there, and VPP
 // drops multicast its mFIB has no entry for (RPF check). VPP answers ND and the
-// all-nodes groups itself.
-var vppPuntGroups = []netip.Prefix{netip.MustParsePrefix("224.0.0.0/24"), netip.MustParsePrefix("ff02::/16")}
+// all-nodes groups itself. PTP has groups outside that range (ptp.go).
+var vppPuntGroups = []netip.Prefix{netip.MustParsePrefix("224.0.0.0/24"), netip.MustParsePrefix("ff02::/16"),
+	netip.MustParsePrefix("224.0.1.129/32"), netip.MustParsePrefix("ff0e::181/128")}
 
 // vppPuntOps accepts the groups on a port in its table, and forwards them to
 // this host, where linux-cp sends them to the mirror. Removing a port's accept

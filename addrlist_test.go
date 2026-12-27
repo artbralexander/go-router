@@ -575,6 +575,70 @@ func TestListFetchDuringChange(t *testing.T) {
 	}
 }
 
+// "address-list refresh" while the list is being fetched: the end of that fetch must not
+// put off or forget what was asked for.
+func TestListRefreshDuringFetch(t *testing.T) {
+	r := newListRig(t)
+	l := AddressList{Name: "A", ListSource: ListSource{URL: "http://192.0.2.1/x"}}
+	r.configure(l)
+	body, ask := manyAddrs(100), func() {}
+	var getErr error
+	r.e.get = func(context.Context, ListSource, string, string, string) (*listDoc, error) {
+		ask()
+		if getErr != nil {
+			return nil, getErr
+		}
+		return &listDoc{Body: []byte(body)}, nil
+	}
+	refresh := func(force bool) func() {
+		return func() {
+			if _, err := r.e.refresh("A", force); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	due := func() bool { return !r.e.st["A"].next.After(r.now) }
+
+	ask = refresh(false)
+	if st := r.fetch("A"); st.State != "ok" || !due() {
+		t.Errorf("after a fetch that worked: due %v, %+v", due(), st)
+	}
+	getErr = errors.New("down")
+	if r.fetch("A"); !due() {
+		t.Error("after a fetch that failed: not due")
+	}
+	getErr, ask = nil, func() {}
+	if r.fetch("A"); due() {
+		t.Error("fetched since, but due again")
+	}
+	// the server's list is too small now; the operator accepts it while it is refused again
+	body, ask = manyAddrs(3), refresh(true)
+	if st := r.fetch("A"); st.State != "stale" || !due() {
+		t.Errorf("not forced: due %v, %+v", due(), st)
+	}
+	ask = func() {}
+	if st := r.fetch("A"); st.State != "ok" || st.Entries != 3 || due() {
+		t.Errorf("forced: due %v, %+v", due(), st)
+	}
+	// force holds for one fetch, also when a configuration change made that one worthless
+	body = manyAddrs(100)
+	r.fetch("A")
+	body = manyAddrs(3)
+	refresh(true)()
+	ask = func() { l.Exclude = append(l.Exclude, "198.51.100.1/32"); r.configure(l) }
+	r.fetch("A")
+	ask = func() {}
+	if st := r.fetch("A"); st.State != "ok" || st.Entries != 3 {
+		t.Errorf("forced, then changed: %+v", st)
+	}
+	body = manyAddrs(100)
+	r.fetch("A")
+	body = manyAddrs(3)
+	if st := r.fetch("A"); st.State != "stale" {
+		t.Errorf("still forced: %+v", st)
+	}
+}
+
 func TestListEngineRun(t *testing.T) {
 	r, s := newListRig(t), newListServer(t)
 	r.e.now = time.Now

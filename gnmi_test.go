@@ -887,7 +887,8 @@ func TestGNMIKeepsSecrets(t *testing.T) {
 }
 
 func TestGNMIConnectionLimits(t *testing.T) {
-	g := newGNMIRigTime(t, "", 300*time.Millisecond)
+	const login = 2 * time.Second // a busy machine needs its time for the login below
+	g := newGNMIRigTime(t, "", login)
 	c, err := net.Dial("tcp", g.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -901,7 +902,7 @@ func TestGNMIConnectionLimits(t *testing.T) {
 	if _, code, msg := g.do("Get", grpcFrame(gGet(4, 1, "/system/hostname")), nil); code != 0 {
 		t.Fatal(msg)
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(login + 200*time.Millisecond)
 	g.s.mu.Lock()
 	open := g.s.conns
 	g.s.mu.Unlock()

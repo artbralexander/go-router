@@ -16,6 +16,7 @@ import (
 // rsvpBackup is a backup tunnel that is up.
 type rsvpBackup struct {
 	Name    string
+	Tail    netip.Addr
 	Src     netip.Addr              // this router's address in messages that go through it
 	Ends    func(a netip.Addr) bool // whether an address is the router's it ends at
 	NextHop netip.Addr
@@ -23,6 +24,13 @@ type rsvpBackup struct {
 	Iface   string
 	Labels  []uint32
 	view    *teView // what Ends looks in
+}
+
+// serves says whether the backup is one for the path. When the link between them fails, the
+// next hop's address leaves the topology, often before the head has moved the path, or before
+// this router notices the failure: a tunnel that was found to end at the next hop still does.
+func (b *rsvpBackup) serves(l *rsvpLSP, old *rsvpBackup) bool {
+	return b.Ends(l.Next) || old != nil && old.Name == b.Name && old.Tail == b.Tail && l.backedUp == l.Next
 }
 
 // path is where packets go that the merge point expects with a label.
@@ -46,7 +54,7 @@ func (e *rsvpEngine) SetBackup(now time.Time, ifname string, b *rsvpBackup) {
 			continue
 		}
 		if l.Repair { // the backup in use moved, or is gone
-			if b == nil || !b.Ends(l.Next) {
+			if b == nil || !b.serves(l, l.Backup) {
 				e.fail(now, l, rsvpError{Code: rsvpErrRouting, Value: rsvpValNoRoute})
 				continue
 			}
@@ -70,10 +78,11 @@ func (e *rsvpEngine) protect(l *rsvpLSP) {
 	if l.Repair {
 		return
 	}
+	old := l.Backup
 	l.Backup = nil
 	b := e.backups[l.OutIface]
-	if b != nil && l.Resv && l.Attr.Flags&rsvpAttrProtect != 0 && b.Iface != l.OutIface && b.Ends(l.Next) {
-		l.Backup = b
+	if b != nil && l.Resv && l.Attr.Flags&rsvpAttrProtect != 0 && b.Iface != l.OutIface && b.serves(l, old) {
+		l.Backup, l.backedUp = b, l.Next
 	}
 }
 
@@ -161,7 +170,7 @@ func (t *TE) syncBackups(now time.Time) {
 	}
 	for _, n := range slices.Sorted(maps.Keys(want)) {
 		b := want[n]
-		if o := t.eng.backups[n]; o == nil || o.Name != b.Name || o.Src != b.Src || o.NextHop != b.NextHop || o.Ifindex != b.Ifindex || o.view != b.view || !slices.Equal(o.Labels, b.Labels) {
+		if o := t.eng.backups[n]; o == nil || o.Name != b.Name || o.Tail != b.Tail || o.Src != b.Src || o.NextHop != b.NextHop || o.Ifindex != b.Ifindex || o.view != b.view || !slices.Equal(o.Labels, b.Labels) {
 			t.eng.SetBackup(now, n, b)
 		}
 	}
@@ -183,6 +192,6 @@ func (t *TE) backup(ifname, tunnel string) *rsvpBackup {
 		}
 	}
 	tail := x.conf.Tail
-	return &rsvpBackup{Name: tunnel, Src: t.eng.node(x.cur.lsp.OutIface), NextHop: p.NextHop, Ifindex: p.Ifindex, Iface: x.cur.lsp.OutIface, Labels: p.Out, view: v,
+	return &rsvpBackup{Name: tunnel, Tail: tail, Src: t.eng.node(x.cur.lsp.OutIface), NextHop: p.NextHop, Ifindex: p.Ifindex, Iface: x.cur.lsp.OutIface, Labels: p.Out, view: v,
 		Ends: func(a netip.Addr) bool { return a == tail || v.find(a) != "" && v.find(a) == v.find(tail) }}
 }

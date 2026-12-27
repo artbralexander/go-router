@@ -39,8 +39,9 @@ import (
 
 const (
 	// between the loss of the forwarder and taking over: its kernel empties the program
-	// array from a work queue, after the TCP sessions are closed
-	mhLostMargin = 50 * time.Millisecond
+	// array from a work queue, after the TCP sessions are closed: within a few milliseconds,
+	// but on a machine whose memory or disk is overloaded 100 ms were not enough
+	mhLostMargin = 150 * time.Millisecond
 	// without a neighbor that could give this router up
 	leaseMax = 3 * time.Minute
 	// a new gate, before the first renewal

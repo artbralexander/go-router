@@ -24,12 +24,15 @@ func TestOperatorReferenceCoversCommands(t *testing.T) {
 	var missing []string
 	// "show ospfv3" takes a process and an address family in front of its subcommands
 	scope := strings.NewReplacer("show ospfv3 <1-65535>", "show ospfv3", " ipv4", "", " ipv6", "")
+	// "show eigrp address-family ipv4 [AS]" is another spelling of "show ip eigrp"
+	eigrp := strings.NewReplacer("show eigrp address-family ipv4 <1-65535> ", "show ip eigrp ", "show eigrp address-family ipv4 ", "show ip eigrp ",
+		"show eigrp address-family ipv6 <1-65535> ", "show ipv6 eigrp ", "show eigrp address-family ipv6 ", "show ipv6 eigrp ")
 	walk = func(n *cliNode, path string) {
 		if strings.HasPrefix(path, "show ospfv3 ") {
 			path = scope.Replace(path)
 		}
-		if n.run != nil && !strings.Contains(path+" ", " vrf ") && !strings.Contains(doc, "`"+strings.TrimSpace(path)+"`") {
-			missing = append(missing, strings.TrimSpace(path))
+		if name := strings.TrimSpace(eigrp.Replace(path)); n.run != nil && !strings.Contains(path+" ", " vrf ") && !strings.Contains(doc, "`"+name+"`") {
+			missing = append(missing, name)
 		}
 		for _, c := range n.children {
 			walk(c, path+" "+c.word)
