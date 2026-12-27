@@ -133,12 +133,13 @@ for l in $labs; do
 done
 for l in $labs; do wait_for 70 "$l: the other way" bash -c "over $l eth1 && back $l eth1"; done
 sleep 2
-for l in $labs control; do kill -TERM "$(cat "/run/$l.ping")"; done
+for l in $labs control; do kill -INT "$(cat "/run/$l.ping")"; done # it writes what it has kept back
 sleep 1
 gap() { # the longest time without an answer, in seconds
   sed -n 's/^\[\([0-9.]*\)\] .*bytes from.*/\1/p' "/tmp/$1.ping" | awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { printf "%.2f", (NR > 50 ? g : 999) }'
 }
 alone=$(gap control)
+[ "$alone" != 999.00 ] || { echo "  FAIL  the pings have no answers to measure"; fail=$((fail + 1)); head -5 /tmp/control.ping; }
 echo "  the machine alone: $alone s without an answer over a link that stays"
 for l in $labs; do
   gap=$(gap "$l")

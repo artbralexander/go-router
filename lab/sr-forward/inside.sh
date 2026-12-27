@@ -13,7 +13,8 @@
 # which s labels, and from .11 (::11) packets that h1 has labelled, for which s is a transit
 # router: it swaps, pops or takes the label off as its own.
 # At the end a's link to d costs 100, so that a would send packets for d back to s: only TI-LFA
-# repairs then, with the label of a's adjacency to d, and d's label for the prefix under it.
+# repairs then, with the label of a's adjacency to d. For e it needs a second one, of d's
+# adjacency to e, because d would send packets for e back through a.
 . /lib.sh
 mount -t tmpfs tmpfs /tmp # captures and logs: a busy disk would look like lost packets
 B=${1:-linux} I=eth
@@ -308,32 +309,32 @@ reroute() {
 }
 
 segs() { cli -c "show $FRRSHOW fast-reroute $1" | tr -s '\n ' ' '; }
-tilfa_ready() { segs 203.0.113.4 | grep -q "TI-LFA segments:" && segs 203.0.113.2 | grep -qE "via 192.0.2.18, ${I}2, label [0-9]+/16002" && repaired; }
+tilfa_ready() { segs 203.0.113.4 | grep -q "TI-LFA segments:" && segs 203.0.113.2 | grep -qE "via 192.0.2.18, ${I}2, label [0-9]+/[0-9]+," && repaired; }
 norep() { segs 203.0.113.4 | grep -q "no repair path"; }
 tilfa() {
 	section "$IGP, $B: TI-LFA, where a is no alternate"
-	local r cost="ip ospf cost 100" x stack
+	local r cost="ip ospf cost 100" x l1 l2
 	if mine; then r="router isis" cost="isis metric 100" x="fast-reroute ti-lfa level-2" FRRSHOW=isis
 	else r="router ospf 1" x="fast-reroute per-prefix ti-lfa" FRRSHOW="ip ospf"; fi
 	vtysh -N a -c "configure terminal" -c "interface eth1" -c "$cost" >/dev/null 2>&1
 	wait_for 30 "a's link to d costs 100: no plain repair path" norep
 	cfg "$r" "$x" "microloop avoidance protected" "microloop avoidance rib-update-delay 8000" >/dev/null
 	wait_for 30 "TI-LFA has one, with segments" tilfa_ready || norepair
-	stack=$(segs 203.0.113.2 | sed -nE 's/.*label ([0-9]+)\/16002.*/\1/p')
-	echo "    a's adjacency to d has label $stack"
+	read -r l1 l2 < <(segs 203.0.113.2 | sed -nE 's/.*label ([0-9]+)\/([0-9]+),.*/\1 \2/p')
+	echo "    a's adjacency to d has label $l1, d's to e $l2"
 	sleep 3
 	measure "carrier lost, TI-LFA and microloop avoidance" carrier
 	check "at most 0.2 s of both kinds lost" under 20
-	check "0.3 s after the failure labelled packets take the repair" sh -c "grep -q '16004.*$stack.*${I}2' /tmp/label.after"
-	heal "with TI-LFA"
+	check "0.3 s after the failure labelled packets take the repair" sh -c "grep -q '16004.*$l1.*${I}2' /tmp/label.after"
+	x=$fail; heal "with TI-LFA"; [ $fail = $x ] || norepair
 	wait_for 30 "the TI-LFA repair is back" tilfa_ready
 	# while the routes wait on the repair path: what a gets, and who forwards it
 	lsend 203.0.113.2 16002
 	ip link set br1-s down; sleep 0.5
 	seen a eth0 p4 10 203.0.113.2
-	check "a packet for e gets both labels" has "MPLS \(label $stack,.*\(label 16002,.*198.51.100.10 > 203.0.113.2: ICMP echo request"
+	check "a packet for e gets both labels" has "MPLS \(label $l1,.*\(label $l2,.*198.51.100.10 > 203.0.113.2: ICMP echo request"
 	seen a eth0 p4 11 203.0.113.2
-	check "a labelled one too, in place of its own" has "MPLS \(label $stack,.*\(label 16002,.*198.51.100.11 > 203.0.113.2: ICMP echo request"
+	check "a labelled one too, in place of its own" has "MPLS \(label $l1,.*\(label $l2,.*198.51.100.11 > 203.0.113.2: ICMP echo request"
 	if [ "$B" = vpp ]; then
 		x=$(rx vpp0)
 		p4 10 203.0.113.2 100 >/dev/null 2>&1; p4 11 203.0.113.4 60 >/dev/null 2>&1
