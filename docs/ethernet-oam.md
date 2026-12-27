@@ -417,7 +417,7 @@ nothing when there is doubt:
 
 - A VLAN of a trunk that is in no instance and not excluded is **blocked** on both ring ports.
   `show ethernet ring g8032 status` lists them.
-- A ring that cannot run (one port is no trunk, a port is in two rings) closes both of its ports for
+- A ring that cannot run (one port is no trunk, a port is in two rings or belongs to a vPC) closes both of its ports for
   all VLANs. An instance that cannot run closes its VLANs. The show commands name the reason. **The other nodes do not
   notice**: their links to this one still work, so the ring stays open there, and nothing takes the way over the protection
   link. Correct the configuration, or shut the links to that node.

@@ -922,5 +922,8 @@ func tcStalePrograms(c *Config) []tcProg {
 	if !c.L2.hasPrivate() {
 		out = append(out, pvlanProgs...)
 	}
+	if _, idle := planVPC(c); idle != "" {
+		out = append(out, vpcPrograms(0, 0, 0)...)
+	}
 	return out
 }

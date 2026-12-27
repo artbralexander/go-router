@@ -458,8 +458,12 @@ func setTunnelCarrier(map[string]bool)             {}
 func openGKMOps() (gkmOps, error) { return nil, errNotLinux } // gkm_linux.go
 func gkmCleanup(map[string]bool)  {}
 
+func openVPCKernel(vpcPlan) (vpcKernel, [6]byte, error) { return nil, [6]byte{}, errNotLinux }
+
 // PTP (ptp_linux.go)
 func openPTPSocks(ptpPortPlan, bool, bool) (ptpConn, error) { return nil, errNotLinux }
 func ptpHWInfo(string) (string, string)                     { return "", errNotLinux.Error() }
 func ptpHWOn(string, bool) (func(), error)                  { return nil, errNotLinux }
 func openPHC(string) (ptpPHC, error)                        { return nil, errNotLinux }
+
+func addrsByIndex() map[int][]netip.Addr { return nil }

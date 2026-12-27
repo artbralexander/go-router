@@ -26,6 +26,8 @@ import (
 // heard no OAMPDU for its timeout.
 
 const (
+	linkOAMPrio = 1 // the first on a port; vPC has 2 and 3 (tcprog.go)
+
 	lkLoopLife = 5 * time.Second
 	lkLoopMark = 0x4f414d04 // a frame on its way back
 	lkTestType = 0x9000     // of the frames that test a loopback (Ethernet loopback)
@@ -37,8 +39,8 @@ const (
 var (
 	linkOAMMaps  = []guardMapDef{{"lkoam_loop", 1, 4, lkValueLen, 1024, 0}}
 	linkOAMProgs = []tcProg{
-		{"bgpr_lkoam_in", false, 3, func(fds []int) *bpfAsm { return linkOAMProgram(fds, false) }},
-		{"bgpr_lkoam_out", true, 3, func(fds []int) *bpfAsm { return linkOAMProgram(fds, true) }},
+		{"bgpr_lkoam_in", false, linkOAMPrio, func(fds []int) *bpfAsm { return linkOAMProgram(fds, false) }},
+		{"bgpr_lkoam_out", true, linkOAMPrio, func(fds []int) *bpfAsm { return linkOAMProgram(fds, true) }},
 	}
 )
 

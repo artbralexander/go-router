@@ -141,6 +141,7 @@ func wireParsers() map[string]func([]byte) {
 		"babel":                   func(b []byte) { fuzzBabel(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
 		"application recognition": nbarFuzz, // nbar_test.go
+		"vpc":                     vpcFuzz,  // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}

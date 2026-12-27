@@ -1466,6 +1466,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
 	add(r.pvlanUnit())              // layer 2: private VLANs (pvlan.go)
+	add(r.vpcUnit())                // layer 2: multichassis port-channels (mlag_run.go)
 	add(r.errDisableUnit())         // layer 2: err-disabled ports (errdisable.go)
 	add(r.stormUnit())              // layer 2: storm control (storm.go)
 	add(r.erpsUnit())               // Ethernet ring protection, before spanning tree looks at the ports again (erps_run.go)

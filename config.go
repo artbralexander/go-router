@@ -129,6 +129,7 @@ type Config struct {
 	MacroDescription string     `json:"macro_description,omitempty"`
 
 	Redundancy *HAConfig   `json:"redundancy,omitempty"`           // HA: conntrack sync, vrrp delay (ctsync.go)
+	VPC        *VPCDomain  `json:"vpc,omitempty"`                  // multichassis port-channels: vpc domain (mlag_config.go)
 	KeyChains  []KeyChain  `json:"key_chains,omitempty"`           // protocols area: key chain (keychain.go)
 	SRv6       *SRv6Config `json:"segment_routing_srv6,omitempty"` // segment-routing srv6 (srv6_config.go)
 
@@ -914,6 +915,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateMTU(); err != nil {
+		return nil, err
+	}
+	if err := c.validateVPC(); err != nil { // mlag_config.go
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {

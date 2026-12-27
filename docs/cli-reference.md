@@ -220,6 +220,14 @@ from the `linux` shell:
 | `show storm-control broadcast`, `show storm-control multicast`, `show storm-control unicast` | One kind of traffic |
 | `show storm-control WORD` | One port |
 | `show storm-control WORD broadcast`, `show storm-control WORD multicast`, `show storm-control WORD unicast` | One port, one kind of traffic |
+| `show vpc`, `show vpc brief` | Multichassis port-channels: state, role, the paths to the other router, and each vPC with the reason when it is down ([vpc.md](vpc.md#looking-at-it)) |
+| `show vpc <1-1023>` | One vPC |
+| `show vpc role` | Role, priority and address of both routers |
+| `show vpc peer-keepalive` | The two paths to the other router: when it was last heard, addresses, timers |
+| `show vpc consistency-parameters global` | Settings that must be alike on both routers, side by side ([vpc.md](vpc.md#settings-that-must-be-alike)) |
+| `show vpc consistency-parameters vpc <1-1023>`, `show vpc consistency-parameters interface WORD` | Those of one vPC |
+| `show vpc orphan-ports` | Switch ports that lead to this router only |
+| `show vpc history` | The last events, with their time |
 | `show errdisable recovery` | Which causes recover by themselves, and the time left per port ([switching.md](switching.md#err-disabled-ports)) |
 | `show interfaces status err-disabled` | Err-disabled ports, with the cause |
 | `clear errdisable interface WORD` | Bring an err-disabled port up |
@@ -1408,6 +1416,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `POST /api/cfm/ping`, `POST /api/cfm/traceroute` | `ping ethernet` (a line of JSON per answer) and `traceroute ethernet` (local socket). Body: `domain`, `service`, `vlan` or `port`, `mpid` or `mac`, `source_mpid`, `repeat`, `size`, `timeout`, `interval`, `ttl` |
 | `/api/monitor` | `show monitor`: the sessions with `up`, `reason` and `copies` per destination |
 | `/api/storm-control` | `show storm-control`: per port and traffic `level`, `state`, `current`, `dropped`, `storms` |
+| `/api/vpc` | `show vpc`: `state`, `reason`, `role`, `peer_link`, `peer_keepalive`, `session`, `vpcs`, `orphan_ports`, `spanning_tree`, `peer_switch`, `peer_gateway`, `track`, `consistency` (per setting `type`, `vpc`, `local`, `peer`, `consistent`), `events`; 404 without a domain |
 | `/api/errdisable`, `POST /api/errdisable/clear?interface=` | Err-disabled `ports` with `cause` and `recovers_in`; bring one up (local socket) |
 | `/api/private-vlan` | `show vlan private-vlan`: `vlans`, `ports`, `svis` |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |

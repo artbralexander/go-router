@@ -24,6 +24,7 @@ type swFrame struct {
 	sstp      bool
 	tag, vlan int
 	bpdu      []byte
+	do        func() // something else that happens in its turn
 }
 
 type swNode struct {
@@ -38,6 +39,9 @@ type swNode struct {
 	peers   map[string]swEnd
 	mute    map[string]bool // ports whose frames get lost on the way out
 	tx      map[string]int
+	rx      func(port string, f vpcBPDU) bool // takes a BPDU before the engine (mlag_stp_test.go)
+	ticked  func()
+	off     bool // a daemon that does not run
 }
 
 type swNet struct {
@@ -193,7 +197,14 @@ func (w *swNet) pump() {
 		}
 		f := w.q[0]
 		w.q = w.q[1:]
+		if f.do != nil {
+			f.do()
+			continue
+		}
 		if w.down[w.linkOf(f.to)] {
+			continue
+		}
+		if f.to.n.off || f.to.n.rx != nil && f.to.n.rx(f.to.port, vpcBPDU{SSTP: f.sstp, Tag: f.tag, VLAN: f.vlan, Data: f.bpdu}) {
 			continue
 		}
 		p, ok := f.to.n.e.(*pvstBridge)
@@ -212,7 +223,13 @@ func (w *swNet) pump() {
 func (w *swNet) run(secs int, each func()) {
 	for range secs {
 		for _, n := range w.names {
+			if w.nodes[n].off {
+				continue
+			}
 			w.nodes[n].e.Tick()
+			if f := w.nodes[n].ticked; f != nil {
+				f()
+			}
 			w.pump()
 			if each != nil {
 				each()

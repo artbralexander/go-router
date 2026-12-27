@@ -26,6 +26,7 @@ type rstpPortInfo struct {
 	Speed int // Mb/s, 0 if unknown
 	Full  bool
 	State string // the kernel's port state as sysfs gives it, "" if unknown
+	Pair  stpPairPort
 }
 
 type rstpConn interface {
@@ -57,6 +58,7 @@ type RSTP struct {
 	br    stpEngine
 	conns map[string]*rstpPortConn
 	want  map[string]int // mode rstp: the port states the engine decided
+	trees *vpcTrees      // the ports shared with the other router of a vPC domain (mlag_stp.go); nil without one
 }
 
 type rstpPortConn struct {
@@ -89,6 +91,10 @@ func rstpPortConfFrom(l *L2Config, p rstpPortInfo) rstpPortConf {
 		pc.AdminEdge, pc.BPDUGuard, pc.RootGuard = cp.PortFast, cp.BPDUGuard, cp.RootGuard
 	}
 	l.stpPortDefaults(&pc, cp)
+	if pc.stpPairPort = p.Pair; p.Pair.PeerLink { // nothing may keep it from forwarding
+		pc.AdminEdge, pc.BPDUGuard, pc.RootGuard, pc.LoopGuard, pc.Filter, pc.FilterEdge = false, false, false, false, false, false
+		pc.LinkType = "point-to-point"
+	}
 	return pc
 }
 
@@ -96,6 +102,14 @@ func rstpPortConfFrom(l *L2Config, p rstpPortInfo) rstpPortConf {
 type rstpAgentIO struct{ r *RSTP }
 
 func (io rstpAgentIO) Send(port string, bpdu []byte) {
+	if t := io.r.pair(); t != nil && t.send(port, vpcBPDU{Data: bpdu}) {
+		return
+	}
+	io.r.sendOn(port, bpdu)
+}
+
+func (r *RSTP) sendOn(port string, bpdu []byte) {
+	io := rstpAgentIO{r}
 	io.r.mu.Lock()
 	pc := io.r.conns[port]
 	io.r.mu.Unlock()
@@ -108,6 +122,15 @@ func (io rstpAgentIO) Send(port string, bpdu []byte) {
 }
 
 func (io rstpAgentIO) SetState(port string, state int) {
+	if t := io.r.pair(); t != nil {
+		t.setState(port, 0, state)
+		return
+	}
+	io.r.setOne(port, state)
+}
+
+func (r *RSTP) setOne(port string, state int) {
+	io := rstpAgentIO{r}
 	io.r.mu.Lock()
 	io.r.want[port] = state
 	io.r.mu.Unlock()
@@ -116,7 +139,13 @@ func (io rstpAgentIO) SetState(port string, state int) {
 	}
 }
 
-func (io rstpAgentIO) Flush(port string) { _ = io.r.host.Flush(port) }
+func (io rstpAgentIO) Flush(port string) {
+	if t := io.r.pair(); t != nil {
+		t.flush(port, 0)
+		return
+	}
+	_ = io.r.host.Flush(port)
+}
 
 // Run blocks until ctx ends. If the kernel does not hand BPDUs to user space it logs why
 // and leaves the bridge to the kernel's 802.1D.
@@ -125,7 +154,8 @@ func (r *RSTP) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
-	if !r.host.UserSTP() {
+	stpRefused.Store(!r.host.UserSTP())
+	if stpRefused.Load() {
 		slog.Warn("rstp: the kernel kept its own spanning tree (user-space STP needs the bridge in the initial network namespace and a /sbin/bridge-stp the kernel can run, which a container cannot provide); running 802.1D in the kernel instead",
 			"proto", "stp", "bridge", switchBridge)
 		<-ctx.Done()
@@ -158,6 +188,7 @@ func (r *RSTP) Run(ctx context.Context) error {
 	r.mu.Lock()
 	r.br = br
 	r.mu.Unlock()
+	r.pairUp(cfg, br, mac)
 	r.syncMu.Unlock()
 	slog.Info(mode+" started", "proto", "stp", "bridge", switchBridge, "id", makeBridgeID(rstpConfFrom(cfg.L2).Priority, mac).String())
 	defer func() {
@@ -165,7 +196,7 @@ func (r *RSTP) Run(ctx context.Context) error {
 		defer r.syncMu.Unlock()
 		r.mu.Lock()
 		conns := r.conns
-		r.br, r.conns = nil, map[string]*rstpPortConn{}
+		r.br, r.conns, r.trees = nil, map[string]*rstpPortConn{}, nil
 		r.mu.Unlock()
 		for _, pc := range conns {
 			pc.close()
@@ -199,6 +230,7 @@ func (r *RSTP) Run(ctx context.Context) error {
 			default: // still busy with the last look
 			}
 			br.Tick()
+			r.pair().tick(time.Now())
 		}
 	}
 }
@@ -243,13 +275,15 @@ func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
 					slog.Warn("spanning tree: cannot open a socket for SSTP BPDUs", "proto", "stp", "port", p.Name, "err", err)
 				}
 			}
-			if r.vs != nil {
+			if r.vs != nil && !r.pair().owns(p.Name) {
 				r.vs.open(p.Name)
 			}
 			r.mu.Lock()
 			r.conns[p.Name] = pc
 			r.mu.Unlock()
-			r.configurePort(cfg, br, p)
+			if !r.pair().port(p) {
+				r.configurePort(cfg, br, p)
+			}
 			go r.rx(ctx, br, p.Name, conn)
 			if pc.sstp != nil {
 				go r.rxSSTP(ctx, pvst, p.Name, pc.sstp)
@@ -258,7 +292,9 @@ func (r *RSTP) syncLocked(ctx context.Context, br stpEngine) {
 		if s, ok := kstateOf[p.State]; ok && p.Up {
 			up[p.Name] = s
 		}
-		br.LinkChange(p.Name, p.Up, p.Speed, p.Full)
+		if !r.pair().port(p) {
+			br.LinkChange(p.Name, p.Up, p.Speed, p.Full)
+		}
 	}
 	r.settle(up)
 	r.mu.Lock()
@@ -284,6 +320,7 @@ func (r *RSTP) drop(br stpEngine, port string) {
 	if r.vs != nil {
 		r.vs.close(port)
 	}
+	r.pair().gone(port)
 	br.RemovePort(port)
 }
 
@@ -336,7 +373,9 @@ func (r *RSTP) rx(ctx context.Context, br stpEngine, port string, conn rstpConn)
 			continue
 		}
 		stpTrace("received", port, 0, raw)
-		br.Receive(port, raw)
+		if !r.pair().received(port, vpcBPDU{Data: raw}) {
+			br.Receive(port, raw)
+		}
 	}
 }
 

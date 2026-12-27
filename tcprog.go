@@ -9,11 +9,13 @@ import "time"
 //
 // The order on a port, by priority:
 //
-//	ingress  3      link OAM, during a loopback    egress  3      link OAM, during a loopback
+//	ingress  1      link OAM, during a loopback    egress  1      link OAM, during a loopback
+//	ingress  2, 3   vPC: LACP ports, closed links  egress  2, 3   vPC, likewise
 //	         4      MACsec                                 4      MACsec: encrypted, leaves
 //	         5      port access control                    5      port access control
 //	         6      GETVPN
 //	         9      subscriber sessions                    7      EVPN multihoming
+//	                                                       8      vPC: frames from the peer link
 //	         0x0500 mirror                                 9      subscriber sessions
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x05c0 Ethernet CFM                           0x8000 private VLANs
@@ -21,8 +23,8 @@ import "time"
 //	         0x0600 storm control                          0xb800 Ethernet CFM
 //	         0x0700 CDP and UDLD frames                    0xe000 DF bit of L2TPv3
 //	         0x0800 private VLANs                          0xf000 mirror
-//	         0x0b67 LAN guard, then the others             0xf100 mirror destination
-//	                                                       0xf180 GETVPN
+//	         0x0b67 LAN guard                              0xf100 mirror destination
+//	         0x0c00 vPC: peer-gateway, then the others     0xf180 GETVPN
 //	                                                       0xf200 MACsec
 //
 // MACsec (macsec_bpf.go) is around all of them: they see what was decrypted, and what is

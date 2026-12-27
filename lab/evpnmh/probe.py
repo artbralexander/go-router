@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Frames and flows for the EVPN multihoming lab, counted one by one.
 
-  probe.py send IFACE DSTMAC TAG COUNT PPS
+  probe.py send IFACE DSTMAC TAG COUNT PPS [DSTIP]
       COUNT Ethernet frames (IPv4/UDP inside, a new source port each, so that a bond
       and VXLAN spread them) with a tag and a number
   probe.py count IFACE[,IFACE...] TAG...
@@ -39,7 +39,7 @@ def pace(n, pps, step):
         step(i)
 
 
-def send(iface, dst, tag, count, pps):
+def send(iface, dst, tag, count, pps, to="192.0.2.255"):
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
     s.bind((iface, 0))
     src = s.getsockname()[4]
@@ -48,7 +48,7 @@ def send(iface, dst, tag, count, pps):
         pay = MAGIC + tag.encode().ljust(8) + struct.pack("!I", i) + bytes(40)
         udp = struct.pack("!HHHH", 20000 + i % 20000, 9999, 8 + len(pay), 0) + pay
         ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
-                         socket.inet_aton("192.0.2.1"), socket.inet_aton("192.0.2.255"))
+                         socket.inet_aton("192.0.2.1"), socket.inet_aton(to))
         c = sum(struct.unpack("!10H", ip))
         c = (c & 0xFFFF) + (c >> 16)
         ip = ip[:10] + struct.pack("!H", ~(c + (c >> 16)) & 0xFFFF) + ip[12:]
@@ -61,19 +61,28 @@ def send(iface, dst, tag, count, pps):
 
 
 def count(ifaces, tags):
-    socks = []
-    for i in ifaces.split(","):
-        if i not in [n for _, n in socket.if_nameindex()]:
-            continue  # the cable to a VTEP that is gone
-        s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-        s.bind((i, 0))
-        # promiscuous: unknown unicast is for another address
-        s.setsockopt(263, 1, struct.pack("IHH8s", socket.if_nametoindex(i), 1, 0, b""))
-        socks.append(s)
+    socks, waiting = [], ifaces.split(",")
+
+    def listen():
+        for i in waiting[:]:
+            if i not in [n for _, n in socket.if_nameindex()]:
+                continue  # the cable to a router that is gone, and may come back
+            waiting.remove(i)
+            s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+            s.bind((i, 0))
+            # promiscuous: unknown unicast is for another address
+            s.setsockopt(263, 1, struct.pack("IHH8s", socket.if_nametoindex(i), 1, 0, b""))
+            socks.append(s)
+
+    listen()
     print("ready", flush=True)
     seen = {t: collections.Counter() for t in tags}
+    looked = time.monotonic()
     while not stop:
+        if waiting and time.monotonic() - looked > 0.2:
+            listen()
+            looked = time.monotonic()
         for s in select.select(socks, [], [], 0.2)[0]:
             try:
                 b, addr = s.recvfrom(2048)
@@ -142,7 +151,7 @@ def sink(port):
 a = sys.argv[1:]
 signal.signal(signal.SIGTERM, stopped)
 if a[0] == "send":
-    send(a[1], a[2], a[3], int(a[4]), float(a[5]))
+    send(a[1], a[2], a[3], int(a[4]), float(a[5]), *a[6:])
 elif a[0] == "count":
     count(a[1], a[2:])
 elif a[0] == "flows":

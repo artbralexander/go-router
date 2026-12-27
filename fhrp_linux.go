@@ -123,6 +123,7 @@ func (l *fhrpLink) quiet(on bool) {
 
 // release removes the addresses (and the macvlan).
 func (l *fhrpLink) release() error {
+	fhrpNoteMAC(l.parent.Name, l.mac, l.v6, nil, false)
 	if l.macvlan {
 		if l.index == 0 {
 			return nil
@@ -253,6 +254,7 @@ func (l *fhrpLink) claim() error {
 		}
 	}
 	l.held = true
+	fhrpNoteMAC(l.parent.Name, l.mac, l.v6, slices.Concat(l.ips, l.answer), true)
 	l.garps = 3
 	return l.announce()
 }

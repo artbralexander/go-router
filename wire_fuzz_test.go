@@ -39,6 +39,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"application recognition": nbarSeeds(t),
 		"netconf frames":          {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
 		"netconf hello":           {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},
+		"vpc":                     vpcSeeds(),
 		"netconf rpc": {[]byte(ncTestRPC(`<get><filter type="subtree"><interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"><interface><name>eth0</name><description/></interface></interfaces></filter></get>`)),
 			[]byte(ncTestRPC(`<edit-config><target><running/></target><config xmlns:nc="` + ncBase + `">` + ncTestIface("eth0", `<description nc:operation="replace">x</description>`) + `</config></edit-config>`))},
 		"bgp link state": lsNLRIs, "link state databases": lsBodies,

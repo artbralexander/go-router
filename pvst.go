@@ -45,6 +45,8 @@ type pvstPort struct {
 	speed       int
 	full        bool
 	errDisabled bool
+	adopt       *stpAdopt // states to start with, until the link is known
+	frozen      bool
 }
 
 type pvstBridge struct {
@@ -53,6 +55,7 @@ type pvstBridge struct {
 	io    pvstIO
 	trees map[int]*rstpBridge
 	ports map[string]*pvstPort
+	adopt map[string]stpAdopt
 }
 
 func newPVSTBridge(conf pvstConf, mac [6]byte, io pvstIO) *pvstBridge {
@@ -132,7 +135,14 @@ func (b *pvstBridge) join(name string, vlan int) {
 	if t == nil || !slices.Contains(p.conf.VLANs, vlan) {
 		return
 	}
+	if p.adopt != nil {
+		t.Adopt(name, map[int]int{0: p.adopt.states[vlan]}, p.adopt.edge)
+	}
 	t.AddPort(name, p.treeConf(vlan))
+	t.Freeze(name, p.frozen)
+	if p.adopt != nil {
+		return
+	}
 	t.LinkChange(name, p.up && !p.errDisabled, p.speed, p.full)
 }
 
@@ -144,6 +154,10 @@ func (b *pvstBridge) AddPort(name string, conf pvstPortConf) {
 	if p == nil {
 		p = &pvstPort{full: true}
 		b.ports[name] = p
+		if a, ok := b.adopt[name]; ok {
+			p.adopt = &a
+			delete(b.adopt, name)
+		}
 	}
 	p.conf = conf
 	for _, v := range slices.Sorted(maps.Keys(b.trees)) {
@@ -168,9 +182,10 @@ func (b *pvstBridge) LinkChange(name string, up bool, speed int, full bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.ports[name]
-	if p == nil || p.up == up && p.speed == speed && p.full == full {
+	if p == nil || p.up == up && p.speed == speed && p.full == full && p.adopt == nil {
 		return
 	}
+	p.adopt = nil
 	p.up, p.speed, p.full = up, speed, full
 	if !up {
 		p.errDisabled = false // a bounce clears an error-disabled port

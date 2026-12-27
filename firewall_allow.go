@@ -463,5 +463,6 @@ func controlPlaneRules(c *Config) []string {
 	a.dynAuthor()     // AAA: radius dynamic-author (dot1x_unit.go)
 	a.acme()          // PKI: port 80 while an ACME challenge runs (acme_solve.go)
 	a.configSync()    // HA: config sync (cfgsync_unit.go)
+	a.vpc()           // multichassis port-channels (mlag_run.go)
 	return a.lines
 }

@@ -280,6 +280,9 @@ func planERPS(c *Config) []erpsRingPlan {
 				fail("%s is no trunk (switchport mode trunk)", x.Interface)
 				continue
 			}
+			if lp.VPC != 0 || lp.VPCPeerLink { // both decide what passes there
+				fail("%s belongs to a vpc", x.Interface)
+			}
 			ids, _ := desiredVLANs(lp)
 			for v := range ids {
 				carried[v]++

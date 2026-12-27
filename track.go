@@ -566,6 +566,17 @@ func (t *Tracker) Up(id int) bool {
 	return o != nil && o.up
 }
 
+// Down reports whether track id is known to be down: not when nothing has been measured yet.
+func (t *Tracker) Down(id int) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o := t.tracks[id]
+	return o != nil && !o.up && !o.unknown && !o.pending && (o.cfg.Type != "ip-sla" || o.slaCode != "" && o.slaCode != slaUnknown)
+}
+
 // Configured reports whether track id exists.
 func (t *Tracker) Configured(id int) bool {
 	if t == nil {

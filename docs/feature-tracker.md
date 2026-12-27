@@ -128,7 +128,7 @@ unchanged. The change that finishes a feature updates its row here.
 | Private VLANs | `private-vlan` | done: [switching.md](switching.md#private-vlans). Not isolated and promiscuous trunk ports |
 | CDP, UDLD, voice VLAN | `cdp run`, `udld`, `switchport voice vlan` | done: [switching.md](switching.md#cdp). CDP is off by default |
 | Loop and root protection beyond BPDU guard: loop guard, BPDU filter | `spanning-tree guard loop` | done ([layer2.md](layer2.md#port-settings-and-guards)); missing: Bridge Assurance |
-| Multichassis port-channel without EVPN | vPC, StackWise Virtual | wave 5: EVPN multihoming does this already for ports in VNIs |
+| Multichassis port-channel without EVPN | `vpc domain`, `vpc N`, `vpc peer-link` | done, with spanning tree, `peer-switch`, `peer-gateway`, `track`, `show vpc consistency-parameters` and shared IGMP and MLD snooping: [vpc.md](vpc.md). |
 | Ethernet CFM | `ethernet cfm` | done: [ethernet-oam.md](ethernet-oam.md#connectivity-fault-management). Not intervals below 100 ms, AIS, LCK |
 | Link OAM (802.3ah) | `ethernet oam` | done: [ethernet-oam.md](ethernet-oam.md#link-oam). Not variable retrieval |
 | ERPS | `ethernet ring g8032` | done: [ethernet-oam.md](ethernet-oam.md#ring-protection). Not a virtual channel for sub-rings |

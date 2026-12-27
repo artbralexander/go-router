@@ -454,6 +454,7 @@ func monitoringVPPModes(c *Config, set func(name, why string)) {
 	cfmVPPModes(c, set)   // Ethernet CFM (cfm_run.go)
 	linkOAMVPPModes(c, set)
 	erpsVPPModes(c, set)
+	vpcVPPModes(c, set) // multichassis port-channels (mlag_run.go)
 	ptpVPPModes(c, set) // PTP over Ethernet (ptp_config.go)
 	if c.Flow == nil {
 		return
