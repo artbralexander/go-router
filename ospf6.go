@@ -806,6 +806,9 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
 		o.bfdSync(n)
+		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) {
+			o.hold.lost(PathKey{o.nextHopOf(n), n.ifc.ifc.Index}, o.cfg.FastReroute.hold(), o.mrib, time.Now()) // igp_microloop.go
+		}
 	}
 }
 

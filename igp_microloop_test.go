@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // What fast reroute and microloop avoidance do together with goodbyes, graceful restarts,
@@ -250,5 +251,89 @@ func TestSRv6OverTILFARepair(t *testing.T) {
 	}
 	if g, _ := m.Gateways(sid, ribKey{}); len(g) != 1 || g[0].Ifindex != 2 || !slices.Equal(g[0].Labels, []uint32{16003, 24001}) {
 		t.Errorf("gateways %+v", g)
+	}
+}
+
+// The repair starts when the adjacency ends, not with the next SPF run: the lock is held all
+// the time here, so nothing else can have run.
+func TestMicroloopAtOnce(t *testing.T) {
+	t.Parallel()
+	check := func(t *testing.T, h *frrHold, m *MainRIB, k PathKey, listed bool, end func()) {
+		t.Helper()
+		if h.listed[k] != listed || m.failures().has(k.Addr, k.Ifindex) {
+			t.Fatal("not at rest", h.listed, k)
+		}
+		end()
+		if m.failures().has(k.Addr, k.Ifindex) != listed {
+			t.Errorf("reported as failed: %v, want %v", !listed, listed)
+		}
+		if _, ok := h.ended[k]; ok != listed {
+			t.Error("the report is never taken back")
+		}
+	}
+	for _, on := range []bool{true, false} {
+		name := map[bool]string{true: "", false: " without microloop avoidance"}[on]
+		frr := microloopOn()
+		frr.Microloop = on
+		t.Run("ospf"+name, func(t *testing.T) {
+			t.Parallel()
+			l := newOSPFLab(t)
+			s := l.router("s", "192.0.2.1", OSPFConfig{IGPOptions: IGPOptions{FastReroute: frr}}, labIf{seg: "se", addr: "10.0.1.1/24", cost: 10})
+			l.router("e", "192.0.2.2", OSPFConfig{}, labIf{seg: "se", addr: "10.0.1.2/24", cost: 10}, labIf{addr: "192.0.2.2/32", loop: true})
+			var n *ospfNbr
+			eventually(t, 30*time.Second, "an adjacency, and rest", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				for _, i := range s.ifaces {
+					for _, n = range i.nbrs {
+						return n.full() && !s.dirty && !s.spfDirty && s.table[pfx("192.0.2.2/32")] != nil && (!on || len(s.hold.listed) > 0)
+					}
+				}
+				return false
+			})
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			check(t, &s.hold, s.mrib, PathKey{n.addr, n.ifc.ifc.Index}, on, func() { s.setNbrState(n, nbrInit) })
+		})
+		t.Run("ospf6"+name, func(t *testing.T) {
+			t.Parallel()
+			l := newOSPF6Lab(t)
+			s := l.router("s", "192.0.2.1", OSPF6Config{IGPOptions: IGPOptions{FastReroute: frr}}, labIf6{seg: "se", ll: "fe80::1:1", cost: 10})
+			l.router("e", "192.0.2.2", OSPF6Config{}, labIf6{seg: "se", ll: "fe80::1:2", cost: 10}, labIf6{addr: "2001:db8::2/128", loop: true})
+			var n *ospf6Nbr
+			eventually(t, 30*time.Second, "an adjacency, and rest", func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				for _, i := range s.ifaces {
+					for _, n = range i.nbrs {
+						return n.full() && !s.dirty && !s.spfDirty && s.routes[pfx("2001:db8::2/128")] != nil && (!on || len(s.hold.listed) > 0)
+					}
+				}
+				return false
+			})
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			check(t, &s.hold, s.mrib, PathKey{s.nextHopOf(n), n.ifc.ifc.Index}, on, func() { s.setNbrState(n, nbrInit) })
+		})
+		t.Run("isis"+name, func(t *testing.T) {
+			t.Parallel()
+			n := newISISNet(t)
+			cs := isisCfg("s", "0001", "level-2-only", fastIf("e1"))
+			cs.FastReroute = frr
+			s := n.router(cs, isisIf{"e1", "se", "10.0.1.1/24"})
+			e := n.router(isisCfg("e", "0002", "level-2-only", loopIf("lo"), fastIf("e1")), isisIf{"lo", "", "192.0.2.2/32"}, isisIf{"e1", "se", "10.0.1.2/24"})
+			go s.s.Run(n.ctx)
+			go e.s.Run(n.ctx)
+			eventually(t, 30*time.Second, "an adjacency, and rest", func() bool {
+				s.s.mu.Lock()
+				defer s.s.mu.Unlock()
+				return s.s.installed[pfx("192.0.2.2/32")] != nil && !s.s.lv[2].spfDirty && (!on || len(s.s.hold.listed) > 0)
+			})
+			s.s.mu.Lock()
+			defer s.s.mu.Unlock()
+			c := s.s.circuits[0]
+			a := c.adjs[0]
+			check(t, &s.s.hold, s.s.mrib, PathKey{a.ipv4[0], c.ifc.Index}, on, func() { s.s.adjDown(c, a) })
+		})
 	}
 }

@@ -69,25 +69,34 @@ func (h *frrHold) farEnd(delay time.Duration, m *MainRIB, now map[PathKey]bool, 
 			m.FailNeighbor(k.Ifindex, k.Addr, true)
 		}
 	}
-	end := func(k PathKey) {
-		if h.ended == nil {
-			h.ended = map[PathKey]time.Time{}
-		}
-		h.ended[k] = at.Add(2 * delay)
-	}
 	for k := range h.left {
 		if _, ok := now[k]; !ok {
-			end(k)
+			h.end(k, delay, at)
 		}
 	}
 	for k := range h.listed {
-		if _, ok := now[k]; ok || delay <= 0 || m.failures().has(k.Addr, k.Ifindex) {
-			continue
+		if _, ok := now[k]; !ok {
+			h.lost(k, delay, m, at)
 		}
-		end(k)
-		m.FailNeighbor(k.Ifindex, k.Addr, true)
 	}
 	h.listed, h.left = listed, left
+}
+
+func (h *frrHold) end(k PathKey, delay time.Duration, at time.Time) {
+	if h.ended == nil {
+		h.ended = map[PathKey]time.Time{}
+	}
+	h.ended[k] = at.Add(2 * delay)
+}
+
+// lost reports an adjacency that ends. The protocols call it at that moment: farEnd would
+// find out with the next SPF run only, up to a second later, and the traffic is lost until then.
+func (h *frrHold) lost(k PathKey, delay time.Duration, m *MainRIB, at time.Time) {
+	if delay <= 0 || !h.listed[k] || m.failures().has(k.Addr, k.Ifindex) {
+		return
+	}
+	h.end(k, delay, at)
+	m.FailNeighbor(k.Ifindex, k.Addr, true)
 }
 
 // release takes back what farEnd said of adjacencies that ended, once nothing here goes that

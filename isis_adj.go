@@ -284,6 +284,9 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 			s.sendP2PHello(c)
 		}
 	}
+	if old == adjUp && a.state != adjUp {
+		s.adjLost(c, a)
+	}
 	if old != a.state && (old == adjUp || a.state == adjUp) || (a.state == adjUp && (oldMask != mask || mtChanged)) {
 		s.markDirty()
 		s.markSPF()
@@ -475,6 +478,16 @@ func (s *ISIS) elect(c *isisCircuit, level int) {
 	s.markSPF()
 }
 
+// adjLost starts the repair of the routes through an adjacency that ends (igp_microloop.go).
+func (s *ISIS) adjLost(c *isisCircuit, a *isisAdj) {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
+	for _, h := range append(slices.Clone(a.ipv4), a.ipv6...) {
+		s.hold.lost(PathKey{h, c.ifc.Index}, s.cfg.FastReroute.hold(), s.mrib, time.Now())
+	}
+}
+
 // adjDown removes an adjacency and cleans up what depended on it.
 func (s *ISIS) adjDown(c *isisCircuit, a *isisAdj) {
 	for i, x := range c.adjs {
@@ -484,6 +497,7 @@ func (s *ISIS) adjDown(c *isisCircuit, a *isisAdj) {
 		}
 	}
 	if a.state == adjUp {
+		s.adjLost(c, a)
 		s.markDirty()
 		s.markSPF()
 	}
