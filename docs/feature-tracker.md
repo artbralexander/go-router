@@ -338,8 +338,6 @@ These follow when what they build on is merged, in this order:
   runs, with 636 (3.2 s at 200 a second; 210 to 290 is usual). It is the
   [known extra interruption](evpn-multihoming.md#when-the-daemon-dies-or-stands-still) of up to one keepalive interval
   with several BGP sessions, 3 s there, and the handover back. The check allows a little less than the worst case.
-- MPLS lab: once, after the link to P1 came back, the second labelled path did not return, and traffic to PE2 failed until
-  the end of the run (13 checks). The run after it passed all 83. The cause is not known.
 
 ## 802.1X extras
 

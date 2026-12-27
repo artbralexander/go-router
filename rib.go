@@ -489,6 +489,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 				slog.Warn("fib delete failed", "prefix", p, "err", err)
 			}
 			e.inst = nil
+			if best != nil && best.Proto == "connected" {
+				m.connectedBack(p) // connected.go
+			}
 		}
 		return
 	}

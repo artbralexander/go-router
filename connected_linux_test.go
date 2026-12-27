@@ -86,3 +86,68 @@ func TestSharedSubnetKernel(t *testing.T) {
 		}
 	}
 }
+
+// TestConnectedRouteComesBackKernel: a link goes down, a protocol has a way around for its
+// subnet, and writes that route once more when the link is up again but the RIB has not seen it
+// yet. The kernel's connected route must be there in the end. Root, as above.
+func TestConnectedRouteComesBackKernel(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if _, err := exec.LookPath("ip"); err != nil {
+		t.Skip("needs iproute2")
+	}
+	sh := func(cmd string) string {
+		t.Helper()
+		out, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", cmd, err, out)
+		}
+		return string(out)
+	}
+	clean := func() {
+		for _, d := range []string{"cbka", "cbkb"} {
+			_ = exec.Command("ip", "link", "del", d).Run()
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	if out, err := exec.Command("ip", "link", "add", "cbka", "type", "dummy").CombinedOutput(); err != nil {
+		t.Skipf("no dummy interfaces here: %s", out)
+	}
+	sh("ip link add cbkb type dummy; ip link set cbka up; ip link set cbkb up")
+	sh("ip addr add 198.51.100.1/24 dev cbka; ip addr add 203.0.113.1/24 dev cbkb")
+	fib, err := newTableFIB(rtTableMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMainRIB(newLateFIB(fib))
+	defer m.Close()
+	m.connected = func(n string) bool { return strings.HasPrefix(n, "cbk") }
+	settle := func() { m.scanConnected(); lateOf(m.fib).flush() }
+	around := func(metric uint32) {
+		m.Set(&Route{Prefix: pfx("198.51.100.0/24"), NextHop: ip("203.0.113.9"), Proto: "ospf", Distance: 110, Metric: metric})
+		lateOf(m.fib).flush()
+	}
+	const show = "ip route show exact 198.51.100.0/24"
+	settle()
+	around(20)
+	for _, noroute := range []bool{false, true} {
+		if noroute { // then the operator wants no such route, and gets none
+			sh("ip addr del 198.51.100.1/24 dev cbka; ip addr add 198.51.100.1/24 dev cbka noprefixroute")
+		}
+		sh("ip link set cbka down")
+		settle()
+		if out := sh(show); !strings.Contains(out, "via 203.0.113.9") {
+			t.Fatalf("no way around: %q", out)
+		}
+		sh("ip link set cbka up")
+		m.Reinstall(func(r *Route) bool { return r.Proto == "ospf" }) // before the RIB has seen the link
+		lateOf(m.fib).flush()
+		settle()
+		out := sh(show)
+		if strings.Contains(out, "via") || strings.Contains(out, "dev cbka proto kernel scope link src 198.51.100.1") == noroute {
+			t.Errorf("noprefixroute %v: %q", noroute, out)
+		}
+	}
+}
