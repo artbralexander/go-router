@@ -150,7 +150,7 @@ unchanged. The change that finishes a feature updates its row here.
 | GETVPN | `crypto gkm` | done: [getvpn.md](getvpn.md), key server and member with G-IKEv2 (RFC 9838), unicast rekey, fail-close; no GDOI, no cooperative key servers, no anti-replay and no GCM; interoperability untested |
 | SSL VPN (AnyConnect) | `webvpn` | no: closed client protocol; WireGuard and IKEv2 cover remote access |
 | Application recognition | NBAR: `ip nbar protocol-discovery`, `ip nbar custom`, `match protocol` | done: [nbar.md](nbar.md), an own recogniser (server names in TLS, QUIC and HTTP, openings, ports) for statistics, QoS and policy routing; no NBAR2 protocol packs or attributes |
-| Intrusion detection | Snort | wave 5: needs signatures kept up to date; by connecting to Suricata, with no engine of our own |
+| Intrusion detection | `utd`, Snort | not started, measured: by connecting to Suricata, with no engine of our own. Alpine 3.25 has 8.0.8, with NFQUEUE and AF_PACKET. Its package needs Python only for `suricata-update` and helper scripts. The libraries from apk and only the binary and its configuration out of the package add 32 MiB to the image (9 MiB compressed), and it runs. Memory while idle, on 2 cores: 315 MB without rules, 477 MB with 22,216 rules of ET Open (severity Major or Critical, confidence High), 603 MB with 35,571 (Major or Critical), 709 MB with all 53,291; loading takes 40 to 101 s. Lower memory limits are not measured, nor is throughput |
 
 ## Services, QoS and NAT
 
