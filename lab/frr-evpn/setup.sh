@@ -22,10 +22,19 @@ ip link set red up
 # reports L3VNI 5000 first, FRR 10.2.1 sometimes creates a second, automatic BGP instance
 # "red" (show bgp vrfs lists it twice) and binds the VNI to it. That instance has no route
 # targets and no redistribution, so type-5 for 10.200.2.0/24 is never originated.
+# On some starts zebra did not have "vrf red / vni 5000" of its configuration when the devices
+# came, and 5000 stayed a layer 2 VNI: "show vrf vni" was empty. So wait for it too, and type the
+# line again when it does not come.
 l3vni() {
   i=0
   until vtysh -c "show bgp vrfs" 2>/dev/null | grep -q " red "; do
     i=$((i+1)); [ $i -gt 120 ] && { echo "setup: bgpd never configured vrf red" >&2; break; }
+    sleep 0.5
+  done
+  i=0
+  until vtysh -c "show vrf vni" 2>/dev/null | grep -Eq "^red +5000 "; do
+    i=$((i+1)); [ $i -gt 60 ] && { echo "setup: zebra has no L3VNI for vrf red" >&2; break; }
+    [ $((i % 10)) = 0 ] && { echo "setup: zebra lost the L3VNI of vrf red: once more" >&2; vtysh -c "configure terminal" -c "vrf red" -c "no vni 5000" -c "vni 5000" >&2; }
     sleep 0.5
   done
   ip link add br5000 type bridge
