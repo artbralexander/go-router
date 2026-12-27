@@ -923,6 +923,10 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show l2vpn evpn vc` | Point-to-point services (EVPN-VPWS): interface, target and source, state, PEs of the other end, and why one is down |
 | `show l2vpn evpn mac` | MAC addresses of the instances: ESI, sequence number, port or PEs, and labels or SIDs |
 | `show l2vpn evpn mac evi <1-65535>` | Those of one instance |
+| `show l2vpn evpn multicast` | Selective multicast ([evpn-multicast.md](evpn-multicast.md)): per VNI its state, and the groups with the ports and VTEPs that have receivers |
+| `show l2vpn evpn multicast vni <1-16777215>` | One VNI |
+| `show l2vpn evpn multicast detail`, `show l2vpn evpn multicast vni <1-16777215> detail` | Also the ports, multicast routers, what each VTEP gets and why, and frame counters |
+| `clear l2vpn evpn multicast`, `clear l2vpn evpn multicast vni <1-16777215>` | Forgets the hosts' groups and asks for them again; multicast is flooded until they have answered |
 
 ## L2VPN
 
@@ -1503,6 +1507,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
+| `/api/evpn/multicast` | Selective multicast per VNI: state and reason, ports, VTEPs, groups, frame counters |
+| `POST /api/evpn/multicast/clear?vni=N` | Forgets the hosts' groups and asks again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn/core` | `mode` (`auto`, `native`, `generic`) and `ports`: `interface`, `hook` (`xdp-native`, `xdp-generic`, `tc`), `driver`, `reason`. Also with EVPN over MPLS alone; `ports` is empty when nothing decapsulates in the kernel |
 | `/api/l2vpn` | Pseudowires (labels or L2TPv3 session, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes, L2TPv3 control connections (`l2tp_tunnels`) and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |

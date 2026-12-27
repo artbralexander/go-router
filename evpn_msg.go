@@ -14,7 +14,7 @@ import (
 // Routes are keyed (nlri.EVPN) by their RFC 7432 §7 key fields only:
 // type 1: RD, ESI, Ethernet Tag;  type 2: RD, Ethernet Tag, MAC, IP;
 // type 3: RD, Ethernet Tag, originator IP;  type 4: RD, ESI, originator IP;
-// type 5: RD, Ethernet Tag, IP prefix. The ESI of types 2 and 5, gateway and
+// type 5: RD, Ethernet Tag, IP prefix; types 6 to 8: evpn_mcast_msg.go. The ESI of types 2 and 5, gateway and
 // labels are "extra" bytes that travel next to the key.
 
 const (
@@ -61,10 +61,16 @@ type evpnRoute struct {
 	GW     netip.Addr   // type 5 gateway
 	Labels []uint32     // MPLS label fields; with VXLAN these carry the VNI (24 bits)
 	raw    []byte       // value for types we do not interpret
+	// types 6 to 8 (evpn_mcast_msg.go): the source and group, invalid for "any", and what
+	// follows the key
+	Src, Grp netip.Addr
+	Tail     []byte
 }
 
 func (r *evpnRoute) String() string {
 	switch r.Type {
+	case evpnSMET, evpnJoinSync, evpnLeaveSync:
+		return r.mcString()
 	case evpnEthAD:
 		return fmt.Sprintf("RD %s [1]:[%d]:[%s]", r.RD, r.EthTag, esiID(r.ESI))
 	case evpnES:
@@ -151,6 +157,8 @@ func (r *evpnRoute) key() (string, []byte) {
 			l = r.Labels[0]
 		}
 		extra = appendLabel(extra, l)
+	case evpnSMET, evpnJoinSync, evpnLeaveSync:
+		k, extra = append(k, r.mcKey()...), r.mcTailBytes()
 	default:
 		k = append(k, r.raw...)
 	}
@@ -273,6 +281,15 @@ func parseEVPNRoute(typ uint8, v []byte) (*evpnRoute, error) {
 		r.Prefix = netip.PrefixFrom(a, bits).Masked()
 		r.GW = g
 		r.Labels = []uint32{readLabel(v[o+2*alen:])}
+	case evpnSMET, evpnJoinSync, evpnLeaveSync:
+		n := len(v) - mcTail(typ)
+		if n < 0 {
+			return nil, errEVPN
+		}
+		r.Tail = append([]byte(nil), v[n:]...)
+		if err := r.mcParse(v[:n]); err != nil {
+			return nil, err
+		}
 	default:
 		if len(v) < 8 {
 			return nil, errEVPN
@@ -393,6 +410,13 @@ func evpnFromKey(k string, extra []byte) (*evpnRoute, error) {
 			}
 			r.Labels = []uint32{readLabel(extra[10+al:])}
 		}
+	case evpnSMET, evpnJoinSync, evpnLeaveSync:
+		if err := r.mcParse(b); err != nil {
+			return nil, err
+		}
+		if len(extra) == mcTail(r.Type) {
+			r.Tail = extra
+		}
 	default:
 		if len(b) < 8 {
 			return nil, errEVPN
@@ -456,6 +480,8 @@ func (r *evpnRoute) value() []byte {
 			l = r.Labels[0]
 		}
 		v = appendLabel(v, l)
+	case evpnSMET, evpnJoinSync, evpnLeaveSync:
+		v = append(r.mcKey(), r.mcTailBytes()...)
 	default:
 		v = append(v, r.raw...)
 	}
@@ -528,6 +554,8 @@ func extCommString(c uint64) string {
 		return fmt.Sprintf("ET:%d", uint16(c))
 	case ecESILabel, ecESImport, ecDFElection, ecNDFlags:
 		return mhExtCommString(c)
+	case ecMcastFlags, ecEVIRT0, ecEVIRT1, ecEVIRT2, ecEVIRT3:
+		return mcExtCommString(c)
 	case defaultGatewayEC >> 48:
 		return "Default Gateway"
 	case ecMACMobility:

@@ -241,7 +241,7 @@ func (c *Config) validateIRB() error {
 			}
 		}
 	}
-	return nil
+	return c.validateEVPNMcast()
 }
 
 // ---------------------------------------------------------------- grammar
@@ -292,6 +292,7 @@ func evpnVNINodes() []*cliNode {
 		kw("advertise-svi-ip", "Advertise this router's own address in the VNI").set(set(func(v *EVPNVNIConf, _ []string) { v.AdvertiseSVI = true })),
 		kw("default-gateway", "Default gateway of VTEPs that only bridge",
 			kw("advertise", "Advertise this router's own address with the default gateway community").set(set(func(v *EVPNVNIConf, _ []string) { v.DefaultGateway = true }))),
+		evpnMcastNode(),
 	}
 }
 
@@ -311,7 +312,7 @@ func irbVNILines(v EVPNVNIConf) (out []string) {
 	if v.DefaultGateway {
 		out = append(out, "default-gateway advertise")
 	}
-	return out
+	return append(out, mcastVNILines(v.Multicast)...)
 }
 
 func renderFabric(w func(int, string, ...any), sep func(), c *Config) {

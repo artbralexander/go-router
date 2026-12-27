@@ -109,7 +109,7 @@ unchanged. The change that finishes a feature updates its row here.
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3); interoperability with freeRtr, whose bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | later |
 | EVPN over VXLAN: IPv6 underlay, single-active segments with preference-based election (RFC 8584, RFC 9785), host routes of a segment that move at once | [evpn-multihoming.md](evpn-multihoming.md) | done |
 | Multicast VPN, IPv4 and IPv6: BGP (RFC 6514), ingress replication, source trees | `mdt`, `address-family ipv4 mvpn` ([mvpn.md](mvpn.md)) | done |
-| Multicast VPN with GRE (draft-rosen); EVPN multicast | `mdt default A.B.C.D` | wave 3 |
+| Multicast VPN with GRE (draft-rosen) | `mdt default A.B.C.D` | open, not started |
 
 ## Gateway redundancy
 
@@ -307,13 +307,13 @@ Runs containers on the router, for small services next to the network. Off by de
 
 Queued on 2026-12-23, EVPN over MPLS first. MAC and host routes, type 5 routes, the anycast gateway with symmetric
 IRB, suppression and all-active multihoming are done over VXLAN ([evpn.md](evpn.md),
-[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)). In the order of work:
+[evpn-irb.md](evpn-irb.md), [evpn-multihoming.md](evpn-multihoming.md)), and so is selective multicast with
+route types 6 to 8 ([evpn-multicast.md](evpn-multicast.md)). In the order of work:
 
 | Feature | Size | Needs before the work |
 |---|---|---|
 | VNIs between sites: border gateways that pass type 2 routes on between two fabrics (type 5 routes are done, also from VXLAN to an MPLS VPN), route targets for stitching, and an L3VNI that differs between the fabrics | L | - |
-| Multicast in the overlay: types 6 to 8, IGMP and MLD proxy (RFC 9251) | L | multicast branch |
-| Multicast underlay instead of ingress replication | M | multicast branch |
+| Multicast underlay instead of ingress replication (type 3 with a PIM tunnel) | M | open, not started |
 
 ### Building since 2026-12-23, and what follows
 

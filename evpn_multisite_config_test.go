@@ -315,3 +315,13 @@ func TestEVPNHeaderOfSettingsAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestMultisiteMulticastFloods(t *testing.T) {
+	c := mustParse(t, strings.Replace(msConfigText, " vni 10100\n", " vni 10100\n  multicast advertise enable\n", 1))
+	if !c.hasEVPNMcast() || len(planMcast(c)) != 0 {
+		t.Fatalf("plan %+v", planMcast(c))
+	}
+	if st := c.mcastFlooding(EVPNMcastStatus{}); len(st.VNIs) != 1 || st.VNIs[0].State != "flooding" || !strings.Contains(st.VNIs[0].Reason, "bridge-domain 10") {
+		t.Fatalf("status %+v", st)
+	}
+}

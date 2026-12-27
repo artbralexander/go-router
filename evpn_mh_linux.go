@@ -44,6 +44,7 @@ type mhLinuxPort struct {
 	df    bool
 	vx    int
 	peers []uint32
+	mute  time.Time
 }
 
 func newLinuxMH() *linuxMH {
@@ -316,10 +317,14 @@ func (d *linuxEVPNDataplane) SetFilter(ports []mhFilterPort, peers map[netip.Add
 				errs = append(errs, bpfMapOp(bpfMapUpdate, m.peers, mhPeerKey(uint32(idx), mk), []byte{1, 0, 0, 0}))
 			}
 		}
-		if !had || old.df != p.DF || old.vx != vx {
-			val := mhPortValue(uint32(vx), p.DF)
+		if !had || old.df != p.DF || old.vx != vx || !old.mute.Equal(p.Mute) {
+			var mute uint64
+			if left := time.Until(p.Mute); !p.Mute.IsZero() && left > 0 {
+				mute = uint64(monotonicNS() + int64(left))
+			}
+			val := mhPortValue(uint32(vx), p.DF, mute)
 			if cur := d.portValue(idx); had && cur != nil {
-				copy(val[mhPortNotDF:], cur[mhPortNotDF:]) // keep the counters
+				copy(val[mhPortNotDF:mhPortMute], cur[mhPortNotDF:mhPortMute]) // keep the counters
 			}
 			errs = append(errs, bpfMapOp(bpfMapUpdate, m.ports, nlU32(uint32(idx)), val))
 		}
@@ -331,7 +336,7 @@ func (d *linuxEVPNDataplane) SetFilter(ports []mhFilterPort, peers map[netip.Add
 				_ = bpfMapOp(bpfMapDelete, m.peers, mhPeerKey(uint32(idx), mk), nil)
 			}
 		}
-		m.on[p.Port] = mhLinuxPort{idx, p.DF, vx, slices.Clone(p.Peers)}
+		m.on[p.Port] = mhLinuxPort{idx, p.DF, vx, slices.Clone(p.Peers), p.Mute}
 	}
 	for name, p := range m.on {
 		if !want[name] {

@@ -653,6 +653,8 @@ EVPN runs in VPP when:
 - there is no anycast gateway, address learning, ARP suppression, advertised gateway or
   `evpn host-routes` ([evpn-irb.md](evpn-irb.md#with-the-vpp-dataplane)): they need the
   kernel's bridge and neighbour table.
+- no VNI has `multicast advertise enable` ([evpn-multicast.md](evpn-multicast.md)): it needs the
+  kernel's IGMP and MLD snooping.
 
 It is all or nothing, for every VNI at once. Once VPP has one VXLAN tunnel, it claims
 UDP 4789 for the router's addresses and drops a VXLAN packet from a VTEP it has no

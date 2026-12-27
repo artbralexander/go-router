@@ -57,6 +57,8 @@ type EVPNVNIConf struct {
 	BD int `json:"-"`
 	// Hosts that never move (evpn_mobility.go)
 	StaticMACs []EVPNStaticMAC `json:"static_macs,omitempty"`
+	// IGMP and MLD proxy (evpn_mcast_config.go)
+	Multicast *EVPNMulticast `json:"multicast,omitempty"`
 }
 
 type IfaceRef struct {
@@ -153,6 +155,7 @@ type EVPN struct {
 	used  map[nlri][]uint32 // the VNIs in progs
 	mh    *evpnMH           // Ethernet segments (evpn_mh.go)
 	irb   *evpnIRB          // gateways and hosts (evpn_irb.go)
+	mcast *evpnMcast        // selective multicast (evpn_mcast.go)
 	mpls  *evpnMPLS         // the instance runs over MPLS (evpn_mpls.go)
 	ms    *evpnMS           // VXLAN: gateways to MPLS (evpn_multisite.go)
 	twin  *EVPN             // the instance of the other encapsulation, under the same lock
@@ -175,6 +178,7 @@ func newEVPNEngine(cfg *EVPNConfig, b *BGP, vtep, id netip.Addr, dp evpnDataplan
 	e.mh = newEVPNMH(e)
 	e.irb = newEVPNIRB(e)
 	e.ms = newEVPNMS(e)
+	e.mcast = newEVPNMcast(e)
 	return e
 }
 
@@ -295,16 +299,15 @@ func (e *EVPN) Run(ctx context.Context) error {
 	e.ms.start()
 	e.mh.start()
 	if e.mpls == nil { // the others flood to this router from now on: the filters are there
-		for _, v := range e.sortedVNIs() {
-			if v.gw == nil { // a gateway says so when it joins (evpnGW.sync)
-				e.announce(e.imetNLRI(v), e.attrs(v, true), nil)
-			}
-		}
+		e.imets()
 	}
 	e.irb.start()
 	e.mu.Unlock()
 	defer watchLinks(e.mh.linkEvent)()
 	go e.mh.lease(ctx.Done())
+	if e.mpls == nil {
+		go e.mcast.loop(ctx)
+	}
 	keep, _ := e.dp.(evpnPortKeeper)
 	var sr *evSRv6
 	var sids chan struct{}
@@ -343,6 +346,10 @@ func (e *EVPN) Run(ctx context.Context) error {
 			e.mu.Unlock()
 		case <-e.irb.sig: // a host spoke (evpn_irb.go)
 			e.pollLocal()
+		case <-e.mcast.imet:
+			e.mu.Lock()
+			e.imets()
+			e.mu.Unlock()
 		case <-e.mh.wake:
 			e.mu.Lock()
 			e.mh.run()
@@ -379,6 +386,14 @@ func (e *EVPN) imetNLRI(v *evpnVNI) nlri {
 	return n
 }
 
+func (e *EVPN) imets() {
+	for _, v := range e.sortedVNIs() {
+		if v.gw == nil { // a gateway says so when it joins (evpnGW.sync)
+			e.announce(e.imetNLRI(v), e.attrs(v, true), nil)
+		}
+	}
+}
+
 func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
 	if e.mpls != nil {
 		return e.mpls.attrs(v, imet)
@@ -386,6 +401,9 @@ func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
 	a := &pathAttrs{Origin: originIGP, NextHop: e.vtep, ExtCommunities: append(append([]uint64(nil), v.exportRT...), encapVXLAN())}
 	if imet {
 		a.PMSI = pmsiIngressReplication(v.vni, e.vtep)
+		if e.mcast.proxies(v.vni) {
+			a.ExtCommunities = append(a.ExtCommunities, mcastFlagsEC(true, true))
+		}
 	}
 	return a
 }
@@ -475,6 +493,7 @@ func (e *EVPN) process(ev evpnEvent) {
 	if remote {
 		want = e.resolve(ev.n, ev.best)
 	}
+	e.mcast.route(ev.n, map[bool]*bgpPath{true: ev.best}[remote], want)
 	for _, vni := range e.used[ev.n] {
 		if !slices.ContainsFunc(want, func(p evpnProg) bool { return p.vni == vni }) {
 			k := progKey{ev.n, vni}

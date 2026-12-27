@@ -34,7 +34,6 @@ const (
 	iflaInet6AddrGenMode = 8
 	iflaBrAgeingTime     = 4
 	iflaBrSTPState       = 5
-	iflaBrMcastSnooping  = 23
 	iflaBrportIsolated   = 33
 	iflaVethInfoPeer     = 1
 	ndaVLAN              = 5

@@ -606,6 +606,7 @@ func cliTree() *cliNode {
 			stpClearNode(),
 			ipsecClearNode(), // IPsec (cli_ipsec.go)
 			evpnClearNode(),  // cli_evpn_irb.go
+			evpnMcastClearNode(),
 			babelClearNode(), // babel_status.go
 			isisClearNode(),  // isis_opts.go
 			l2tpClearNode(),  // cli_l2tp.go

@@ -451,6 +451,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/eigrp6/clear":                {Sum: "Reset EIGRP adjacencies (IPv6)", Query: "neighbor interface vrf", Out: json.RawMessage{}},
 	"GET /api/rip":                          {Sum: "RIP", Query: "vrf", Out: RIPStatus{}},
 	"GET /api/ripng":                        {Sum: "RIPng", Query: "vrf", Out: RIPStatus{}},
+	"GET /api/evpn/multicast":               {Sum: "Multicast groups in the VNIs, and which VTEPs want them (RFC 9251)", Out: EVPNMcastStatus{}},
+	"POST /api/evpn/multicast/clear":        {Sum: "Forget the multicast groups of the hosts in the VNIs and ask for them again", Query: "vni=VNI,_0_for_all", Out: map[string]int{}},
 
 	// services
 	"GET /api/dhcp/leases":                   {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},

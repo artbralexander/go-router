@@ -107,6 +107,7 @@ type bpfVM struct {
 	now uint64 // bpf_ktime_get_ns
 	// program arrays by descriptor: whether there is a program in it, which passes everything
 	progs map[int]bool
+	tails map[int][]int32 // the same for programs that answer with a verdict, by slot
 	// tunnel is bpf_skb_get_tunnel_key: the struct bpf_tunnel_key of the packet and
 	// whether its addresses are IPv6
 	tunnel  []byte
@@ -477,6 +478,14 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					clobber(vmVal{n: vm.now})
 					continue
 				case fnTailCall:
+					if t, ok := vm.tails[r[2].mfd]; ok && in.tc && r[1].mem == ctx {
+						if r[3].n < uint64(len(t)) {
+							res.verdict, res.frame = uint64(uint32(t[r[3].n])), bytes.Clone(pkt.b)
+							return res, nil
+						}
+						clobber(vmVal{})
+						continue
+					}
 					alive, ok := vm.progs[r[2].mfd]
 					if !in.tc || r[1].mem != ctx || !ok || r[3].n != 0 {
 						return res, fmt.Errorf("pc %d: bpf_tail_call", pc)

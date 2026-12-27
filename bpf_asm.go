@@ -143,6 +143,7 @@ func (a *bpfAsm) movX(dst, src bpfReg)       { a.alu64X(bpfMOV, dst, src) }
 func (a *bpfAsm) addK(dst bpfReg, imm int32) { a.alu64K(bpfADD, dst, imm) }
 func (a *bpfAsm) addX(dst, src bpfReg)       { a.alu64X(bpfADD, dst, src) }
 func (a *bpfAsm) andK(dst bpfReg, imm int32) { a.alu64K(bpfAND, dst, imm) }
+func (a *bpfAsm) andX(dst, src bpfReg)       { a.alu64X(bpfAND, dst, src) }
 func (a *bpfAsm) orX(dst, src bpfReg)        { a.alu64X(bpfOR, dst, src) }
 func (a *bpfAsm) orK(dst bpfReg, imm int32)  { a.alu64K(bpfOR, dst, imm) }
 func (a *bpfAsm) lshK(dst bpfReg, imm int32) { a.alu64K(bpfLSH, dst, imm) }

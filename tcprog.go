@@ -17,6 +17,7 @@ import "time"
 //	         9      subscriber sessions                    7      EVPN multihoming
 //	                                                       8      vPC: frames from the peer link
 //	         0x0500 mirror                                 9      subscriber sessions
+//	                                                       10     EVPN selective multicast
 //	         0x0580 mirror destination (drops)             0x4e50 NPTv6
 //	         0x05c0 Ethernet CFM                           0x8000 private VLANs
 //	         0x05e0 ring protection                        0xb000 ring protection
