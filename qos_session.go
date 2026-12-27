@@ -4,10 +4,11 @@ package main
 // router, or a plain rate, for the device of one session. RADIUS or an "aaa attribute
 // list" names it, not "service-policy", so nothing of it is in the configuration.
 //
-// A session has queues of its own (tc, planQoSTC) and an nftables table of its own at the
-// ingress and egress hooks of its device, which classifies, polices and marks. So no
-// packet passes the rules of other sessions, and thousands of sessions cost each packet
-// what one does.
+// A session has queues of its own (tc, planQoSTC). What classifies, polices and marks is
+// nftables: for what the user sends a table per session at the ingress hook of its device, for
+// what he gets chains in one table for all, which a map finds by the device (sessOutBase says
+// why not at the egress hook). So no packet passes the rules of other sessions, and thousands
+// of sessions cost each packet what one does.
 //
 // compileSess turns policies into text with a placeholder for the device. It is part of the plan
 // of the unit that has the sessions, so they follow a change of the policy. sessQoS brings the
@@ -35,6 +36,7 @@ const (
 
 	sessDev        = "@DEV@" // no device name has an @ from us
 	sessTable      = "bgprouter_sq_"
+	sessOutTable   = "bgprouter_sqout" // one for all sessions: what they get
 	sessRateMin    = 8000
 	sessQoSRetry   = 30 * time.Second
 	sessPolicyRate = "rate" // of the policy that a plain rate becomes
@@ -186,7 +188,11 @@ func compileSess(c *Config, pm *QoSPolicyMap, dir string) (h sessHalf) {
 		return h // nothing to decide per packet
 	}
 	w := &qosNftWriter{c: c}
-	top := w.policyChain(dir, &qosWhere{c: c, dir: dir, iface: sessDev, devs: []qosDev{{sessDev, 0}}}, nodes, dir == qosDirOut && qosQueued(q, pm))
+	name := dir // a table per session, or a name per session in the table of all
+	if dir == qosDirOut {
+		name = "s_" + sessDev
+	}
+	top := w.policyChain(name, &qosWhere{c: c, dir: dir, iface: sessDev, devs: []qosDev{{sessDev, 0}}}, nodes, dir == qosDirOut && qosQueued(q, pm))
 	if w.err != nil {
 		return fail(w.err.Error())
 	}
@@ -198,8 +204,10 @@ func compileSess(c *Config, pm *QoSPolicyMap, dir string) (h sessHalf) {
 		}
 		b.WriteString("  }\n")
 	}
-	// the hooks of a device know a packet's protocol, not the family of a table
-	h.Chains = strings.NewReplacer("meta nfproto ipv4", "meta protocol ip", "meta nfproto ipv6", "meta protocol ip6").Replace(b.String())
+	h.Chains = b.String()
+	if dir == qosDirIn { // the hooks of a device know a packet's protocol, not the family of a table
+		h.Chains = strings.NewReplacer("meta nfproto ipv4", "meta protocol ip", "meta nfproto ipv6", "meta protocol ip6").Replace(h.Chains)
+	}
 	h.Rule = "jump " + top
 	return h
 }
@@ -217,11 +225,12 @@ func sessRate(bps uint64, dir string) sessHalf {
 // sessWant is what the kernel should have for a device.
 type sessWant struct {
 	Index int
-	Nft   string // the table; "": none
+	Nft   string // the table for what he sends; "": none
+	Out   string // the chains for what he gets, in the table of all sessions
 	TC    string
 }
 
-func (w sessWant) empty() bool { return w.Nft == "" && w.TC == "" }
+func (w sessWant) empty() bool { return w.Nft == "" && w.Out == "" && w.TC == "" }
 
 // sessBuild puts a speed together for a device.
 func sessBuild(pols map[string]sessPolicy, u userSpeed, dev string, index int) (sessWant, error) {
@@ -253,42 +262,16 @@ func sessBuild(pols map[string]sessPolicy, u userSpeed, dev string, index int) (
 		return sessWant{}, err
 	}
 	w := sessWant{Index: index}
-	if in.Rule+out.Rule != "" {
-		var b strings.Builder
-		fmt.Fprintf(&b, "table netdev %s%s {\n%s%s", sessTable, dev, in.Chains, out.Chains)
+	if in.Rule != "" {
 		// before the flowtable (priority 0), which would forward without us
-		for _, x := range [][2]string{{"ingress", in.Rule}, {"egress", out.Rule}} {
-			if x[1] != "" {
-				fmt.Fprintf(&b, "  chain %s {\n    type filter hook %s device %s priority -150; policy accept;\n    %s\n  }\n", x[0], x[0], nftQuote(dev), x[1])
-			}
-		}
-		b.WriteString("}\n")
-		w.Nft = strings.ReplaceAll(b.String(), sessDev, dev)
+		w.Nft = strings.ReplaceAll(fmt.Sprintf("table netdev %s%s {\n%s  chain ingress {\n    type filter hook ingress device %s priority -150; policy accept;\n    %s\n  }\n}\n",
+			sessTable, dev, in.Chains, nftQuote(dev), in.Rule), sessDev, dev)
+	}
+	if out.Rule != "" {
+		w.Out = strings.ReplaceAll(out.Chains, sessDev, dev)
 	}
 	w.TC = strings.ReplaceAll(strings.Join(out.TC, "\n"), sessDev, dev)
 	return w, nil
-}
-
-// qosQueuedPorts are the ports whose received packets wait in queues (qos_ingress.go).
-func qosQueuedPorts(c *Config) (out []string) {
-	for _, t := range qosTargets(c) {
-		if t.ingress() {
-			out = append(out, t.iface)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// sessPassedBy says which traffic does not meet the rules for what a session gets. The kernel
-// runs no egress hook of any device for a packet that has been in an ifb (nf_skip_egress stays
-// set), so the session's table never sees it. The queues are tc's: they do see it.
-func sessPassedBy(pols map[string]sessPolicy, u userSpeed, ports []string) string {
-	if len(ports) == 0 || u.Out.Policy == "" || pols[u.Out.Policy].Out.Rule == "" {
-		return ""
-	}
-	return "what comes in on " + strings.Join(ports, ", ") + " does not meet the classes, police and set of policy " +
-		u.Out.Policy + ": that port has queues for received traffic"
 }
 
 // ---------------------------------------------------------------- the kernel
@@ -304,11 +287,16 @@ var sessNftTables = func() (out []string) {
 		return nil
 	}
 	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) == 3 && strings.HasPrefix(f[2], sessTable) {
+		if f := strings.Fields(l); len(f) == 3 && f[1] == "netdev" && strings.HasPrefix(f[2], sessTable) {
 			out = append(out, strings.TrimPrefix(f[2], sessTable))
 		}
 	}
 	return out
+}
+
+// sessOutLeft tells whether the table of all sessions is in the kernel; the tests replace it.
+var sessOutLeft = func() bool {
+	return exec.Command("nft", "list", "chain", "inet", sessOutTable, "post").Run() == nil
 }
 
 type sessQoS struct {
@@ -318,14 +306,16 @@ type sessQoS struct {
 	wait []chan struct{} // closed when what is wanted now has been tried
 	kick chan struct{}
 
-	run1 sync.Mutex // one pass at a time; guards have and swept
+	run1 sync.Mutex // one pass at a time; guards have, outs, base and swept
 	have map[string]sessWant
+	outs map[string]string // device -> its chains in the table of all sessions
+	base bool              // that table is there, and ours
 	// swept: what a daemon that crashed left is gone
 	swept bool
 }
 
 func newSessQoS() *sessQoS {
-	return &sessQoS{want: map[string]sessWant{}, errs: map[string]string{}, kick: make(chan struct{}, 1), have: map[string]sessWant{}}
+	return &sessQoS{want: map[string]sessWant{}, errs: map[string]string{}, kick: make(chan struct{}, 1), have: map[string]sessWant{}, outs: map[string]string{}}
 }
 
 // set says what a device should have; an empty want takes everything away. done is closed when the
@@ -386,6 +376,88 @@ func sessClear(dev string) string {
 	return "table netdev " + sessTable + dev + "\ndelete table netdev " + sessTable + dev + "\n"
 }
 
+// The rules for what a session gets hang on postrouting, not on the egress hook of its device:
+// the kernel skips that hook, whatever the device, for a packet that waited in the queues of the
+// port it came in on (the ifb leaves nf_skip_egress set). Nothing passes by postrouting on its
+// way to a session: its device is never in a flowtable. One chain finds the session by its
+// device, so the number of sessions costs nothing.
+const sessOutBase = "table inet " + sessOutTable + "\ndelete table inet " + sessOutTable + "\ntable inet " + sessOutTable + ` {
+  map sessions {
+    type ifname : verdict
+  }
+  chain post {
+    type filter hook postrouting priority srcnat + 20; policy accept;
+    oifname vmap @sessions
+  }
+}
+`
+
+func sessChains(def string) (out []string) {
+	for _, l := range strings.Split(def, "\n") {
+		if n, ok := strings.CutPrefix(l, "  chain "); ok {
+			out = append(out, strings.TrimSuffix(n, " {"))
+		}
+	}
+	return out
+}
+
+// sessOutScript replaces the chains of a device. Its chain "s_DEVICE" keeps its name, so the map
+// needs a change only when the first or the last rule comes or goes.
+func sessOutScript(dev, old, def string) string {
+	if old == def {
+		return ""
+	}
+	var b strings.Builder
+	line := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	elem := func(verb, verdict string) {
+		line("%s element inet %s sessions { %s : %s }", verb, sessOutTable, nftQuote(dev), verdict)
+	}
+	if def == "" {
+		elem("delete", "jump s_"+dev)
+	}
+	was, now := sessChains(old), sessChains(def)
+	for _, c := range was { // all are empty before one goes: they name each other
+		line("flush chain inet %s %s", sessOutTable, c)
+	}
+	if def != "" {
+		line("table inet %s {\n%s}", sessOutTable, def)
+	}
+	for _, c := range was {
+		if !slices.Contains(now, c) {
+			line("delete chain inet %s %s", sessOutTable, c)
+		}
+	}
+	if old == "" {
+		elem("add", "jump s_"+dev)
+	}
+	return b.String()
+}
+
+// load writes the tables of some devices in one transaction.
+func (s *sessQoS) load(devs []string, want map[string]sessWant) error {
+	var b, outs strings.Builder
+	for _, d := range devs {
+		b.WriteString(sessClear(d) + want[d].Nft)
+		outs.WriteString(sessOutScript(d, s.outs[d], want[d].Out))
+	}
+	if outs.Len() > 0 && !s.base {
+		b.WriteString(sessOutBase)
+	}
+	if err := qosNftLoad(b.String() + outs.String()); err != nil {
+		return err
+	}
+	s.base = s.base || outs.Len() > 0
+	for _, d := range devs {
+		if s.outs[d] = want[d].Out; s.outs[d] == "" {
+			delete(s.outs, d)
+		}
+	}
+	if s.base && len(s.outs) == 0 && qosNftLoad("delete table inet "+sessOutTable+"\n") == nil {
+		s.base = false
+	}
+	return nil
+}
+
 // pass brings the kernel in line.
 func (s *sessQoS) pass() {
 	s.run1.Lock()
@@ -403,6 +475,9 @@ func (s *sessQoS) pass() {
 	if !s.swept {
 		s.swept = true
 		stale = sessNftTables()
+		if sessOutLeft() { // of a run before this one
+			_ = qosNftLoad("delete table inet " + sessOutTable + "\n")
+		}
 	}
 	var gone, change []string
 	for dev := range s.have {
@@ -474,14 +549,8 @@ func (s *sessQoS) pass() {
 	})
 
 	// the tables
-	script := func(d string) string { return sessClear(d) + want[d].Nft }
-	each(slices.Concat(gone, change), func(devs []string) error {
-		var b strings.Builder
-		for _, d := range devs {
-			b.WriteString(script(d))
-		}
-		return qosNftLoad(b.String())
-	}, func(d string) error { return qosNftLoad(script(d)) })
+	each(slices.Concat(gone, change), func(devs []string) error { return s.load(devs, want) },
+		func(d string) error { return s.load([]string{d}, want) })
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
