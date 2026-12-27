@@ -79,6 +79,9 @@ unchanged. The change that finishes a feature updates its row here.
 | EVPN over SRv6 (RFC 9252, RFC 9819): bridge domains, segments, symmetric IRB, type 5, EVPN-VPWS ([evpn-mpls.md](evpn-mpls.md#evpn-over-srv6)) | `encapsulation srv6` in `l2vpn evpn instance N` | done; not tested with another PE implementation; spanning tree and CDP frames do not cross (the kernel's End.DX2 drops 802.3 frames) |
 | SRv6 in OSPFv3 (RFC 9513) ([srv6.md](srv6.md#ospfv3)) | `segment-routing srv6 locator NAME` in `ipv6 router ospf`, `router ospfv3` | done; no flexible algorithms in OSPFv3; reading locators and End SIDs is tested with freeRtr, which does not read those of others |
 | SRv6: global unicast in the default table | `segment-routing srv6` | no: the kernel's End.DT4 needs a VRF device; use a VRF |
+| SRv6: locators announced by an IGP in a VRF ([srv6.md](srv6.md#what-is-missing)) | - | open; the default instance announces them |
+| SRv6: flexible algorithms in OSPFv3 | - | open; use IS-IS |
+| SRv6 in BGP link state (RFC 9514), SR policies and TI-LFA with SIDs | - | open |
 | BGP link state (RFC 9552) with the segment routing attributes for MPLS (RFC 9085) from IS-IS and OSPFv2; not planned: SAFI 72 (VPN), direct and static routes as a source | `address-family link-state`, `distribute link-state` | done |
 | MPLS traffic engineering with RSVP ([mpls-te.md](mpls-te.md)): TE database in OSPFv2 and IS-IS, RSVP-TE, `autoroute announce`, link protection. Left out: inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart | `mpls traffic-eng` | done |
 | LISP ([lisp.md](lisp.md)): control plane, forwarding with eBPF in the kernel, proxies, instances in VRFs. Left out: LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal | `router lisp` | done |
