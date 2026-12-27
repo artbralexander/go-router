@@ -33,6 +33,7 @@ for l in e1 e2 c1 t1 t2; do ip link set $l up; done
 for x in "r2 p0" "r2 p1" "r3 p0" "r3 p1" "r3 c1" "h1 eth0" "h3 eth0" "sw t1" "sw t2"; do ip -n ${x% *} link set ${x#* } up; done
 ip -n h1 addr add 10.10.0.1/24 dev eth0; ip -n h3 addr add 10.10.0.3/24 dev eth0
 ip -n sw link add br0 type bridge; ip -n sw link set t1 master br0; ip -n sw link set t2 master br0
+ip -n sw link set br0 up # a bridge that is down passes nothing: no loop
 
 trunk() { printf 'interface %s\n switchport mode trunk\n switchport trunk allowed vlan 10,99\n' $1; }
 ringconf() { # PORT0 PORT1 ROLE
