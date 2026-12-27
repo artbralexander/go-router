@@ -718,11 +718,14 @@ func (m *evpnMPLS) path(pe netip.Addr, label uint32) evPath {
 // reaches: there is a labelled path to every PE that has routes for what the segment
 // serves. LDP can take much longer than the IGP and BGP.
 func (m *evpnMPLS) reaches(s *mhSeg) bool {
-	ok := func(pe netip.Addr) bool { return m.path(pe).why != evNoPath }
+	ok := func(pe netip.Addr, label uint32) bool {
+		why := m.path(pe, label).why
+		return why == "" || m.sr == nil && why != evNoPath
+	}
 	for id := range s.Access {
 		if v := m.e.vnis[id]; v != nil {
 			for pe := range v.mpls.tx {
-				if !ok(pe) {
+				if label, _, _ := v.mpls.flood(pe); !ok(pe, label) {
 					return false
 				}
 			}
@@ -730,7 +733,7 @@ func (m *evpnMPLS) reaches(s *mhSeg) bool {
 		if w := m.wires[id]; w != nil {
 			picks, _ := m.pickWire(w)
 			for _, r := range picks {
-				if !ok(r.pe) {
+				if !ok(r.pe, r.label) {
 					return false
 				}
 			}
