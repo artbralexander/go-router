@@ -12,13 +12,14 @@
 # two control cables. Counts every flooded frame at every host.
 # Run it in your private Docker daemon (AGENTS.md): bash lab/mlag/vm.sh [image]
 #   MODES="rstp mst rapid-pvst"   which spanning trees
+#   PART=switch REPEAT=5          only the peer link's failure with peer-switch, five times
 set -eu
 dir=$(cd "$(dirname "$0")" && pwd)
 . "$dir/../rstp/lib.sh"
 img=${1:-$root/vm/out/bgprouter.raw}
 work=$root/vm/stage/vpcstp.$$; mkdir -p "$work/files"
 cp "$dir"/vm/*.sh "$work/files/"
-echo "MODES='${MODES:-rstp mst rapid-pvst}'" > "$work/files/modes"
+echo "MODES='${MODES:-rstp mst rapid-pvst}' PART=${PART:-all} REPEAT=${REPEAT:-1}" > "$work/files/modes"
 cat > "$work/vpc.exp" <<'X'
 set timeout 2700
 proc boot {q} {

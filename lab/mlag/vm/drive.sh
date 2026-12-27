@@ -23,6 +23,7 @@ for mode in $MODES; do
   want 20 "$mode: d blocks its two single cables, not the bundle" "[ \$(dstate xa 10) = blocking ] && [ \$(dstate xb 10) = blocking ] && [ \$(dstate po1 10) = forwarding ]"
   chk "$mode: every broadcast arrives once" floods
 
+  if [ $PART = all ]; then
   echo "--- $mode: d is the root"
   prio d 0
   want 30 "$mode: every broadcast arrives once" "pings && floods"
@@ -68,6 +69,8 @@ for mode in $MODES; do
   power a
   want 90 "$mode: a returns" tidy
 
+  fi # PART
+
   echo "--- $mode: peer-switch"
   prio a 4096; prio b 4096
   both "vpc domain 7" "peer-switch"
@@ -80,10 +83,16 @@ for mode in $MODES; do
   B=$(lost b 10); echo "lost, of 0.1 s: $B"
   power a
   want 90 "$mode: a returns" tidy
-  sec=$(secondary); cable down peer
-  want 20 "$mode: the peer link fails: every broadcast arrives once" "! vpc_up $sec && pings && floods"
-  cable up peer
-  want 60 "$mode: the peer link is back" tidy
+  for i in $(seq $REPEAT); do
+    sec=$(secondary); watch a 10; watch b 10; sleep 1; date +%T.%N; cable down peer
+    want 20 "$mode: the peer link fails: every host reaches the others" "! vpc_up $sec && pings"
+    A=$(lost a 10); B=$(lost b 10); echo "lost, of 0.1 s: $A to a, $B to b, the secondary is $sec"
+    chk "$mode: not more than 8 s lost" "[ $A -lt 80 ] && [ $B -lt 80 ]"
+    [ $A -lt 80 ] && [ $B -lt 80 ] || for r in a b; do echo "--- $r"; on $r 'tail -n 40 /tmp/r.log' | cut -c1-220; done
+    chk "$mode: every broadcast arrives once" floods
+    cable up peer
+    want 60 "$mode: the peer link is back" tidy
+  done
   prio b 8192
   want 10 "$mode: other priorities, no peer-switch, and show vpc says why" "on a 'bgprouter cli -c \"show vpc\"' | grep -q 'peer-switch has no effect'"
   want 30 "$mode: every broadcast arrives once" "pings && floods"

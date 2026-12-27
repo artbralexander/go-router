@@ -36,7 +36,11 @@ bundle() { [ "$(grep -A1 'Active Aggregator' /proc/net/bonding/po1 >/dev/null; s
 ready() { session a && session b && vpc_up a && vpc_up b && bundle 2; }
 ip_of() { case $1 in a) echo 1 ;; b) echo 2 ;; d) echo 3 ;; esac; }
 ping_() { ip netns exec h$2 ping -c1 -W1 10.10.$2.$(ip_of $1) >/dev/null; }
-pings() { ping_ a 10 && ping_ b 10 && ping_ a 20 && ping_ b 20 && on a "ip netns exec h10 ping -c1 -W1 10.10.10.2" | grep -q ' 0% '; }
+pings() { # the last line says who does not answer
+  local r v
+  for v in 10 20; do for r in a b; do ping_ $r $v || { echo "no answer in VLAN $v from d to $r"; return 1; }; done; done
+  on a "ip netns exec h10 ping -c1 -W1 10.10.10.2" | grep -q ' 0% ' || { echo "no answer in VLAN 10 from a to b"; return 1; }
+}
 # flood FROM VLAN: 20 broadcasts reach both other hosts once, and never come back
 flood() {
   local s=$(ip_of $1) v=$2 r c w=

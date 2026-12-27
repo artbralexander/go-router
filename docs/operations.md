@@ -692,7 +692,7 @@ the other daemon is dead or frozen; and a wrong key. Sections: `links`, `peerlin
 only in the first network namespace: three virtual machines, two with a vPC domain and one with a bundle to both
 and a cable to each beside it. In the modes `rstp`, `mst` and `rapid-pvst` it counts every broadcast at every host, and what
 pings lose, while cables, the peer link, a daemon and a router fail and return, with `peer-switch` too, and looks at
-routers with different modes. `MODES=mst` runs one.
+routers with different modes. `MODES=mst` runs one, and `PART=switch REPEAT=5` only the failure of the peer link with `peer-switch`, five times.
 
 | What you see | Meaning and what to do |
 |---|---|
