@@ -1415,7 +1415,11 @@ func (c *cliCtx) showEVPNVNI() error {
 	w := c.tab()
 	fmt.Fprintln(w, "VNI\tType\tVxLAN IF\tBridge\t# MACs\t# Remote VTEPs\tRD\tImport RT\tExport RT")
 	for _, v := range vs {
-		fmt.Fprintf(w, "%d\tL2\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", v.VNI, v.VXLAN, v.Bridge, len(v.LocalMACs)+len(v.RemoteMACs),
+		typ := "L2"
+		if v.StitchedTo != 0 { // evpn_sites.go
+			typ = fmt.Sprintf("L2, joined to %d", v.StitchedTo)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", v.VNI, typ, v.VXLAN, v.Bridge, len(v.LocalMACs)+len(v.RemoteMACs),
 			len(v.RemoteVTEPs), v.RD, strings.Join(v.ImportRT, ","), strings.Join(v.ExportRT, ","))
 	}
 	w.Flush()

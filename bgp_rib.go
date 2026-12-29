@@ -1296,7 +1296,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if s.peer.cfg.discovery() {
 		return nil
 	}
-	if best.NLRI.Fam == famEVPN && !s.fabricSends(best) { // evpn_border.go
+	if best.NLRI.Fam == famEVPN && !b.evpnSends(s, best) { // evpn_border.go, evpn_sites.go
 		return nil
 	}
 	if s.peer.cfg.overlay() {

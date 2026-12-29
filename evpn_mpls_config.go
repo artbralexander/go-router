@@ -170,6 +170,11 @@ func planEVPNOver(c *Config, srv6 bool, lead *int) (*evMPLSPlan, []evIdle) {
 			}
 			vniRD[rd] = v.VNI
 		}
+		run, _ := c.stitches()
+		for vni, s := range run {
+			rd, _ := parseRD(s.RD)
+			vniRD[rd] = vni
+		}
 	}
 	for _, in := range c.EVPN.Instances {
 		if in.srv6() != srv6 {

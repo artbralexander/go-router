@@ -32,6 +32,9 @@ type gwPlan struct {
 	ACs []string
 	EVI uint32 // the instance over MPLS, if it runs
 	PWs bool   // it has a VFI
+	// evpn_sites.go: of a VNI of our fabric, the one of another that it is joined to; of that
+	// one, the VNI of ours
+	Far, Home uint32
 }
 
 // multisiteESI is the interconnect Ethernet segment of a site: type 3, with the site number
@@ -64,7 +67,9 @@ func (c *Config) bridgeOfVNI(vni uint32) *BridgeDomainConfig {
 // bridge. The ports come with SetGateways, so that they change in place.
 func (c *Config) evpnVNIs() []EVPNVNIConf {
 	out := slices.Clone(c.EVPN.VNIs)
+	far, _ := c.stitches()
 	for i := range out {
+		out[i].Stitch = far[out[i].VNI]
 		if b := c.bridgeOfVNI(out[i].VNI); b != nil {
 			out[i].BD, out[i].Bridge = b.ID, l2BridgeName(b.ID)
 		}
@@ -78,6 +83,7 @@ func planGateways(c *Config) (out []gwPlan) {
 		return nil
 	}
 	ev, _ := planEVPNMPLS(c)
+	far, _ := c.stitches()
 	for _, v := range c.EVPN.VNIs {
 		b := c.bridgeOfVNI(v.VNI)
 		if b == nil {
@@ -86,6 +92,9 @@ func planGateways(c *Config) (out []gwPlan) {
 		p := gwPlan{VNI: v.VNI, BD: b.ID, ACs: slices.Clone(b.Interfaces), PWs: b.VFI != ""}
 		if ev != nil && slices.ContainsFunc(ev.EVIs, func(x evInstPlan) bool { return x.Bridge == b.ID }) {
 			p.EVI = uint32(b.EVPNInstance)
+		}
+		if s := far[v.VNI]; s != nil {
+			p.Far = s.VNI
 		}
 		out = append(out, p)
 	}
@@ -118,6 +127,13 @@ func (e *EVPNConfig) onlySite() bool {
 func (c *Config) validateMultisite() error {
 	if e := c.EVPN; e != nil && e.Site > multisiteMaxID {
 		return fmt.Errorf("evpn multisite border-gateway %d: want 1-%d", e.Site, uint64(multisiteMaxID))
+	}
+	if c.EVPN != nil {
+		for i := range c.EVPN.VNIs {
+			if err := c.EVPN.VNIs[i].checkStitch(); err != nil {
+				return err
+			}
+		}
 	}
 	if c.L2VPN == nil {
 		return nil
@@ -173,6 +189,9 @@ func (c *Config) multisiteIdle(b *BridgeDomainConfig) string {
 	case c.EVPN.VTEP == "":
 		return "no vtep source"
 	}
+	if _, idle := c.stitches(); idle[b.VNI] != "" {
+		return "stitching: " + idle[b.VNI]
+	}
 	if b.EVPNInstance != 0 {
 		p, idle := planEVPNMPLS(c)
 		if p == nil || !slices.ContainsFunc(p.EVIs, func(x evInstPlan) bool { return x.Bridge == b.ID }) {
@@ -199,7 +218,7 @@ func (c *Config) multisiteIdle(b *BridgeDomainConfig) string {
 // evpnGlobalNode is "evpn multisite border-gateway SITE" (NX-OS).
 func evpnGlobalNode() *cliNode {
 	return kw("evpn", "Ethernet VPN",
-		kw("multisite", "Bridge domains that join a VXLAN fabric to MPLS",
+		kw("multisite", "Bridge domains that join a VXLAN fabric to MPLS or to another fabric",
 			kw("border-gateway", "This router is one of the border gateways of a site: only one of them forwards for a bridge domain",
 				param("<1-281474976710655>", "Site number, the same on every gateway between the same two sides").set(func(b *iosB, t []string) error {
 					b.evpnConf().Site = uint64(atoi64(t[3]))
@@ -232,8 +251,8 @@ const (
 var gwGroup = [6]byte{0x01, 0x80, 0xc2, 0, 0, 0x0e}
 
 const (
-	gwSideX = iota // toward VTEPs
-	gwSideM        // toward PEs
+	gwSideX = iota // toward VTEPs, with two fabrics those of the other one
+	gwSideM        // toward PEs, with two fabrics the VTEPs of ours
 )
 
 type gwProbe struct {

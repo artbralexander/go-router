@@ -12,7 +12,8 @@ import (
 )
 
 // Gateways between EVPN over VXLAN and MPLS at layer 2 (RFC 9014, RFC 8560): a bridge
-// domain with a VNI and an EVPN instance over MPLS, or a VNI and pseudowires.
+// domain with a VNI and an EVPN instance over MPLS, or a VNI and pseudowires. Two VXLAN
+// fabrics are joined by the same code: evpn_sites.go says what "MPLS" means there.
 //
 // The two instances of EVPN stay what they are; a VNI in a bridge domain has an evpnGW that
 // ties it to the other side. The kernel's bridge keeps the split horizon: the VXLAN device
@@ -173,6 +174,7 @@ type evpnMS struct {
 	peers    map[netip.Addr]bool // the other gateways of the site
 	sent     map[nlri]string
 	probed   time.Time
+	srcErr   string // evpn_sites.go
 	quit     func()
 	doubt    mhDoubt     // after a start, and after the daemon stood still
 	leased   atomic.Bool // there are gateways that others can replace
@@ -227,8 +229,17 @@ func (e *EVPN) gateways() (out []*evpnGW) {
 	return out
 }
 
+// roles are the gateways that share a role with others. One between two fabrics has it on the
+// side of the other fabric.
+func (s *evpnMS) roles() []*evpnGW {
+	return slices.DeleteFunc(s.e.gateways(), func(g *evpnGW) bool { return g.plan.Far != 0 })
+}
+
 // runGateways is the gateways' part of evpnMH.run.
 func (e *EVPN) runGateways() time.Duration {
+	if e.far != nil {
+		e.far.mh.poke() // they depend on the VTEPs of this side
+	}
 	if e.mpls == nil {
 		return e.ms.run()
 	}
@@ -245,12 +256,16 @@ func (e *EVPN) SetGateways(plans []gwPlan, site uint64) {
 	e.gates.watch(e.mh.poke)
 	e.ms.setPlan(plans, site)
 	e.mh.run()
+	e.pairFar(plans, site)
 }
 
 func (s *evpnMS) setPlan(plans []gwPlan, site uint64) {
 	if site != s.site {
 		s.withdraw()
 		s.site, s.esi = site, multisiteESI(site)
+		if s.e.home != nil {
+			s.esi = farESI(site)
+		}
 		s.ready = false
 		for _, g := range s.e.gateways() {
 			g.esi, g.born = s.esi, s.e.now()
@@ -279,7 +294,7 @@ func (s *evpnMS) setPlan(plans []gwPlan, site uint64) {
 			s.e.gates.set(p.BD, false)
 		}
 	}
-	s.leased.Store(site != 0 && len(s.e.gateways()) > 0)
+	s.leased.Store(site != 0 && len(s.roles()) > 0)
 }
 
 // pairGateways ties the VNIs in bridge domains to the instances over MPLS there. Both are
@@ -304,18 +319,22 @@ func pairGateways(x, m *EVPN) {
 		g.unpair()
 		if mv != nil {
 			g.m, g.mv, mv.gw = m, mv, g
-			// one count of moves for the bridge domain
-			for a, n := range mv.moves {
-				if g.xv.moves[a] == nil {
-					g.xv.moves[a] = n
-				}
-			}
-			mv.moves = g.xv.moves
-			g.born = x.now() // another gateway may start at the same moment
+			g.shareMoves()
 			g.sync()
 		}
 	}
 	x.mh.run()
+}
+
+// shareMoves makes one count of moves for the bridge domain.
+func (g *evpnGW) shareMoves() {
+	for a, n := range g.mv.moves {
+		if g.xv.moves[a] == nil {
+			g.xv.moves[a] = n
+		}
+	}
+	g.mv.moves = g.xv.moves
+	g.born = g.x.now() // another gateway may start at the same moment
 }
 
 // leaveGateways: the instance over MPLS stops.
@@ -339,14 +358,21 @@ func (g *evpnGW) unpair() {
 	for mac := range mv.mirror {
 		m.unmirror(mv, mac)
 	}
-	for mac := range g.xv.statics {
-		g.x.dropStatic(g.xv, mac)
+	if !g.stitched() { // there they stay with the VNI of our fabric
+		for mac := range g.xv.statics {
+			g.x.dropStatic(g.xv, mac)
+		}
 	}
 	mv.moves = map[string]*evpnMoves{}
 	for a, n := range g.xv.moves {
 		mv.moves[a] = &evpnMoves{slices.Clone(n.at), n.frozen}
 	}
-	mv.gw, g.m, g.mv = nil, nil, nil
+	if g.stitched() {
+		mv.far = nil
+	} else {
+		mv.gw = nil
+	}
+	g.m, g.mv = nil, nil
 	g.sync()
 	for _, mac := range g.macs(mv) {
 		m.selectMAC(mv, mac)
@@ -360,6 +386,8 @@ func (g *evpnGW) quiet() bool {
 	switch {
 	case g.x.ms.dp != nil && !g.joined:
 		return true
+	case g.stitched():
+		return !g.open || g.mv == nil || g.mv.gw == nil || !g.mv.gw.xon || g.x.ms.srcErr != ""
 	case g.plan.EVI != 0:
 		return !g.open || g.mv == nil
 	case g.plan.PWs:
@@ -378,8 +406,10 @@ func (g *evpnGW) forwards() bool {
 	return g.open || g.xon && g.plan.EVI == 0 && g.plan.PWs && !g.x.gates.confirmed(g.plan.BD)
 }
 
-// skips: the bridge's table is read by the instance over MPLS, or is not this side's yet.
-func (g *evpnGW) skips(v *evpnVNI) bool { return v == g.xv && (g.plan.EVI != 0 || !g.xon) }
+// skips: the bridge's table is read by the other instance, or is not this side's yet.
+func (g *evpnGW) skips(v *evpnVNI) bool {
+	return v == g.xv && (g.plan.EVI != 0 || g.stitched() || !g.xon)
+}
 
 func (g *evpnGW) bridge() string { return l2BridgeName(g.plan.BD) }
 
@@ -393,7 +423,7 @@ func (g *evpnGW) tick() {
 		return
 	}
 	fresh, err := dp.JoinBridge(g.xv, g.x.vtep)
-	if fence := g.x.ms.site != 0; err == nil && (fresh || !g.joined || g.fenced != fence) {
+	if fence := g.x.ms.site != 0 && g.plan.Far == 0; err == nil && (fresh || !g.joined || g.fenced != fence) {
 		if err = dp.Fence(g.xv, fence); err == nil {
 			g.fenced = fence
 		}
@@ -413,7 +443,9 @@ func (g *evpnGW) tick() {
 			g.x.forgetFDB(g.xv, mac)
 		}
 		for a := range g.xv.floods {
-			g.x.warn("flood add", g.x.dp.AddFlood(g.xv, a))
+			if g.floodsTo(a) {
+				g.x.warn("flood add", g.x.dp.AddFlood(g.xv, a))
+			}
 		}
 		g.x.warn("vni", dp.OpenVNI(g.xv, g.xon))
 		for _, mac := range g.macs(g.xv) {
@@ -432,6 +464,13 @@ func (g *evpnGW) sync() {
 	}
 	x, v := g.x, g.xv
 	g.xon = on
+	if v.far != nil { // first the gateway to the other fabric leaves, or joins last
+		if !on {
+			v.far.sync()
+		} else {
+			defer v.far.sync()
+		}
+	}
 	if !on {
 		// the dataplane first
 		if x.ms.dp != nil {
@@ -505,7 +544,7 @@ func (s *evpnMS) start() {
 	if now := s.e.now(); s.site != 0 {
 		s.doubt = mhDoubt{1, now, now, now.Add(doubtMax)} // the sessions may be older than the IGP's routes
 	}
-	if s.dp != nil && len(s.e.gateways()) > 0 {
+	if s.dp != nil && len(s.roles()) > 0 {
 		s.listen()
 	}
 }
@@ -522,7 +561,7 @@ func (s *evpnMS) lapse(now time.Time, old *leaseEnd, warn bool) {
 			"late", now.Sub(old.t).Round(time.Millisecond))
 	}
 	s.doubt = mhDoubt{1, now, now, now.Add(doubtMax)}
-	for _, g := range s.e.gateways() {
+	for _, g := range s.roles() {
 		g.lapsed, g.born = true, now
 		if g.open {
 			g.why = "this router stood still"
@@ -539,7 +578,7 @@ func (s *evpnMS) stood(now time.Time) {
 		return
 	}
 	s.beat.Store(&now)
-	for _, g := range s.e.gateways() {
+	for _, g := range s.roles() {
 		if !g.open {
 			g.born = now
 		}
@@ -575,6 +614,9 @@ func (s *evpnMS) stop() {
 		}
 		g.xv.gw = nil
 		s.e.gates.set(g.plan.BD, false)
+	}
+	if dp, ok := s.dp.(farSourceDataplane); ok && s.e.home != nil {
+		s.e.warn("evpn multisite", dp.SetSources(nil, false))
 	}
 	if s.quit != nil {
 		s.quit()
@@ -614,7 +656,9 @@ func (s *evpnMS) takeHeard(gws []*evpnGW, now time.Time) {
 				h = &gwHeard{}
 				g.heard[f.Router] = h
 			}
-			h.gwProbe = f.gwProbe
+			if h.gwProbe = f.gwProbe; s.e.home != nil { // the device does not tell: both are VXLAN
+				f.side = f.Side
+			}
 			h.at[f.side&1] = now
 			if f.Bye {
 				delete(g.heard, f.Router)
@@ -649,7 +693,7 @@ func (s *evpnMS) peer(a netip.Addr, vni uint32) (flags uint16, ok bool) {
 
 // run is a pass of the state machine, part of evpnMH.run. It returns when to look again.
 func (s *evpnMS) run() (next time.Duration) {
-	gws := s.e.gateways()
+	gws := s.roles()
 	if !s.started || len(gws) == 0 {
 		if len(s.sent) > 0 {
 			s.withdraw()
@@ -680,6 +724,7 @@ func (s *evpnMS) run() (next time.Duration) {
 	doubt := s.doubt.waits(s.e.mh, nil, now, func(t time.Time) { soon(t) })
 	cands, _ := s.e.mh.peersOf(s.esi)
 	s.meet(cands)
+	s.sources(gws)
 	type change struct {
 		g    *evpnGW
 		open bool
@@ -695,6 +740,9 @@ func (s *evpnMS) run() (next time.Duration) {
 		}
 		if g.plan.EVI != 0 && g.mv == nil {
 			want, able, why = false, false, fmt.Sprintf("evpn-instance %d does not run", g.plan.EVI)
+		}
+		if s.srcErr != "" {
+			want, able, why = false, false, s.srcErr
 		}
 		s.watch(g, now)
 		if g.why != why {
@@ -753,6 +801,16 @@ func (s *evpnMS) meet(cands []dfCandidate) {
 		return
 	}
 	for _, v := range s.e.sortedVNIs() {
+		if v.gw != nil && v.gw.stitched() && v.gw.hasDevice() {
+			for a := range v.floods {
+				switch {
+				case s.peers[a] && !was[a]:
+					s.e.warn("flood del", s.e.dp.DelFlood(v, a))
+				case was[a] && !s.peers[a]:
+					s.e.warn("flood add", s.e.dp.AddFlood(v, a))
+				}
+			}
+		}
 		if v.gw == nil || !v.gw.joint() {
 			continue
 		}
@@ -780,7 +838,7 @@ func (s *evpnMS) set(g *evpnGW, open bool, now time.Time) {
 
 // someone: a side still has routes of others.
 func (g *evpnGW) someone() bool {
-	return len(g.xv.floods) > 0 || g.mv != nil && len(g.mv.mpls.tx) > 0
+	return len(g.xv.floods) > 0 || g.mv != nil && len(g.mv.floods) > 0 || g.mv != nil && g.mv.mpls != nil && len(g.mv.mpls.tx) > 0
 }
 
 // vxlanAlive: there is a VTEP. Another gateway is none: it has a route for the VNI just
@@ -806,6 +864,9 @@ func (s *evpnMS) isGateway(m *EVPN, pe netip.Addr) bool {
 
 // mplsAlive: there is a PE, not a gateway, behind a working path or pseudowire.
 func (g *evpnGW) mplsAlive() bool {
+	if g.stitched() {
+		return g.mv != nil && g.siteVTEPs(g.mv) > 0
+	}
 	if g.plan.EVI == 0 && !g.plan.PWs {
 		return true
 	}
@@ -838,7 +899,7 @@ func (g *evpnGW) missing() (first netip.Addr) {
 			add(pe, up, g.x.ms.peers[pe])
 		}
 	}
-	if g.mv != nil {
+	if g.mv != nil && g.mv.mpls != nil {
 		for pe, t := range g.mv.mpls.tx {
 			add(pe, t.up, g.x.ms.isGateway(g.m, pe))
 		}
@@ -857,12 +918,15 @@ func (s *evpnMS) elect(g *evpnGW, cands []dfCandidate, waiting bool, now time.Ti
 		}
 		return false, false, "waiting to hear of the other gateways"
 	}
-	lost := ""
+	lost, noX, noM := "", "no other VTEP", "no PE"
+	if g.stitched() {
+		noX, noM = "no VTEP in the other fabric", "no other VTEP in this fabric"
+	}
 	if !g.xside.see(g.vxlanAlive(), now, soon) {
-		lost = "no other VTEP"
+		lost = noX
 	}
 	if !g.mside.see(g.mplsAlive(), now, soon) {
-		lost = orStr(lost, "no PE")
+		lost = orStr(lost, noM)
 	}
 	if g.block > 0 && now.Sub(g.blockUntil) > gwBlockMax {
 		g.block = 0
@@ -985,7 +1049,11 @@ func (s *evpnMS) advertise(gws []*evpnGW, flags map[*evpnGW]int, ready bool) {
 		want[n] = true
 		if sig := fmt.Sprint(ecs, extra); s.sent[n] != sig {
 			s.sent[n] = sig
-			s.e.bgp.SetLocal(n, &pathAttrs{Origin: originIGP, NextHop: nh, ExtCommunities: ecs}, extra)
+			a := &pathAttrs{Origin: originIGP, NextHop: nh, ExtCommunities: ecs}
+			if s.e.home != nil {
+				a.site = siteBoth
+			}
+			s.e.bgp.SetLocal(n, a, extra)
 		}
 	}
 	if s.site != 0 {
@@ -999,7 +1067,7 @@ func (s *evpnMS) advertise(gws []*evpnGW, flags map[*evpnGW]int, ready bool) {
 				add(&evpnRoute{Type: evpnEthAD, RD: g.xv.rd, ESI: s.esi, Labels: []uint32{g.xv.vni}}, e.vtep,
 					append(slices.Clone(g.xv.exportRT), l2AttrEC(uint16(fl), 0), encapVXLAN()))
 			}
-			if g.mv == nil || !ready {
+			if g.mv == nil || !ready || g.stitched() {
 				continue
 			}
 			// toward the PEs an ordinary single-active segment (RFC 9014 section 4.4)

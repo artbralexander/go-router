@@ -127,7 +127,7 @@ func (e *EVPN) hostRoute(v *evpnVNI, n nlri, a netip.Addr, p *evpnProg) {
 func (e *EVPN) bestHost(v *evpnVNI, a netip.Addr) *evpnProg {
 	var best *evpnProg
 	for _, r := range v.hroutes[a] {
-		if !e.mh.usable(v, r) || v.gw != nil && v.gw.echo(v, r) {
+		if !e.mh.usable(v, r) || v.echo(r) {
 			continue
 		}
 		if l := v.local[r.mac]; l != nil && (l.esi != r.esi || l.esi.isZero()) {

@@ -293,6 +293,7 @@ func evpnVNINodes() []*cliNode {
 		kw("default-gateway", "Default gateway of VTEPs that only bridge",
 			kw("advertise", "Advertise this router's own address with the default gateway community").set(set(func(v *EVPNVNIConf, _ []string) { v.DefaultGateway = true }))),
 		evpnMcastNode(),
+		evpnStitchNode(),
 	}
 }
 
@@ -312,7 +313,7 @@ func irbVNILines(v EVPNVNIConf) (out []string) {
 	if v.DefaultGateway {
 		out = append(out, "default-gateway advertise")
 	}
-	return append(out, mcastVNILines(v.Multicast)...)
+	return append(append(out, mcastVNILines(v.Multicast)...), stitchLines(v.Stitch)...)
 }
 
 func renderFabric(w func(int, string, ...any), sep func(), c *Config) {

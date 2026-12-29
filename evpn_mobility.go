@@ -115,6 +115,9 @@ func (e *EVPN) SetMobility(p mobilityPlan) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.mobil = p
+	if e.far != nil {
+		e.far.mobil = p.limits()
+	}
 	for _, v := range e.sortedVNIs() {
 		for mac, s := range v.statics {
 			if !slices.Contains(p.Static[v.vni], EVPNStaticMAC{mac, s.port}) {
@@ -128,6 +131,9 @@ func (e *EVPN) SetMobility(p mobilityPlan) {
 // MPLS of the same bridge domain reads the bridge's table (evpn_multisite.go).
 func (e *EVPN) staticsAt(v *evpnVNI) (*EVPN, *evpnVNI) {
 	if g := v.gw; g != nil {
+		if g.stitched() && g.mv != nil {
+			return g.m, g.mv // the ports are of the VNI of our fabric
+		}
 		return g.x, g.xv
 	}
 	return e, v
