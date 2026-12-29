@@ -3,6 +3,8 @@
 The VM image can be upgraded from the CLI, from a web server or from a file on a USB stick
 or virtual DVD. The configuration, keys, leases and console passwords come along.
 
+To upgrade without an outage, or to fix the running kernel, see [live-upgrade.md](live-upgrade.md).
+
 It works on the VM images and on machines
 [installed from the ISO](vm.md#install-on-hardware).
 
@@ -85,6 +87,8 @@ router# reload
 | `install previous` | Go back to the version in the other slot, the same way. |
 | `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
 | `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
+| `reload live`, `reload fast` | Start only the new router software while traffic goes on; start the new kernel without firmware and boot loader ([live-upgrade.md](live-upgrade.md)). |
+| `install patch SOURCE` | Fix the running kernel without a restart ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)). |
 
 `flash:` is 512 MB and holds about two images. Delete old ones when a copy fails for lack
 of space.

@@ -19,6 +19,9 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 |---|---|
 | `show version` | System hardware and software status |
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show reload live` | The last `reload live`: versions, duration, BGP sessions handed over, whether the new version was accepted ([live-upgrade.md](live-upgrade.md)) |
+| `show install patch` | Kernel live patches: kernel, state, whether they are loaded ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)) |
+| `show system mode` | Normal or maintenance mode, which protocols ask for other paths, and what still brings traffic here ([live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers)) |
 | `show software authenticity` | The keys whose signatures `install` accepts, where they come from, revoked ones, and when the running image was built ([upgrades.md](upgrades.md#signed-images)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
@@ -71,6 +74,8 @@ Exec commands of the AAA area ([aaa.md](aaa.md)), privilege 15: `clear line vty|
 With command authorization, a refused line prints `% Command authorization failed.`
 
 Exec commands of the system area ([system.md](system.md)): `clock set hh:mm:ss DAY MONTH YEAR`,
+`reload live`, `reload fast` and `install patch SOURCE [unverified]` or `install patch remove NAME`
+([live-upgrade.md](live-upgrade.md)),
 `reload in MMM|HHH:MM [REASON]`, `reload at HH:MM [DAY MONTH] [REASON]`, `reload cancel`,
 `clear logging`. They need privilege 15; at a lower privilege the prompt ends in `>`
 and `configure` is refused.
@@ -1601,8 +1606,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
-| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1` |
+| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1`; `reload` takes `fast=1` (`reload fast`) |
 | `/api/system/authenticity` | Local socket. `GET`: `required`, `built`, `keys[]` (`id`, `source`, `state`, `key`), `problem`. `POST ?action=add&key=BASE64`, `?action=revoke&id=ID`, `?action=delete&id=ID`: the `install key` commands |
+| `/api/system/live` | Local socket. `GET`: `version`, `from`, `at`, `took_ms`, `state` (`on trial`, `accepted`, `returned`), `reason`, `bgp_sessions`. `POST`: `reload live` |
+| `/api/system/livepatch` | Local socket. `GET`: `show install patch`. `POST ?source=SOURCE[&unverified=1]`: `install patch`; `?remove=NAME`: `install patch remove` |
+| `/api/system/mode` | `show system mode`: `mode` (`normal`, `maintenance`), `drained[]`, `holds[]` |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |

@@ -152,6 +152,10 @@ system had before the router turned forwarding on. `ip routing` that you configu
 not affected by those features: it stays in the configuration, and forwarding stays on,
 when the last of them is removed.
 
+`system mode maintenance` moves traffic to other routers before an upgrade, and `no system mode
+maintenance` takes it back. It is one line; no other setting changes. JSON: `system.maintenance`. See
+[live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers).
+
 `hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
 
 ## System: clock, NTP, logging, users and management access

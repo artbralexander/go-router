@@ -80,6 +80,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
+| [docs/live-upgrade.md](docs/live-upgrade.md) | Upgrading without an outage: `reload live`, kernel live patches, maintenance mode, `reload fast` |
 | [docs/releases.md](docs/releases.md) | Automatic builds on GitHub: the ISO and the upgrade package as releases |
 | [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, ACME (Let's Encrypt) with automatic renewal, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
 | [docs/aaa.md](docs/aaa.md) | AAA: RADIUS and TACACS+ method lists for the web UI and the CLI (authentication, exec and command authorization, accounting), the management VRF for SSH, `show users` and `clear line` |
@@ -391,6 +392,8 @@ Details: [docs/qos.md](docs/qos.md).
 - **Installation:** a [bootable ISO](docs/vm.md#install-on-hardware) for BIOS and UEFI machines, and
   [VM images](docs/vm.md) for Hyper-V and QEMU
 - **[Upgrades](docs/upgrades.md)** into a second system slot, with a trial boot, fallback, and optional signatures
+- **[Upgrades without an outage](docs/live-upgrade.md):** new router software while traffic goes on, kernel live
+  patches, maintenance mode for a pair of routers, and a restart that skips the firmware
 - **Time:** [NTP](docs/system.md#ntp) client and server, and [PTP](docs/ptp.md) (IEEE 1588) as ordinary or boundary clock
 - **Automation on the router:** [event manager](docs/system.md#event-manager) and [scheduled commands](docs/system.md#scheduled-commands-kron)
 - **Dataplanes:** the Linux kernel, or [VPP with DPDK](docs/vpp.md) (experimental), where the kernel forwards what VPP cannot
