@@ -43,7 +43,7 @@ type lsFlexDefs []lsFlexDef
 
 // add takes a definition, unless it is one that every receiver ignores. A second one for the
 // same algorithm counts only with merge: IS-IS splits a long one, and then the first of
-// everything counts and shared risk groups add up, as in flexDef.merge.
+// everything counts, and shared risk groups and flags add up, as in flexDef.merge.
 func (ds *lsFlexDefs) add(v []byte, subs []otlv, merge bool) {
 	if len(v) < 4 {
 		return
@@ -73,6 +73,14 @@ func (ds *lsFlexDefs) add(v []byte, subs []otlv, merge bool) {
 				}
 			}
 			d.subs[j].v = all
+		case s.t == flexSubFlags:
+			all := make([]byte, max(len(s.v), len(d.subs[j].v)))
+			for _, v := range [][]byte{s.v, d.subs[j].v} {
+				for n, b := range v {
+					all[n] |= b
+				}
+			}
+			d.subs[j].v = all
 		}
 	}
 }
@@ -83,7 +91,15 @@ func (ds lsFlexDefs) tlvs(proto uint8) (out []lsTLV) {
 		var unknown []uint16
 		for _, s := range d.subs {
 			if t := lsFlexParts[s.t]; t != 0 {
-				parts = append(parts, lsTLV{t, s.v})
+				// never empty, and flags in words of 4 octets, while IS-IS has any number of them
+				v := append(slices.Clone(s.v), make([]byte, -len(s.v)&3)...)
+				if len(v) == 0 && (t == lsTLVFlexFlags || t == lsTLVFlexExcludeSRLG) {
+					continue // says nothing
+				}
+				if len(v) == 0 {
+					v = make([]byte, 4) // no affinity
+				}
+				parts = append(parts, lsTLV{t, v})
 			} else if !slices.Contains(unknown, s.t) {
 				unknown = append(unknown, s.t)
 			}

@@ -50,7 +50,7 @@ func TestLinkStateSRv6FromISIS(t *testing.T) {
 	const me = "[N[c65000][s0000.0000.0001.00]]"
 	lsHexAttrs(t, lsAttrOf(t, db, o, "[V][L2][I0x0]"+me), map[uint16][]string{
 		lsTLVSRv6Cap: {"0000 0000"}, lsTLVSRAlgo: {"00 80"}, lsTLVNodeMSD: {"29 0a 2d 0a"},
-		lsTLVFlexDef: {"80 01 00 c8  0410 0004 00000008  0413 0001 80  0415 0004 00000005  0416 0003 02 06 4d"}})
+		lsTLVFlexDef: {"80 01 00 c8  0410 0004 00000008  0413 0004 80000000  0415 0004 00000005  0416 0003 02 06 4d"}})
 	lsHexAttrs(t, lsAttrOf(t, db, o, "[E][L2][I0x0]"+me+"[R[c65000][s0000.0000.0002.00]][L]"), map[uint16][]string{
 		lsTLVEndX: {"0005 80 00 07 00 20010db8000100400000000000000000 04e4 0004 20101000"}})
 	lsHexAttrs(t, lsAttrOf(t, db, o, "[E][L2][I0x0]"+me+"[R[c65000][s0000.0000.0003.00]][L]"), map[uint16][]string{
@@ -384,5 +384,18 @@ func TestLinkStateProducerSIDs(t *testing.T) {
 	p.tick(now.Add(time.Minute))
 	if rs, _ := b.LinkState(url.Values{"type": {"srv6-sid"}}); len(rs) != 0 {
 		t.Errorf("still there: %+v", rs)
+	}
+}
+
+// Parts of a definition that RFC 9351 does not take as an IGP may send them: flags of
+// another length than whole words, empty parts, flags in the second piece of a split one.
+func TestLinkStateFlexParts(t *testing.T) {
+	var ds lsFlexDefs
+	ds.add([]byte{128, 0, 0, 1}, []otlv{{flexSubExcludeAny, nil}, {flexSubExcludeSRLG, nil}, {flexSubFlags, []byte{0}}}, true)
+	ds.add([]byte{128, 0, 0, 1}, []otlv{{flexSubFlags, []byte{0x80, 1}}}, true)
+	ds.add([]byte{129, 0, 0, 1}, []otlv{{flexSubFlags, nil}}, true)
+	ts := ds.tlvs(lsProtoISIS2)
+	if len(ts) != 2 || !slices.Equal(ts[0].V, srHex(t, "80 00 00 01  0410 0004 00000000  0413 0004 80010000")) || !slices.Equal(ts[1].V, []byte{129, 0, 0, 1}) {
+		t.Errorf("%x", ts)
 	}
 }

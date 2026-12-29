@@ -2656,6 +2656,7 @@ directions when the session goes down. See
 | Changes arrive late | `sources`: `A change is waiting for the throttle timer` | Lower `throttle`. |
 | `No link-state attribute` in the details | Logs on the way: `malformed attribute discarded`, `link-state attribute not advertised` | A router on the way dropped it: malformed, or too large for a message. |
 | Log `link-state nlri cannot be parsed: the address family is ignored until the session is reset` | The neighbor's version | It sent link state that cannot be split into routes. The other families go on. After the neighbor is fixed: `clear ip bgp ADDRESS`. |
+| SRv6 SIDs from GoBGP are missing; `malformed link-state nlri ignored` says `its tlvs are not in ascending order` | GoBGP's version | Upgrade GoBGP to 4.12. Up to 4.11 it writes a SID before its topology, which RFC 9552 calls malformed. |
 | Log `malformed link-state nlri ignored` | `reason` in the line; `show ip bgp neighbors` counts them | The neighbor violates RFC 9552; the named routes are missing here. |
 
 The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against FRR 10.7.1, which reads link state
