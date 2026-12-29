@@ -315,6 +315,7 @@ func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool
 	b.sessions[k] = s
 	b.byDisc[s.myDisc] = s
 	s.txAt = time.Now()
+	b.resume(s, s.txAt) // bfd_live.go
 	b.redial(s, time.Now())
 	if b.running {
 		b.sessionVRF(s) // asks now, so that the first packet finds the answer

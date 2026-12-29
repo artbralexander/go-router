@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+// live upgrade (live_upgrade_linux.go)
+func liveSelf() string                                        { return "" }
+func liveFDOf(*net.TCPConn) (int, error)                      { return -1, errNotLinux }
+func liveConnOf(int) (*net.TCPConn, error)                    { return nil, errNotLinux }
+func liveExec(string, []string, []string, map[int]bool) error { return errNotLinux }
+func liveAdoptChildren()                                      {}
+
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }
 
 func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {

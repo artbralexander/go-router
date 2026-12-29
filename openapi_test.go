@@ -18,7 +18,7 @@ import (
 func everyEndpoint(t *testing.T) []apiEndpoint {
 	t.Helper()
 	e := newE2ERig(t, "router-id 1.1.1.1\nend\n")
-	withSystemAPI(e.r.webHandler(nil))
+	withSystemAPI(e.r.webHandler(nil), e.r)
 	return slices.DeleteFunc(apiRegistry.all(), func(x apiEndpoint) bool { return strings.HasPrefix(x.Path, "/test") })
 }
 
@@ -252,7 +252,7 @@ func TestOpenAPIAnswersMatchTheSchemas(t *testing.T) {
 		}
 	}
 	e := newE2ERig(t, conf)
-	h := withSystemAPI(e.r.webHandler(nil))
+	h := withSystemAPI(e.r.webHandler(nil), e.r)
 	g := &schemaGen{defs: jsonMap{}, names: map[reflect.Type]string{}}
 	n := 0
 	for _, ep := range eps {

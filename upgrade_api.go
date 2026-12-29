@@ -30,7 +30,7 @@ func (f flushWriter) Write(b []byte) (int, error) {
 const systemError = "%ERROR "
 
 // withSystemAPI adds the system endpoints to the local API handler.
-func withSystemAPI(next http.Handler) http.Handler {
+func withSystemAPI(next http.Handler, r *Router) http.Handler {
 	mux := newAPIMux()
 	mux.Handle("/", next)
 	js := func(w http.ResponseWriter, v any, err error) {
@@ -133,6 +133,12 @@ func withSystemAPI(next http.Handler) http.Handler {
 			return err
 		})
 	})
+	local("GET /api/system/live", func(w http.ResponseWriter, _ *http.Request) { js(w, liveStatus(), nil) })
+	local("POST /api/system/live", func(w http.ResponseWriter, req *http.Request) {
+		progress(w, func(out io.Writer) error {
+			return r.liveReload(req.Context(), system, out)
+		})
+	})
 	local("POST /api/system/reload", func(w http.ResponseWriter, _ *http.Request) {
 		progress(w, func(out io.Writer) error {
 			if _, err := system.running(); err != nil {
@@ -159,6 +165,8 @@ func runSystemTool(args []string) error {
 		return errors.New("usage: bgprouter system install [DISK] [--yes] | migrate | boot-check [config] | sign-image --key FILE PACKAGE")
 	}
 	switch args[0] {
+	case "live-check": // asked by the version that is to be replaced (live_upgrade.go)
+		return runLiveCheck(os.Stdin, os.Stdout)
 	case "install":
 		return runSystemInstall(args[1:], os.Stdin, os.Stdout)
 	case "image-layout":

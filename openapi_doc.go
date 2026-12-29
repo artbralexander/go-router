@@ -264,6 +264,8 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/system/install":         {Sum: "Install a system image", Query: "source! unverified older", Out: apiText{}},
 	"POST /api/system/delete":          {Sum: "Delete a system image", Query: "name!", Out: apiText{}},
 	"POST /api/system/boot-previous":   {Sum: "Boot the previous version next", Out: apiText{}},
+	"GET /api/system/live":             {Sum: "The last live upgrade", Out: LiveStatus{}},
+	"POST /api/system/live":            {Sum: "Start the installed version without interrupting forwarding", Out: apiText{}},
 	"POST /api/system/reload":          {Sum: "Restart the machine", Out: apiText{}},
 	"GET /api/ptp":                     {Sum: "PTP: the clock, its ports, masters and what sets the system clock", Out: PTPStatus{}},
 	"POST /api/ptp/step":               {Sum: "Accept the time of a PTP master that is refused because it is too far away, once", Out: ""},

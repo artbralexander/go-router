@@ -181,6 +181,10 @@ func main() {
 	defer logs.flush(logExitWait)
 
 	rolledBack := false
+	handover := takeLiveHandover() // live_upgrade.go
+	if c := handover.liveConfig(); c != nil {
+		setPending(c)
+	}
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
 	// strict: the configuration being started was just applied, so a component that
 	// fails to start rolls it back. At boot it is retried instead.
@@ -197,7 +201,8 @@ func main() {
 				logs.exit(1)
 			}
 		}
-		reload, err := run(cfg, *cfgPath, strict)
+		reload, err := run(cfg, *cfgPath, strict, handover)
+		handover = nil
 		if err != nil && fromPending {
 			slog.Error("unsaved configuration failed, going back to the previous one", "err", err)
 			revertPending(err)
@@ -290,13 +295,16 @@ func fileExists(p string) bool {
 
 // run starts the router and blocks until shutdown. reload reports that a full restart
 // was requested: the few changes that need one (see needsFullRestart).
-func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
+func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	hup := make(chan os.Signal, 1)
 	if len(sigHUP) > 0 {
 		signal.Notify(hup, sigHUP...)
 		defer signal.Stop(hup)
+	}
+	if handover != nil {
+		setLiveTunnels(handover.Tunnels, cfg)
 	}
 	r, err := startRouter(ctx, cfg, cfgPath, strict)
 	if err != nil {
@@ -305,7 +313,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	apiHandler := withSystemAPI(r.webHandler(nil))
+	apiHandler := withSystemAPI(r.webHandler(nil), r)
 	r.cliHandler.Store(&apiHandler) // commands of CLI sessions inside the daemon (cli_host.go)
 	api := &http.Server{Handler: apiHandler, ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
@@ -330,6 +338,8 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	restarting.Store(false)
 	cfgMgr(cfgPath).started(r, "boot") // configuration archive (cfgmgmt.go)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
+
+	r.liveStarted(handover)
 
 	reload := false
 loop:
@@ -357,6 +367,10 @@ loop:
 		case <-r.reload:
 			reload = true
 			break loop
+		case req := <-liveRequests:
+			if err := r.liveSwitch(req); err != nil {
+				slog.Error("live upgrade failed", "err", err)
+			}
 		case err = <-r.super.fatal:
 			slog.Error("the new configuration did not start", "err", err)
 			break loop
@@ -377,7 +391,7 @@ loop:
 				slog.Warn("graceful restart: cannot write the marker", "err", werr)
 			}
 		}
-		r.igpGracefulStop(c, cfg.API, reload) // grace LSAs (igp_gr.go)
+		r.igpGracefulStop(c, cfg.API, false) // grace LSAs (igp_gr.go)
 		grKeep(c)
 		for _, m := range r.ribs() { // from here on nothing is written any more
 			m.flushFIB()

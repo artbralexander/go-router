@@ -398,7 +398,7 @@ func cleanGRE(run l2Runner) error {
 		kinds[m.kind] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(links)) {
-		if link := links[name]; kinds[link.Kind] && link.Alias == greAlias {
+		if link := links[name]; kinds[link.Kind] && link.Alias == greAlias && !liveTunnel(name) {
 			if err := greLink(run, "delete", "dev", name); err != nil {
 				return err
 			}
@@ -454,7 +454,8 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 	return stop, nil
 }
 
-func (g *GREConfig) create(name string, run l2Runner) error {
+// make creates the device; create (live_adopt.go) may find it there.
+func (g *GREConfig) make(name string, run l2Runner) error {
 	m := g.mode()
 	if m.udp != 0 {
 		return g.createOverlay(name, run) // tunnel_l2.go

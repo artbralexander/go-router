@@ -123,7 +123,7 @@ func (g *grRestart) join(b *BGP) {
 		return
 	}
 	g.waiting[b] = true
-	b.gr, b.grWait, b.grDefer = g, true, g.restarted && b.cfg.GracefulRestart
+	b.gr, b.grWait, b.grDefer = g, true, g.restarted && (b.cfg.GracefulRestart || liveBGP.Load() != nil)
 }
 
 // seal says every instance of the startup has joined.
@@ -389,7 +389,7 @@ func (b *BGP) grCheckLocked() {
 		if s == nil {
 			return
 		}
-		if !s.grPeer {
+		if !s.grPeer && s.liveOut == nil {
 			continue // no graceful restart: nothing to wait for (RFC 4724 4.1)
 		}
 		for f := range s.families {

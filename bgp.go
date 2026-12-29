@@ -505,9 +505,14 @@ func (p *Peer) run(ctx context.Context) {
 		p.bgp.log.Warn("update-source is an address of the other family: ignored, the default source is used",
 			"peer", p.addr, "source", p.cfg.LocalAddress, "group", p.cfg.PeerGroup)
 	}
+	live := p.takeLive() // a session of the process before (bgp_live.go)
+	if live != nil {
+		go p.handleConn(live, live.live.Outbound)
+	}
 	for {
 		p.mu.Lock()
-		idle := len(p.sessions) == 0
+		idle := len(p.sessions) == 0 && live == nil
+		live = nil
 		if idle {
 			p.state = "Active"
 		}
@@ -651,8 +656,12 @@ func (p *Peer) setState(s string) {
 }
 
 func (p *Peer) handleConn(conn net.Conn, outbound bool) {
+	raw := conn
+	if c, ok := conn.(*liveConn); ok {
+		raw = c.TCPConn
+	}
 	if k := p.cfg.TCPAO; k != nil {
-		if err := checkAOConn(conn, k); err != nil {
+		if err := checkAOConn(raw, k); err != nil {
 			conn.Close()
 			p.bgp.log.Warn("TCP-AO verification failed", "peer", p.name(), "error", err)
 			return
@@ -867,6 +876,15 @@ type session struct {
 	eorOwed              bool                        // End-of-RIB kept back while the restart defers; guarded by BGP.mu
 	endNotif             atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
+	// live upgrade (bgp_live.go): the OPEN messages, what stops reader and writer, and in the
+	// new process what the previous one announced (guarded by BGP.mu)
+	sentOpen, recvOpen []byte
+	frozen             atomic.Bool
+	parked             chan struct{}
+	part               []byte
+	liveOut            map[string]bool
+	liveHeard          atomic.Int64 // the last UPDATE, Unix nanoseconds
+
 	writeMu sync.Mutex
 	sent    sentStamp // the last message that was written (evpn_lease.go)
 	heard   evHeard   // evpn_lease.go
@@ -1014,8 +1032,17 @@ func (s *session) read(timeout time.Duration) (uint8, []byte, error) {
 	} else {
 		_ = s.conn.SetReadDeadline(time.Time{})
 	}
-	typ, body, err := readBGPMessage(s.conn)
+	part := livePart{r: s.conn}
+	if s.frozen.Load() { // after the deadline was set, maybe over the past one of freeze
+		s.park(nil)
+		return 0, nil, errLiveFrozen
+	}
+	typ, body, err := readBGPMessage(&part)
 	if err != nil {
+		if s.frozen.Load() {
+			s.park(part.got)
+			return 0, nil, errLiveFrozen
+		}
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
 			return 0, nil, notif(4, 0)
@@ -1076,6 +1103,11 @@ func (s *session) run() error {
 	o, err := decodeOpen(body)
 	if err != nil {
 		return s.fail(err)
+	}
+	live, _ := s.conn.(*liveConn) // bgp_live.go
+	s.sentOpen, s.recvOpen = sentOpen, bgpMessage(bgpOpen, body)
+	if live != nil {
+		s.sentOpen = live.live.Sent
 	}
 	s.mdns = open.MDNS && string(o.Caps[mdnsCap]) == mdnsVersion
 	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
@@ -1139,8 +1171,10 @@ func (s *session) run() error {
 	if s.peer.unnum != nil && !s.extNH && s.families[famIPv4] && !s.local4.IsValid() {
 		b.log.Warn("the neighbor does not offer extended next hops (RFC 8950) and the link has no IPv4 address: no IPv4 routes are sent to it", "peer", s.peer.name())
 	}
-	if err := s.waitBFD(); err != nil {
-		return err
+	if live == nil {
+		if err := s.waitBFD(); err != nil {
+			return err
+		}
 	}
 	if err := s.peer.resolveCollision(s); err != nil {
 		_ = s.write(encodeNotification(notif(6, 7)))
@@ -1172,7 +1206,7 @@ func (s *session) run() error {
 		p.mu.Unlock()
 		return s.fail(notif(6, 2))
 	}
-	if !p.bfdReady() {
+	if live == nil && !p.bfdReady() {
 		p.mu.Unlock()
 		return s.fail(notif(6, 10))
 	}
@@ -1211,6 +1245,7 @@ func (s *session) run() error {
 			if err != nil {
 				return s.fail(err)
 			}
+			s.liveHeard.Store(time.Now().UnixNano())
 			b.bmpUpdate(s, u, body)
 			b.handleUpdate(s, u)
 		case mdnsType:

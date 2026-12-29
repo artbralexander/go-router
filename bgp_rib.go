@@ -461,6 +461,9 @@ func (b *BGP) sessionUp(s *session) {
 	b.extStart(s) // bgp_bestext.go
 	b.orfStart(s) // bgp_orf.go
 	b.sendFullTable(s)
+	if c, ok := s.conn.(*liveConn); ok {
+		b.resumed(s, c) // bgp_live.go
+	}
 	b.grCheckLocked()
 }
 

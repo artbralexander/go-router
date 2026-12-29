@@ -370,7 +370,7 @@ func TestUpgradeMigratesConfiguration(t *testing.T) {
 }
 
 func TestSystemAPIIsLocalOnly(t *testing.T) {
-	h := withSystemAPI(http.NotFoundHandler())
+	h := withSystemAPI(http.NotFoundHandler(), nil)
 	call := func(remote, header string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/system/reload", nil)
 		req.RemoteAddr = remote
