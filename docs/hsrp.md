@@ -140,7 +140,7 @@ the same priority and the same `track` lines, or let one `follow` the other.
   (ICMP redirects to virtual addresses), `standby mac-refresh`, the HSRP MIB and its
   notification, interface state advertisements (ignored on receipt).
 - GLBP is not implemented: Cisco never published its packet format, and what is public is
-  guesswork by its own account (see the [feature tracker](feature-tracker.md#gateway-redundancy)).
+  guesswork by its own account (see the [feature tracker](feature-tracker.md#not-planned)).
 
 Sources: RFC 2281; for version 2, IPv6 and MD5, which no RFC describes, the HSRP dissector of
 Wireshark (`packet-hsrp.c`), the vectors of John the Ripper (`hsrp_fmt_plug.c`), and the

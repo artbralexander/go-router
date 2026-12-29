@@ -139,7 +139,7 @@ It implements gNMI 0.8.0. A request that uses something else is refused with
 
 - Not supported: extensions (also master arbitration, commit confirmed, history), `use_models`,
   `union_replace`, origin `cli` and `openconfig`, encodings `BYTES` and `ASCII`, client certificates, gRPC reflection.
-- There are no OpenConfig models ([why](feature-tracker.md)).
+- There are no OpenConfig models ([why](feature-tracker.md#missing-parts-of-finished-features)).
 - The deprecated fields `element` of a path and `value` of an update are refused.
 - `JSON` answers are written like `JSON_IETF`: with module names, and 64-bit numbers as strings.
   Requests in `JSON` may have such numbers without quotes.
