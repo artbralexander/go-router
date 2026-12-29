@@ -25,7 +25,9 @@ func cleanHSRP() {
 	}
 	var idx []int
 	for _, i := range ifs {
-		idx = append(idx, i.Index)
+		if !liveGatewayDevice(i.Name) { // the group about to start puts its own in its place
+			idx = append(idx, i.Index)
+		}
 	}
 	cleanVMAC(idx)
 }

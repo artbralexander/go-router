@@ -466,6 +466,23 @@ func (r *Router) liveLosses() []string {
 	starts(maintainOther(c), "RIP, EIGRP or Babel")
 	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
 	starts(c.TE != nil, "RSVP-TE")
+	stops := func(on bool, what string) {
+		if on {
+			out = append(out, what+" starts again: its traffic stops until it is back")
+		}
+	}
+	stops(c.L2VPN != nil, "L2VPN (pseudowires and VPLS)")
+	stops(c.EVPN != nil && len(c.EVPN.Instances) > 0, "EVPN over MPLS or SRv6")
+	stops(c.EVPN != nil && len(c.EVPN.Segments) > 0, "EVPN multihoming")
+	stops(c.VPC != nil, "the vPC domain")
+	stops(len(macsecPorts(c)) > 0, "MACsec")
+	stops(c.LISP != nil && !c.LISP.Shutdown, "LISP")
+	stops(c.SRv6 != nil, "segment routing over IPv6")
+	stops(c.L2 != nil && c.L2.STP != nil, "spanning tree")
+	stops(c.ERPS != nil, "ring protection")
+	stops(c.Dot1x != nil, "port access control")
+	stops(len(subPorts(c)) > 0, "subscriber sessions")
+	stops(c.PIM != nil || c.PIM6 != nil, "multicast routing")
 	if c.VPDN != nil {
 		out = append(out, "L2TP sessions of users are dialed again")
 	}

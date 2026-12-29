@@ -57,6 +57,9 @@ CLI and web sessions end and can log in again at once.
 - IGPs in VRFs, RIP, EIGRP, Babel, LDP and RSVP-TE.
 - IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
 - L2TP version 2 sessions.
+- Pseudowires and VPLS, EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
+  over IPv6, spanning tree, ring protection, port access control, subscriber sessions and multicast
+  routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,
   or of the WireGuard mesh and the mDNS relay. With graceful restart on both ends the neighbor
   keeps the routes meanwhile.
