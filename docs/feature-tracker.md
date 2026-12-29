@@ -5,8 +5,8 @@ allows it, with IOS commands. This page lists what is missing next to IOS XE, an
 works is in the [README](../README.md#features); feature by feature comparisons with other
 routers are in [igp-parity.md](igp-parity.md) (FRR) and [vyos-parity.md](vyos-parity.md) (VyOS).
 
-Last reviewed on 2026-12-29, against the code. **No new features are started for now, and none is
-being built:** since 2026-12-27 only bugs are fixed.
+Last reviewed on 2026-12-29, against the code. **Features below are not started without a decision:**
+since 2026-12-27 bugs are fixed first.
 
 - [Features not started](#features-not-started)
 - [Missing parts of finished features](#missing-parts-of-finished-features)
