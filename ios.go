@@ -1601,6 +1601,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("context", "SNMP context that shows this VRF",
 				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
+	addFabricVNIGrammar(g) // evpn_fabricvni.go
 
 	// ---- router ospf
 	areaID := func(next ...*cliNode) []*cliNode {
@@ -3559,6 +3560,10 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		if v.VNI != 0 {
 			w(1, "vni %d", v.VNI)
 		}
+		if v.VNIExternal != 0 {
+			w(1, "vni %d %s", v.VNIExternal, fabricWord)
+		}
+		renderFabricRTs(w, &v) // evpn_fabricvni.go
 		if v.HostRoutes {
 			w(1, "evpn host-routes")
 		}

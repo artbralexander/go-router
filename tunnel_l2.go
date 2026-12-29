@@ -174,7 +174,7 @@ func (g *GREConfig) validateWaveB(c *Config, ic InterfaceConf, m tunnelMode, sou
 		}
 	}
 	for _, v := range c.VRFs {
-		if v.VNI != 0 && v.VNI == g.VNI && g.port() == 4789 {
+		if v.VNI != 0 && (v.VNI == g.VNI || v.externalVNI() == g.VNI) && g.port() == 4789 {
 			return fmt.Errorf("vni %d is the L3VNI of vrf %s", g.VNI, v.Name)
 		}
 	}

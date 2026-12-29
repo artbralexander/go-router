@@ -11,8 +11,11 @@
 # routes and the other's again: the loop that D-PATH has to stop. The host N behind a, b
 # and pe is 10.N.0.10 and 2001:db8:N::10.
 #
+# VRF blue has another L3VNI in each fabric: 5010 at a, 6010 at b, and both at the gateways.
+# Its hosts are 10.1N.0.10, and 10.2N.0.10 in a layer 2 VNI of the leaf; IPv6 likewise.
+#
 # Run from the repo root in your private Docker daemon, after the lab image is built:
-#   bash lab/evpngw/verify.sh [--section fabrics,vpn,...] [--list]
+#   bash lab/evpngw/verify.sh [--section fabrics,vnis,vpn,...] [--list]
 # KEEP=1 leaves it up; BIN=/path/to/bgprouter runs that static binary instead of the
 # image's. Without kernel MPLS (WSL2) the traffic to pe is skipped.
 export MSYS_NO_PATHCONV=1
@@ -68,21 +71,24 @@ up() {
 diag() {
   local n
   for n in g1 g2; do diag_gorouter "$1" egw-$n bgp evpn
-    dump "$1/egw-$n.gw.txt" docker exec egw-$n bgprouter cli -c "show bgp l2vpn evpn" -c "show bgp vpnv4" -c "show ip bgp vrf red" -c "show ip bgp vrf red 10.1.0.0/24" -c "show ip bgp vrf red 10.2.0.0/24" -c "show ip route vrf red" -c "show ip route"
-    dump "$1/egw-$n.gw.txt" docker exec egw-$n sh -c 'ip route show vrf red; ip -6 route show vrf red; ip neigh; bridge fdb; ip -f mpls route'; done
+    dump "$1/egw-$n.gw.txt" docker exec egw-$n bgprouter cli -c "show bgp l2vpn evpn" -c "show bgp vpnv4" -c "show ip bgp vrf red" -c "show ip bgp vrf red 10.1.0.0/24" -c "show ip bgp vrf red 10.2.0.0/24" -c "show ip route vrf red" -c "show ip route" -c "show vrf detail" -c "show ip bgp vrf blue" -c "show ip route vrf blue" -c "show ipv6 route vrf blue"
+    dump "$1/egw-$n.gw.txt" docker exec egw-$n sh -c 'ip route show vrf red; ip -6 route show vrf red; ip route show vrf blue; ip -6 route show vrf blue; ip -s link; ip neigh; bridge fdb; ip -f mpls route'; done
   for n in a b pe; do diag_frr "$1" egw-$n
-    dump "$1/egw-$n.gw.txt" docker exec egw-$n vtysh -c "show bgp l2vpn evpn" -c "show bgp ipv4 vpn" -c "show ip route vrf red" -c "show ipv6 route vrf red" -c "show ip route" -c "show evpn vni detail"
+    dump "$1/egw-$n.gw.txt" docker exec egw-$n vtysh -c "show bgp l2vpn evpn" -c "show bgp ipv4 vpn" -c "show ip route vrf red" -c "show ipv6 route vrf red" -c "show ip route" -c "show evpn vni detail" -c "show ip route vrf blue" -c "show ipv6 route vrf blue"
     dump "$1/egw-$n.gw.txt" docker exec egw-$n sh -c 'ip route show vrf red; ip neigh; bridge fdb; ip -f mpls route'; done
 }
 num() { case $1 in a) echo 1 ;; b) echo 2 ;; pe) echo 3 ;; esac; }
 ping4() { x "$1" ip netns exec host ping -c2 -i0.2 -W1 "10.$(num "$2").0.10"; }
 ping6() { x "$1" ip netns exec host ping -6 -c2 -i0.2 -W1 "2001:db8:$(num "$2")::10"; }
+# VRF blue: FROM TO HOST(blue|svi) 1|2 (10.1N or 10.2N) [COUNT]
+bping4() { x "$1" ip netns exec "$3" ping -c"${5:-2}" -i0.2 -W1 "10.$4$(num "$2").0.10"; }
+bping6() { x "$1" ip netns exec "$3" ping -6 -c2 -i0.2 -W1 "2001:db8:$4$(num "$2")::10"; }
 detail() { x "$1" vtysh -c "show bgp l2vpn evpn route detail type prefix"; }
-# event NAME LIMIT-LOST FROM TO COMMAND...: 100 pings a second for 14 s while COMMAND runs
+# [NS=blue] event NAME LIMIT-LOST FROM TO COMMAND...: 100 pings a second for 14 s while COMMAND runs
 event() {
   local name=$1 limit=$2 from=$3 to=$4 out tx rx; shift 4
   out=$LAB_OUT/event-$(printf %s "$name" | tr -c 'a-z0-9' -).txt
-  x "$from" ip netns exec host ping -q -c1400 -i0.01 -W1 "10.$(num "$to").0.10" > "$out" 2>&1 & local job=$!
+  x "$from" ip netns exec "${NS:-host}" ping -q -c1400 -i0.01 -W1 "10.${NS:+1}$(num "$to").0.10" > "$out" 2>&1 & local job=$!
   sleep 3; "$@" >/dev/null 2>&1; wait $job
   tx=$(sed -nE 's/^([0-9]+) packets transmitted.*/\1/p' "$out"); rx=$(sed -nE 's/.*, ([0-9]+) (packets )?received.*/\1/p' "$out")
   measure "$name, $from to $to" "$((${tx:-0} - ${rx:-0})) lost" "of ${tx:-0}, 100 a second"
@@ -119,6 +125,51 @@ section loop "routes that come back" && {
     check "$g prefers the original" has $g "best \(Domain Path\)" "show ip bgp vrf red 10.2.0.0/24"
   done
   wait_for 30 "the tables are at rest" quiet
+}
+section vnis "another L3VNI in each fabric" && {
+  both_() { local r; r=$(x "$1" vtysh -c "show ip route vrf blue $2"); echo "$r"; grep -q "10.0.0.11[, ]" <<<"$r" && grep -q "10.0.0.12[, ]" <<<"$r"; }
+  wait_for 90 "a has b's prefix from both gateways" both_ a 10.12.0.0/24
+  wait_for 30 "and b a's" both_ b 10.11.0.0/24
+  for p in "a b" "b a"; do
+    wait_for 60 "${p% *}'s host reaches ${p#* }'s" bping4 $p blue 1
+    wait_for 30 "IPv6" bping6 $p blue 1
+  done
+  for g in g1 g2; do
+    for f in "" "-6 "; do
+      if [ -z "$f" ]; then p1=10.11.0.0/24 p2=10.12.0.0/24 v=; else p1=2001:db8:11::/64 p2=2001:db8:12::/64 v=::ffff:; fi
+      wait_for 30 "$g sends to a with VNI 5010 ($p1)" kern $g "$p1 .*via ${v}10.0.0.1 dev l3br5010" "ip ${f}route show vrf blue"
+      wait_for 30 "$g sends to b with VNI 6010 ($p2)" kern $g "$p2 .*via ${v}10.0.0.2 dev l3br6010" "ip ${f}route show vrf blue"
+    done
+    check "$g: show vrf detail" has $g "Fabric-external L3VNI 6010, EVPN RD 10.0.0.1[12]:6010" "show vrf detail"
+    wait_for 30 "$g hears b's prefix from the other gateway, through a, with the domain it left" has $g "Domain path: 65000:2 \(EVPN\)" "show ip bgp vrf blue 10.12.0.0/24"
+    check "$g prefers the original" has $g "best \(Domain Path\)" "show ip bgp vrf blue 10.12.0.0/24"
+  done
+  check "a sees nothing of b's VNI" novty a "RT:65000:6010" "show bgp l2vpn evpn"
+  check "b sees nothing of a's VNI" novty b "RT:65000:5010" "show bgp l2vpn evpn"
+  # what the kernels of the gateways carried
+  carried() { local n=0 g i; for g in g1 g2; do for i in rx tx; do n=$((n + $(x $g cat "/sys/class/net/l3vx$1/statistics/${i}_packets"))); done; done; echo $n; }
+  was5=$(carried 5010); was6=$(carried 6010)
+  check "20 pings from a to b" bping4 a b blue 1 20
+  used() { local n; n=$(($(carried "$1") - $2)); echo "$n packets with VNI $1"; [ $n -ge 40 ]; }
+  check "in and out with VNI 5010 on a's side" used 5010 "$was5"
+  check "and with VNI 6010 on b's" used 6010 "$was6"
+  # hosts in a layer 2 VNI, once they have spoken
+  for n in a b; do sh_ $n "ip netns exec svi ping -c2 -W1 10.2$(num $n).0.1; ip netns exec svi ping -6 -c2 -W1 2001:db8:2$(num $n)::1" >/dev/null; done
+  for g in g1 g2; do
+    wait_for 30 "$g has a's host from its type 2 route" kern $g "10.21.0.10 .*via 10.0.0.1 dev l3br5010" "ip route show vrf blue"
+    wait_for 30 "and b's, of the other fabric" kern $g "10.22.0.10 .*via 10.0.0.2 dev l3br6010" "ip route show vrf blue"
+    wait_for 30 "IPv6" kern $g "2001:db8:22::10 .*via ::ffff:10.0.0.2 dev l3br6010" "ip -6 route show vrf blue"
+  done
+  wait_for 30 "b has the way to a's host from the gateways" vty b "10.0.0.1[12][, ]" "show ip route vrf blue 10.21.0.10/32"
+  wait_for 30 "and a to b's" vty a "10.0.0.1[12][, ]" "show ip route vrf blue 10.22.0.10/32"
+  wait_for 30 "these hosts reach each other" bping4 a b svi 2
+  wait_for 30 "IPv6" bping6 b a svi 2
+  NS=blue event "g1 loses its link to b in blue" 300 a b x g1 ip link set eth1 down
+  wait_for 30 "g1 reaches b through g2, with their fabric's VNI" kern g1 "10.12.0.0/24 .*via 10.0.0.12 dev l3br5010" "ip route show vrf blue"
+  x g1 ip link set eth1 up
+  wait_for 60 "and directly again" kern g1 "10.12.0.0/24 .*via 10.0.0.2 dev l3br6010" "ip route show vrf blue"
+  wait_for 60 "for a too" both_ a 10.12.0.0/24
+  wait_for 60 "and b" both_ b 10.11.0.0/24
 }
 section vpn "a VXLAN fabric and an MPLS VPN" && {
   wait_for 90 "pe has a's prefix from a gateway" vty pe "10.1.0.0/24" "show ip route vrf red"
@@ -158,6 +209,13 @@ section config "taking it back" && {
   conf g1 "router bgp 65011" "address-family l2vpn evpn" "neighbor 10.100.21.1 peer-type fabric-external" "address-family vpnv4" "import l2vpn evpn re-originate" >/dev/null
   wait_for 30 "and on again" ping4 a b
   wait_for 30 "for pe too" vty pe "10.1.0.0/24" "show ip route vrf red"
+  event "blue loses its second L3VNI, red" 5 a b conf g1 "vrf definition blue" "no vni 6010 fabric-external"
+  wait_for 20 "b has no way through g1 to a's blue any more" novty b "10.0.0.11[, ]" "show ip route vrf blue 10.11.0.0/24"
+  nodev() { ! x g1 ip link show l3br6010; }
+  check "and its device is gone" nodev
+  conf g1 "vrf definition blue" "vni 6010 fabric-external" >/dev/null
+  wait_for 60 "and on again" bping4 a b blue 1
+  wait_for 60 "with the hosts of the other fabric" kern g1 "10.22.0.10 .*dev l3br6010" "ip route show vrf blue"
   clean_log() { logs g1 | none "level=ERROR|panic|level=WARN.*(malformed|fib|vrf|evpn)"; }
   check "g1 log: no errors" clean_log
 }

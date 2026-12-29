@@ -230,7 +230,7 @@ func TestVRFImportType5(t *testing.T) {
 	if got == nil || got.Encap != "vxlan" || got.VNI != 5000 || !got.Onlink || got.Ifindex != 7 || got.NextHop != ip("2.2.2.2") {
 		t.Fatalf("type-5 route %+v", got)
 	}
-	if r.m.rmacRef[rmacKey{"blue", ip("2.2.2.2"), rmac.String()}] != 1 {
+	if r.m.rmacRef[rmacKey{"blue", 5000, ip("2.2.2.2"), rmac.String()}] != 1 {
 		t.Fatalf("rmac refs %v", r.m.rmacRef)
 	}
 	r.global.withdrawPath(r.pe, n)

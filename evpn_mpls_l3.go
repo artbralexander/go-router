@@ -141,6 +141,9 @@ func (m *VRFs) wantsMPLS(v *VRF, best *bgpPath, p netip.Prefix, field uint32, ho
 // so the VRF is told by its route targets.
 func (m *VRFs) movedSince(v *VRF, a netip.Addr, seq uint32) bool {
 	for n, best := range m.hosts[a] {
+		if best.src.peer.externalFabric() {
+			continue
+		}
 		if r, err := evpnFromKey(n.EVPN, best.extra); err != nil || len(r.Labels) < 2 || !mplsEncap(best.Attrs.ExtCommunities) || !rtMatch(best.Attrs.ExtCommunities, v.p.importRT) {
 			continue
 		}

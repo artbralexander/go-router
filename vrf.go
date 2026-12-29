@@ -53,6 +53,8 @@ type VRF struct {
 	idx   int // VRF device
 	brIdx int // L3VNI bridge
 	vxIdx int
+	brExt int // those of the second L3VNI (evpn_fabricvni.go)
+	vxExt int
 	rmac  net.HardwareAddr
 	mrib  *MainRIB
 	bgp   *BGP
@@ -69,6 +71,7 @@ type VRF struct {
 type importedRoute struct {
 	prefix netip.Prefix
 	pe     netip.Addr
+	vni    uint32       // EVPN: of the device it leaves through
 	rmac   string       // non-empty for EVPN (holds a router MAC reference)
 	sidNet netip.Prefix // SRv6: the locator of its SID (srv6_vrf.go)
 }
@@ -84,6 +87,7 @@ type leakEvent struct {
 
 type rmacKey struct {
 	vrf  string
+	vni  uint32
 	vtep netip.Addr
 	rmac string
 }
@@ -142,7 +146,9 @@ func (m *VRFs) add(v *VRF) {
 	if v.bgp != nil {
 		v.bgp.onBest = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{vrf: v, n: n, best: best}) }
 		p := v.p
-		v.bgp.ownRD = func(rd routeDist) bool { return p.vpn && rd == p.rd || v.cfg.VNI != 0 && rd == p.evpnRD }
+		v.bgp.ownRD = func(rd routeDist) bool {
+			return p.vpn && rd == p.rd || v.cfg.VNI != 0 && rd == p.evpnRD || p.fabric != nil && rd == p.fabric.rd
+		}
 	}
 	m.global.rtcVRF(v.p.importRT, 1)
 	m.listMu.Lock()
@@ -268,6 +274,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		if v.cfg.VNI != 0 {
 			m.global.RemoveLocal(t5)
 		}
+		m.exportFabric(v, n, nil)
 		m.exportType5(v, n, nil)
 	}
 	// imported paths are not exported again (no transit between PEs); paths
@@ -307,10 +314,14 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		a.ExtCommunities = append(a.ExtCommunities, m.mvpn[mvVRFFam{v.name, n.Fam == famIPv6}]...) // mvpn.go
 		m.global.SetLocal(v.vpnNLRI(n), a, mplsLabelField(v.p.label, true))
 	}
-	if v.cfg.VNI != 0 && !toEVPN {
+	second := v.p.fabric != nil // the other fabrics get the route of exportFabric
+	if v.cfg.VNI != 0 && (!toEVPN || second && r.a.fabric == fabricExternal) {
 		m.global.RemoveLocal(t5)
 	} else if v.cfg.VNI != 0 && m.vtep.IsValid() {
 		a := r.a.clone()
+		if second {
+			a.fabric = fabricInternal
+		}
 		setRouteTargets(a, v.p.evpnExportRT)
 		a.ExtCommunities = append(a.ExtCommunities, encapVXLAN(), routerMACComm(v.rmac))
 		a.NextHop, a.LinkLocal = m.vtep, netip.Addr{}
@@ -322,6 +333,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	if !toEVPN {
 		r.a = nil
 	}
+	m.exportFabric(v, n, r.a)
 	m.exportType5(v, n, r.a)
 }
 
@@ -362,6 +374,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		key += " backup"
 	}
 	evpn := n.Fam == famEVPN
+	external := evpn && best != nil && best.src != nil && best.src.peer.externalFabric()
 	rd := n.RD
 	var prefix netip.Prefix
 	var vni uint32
@@ -417,16 +430,19 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 					sid, want = s, s.IsValid()
 				}
 			} else if v.byGateway(gw, vni) {
-				want = rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT)
-			} else if want = vni != 0 && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
-				rtMatch(best.Attrs.ExtCommunities, v.p.evpnImportRT); want && host != nil {
-				want = v.hostRoutes && vni == v.cfg.VNI && !m.local.has(v.name, prefix.Addr())
+				want = rtMatch(best.Attrs.ExtCommunities, v.evpnTargets(external))
+			} else if want = vni != 0 && v.takesVNI(vni) && rmac != nil && !otherVTEP(m.vtep, best.Attrs.NextHop.Unmap()) &&
+				rtMatch(best.Attrs.ExtCommunities, v.evpnTargets(external)); want && host != nil {
+				want = v.hostRoutes && v.ownVNI(vni) && !m.local.has(v.name, prefix.Addr())
 			}
 		} else if want {
 			want = len(labels) > 0 && rtMatch(best.Attrs.ExtCommunities, v.p.importRT)
 			if s, srv6 := m.srv6Import(n, best); want && srv6 { // srv6_vrf.go
 				sid, want = s, s.IsValid()
 			}
+		}
+		if host != nil && external && v.p.fabric == nil {
+			want = false // evpn_fabricvni.go
 		}
 		wgIndex := 0
 		if want && best.src.peer.cfg.overlay() {
@@ -456,8 +472,8 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 			continue
 		}
 		info := &vpnImport{From: n.String(), RD: rd, Peer: best.src.peer, PE: best.Attrs.NextHop, Labels: labels, VNI: vni,
-			Fam: n.Fam, External: evpn && best.src.peer.externalFabric(),
-			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
+			Fam: n.Fam, External: external,
+			Ifindex: v.l3dev(vni).br, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
 			EBGP: !best.src.peer.ibgp}
 		if sid.IsValid() {
 			info.SID, info.Labels = sid, nil
@@ -479,7 +495,7 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		if evpn && v.cfg.VNI != 0 && v.byGateway(gw, vni) {
 			info.Gateway, info.VNI, info.Ifindex = gw, 0, 0
 		} else if evpn && v.cfg.VNI != 0 {
-			info.RMAC, ir.rmac = rmac.String(), rmac.String()
+			info.RMAC, ir.rmac, ir.vni = rmac.String(), rmac.String(), v.l3dev(vni).vni
 			m.refRMAC(v, ir) // before releasing the old one: never flap a shared entry
 		}
 		if had {
@@ -497,11 +513,12 @@ func (m *VRFs) refRMAC(v *VRF, ir importedRoute) {
 	if ir.rmac == "" {
 		return
 	}
-	k := rmacKey{v.name, ir.pe, ir.rmac}
+	k := rmacKey{v.name, ir.vni, ir.pe, ir.rmac}
 	m.rmacRef[k]++
 	if m.rmacRef[k] == 1 && m.dp != nil {
 		mac, _ := net.ParseMAC(ir.rmac)
-		if err := m.dp.AddRMAC(v.brIdx, v.vxIdx, ir.pe, mac); err != nil {
+		dev := v.l3dev(ir.vni)
+		if err := m.dp.AddRMAC(dev.br, dev.vx, ir.pe, mac); err != nil {
 			m.log.Warn("router mac", "vrf", v.name, "vtep", ir.pe, "rmac", ir.rmac, "err", err)
 		}
 	}
@@ -512,14 +529,15 @@ func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
 	if ir.rmac == "" {
 		return
 	}
-	k := rmacKey{v.name, ir.pe, ir.rmac}
+	k := rmacKey{v.name, ir.vni, ir.pe, ir.rmac}
 	if m.rmacRef[k]--; m.rmacRef[k] > 0 {
 		return
 	}
 	delete(m.rmacRef, k)
 	if m.dp != nil {
 		mac, _ := net.ParseMAC(ir.rmac)
-		_ = m.dp.DelRMAC(v.brIdx, v.vxIdx, ir.pe, mac)
+		dev := v.l3dev(ir.vni)
+		_ = m.dp.DelRMAC(dev.br, dev.vx, ir.pe, mac)
 	}
 }
 
@@ -746,19 +764,20 @@ func (m *VRFs) watchTransport(ctx context.Context, changed <-chan struct{}) {
 // ---------------------------------------------------------------- status
 
 type VRFStatus struct {
-	Name       string   `json:"name"`
-	Table      uint32   `json:"table"`
-	Interfaces []string `json:"interfaces,omitempty"`
-	RD         string   `json:"rd,omitempty"`
-	ImportRT   []string `json:"import_rt,omitempty"`
-	ExportRT   []string `json:"export_rt,omitempty"`
-	Label      uint32   `json:"label,omitempty"`
-	VNI        uint32   `json:"vni,omitempty"`
-	EVPNRD     string   `json:"evpn_rd,omitempty"`
-	RouterMAC  string   `json:"router_mac,omitempty"`
-	Routes     int      `json:"routes"`
-	Imported   int      `json:"imported"`
-	Neighbors  int      `json:"bgp_neighbors"`
+	Name       string           `json:"name"`
+	Table      uint32           `json:"table"`
+	Interfaces []string         `json:"interfaces,omitempty"`
+	RD         string           `json:"rd,omitempty"`
+	ImportRT   []string         `json:"import_rt,omitempty"`
+	ExportRT   []string         `json:"export_rt,omitempty"`
+	Label      uint32           `json:"label,omitempty"`
+	VNI        uint32           `json:"vni,omitempty"`
+	EVPNRD     string           `json:"evpn_rd,omitempty"`
+	RouterMAC  string           `json:"router_mac,omitempty"`
+	Fabric     *VRFFabricStatus `json:"fabric_external,omitempty"` // the second L3VNI (evpn_fabricvni.go)
+	Routes     int              `json:"routes"`
+	Imported   int              `json:"imported"`
+	Neighbors  int              `json:"bgp_neighbors"`
 }
 
 func rtStrings(rts []uint64) []string {
@@ -774,7 +793,7 @@ func (m *VRFs) Status(ifaces []InterfaceConf) []VRFStatus {
 	defer m.mu.Unlock()
 	var out []VRFStatus
 	for _, v := range m.list() {
-		s := VRFStatus{Name: v.name, Table: v.p.table, VNI: v.cfg.VNI, Imported: len(v.imported)}
+		s := VRFStatus{Name: v.name, Table: v.p.table, VNI: v.cfg.VNI, Imported: len(v.imported), Fabric: v.fabricStatus()}
 		if v.mrib != nil {
 			s.Routes = len(v.mrib.Selected())
 		}
@@ -898,6 +917,7 @@ func (m *VRFs) ribs() (out []*MainRIB) {
 func (m *VRFs) remove(v *VRF) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.syncFabricHosts() // when v is no longer in the list
 	if v.bgp != nil {
 		v.bgp.mu.Lock()
 		v.bgp.onBest = nil

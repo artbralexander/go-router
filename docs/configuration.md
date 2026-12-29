@@ -2046,6 +2046,8 @@ vrf definition NAME
  rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ vni N fabric-external             ! the L3VNI of the fabrics of peer-type fabric-external neighbors (vrf-vpn.md)
+ route-target both|import|export ASN:NN fabric-external   ! their route targets (default: those above)
  evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
  table N                           ! kernel table (default 1001, 1002, ...: vrf-vpn.md, Table numbers)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
@@ -2063,6 +2065,20 @@ vrf definition NAME
 [vrf-vpn.md](vrf-vpn.md) explains how VRFs work, [mvpn.md](mvpn.md) multicast between the sites
 of a VPN. The three `mdt` lines, `ip multicast-routing vrf NAME` and `address-family ipv4 mvpn` in
 `router bgp` belong together; `show mvpn` says what is missing.
+
+A border gateway whose fabrics have different L3VNIs for the VRF
+([vrf-vpn.md](vrf-vpn.md#another-l3vni-in-the-other-fabric)):
+
+```
+vrf definition red
+ vni 5000
+ route-target both 65001:5000
+ vni 6000 fabric-external
+ route-target both 65002:6000 fabric-external
+```
+
+`no vni` without a number removes both VNIs, and `no vni 6000 fabric-external` only the second. JSON: `vni_external`,
+`route_targets_external`, `import_rt_external`, `export_rt_external`.
 
 Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
 `ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
