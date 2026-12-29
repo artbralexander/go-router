@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -164,13 +165,29 @@ func (a *allowList) bfd() {
 	}
 }
 
+// ifAddrs lists the configured IPv4 addresses in a VRF ("": the default table), which
+// OSPF's network statements select interfaces by.
+func (c *Config) ifAddrs(vrf string) (out []ifAddr) {
+	for _, ic := range c.Interfaces {
+		if ic.VRF != vrf {
+			continue
+		}
+		for _, s := range ic.Addresses {
+			if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is4() {
+				out = append(out, ifAddr{ic.Name, p})
+			}
+		}
+	}
+	return out
+}
+
 func (a *allowList) protocols() {
 	c := a.c
 	var ospf, ospf6 []string
 	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)
 		if o := in.OSPF; o != nil {
-			for _, i := range o.Interfaces {
-				if !i.Passive {
+			for _, i := range expandNetworks(o, c.ifAddrs(in.VRF)).Interfaces {
+				if !i.Passive && !slices.Contains(ospf, i.Name) {
 					ospf = append(ospf, i.Name)
 				}
 			}
