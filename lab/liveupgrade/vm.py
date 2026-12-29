@@ -183,6 +183,8 @@ def main():
     check("a version that cannot run does not take over", "Took over" not in out and vm.sh("pidof bgprouter") == pid, out)
     check("and costs nothing: " + p.text(), p.lost == 0)
     vm.p.sendline("reboot")
+    for _ in range(2):  # into the trial, which offers a login too, and out of it by itself
+        vm.p.expect("reboot: Restarting system", timeout=600)
     vm.login()
     vm.wait("the old version is still the default", "bgprouter cli -c 'show boot'", "did not come up", 90)
     vm.wait("the patch is there after a restart", "cat /proc/version", "live patched")

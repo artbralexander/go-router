@@ -324,7 +324,7 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 	for _, f := range fams {
 		s.enqueue(encodeRouteRefresh(f))
 	}
-	s.liveHeard.Store(time.Now().UnixNano())
+	s.liveHeard.Store(sinceStart(time.Now()))
 	go func() {
 		t := time.NewTicker(liveQuiet / 10)
 		defer t.Stop()
@@ -339,7 +339,7 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 				b.mu.Unlock()
 				return
 			}
-			if time.Since(time.Unix(0, s.liveHeard.Load())) > liveQuiet {
+			if time.Duration(sinceStart(time.Now())-s.liveHeard.Load()) > liveQuiet {
 				for _, f := range fams {
 					if !s.eorIn[f] {
 						b.grEOR(s, f)

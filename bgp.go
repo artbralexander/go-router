@@ -883,7 +883,7 @@ type session struct {
 	parked             chan struct{}
 	part               []byte
 	liveOut            map[string]bool
-	liveHeard          atomic.Int64 // the last UPDATE, Unix nanoseconds
+	liveHeard          atomic.Int64 // the last UPDATE (sinceStart)
 
 	writeMu sync.Mutex
 	sent    sentStamp // the last message that was written (evpn_lease.go)
@@ -1245,7 +1245,7 @@ func (s *session) run() error {
 			if err != nil {
 				return s.fail(err)
 			}
-			s.liveHeard.Store(time.Now().UnixNano())
+			s.liveHeard.Store(sinceStart(time.Now()))
 			b.bmpUpdate(s, u, body)
 			b.handleUpdate(s, u)
 		case mdnsType:
