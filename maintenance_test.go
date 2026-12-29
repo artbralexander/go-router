@@ -6,6 +6,7 @@ import (
 )
 
 const maintenanceConf = `hostname r1
+router-id 192.0.2.1
 system mode maintenance
 !
 interface eth0
@@ -52,7 +53,8 @@ func TestMaintenanceMode(t *testing.T) {
 // OSPFv3 instances of "router ospfv3" are resolved ones; the overlay must reach them, and
 // VRFs.
 func TestMaintenanceModeEverywhere(t *testing.T) {
-	c, err := parseIOS(`vrf definition red
+	c, err := parseIOS(`router-id 192.0.2.1
+vrf definition red
  rd 64500:1
  address-family ipv4
 !
@@ -60,7 +62,7 @@ system mode maintenance
 interface eth0
  ipv6 address 2001:db8::1/64
  ospfv3 1 ipv6 area 0
- isis
+ ip router isis
 !
 interface eth1
  vrf forwarding red

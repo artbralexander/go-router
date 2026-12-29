@@ -153,7 +153,7 @@ func TestComplete(t *testing.T) {
 		{"s", "show ", nil},
 		{"SH", "show ", nil},
 		{"show ip bgp su", "show ip bgp summary ", nil},
-		{"show i", "show i", []string{"interfaces", "inventory", "ip", "ipv6", "isis"}},
+		{"show i", "show i", []string{"install", "interfaces", "inventory", "ip", "ipv6", "isis"}},
 		{"show ip", "show ip ", nil},
 		{"t", "t", []string{"terminal", "test", "traceroute"}},
 		{"show zzz", "show zzz", nil},

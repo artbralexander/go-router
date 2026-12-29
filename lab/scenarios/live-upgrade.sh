@@ -1,14 +1,14 @@
 #!/bin/bash
 # Scenario: what a change of the daemon costs the traffic, per feature. Hosts send a ping
 # every 10 ms through a router (static, OSPF, BGP, GRE, WireGuard, VRF, switch, SVI, VXLAN,
-# EVPN) while its daemon is replaced. The other router keeps running.
+# EVPN, NAT, VRRP, HSRP, PPPoE) while its daemon is replaced. The other router keeps running.
 #
 # Runs in the bgplab-qa image (lab/scenarios/run.sh live-upgrade). MODES says how the
 # daemon is replaced: restart (SIGTERM), crash (kill -9), live (docs/live-upgrade.md).
 # Every loss is printed; only the modes in STRICT must lose nothing.
 cd "$(dirname "$0")" || exit 1
 . ./lib.sh
-MODES=${MODES:-restart crash}
+MODES=${MODES:-restart crash live}
 STRICT=${STRICT:-live}
 B=/run/up-peer.sock
 
@@ -30,6 +30,13 @@ host rtr lan2 ho 10.10.2.10/24 10.10.2.1    # OSPF
 host rtr lan3 hb 10.10.3.10/24 10.10.3.1    # BGP
 host rtr lan4 hg 10.10.4.10/24 10.10.4.1    # GRE
 host rtr lan5 hw 10.10.5.10/24 10.10.5.1    # WireGuard
+host rtr lan6 hv 10.10.6.10/24 10.10.6.254  # VRRP
+host rtr lan7 hh 10.10.7.10/24 10.10.7.254  # HSRP
+host rtr lan8 hn 10.10.8.10/24 10.10.8.1    # NAT: the other router has no route back
+ip link add dsl netns rtr type veth peer name bras netns peer # PPPoE
+nsx rtr ip link set dsl up; nsx peer ip link set bras up
+mkdir -p /etc/ppp; echo 'alice * "alice-pw" *' >/etc/ppp/chap-secrets; chmod 600 /etc/ppp/chap-secrets
+[ -e /dev/ppp ] || mknod /dev/ppp c 108 0
 host rtr red1 r1 10.20.1.10/24 10.20.1.1    # VRF
 host rtr red2 r2 10.20.2.10/24 10.20.2.1
 host rtr p1 s1 10.30.0.11/24 10.30.0.1      # switch, VLAN 10
@@ -38,7 +45,7 @@ host rtr p3 x1 10.40.0.11/24                # VLAN 20 over VXLAN
 host peer p3 x2 10.40.0.12/24
 host rtr p4 e1 10.50.0.11/24                # EVPN
 host peer p4 e2 10.50.0.12/24
-for i in 1 3 4 5; do nsx peer ip addr add 172.16.$i.1/32 dev lo; done
+for i in 1 3 4 5 6; do nsx peer ip addr add 172.16.$i.1/32 dev lo; done
 
 mkdir -p /tmp/a /tmp/b
 conf() { # NAME OWN PEER AS PEER-AS
@@ -98,6 +105,26 @@ interface lan4
  ip address 10.10.4.1 255.255.255.0
 interface lan5
  ip address 10.10.5.1 255.255.255.0
+interface lan6
+ ip address 10.10.6.1 255.255.255.0
+ vrrp 6 address-family ipv4
+  address 10.10.6.254 primary
+interface lan7
+ ip address 10.10.7.1 255.255.255.0
+ standby version 2
+ standby 7 ip 10.10.7.254
+interface lan8
+ ip address 10.10.8.1 255.255.255.0
+ ip nat inside
+interface wan
+ ip nat outside
+access-list 8 permit 10.10.8.0 0.0.0.255
+ip nat inside source list 8 interface wan overload
+ip route 172.16.6.1 255.255.255.255 192.0.2.2
+interface dial0
+ source interface dsl
+ ppp chap hostname alice
+ ppp chap password 0 alice-pw
 interface red1
  vrf forwarding red
  ip address 10.20.1.1 255.255.255.0
@@ -131,6 +158,9 @@ l2vpn evpn
 interface Loopback0
  ip address 172.16.2.1 255.255.255.255
 ip route 10.10.1.0 255.255.255.0 192.0.2.1
+ip route 10.10.6.0 255.255.254.0 192.0.2.1
+ip local pool SUBS 10.8.0.10 10.8.0.11
+pppoe server bras 10.8.0.1 pool SUBS
 ip route 10.10.4.0 255.255.255.0 10.9.1.1
 C
 } >/tmp/b/router.conf
@@ -154,7 +184,8 @@ wg 1 2 "$kb" "172.16.5.1 255.255.255.255" | cli
 wg 2 1 "$ka" "10.10.5.0 255.255.255.0" | b
 
 flows="static:hs:172.16.1.1 ospf:ho:172.16.2.1 bgp:hb:172.16.3.1 gre:hg:172.16.4.1 wireguard:hw:172.16.5.1
-vrf:r1:10.20.2.10 switch:s1:10.30.0.12 svi:s1:10.10.1.10 vxlan:x1:10.40.0.12 evpn:e1:10.50.0.12"
+vrf:r1:10.20.2.10 switch:s1:10.30.0.12 svi:s1:10.10.1.10 vxlan:x1:10.40.0.12 evpn:e1:10.50.0.12
+nat:hn:172.16.6.1 vrrp:hv:172.16.1.1 hsrp:hh:172.16.1.1 pppoe:rtr:10.8.0.1"
 for f in $flows; do
   IFS=: read -r name ns dst <<<"$f"
   wait_for 60 "$name: $ns reaches $dst" nsx "$ns" ping -c1 -W1 "$dst"

@@ -319,6 +319,18 @@ type pppoeWorker struct {
 	config  PPPoEConfig
 	running atomic.Bool
 	sessDir string // where the ip-up script records sessions (pppoe_server.go)
+	spec    string // of the program and its files (live_hold.go)
+	dir     string // its files
+	// the same of the program a live upgrade handed over, while that runs
+	keptSess string
+	kept     atomic.Bool
+}
+
+func (w *pppoeWorker) sessions() string {
+	if w.kept.Load() {
+		return w.keptSess
+	}
+	return w.sessDir
 }
 
 type pppoeView struct {

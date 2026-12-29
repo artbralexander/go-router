@@ -27,7 +27,7 @@ func cleanVRRP() error {
 		return err
 	}
 	for name, l := range links {
-		if l.Kind == "macvlan" && l.Alias == vrrpAlias {
+		if l.Kind == "macvlan" && l.Alias == vrrpAlias && !liveGatewayDevice(name) {
 			if err := vrrpIP("link", "del", "dev", name); err != nil {
 				return err
 			}
@@ -59,7 +59,10 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	if err := fhrpLinkCheck(dev, r.vrf, local); err != nil {
 		return err
 	}
-	if err := r.hold(ctx); err != nil { // vrrp delay minimum|reload (vrrp_ha.go)
+	was := takeLiveGateway("vrrp " + g.key()) // held before a live upgrade: no election
+	if was {
+		r.faulted.Store(false)
+	} else if err := r.hold(ctx); err != nil { // vrrp delay minimum|reload (vrrp_ha.go)
 		return err
 	}
 	watch := &fhrpWatch{look: func() fhrpFacts { return fhrpLook(dev, r.vrf, local) }}
@@ -85,7 +88,8 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	}
 	defer syscall.Close(rx) // read only by this goroutine
 	vm := g.vmac()
-	l := &fhrpLink{parent: dev, name: dev.Name, vrf: r.vrf, mac: dev.HardwareAddr, tx: rx, v6: g.v6(), mainLocal6: r.mainLocal6}
+	l := &fhrpLink{parent: dev, name: dev.Name, vrf: r.vrf, mac: dev.HardwareAddr, tx: rx, v6: g.v6(), mainLocal6: r.mainLocal6,
+		key: "vrrp " + g.key(), live: was}
 	for _, a := range g.virtual() {
 		// Without the virtual MAC an IPv6 group installs only its global addresses: a
 		// second link-local address on the interface would be taken for the router's own.
@@ -106,8 +110,10 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	}
 	defer l.quiet(false)
 	// a stale copy of our addresses (a crash, a takeover we missed) goes first
-	if err := l.release(); err != nil {
-		return err
+	if !was {
+		if err := l.release(); err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if err := l.release(); err != nil {
@@ -128,7 +134,11 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	e := &vrrpElection{local: local, prio: prio, preempt: !g.NoPreempt, delay: time.Duration(g.PreemptDelay) * time.Second,
 		interval: g.advertInterval(), inhibit: inhibit, v2: r.v2}
 	now := time.Now()
+	started := now
 	e.begin(now)
+	if was {
+		e.downAt = now // master at once, if nothing inhibits it
+	}
 	r.publish(func(s *VRRPStatus) {
 		s.State, s.Reason, s.Local, s.MAC, s.EffectivePriority, s.MasterAddr = "Backup", why, local.String(), l.mac.String(), prio, ""
 	})
@@ -202,6 +212,14 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 				return err
 			}
 			watch.took()
+		}
+		if was && (e.master || !inhibit || now.Sub(started) > 3*time.Second) {
+			if was = false; !e.master { // somebody better is there, or the sync group is down
+				l.adopt()
+				if err := l.release(); err != nil {
+					return err
+				}
+			}
 		}
 		if send {
 			if err := advertise(e.prio); err != nil {

@@ -13,6 +13,8 @@ import (
 // detach gives a command a session of its own, so that it outlives this process.
 func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
+func liveCloseFD(fd int) { _ = syscall.Close(fd) }
+
 // liveSelf is the file this process runs from.
 func liveSelf() string {
 	p, err := os.Executable()
@@ -73,14 +75,19 @@ func liveExec(program string, args, env []string, keep map[int]bool) error {
 }
 
 // liveAdoptChildren waits for the programs the previous process started: nobody else does,
-// and they would stay as zombies.
-func liveAdoptChildren() {
+// and they would stay as zombies. Those in kept are waited for by who takes them over; a
+// PPP program that nobody can take over must end, or its session blocks the next one.
+func liveAdoptChildren(kept map[int]bool) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/self/task/%d/children", os.Getpid()))
 	if err != nil {
 		return
 	}
 	for _, f := range strings.Fields(string(b)) {
-		if pid, err := strconv.Atoi(f); err == nil {
+		if pid, err := strconv.Atoi(f); err == nil && !kept[pid] {
+			switch readTrimmed("/proc/" + f + "/comm") {
+			case "pppd", "pppoe-server":
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+			}
 			go func() {
 				var st syscall.WaitStatus
 				for {

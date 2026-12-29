@@ -89,7 +89,10 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 	if err := fhrpLinkCheck(dev, g.VRF, local); err != nil {
 		return err
 	}
-	if err := r.hold(ctx); err != nil { // standby delay
+	was := !learn && takeLiveGateway("hsrp "+g.key()+g.Family) // held before a live upgrade: no election
+	if was {
+		r.faulted.Store(false)
+	} else if err := r.hold(ctx); err != nil { // standby delay
 		return err
 	}
 	watch := &fhrpWatch{look: func() fhrpFacts { return fhrpLook(dev, r.cfg.Load().VRF, local) }}
@@ -113,7 +116,8 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		return err
 	}
 	defer syscall.Close(rx) // read only by this goroutine
-	l := &fhrpLink{parent: dev, name: dev.Name, vrf: g.VRF, mac: dev.HardwareAddr, tx: rx, v6: v6, mainLocal6: g.MainLocal6}
+	l := &fhrpLink{parent: dev, name: dev.Name, vrf: g.VRF, mac: dev.HardwareAddr, tx: rx, v6: v6, mainLocal6: g.MainLocal6,
+		key: "hsrp " + g.key() + g.Family, live: was}
 	setIPs := func(vip netip.Addr) {
 		l.ips, l.answer = nil, nil
 		if v6 {
@@ -140,8 +144,10 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 		l.vmac = uint32(g.ID) + 1
 	}
 	defer l.quiet(false)
-	if err := l.release(); err != nil { // a stale copy of our addresses
-		return err
+	if !was {
+		if err := l.release(); err != nil { // a stale copy of our addresses
+			return err
+		}
 	}
 	defer func() {
 		if err := l.release(); err != nil {
@@ -247,6 +253,10 @@ func hsrpServe(ctx context.Context, r *hsrpRun) error {
 				why = fmt.Sprintf("tracked object %d is down", shutBy)
 			case e.state == hsrpInit:
 				e.begin(now)
+				if was {
+					e.toActive(now, false)
+				}
+				was = false
 			}
 			if n > 14 {
 				if src, p, ok := hsrpPayload(buf[14:n], v2, v6); ok && src != local && (v6 || watch.onLink(src)) {

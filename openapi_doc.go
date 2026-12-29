@@ -163,6 +163,8 @@ var apiParams = map[string]string{
 	"neighbor":       "Neighbor address or interface",
 	"protocol":       "Protocol the link state is from: ospf, ospfv3, isis-level-1 or isis-level-2",
 	"older":          "1: also an older version",
+	"fast":           "1: start the next kernel directly, without firmware and boot loader",
+	"remove":         "name of what to remove",
 	"on":             "true or false",
 	"out":            "Outgoing interface",
 	"outside":        "Outside address",

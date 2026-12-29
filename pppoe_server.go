@@ -575,15 +575,15 @@ type PPPSession struct {
 func readPPPSessions(workers []*pppoeWorker, now time.Time, alive func(pid int) bool) []PPPSession {
 	out := []PPPSession{}
 	for _, w := range workers {
-		if w.config.Role != "server" || w.sessDir == "" {
+		if w.config.Role != "server" || w.sessions() == "" {
 			continue
 		}
-		ents, _ := os.ReadDir(w.sessDir)
+		ents, _ := os.ReadDir(w.sessions())
 		for _, e := range ents {
 			if e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
 				continue
 			}
-			b, err := os.ReadFile(filepath.Join(w.sessDir, e.Name()))
+			b, err := os.ReadFile(filepath.Join(w.sessions(), e.Name()))
 			if err != nil {
 				continue
 			}

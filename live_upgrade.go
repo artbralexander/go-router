@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,9 @@ type liveHandover struct {
 	BFD      []liveBFDSession `json:"bfd,omitempty"`
 	// Tunnels: device -> the commands that made it (live_adopt.go)
 	Tunnels map[string]string `json:"tunnels,omitempty"`
+	// live_hold.go
+	Gateways []liveGateway `json:"gateways,omitempty"`
+	PPP      []livePPP     `json:"ppp,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -118,7 +122,12 @@ func takeLiveHandover() *liveHandover {
 	}
 	setLiveBGP(bgp)
 	setLiveBFD(h.BFD)
-	liveAdoptChildren()
+	setLiveKept(h.Gateways, h.PPP)
+	kept := map[int]bool{}
+	for _, p := range h.PPP {
+		kept[p.PID] = true
+	}
+	liveAdoptChildren(kept)
 	live.Lock()
 	live.from = h
 	live.st = LiveStatus{From: h.From, At: h.Stopped, State: "on trial", Sessions: len(bgp)}
@@ -176,6 +185,10 @@ func (r *Router) liveSwitch(req liveRequest) error {
 		h.BFD = r.bfd.handOver()
 	}
 	keep := map[int]bool{}
+	h.Gateways, h.PPP = liveHeld()
+	for _, g := range h.Gateways {
+		keep[g.FD] = true
+	}
 	for i := range h.BGP {
 		fd, err := liveFDOf(h.BGP[i].conn)
 		if err != nil {
@@ -441,6 +454,23 @@ func (r *Router) liveLosses() []string {
 	var out []string
 	if c.VPP != nil {
 		out = append(out, "VPP restarts with the router: ports it forwards lose traffic until it is back")
+	}
+	starts := func(on bool, what string) {
+		if on {
+			out = append(out, what+" starts again: its neighbors use other paths until it is back, or drop the traffic")
+		}
+	}
+	starts(slices.ContainsFunc(c.igpInstances(), func(i igpInstance) bool {
+		return i.VRF != "" && (i.OSPF != nil || i.OSPF6 != nil || i.OSPF6v4 != nil || i.ISIS != nil)
+	}), "OSPF or IS-IS in a VRF")
+	starts(maintainOther(c), "RIP, EIGRP or Babel")
+	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
+	starts(c.TE != nil, "RSVP-TE")
+	if c.VPDN != nil {
+		out = append(out, "L2TP sessions of users are dialed again")
+	}
+	if len(ipsecProtected(c)) > 0 || c.IPsec != nil && len(c.IPsec.MapBindings) > 0 {
+		out = append(out, "IPsec: the tunnels are negotiated again; their traffic is held meanwhile, not sent in clear")
 	}
 	for _, b := range r.allBGP() {
 		for _, p := range b.peerMap() {
