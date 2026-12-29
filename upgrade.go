@@ -77,6 +77,7 @@ type upgrader struct {
 	sys     string // /sys/block
 	mounts  string // /proc/self/mountinfo
 	efi     string // /sys/firmware/efi, present when booted by UEFI
+	kexec   string // /proc/sys/kernel/kexec_load_disabled
 	run     func(stdin io.Reader, name string, args ...string) error
 
 	mu sync.Mutex // one change at a time
@@ -86,6 +87,7 @@ var system = &upgrader{
 	boot: "/boot", root: "/", work: "/run/bgprouter-slot", cmdline: "/proc/cmdline",
 	bootID: "/proc/sys/kernel/random/boot_id", sys: "/sys/block", run: runSystem,
 	mounts: "/proc/self/mountinfo", efi: "/sys/firmware/efi",
+	kexec: "/proc/sys/kernel/kexec_load_disabled",
 }
 
 func runSystem(stdin io.Reader, name string, args ...string) error {

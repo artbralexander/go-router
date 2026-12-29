@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,6 +64,33 @@ func TestFastReload(t *testing.T) {
 	s.write(t, filepath.Join(s.boot, "trial"), "a boot-0")
 	if err := s.fastReload(jump, io.Discard); err == nil || jumped != 0 {
 		t.Error("a trial was cut short")
+	}
+}
+
+// A disk installed before the menus allowed kexec: they are brought up to date, and
+// nothing else happens.
+func TestFastReloadOldBootMenu(t *testing.T) {
+	s := fastRig(t)
+	s.kexec = filepath.Join(s.root, "kexec_load_disabled")
+	s.write(t, s.kexec, "1\n")
+	roots := bootRoots{A: "UUID=aaaa", B: "UUID=bbbb"}
+	sys, grub := syslinuxConfig(roots, installedModules, installedConsoles), grubConfig(roots, installedModules, installedConsoles)
+	old := func(c string) string { return strings.ReplaceAll(c, " "+bootKexec, "") }
+	s.write(t, filepath.Join(s.boot, "syslinux.cfg"), old(sys))
+	s.write(t, filepath.Join(s.boot, "grub.cfg"), old(grub))
+	read := func(n string) string { b, _ := os.ReadFile(filepath.Join(s.boot, n)); return string(b) }
+	for range 2 { // the second time there is nothing to change
+		s.cmds = nil
+		err := s.fastReload(func() error { t.Error("jumped"); return nil }, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "use \"reload\" this time") || len(s.cmds) != 0 {
+			t.Fatal(err, s.cmds)
+		}
+		if got := read("syslinux.cfg"); got != sys {
+			t.Errorf("syslinux.cfg:\n%s", got)
+		}
+		if got := read("grub.cfg"); got != grub {
+			t.Errorf("grub.cfg:\n%s", got)
+		}
 	}
 }
 

@@ -38,6 +38,32 @@ func menuArgs(cfg, slot string) string {
 	return ""
 }
 
+// allowKexec adds the kernel parameter to the boot menus of a disk installed before they
+// had it. Upgrades keep the menus.
+func (u *upgrader) allowKexec() error {
+	for _, n := range []string{"syslinux.cfg", "grub.cfg"} {
+		p := filepath.Join(u.boot, n)
+		b, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) && n == "grub.cfg" {
+			continue // a VM image has no UEFI boot loader
+		}
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), bootKexec) {
+			continue
+		}
+		s := strings.ReplaceAll(string(b), " "+bootPanic+" ", " "+bootPanic+" "+bootKexec+" ")
+		if s == string(b) {
+			return fmt.Errorf("%s has no kernel command line of ours", p)
+		}
+		if err := writeFileSync(p, []byte(s)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // loadKernel puts the kernel of the next start into memory: the slot on trial, or the
 // running one. It returns that slot.
 func (u *upgrader) loadKernel() (slot string, trial bool, err error) {
@@ -54,6 +80,12 @@ func (u *upgrader) loadKernel() (slot string, trial bool, err error) {
 	args := menuArgs(readTrimmed(filepath.Join(u.boot, "syslinux.cfg")), slot)
 	if args == "" || !strings.Contains(" "+args+" ", " bgpslot="+slot+" ") {
 		return "", false, errors.New("the boot menu has no entry for this version")
+	}
+	if readTrimmed(u.kexec) == "1" {
+		if err := u.allowKexec(); err != nil {
+			return "", false, fmt.Errorf("the running kernel was started without %s, and the boot menu cannot be changed: %w", bootKexec, err)
+		}
+		return "", false, errors.New("the running kernel was started by an older boot menu, which does not allow this. The menu is updated: use \"reload\" this time, \"reload fast\" works after it")
 	}
 	dir := filepath.Join(u.boot, slot)
 	// -c: Alpine's kernel only has the older of the two system calls

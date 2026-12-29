@@ -155,6 +155,10 @@ machine's firmware: a server that tests its memory for minutes gains minutes, a 
 After `install`, it starts the new slot on trial, as `reload` does. If the new kernel crashes, the
 machine restarts through the boot loader into the old version.
 
+The kernel must have been started with `kexec_load_disabled=0`, because Alpine's kernels refuse kexec
+otherwise. New images and installations have it in their boot menu. On an older one the first
+`reload fast` adds it, changes nothing else, and asks for one normal `reload`.
+
 Some devices do not come up after a kexec, because the firmware has not reset them. Try it once in a
 maintenance window; `reload` always works.
 
