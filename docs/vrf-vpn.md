@@ -465,7 +465,8 @@ re-originate`) and NX-OS (`peer-type fabric-external`).
 - **Between fabrics** `peer-type fabric-external` is all that is needed; it can be set on a peer group. EVPN
   routes are then not passed on between a neighbor of our fabric and an external one: they get the type 5
   routes of the VRFs from this router. Only layer 3 crosses. An external neighbor gets no MAC, multicast
-  or segment routes, and those it sends are ignored, so a VNI is not stretched over the gateway.
+  or segment routes, and those it sends are ignored, unless a VNI is
+  [joined to one of the other fabric at layer 2](evpn-multisite.md#two-vxlan-fabrics): then it gets the routes of that VNI.
 - **Host routes** of our fabric that the VRF has ([evpn-irb.md](evpn-irb.md)) are sent on as /32 and /128
   prefixes. To send only the subnets, filter them with the VRF's export map or an outbound route-map.
 - **Between EVPN and MPLS VPN** the VRF needs an `rd`, and kernel MPLS ([mpls-bgp.md](mpls-bgp.md)).
@@ -492,8 +493,7 @@ D-PATH belongs to EVPN and VPN routes: it is never sent with others, and a malfo
 on a unicast route, makes the routes count as withdrawn. Routers that do not know the attribute, FRR 10.2.1 for example, pass
 it on unchanged.
 
-Not supported: stretching a VNI between fabrics (multi-site layer 2), `route-target ... stitching`, and a different
-L3VNI in each fabric. The lab is `bash lab/evpngw/verify.sh`.
+Not supported: `route-target ... stitching` in a VRF, and a different L3VNI in each fabric. The lab is `bash lab/evpngw/verify.sh`.
 
 ### MPLS VPN
 

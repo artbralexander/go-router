@@ -744,6 +744,13 @@ link and a gateway that fail, and the lines taken back. Sections: `fabrics`, `lo
 `config`. Without kernel MPLS (WSL2) the traffic to the MPLS VPN is skipped. See
 [vrf-vpn.md](vrf-vpn.md#border-gateways).
 
+## EVPN lab with two fabrics at layer 2
+
+`bash lab/evpnsites/verify.sh` (about 15 minutes, in your private Docker daemon after the lab image is built; suite
+`interop:evpnsites`) runs two bgprouters as border gateways between two VXLAN fabrics of FRR routers. Frames are counted one by one:
+nothing may arrive twice or come back, also while a gateway fails. Sections: `reach`, `flood`, `move`, `failure`, `config`.
+`KEEP=1` and `BIN=` as above. See [evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics).
+
 ## IGP interoperability lab
 
 `bash lab/igpinterop/verify.sh` (about 3 minutes, in your private Docker daemon after the
@@ -1864,7 +1871,7 @@ kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
 
-## Gateways between VXLAN and MPLS
+## Gateways between VXLAN fabrics and to MPLS
 
 Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
 
@@ -1876,6 +1883,12 @@ Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
 | `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
 | `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
 | `role of this gateway` changes, `this router stood still` in the log | The daemon did not run for longer than the BGP hold time or BFD allows: an overloaded or paused machine. The gateway left its bridge domains, and comes back like after a start. Longer timers (`neighbor X timers`) tolerate longer pauses |
+| `idle: stitching: ...` or `idle: no "route-target import ... stitching"` | A line of the [second fabric](evpn-multisite.md#two-vxlan-fabrics) is missing, or its number is used by something else on this router |
+| `both fabrics have vni N and route target X` | Mark the neighbors of the other fabric with `peer-type fabric-external`, or give the fabrics different route targets |
+| Leaves have the VTEPs of the other fabric in their flood lists | The neighbors are not marked `peer-type fabric-external`, and the leaves import by the VNI number |
+| No VTEP `in the other fabric`, but BGP has its type 3 route | `route-target import ... stitching` must be one that the leaves there export, and the route must come from a neighbor that is marked (if any is) |
+| `the frames of two fabrics with one VNI number cannot be told apart` | The nftables table `bgprouter_evpnfar` could not be loaded; the log line has the reason |
+| One VTEP of a fabric with equal numbers is not heard | `nft list table ip bgprouter_evpnfar`: it must be in `home` or `far`; it is when its type 3 route is here |
 | Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
 | Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
 | An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is, on both sides, as long as `mac duplication limit` says (180 seconds by default). `clear evpn dup-addr` ends that at once |

@@ -903,14 +903,14 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 
 | Command | Shows |
 |---|---|
-| `show evpn vni` | VNI information |
+| `show evpn vni` | VNI information; `joined to N` is the VNI of another fabric behind a border gateway |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
 | `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped, how long the ports would stay open if the daemon stood still and why (`lease_ms`, `lease_reason` in `/api/evpn/es`) |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
-| `show evpn multisite` | Bridge domains that join a VNI to MPLS ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
-| `show evpn multisite mac` | Their MAC addresses, the side each is on, mobility number, sticky and duplicate addresses |
+| `show evpn multisite` | Bridge domains that join a VNI to MPLS or to a VNI of another fabric ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs of each fabric and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
+| `show evpn multisite mac` | Their MAC addresses, the side each is on (`vxlan`, `other-fabric`, `mpls`, `pseudowire` or `local`), mobility number, sticky and duplicate addresses |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
 | `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
@@ -1508,7 +1508,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
-| `/api/evpn/multisite` | Bridge domains that join a VNI to MPLS: role, sides, MAC addresses, warnings |
+| `/api/evpn/multisite` | Bridge domains that join a VNI to MPLS or to another fabric (`stitched_vni`, `stitched_vteps`): role, sides, MAC addresses, warnings |
 | `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |

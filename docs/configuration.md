@@ -4517,6 +4517,31 @@ JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`,
 `df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
 
+## Joining two VXLAN fabrics at layer 2
+
+```
+l2vpn evpn
+ vni 10100                              ! our fabric
+  route-target both 65000:10100
+  route-target import 65200:20100 stitching   ! the other fabric; both directions are needed
+  route-target export 65200:20100 stitching   ! "route-target both RT stitching" writes the two
+  stitching vni 20100                   ! its number there, 1-16777215; default: the same
+  stitching rd 10.0.0.11:20100          ! default: router ID and number
+!
+bridge-domain 10
+ member vni 10100
+!
+evpn multisite border-gateway 100       ! one of two or more gateways of this site
+!
+router bgp 65011
+ address-family l2vpn evpn
+  neighbor 198.51.100.1 peer-type fabric-external   ! a neighbor in the other fabric
+```
+
+Nothing of it is on by default. JSON: `stitching` of a VNI in `evpn.vnis`, with `vni`, `rd`, `import_rt` and
+`export_rt`. What is incomplete is idle and `show evpn multisite` says why. See
+[evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics).
+
 ## Joining VXLAN to MPLS at layer 2
 
 ```

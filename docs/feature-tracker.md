@@ -30,7 +30,7 @@ like multi-WAN with its labs.
 | [Intrusion detection](#intrusion-detection) with Suricata | `utd` | L | third-party software |
 | [Application hosting](#application-hosting) | `iox`, `app-hosting` | L | a decision, third-party software |
 | [Captive portal](#captive-portal-for-guest-networks) for guest networks | `ip admission`, `parameter-map type consent` | M | a decision |
-| Layer 2 VNIs between VXLAN sites: border gateways that pass type 2 routes on between two fabrics, route targets for stitching, and an L3VNI that differs between the fabrics. Layer 3 [is done](vrf-vpn.md#border-gateways) | `evpn multisite` (NX-OS) | L | - |
+| An L3VNI that differs between two VXLAN fabrics. [Layer 3 with one L3VNI](vrf-vpn.md#border-gateways) and [layer 2 VNIs](evpn-multisite.md#two-vxlan-fabrics) are done | `evpn multisite` (NX-OS) | M | - |
 | Multicast underlay for EVPN instead of ingress replication (type 3 with a PIM tunnel) | `mcast-group` (NX-OS) | M | - |
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3). freeRtr's bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | M | - |
 | Joining [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) to VXLAN and VPLS in a bridge domain; over MPLS [it is done](evpn-multisite.md) | `bridge-domain` | M | - |
@@ -102,7 +102,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [EVPN static MAC addresses](evpn.md#static-mac-addresses) | in an MPLS instance without a VNI |
 | [EVPN over MPLS and SRv6](evpn-mpls.md) | a test of bridge domains with another PE implementation (EVPN-VPWS is tested with freeRtr); over SRv6, spanning tree and CDP frames do not cross, because the kernel's End.DX2 drops 802.3 frames |
 | [Selective multicast in EVPN](evpn-multicast.md#limits) | instances over MPLS and SRv6; a test with another implementation |
-| [EVPN joined to MPLS and VPLS](evpn-multisite.md#limits-and-deviations) | all-active gateways, forwarding in VPP |
+| [EVPN joined to MPLS, VPLS and a second VXLAN fabric](evpn-multisite.md#limits-and-deviations) | all-active gateways (a common virtual address), forwarding in VPP; between fabrics: selective multicast, the anycast gateway's address in the other fabric, a third side in the same bridge domain, a test with a Cisco gateway |
 | [Decapsulation in the driver](l2vpn.md#the-hook-of-the-decapsulation) | a measurement on a physical network card |
 | [HSRP](hsrp.md) | a test with a live Cisco router; it is checked against captures of real ones |
 | [MSTP](layer2.md#mstp-mode-mst) | PVST simulation toward PVST+ neighbors |
