@@ -87,7 +87,15 @@ func (m upgradeManifest) signedMessage() ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "feature %s\n", f)
 	}
-	names := slices.Clone(packageMembers)
+	if m.isPatch() {
+		if err := m.Patch.valid(); err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, "patch %s\nkernel %s\ntext %s\n", m.Patch.Name, m.Patch.Kernel, m.Patch.Text)
+	} else if m.Patch != nil {
+		return bad("product")
+	}
+	names := slices.Clone(m.members())
 	sort.Strings(names)
 	if len(m.Files) != len(names) {
 		return bad("file list")
@@ -407,7 +415,7 @@ func (u *upgrader) admit(m upgradeManifest, opt installOptions, out io.Writer) e
 	t := u.trust()
 	state, key := t.check(m)
 	built := u.runningBuilt()
-	older := m.Built > 0 && built > 0 && m.Built < built
+	older := m.Built > 0 && built > 0 && m.Built < built && !m.isPatch() // a patch is tied to its kernel instead
 	what := ""
 	switch state {
 	case sigVerified:
@@ -582,9 +590,11 @@ func signImage(args []string, stdin io.Reader, out io.Writer) error {
 		return fmt.Errorf("the package has %d signatures already", len(m.Signatures))
 	}
 	m.Signatures = append(m.Signatures, packageSignature{id, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg))})
-	carried, revoked, err := packageKeys(pkg)
-	if err != nil {
-		return err
+	var carried, revoked []string
+	if !m.isPatch() {
+		if carried, revoked, err = packageKeys(pkg); err != nil {
+			return err
+		}
 	}
 	if err := replaceManifest(pkg, m); err != nil {
 		return err
@@ -600,6 +610,9 @@ func signImage(args []string, stdin io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Signed %s, version %s, built %s\nKey %s\nSHA-256 %s\n", filepath.Base(pkg), m.Version, builtText(m.Built), id, sum)
+	if m.isPatch() {
+		return nil
+	}
 	if !slices.Contains(carried, id) || slices.Contains(revoked, id) {
 		fmt.Fprintf(out, "NOTE: this image itself does not trust key %s: a router that runs it will not take\n"+
 			"      the next image signed with it. Expected only for the last image signed with an old key.\n", id)

@@ -340,6 +340,7 @@ func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
 	r.liveStarted(handover)
+	go kernelPatches.start(r.liveHealth) // livepatch.go
 
 	reload := false
 loop:

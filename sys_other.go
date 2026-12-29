@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os/exec"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ func liveSelf() string                                        { return "" }
 func liveFDOf(*net.TCPConn) (int, error)                      { return -1, errNotLinux }
 func liveConnOf(int) (*net.TCPConn, error)                    { return nil, errNotLinux }
 func liveExec(string, []string, []string, map[int]bool) error { return errNotLinux }
+func detach(*exec.Cmd)                                        {}
 func liveAdoptChildren()                                      {}
 
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }
@@ -474,3 +476,16 @@ func ptpHWOn(string, bool) (func(), error)                  { return nil, errNot
 func openPHC(string) (ptpPHC, error)                        { return nil, errNotLinux }
 
 func addrsByIndex() map[int][]netip.Addr { return nil }
+
+// livePatchSystem: live patches are a feature of Linux.
+type livePatchSystem struct{}
+
+func (livePatchSystem) Release() string               { return "" }
+func (livePatchSystem) BootID() string                { return "" }
+func (livePatchSystem) Supported() bool               { return false }
+func (livePatchSystem) Load([]byte) error             { return errors.ErrUnsupported }
+func (livePatchSystem) Enabled(string) (a, b, c bool) { return }
+func (livePatchSystem) Functions(string) []string     { return nil }
+func (livePatchSystem) Disable(string) error          { return errors.ErrUnsupported }
+func (livePatchSystem) Unload(string) error           { return errors.ErrUnsupported }
+func (livePatchSystem) Oops() bool                    { return false }
