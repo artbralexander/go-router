@@ -134,7 +134,8 @@ strongSwan, FreeRADIUS and Wireshark's decoders.
 Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet table (more than 1M routes).
 
 - **Address families:** IPv4 and IPv6 unicast, multicast and labeled unicast (RFC 8277),
-  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552), route
+  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552) with
+  segment routing, SRv6 and flexible algorithms (RFC 9085, 9514, 9351), route
   target constraints (RFC 4684), segment routing policies (RFC 9830)
 - **Sessions:** 4-byte AS numbers, peer groups, peer templates, dynamic neighbors
   (`bgp listen range`), [unnumbered sessions](docs/routing.md#bgp-unnumbered) by interface,

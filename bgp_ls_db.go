@@ -14,7 +14,8 @@ package main
 //
 // Segment routing (RFC 9085, bgp_ls_sr.go) comes from the same databases: IS-IS's router
 // capability and binding TLVs and sub-TLVs, OSPFv2's router information, extended prefix and
-// extended link LSAs. OSPFv3's SIDs (RFC 8666) are not read yet.
+// extended link LSAs, OSPFv3's router information and extended LSAs (bgp_ls_sr6.go). So do
+// SRv6 (RFC 9514, bgp_ls_srv6.go) and flexible algorithms (RFC 9351, bgp_ls_flex.go).
 
 import (
 	"bytes"
@@ -72,8 +73,11 @@ func (c *lsObjects) link(local, remote *lsNodeDesc, desc []lsTLV, metric uint32,
 }
 
 func (c *lsObjects) prefix(d *lsNodeDesc, p netip.Prefix, desc []lsTLV, metric uint32, attr []lsTLV) {
-	desc = append([]lsTLV{lsReachTLV(p)}, desc...)
-	c.add(c.o.nlri(lsPrefixType(p), d, desc...), metric, attr)
+	c.add(c.prefixKey(d, p, desc), metric, attr)
+}
+
+func (c *lsObjects) prefixKey(d *lsNodeDesc, p netip.Prefix, desc []lsTLV) nlri {
+	return c.o.nlri(lsPrefixType(p), d, append([]lsTLV{lsReachTLV(p)}, desc...)...)
 }
 
 // lsReach walks the graph from root. next lists the neighbors of a vertex; an edge counts

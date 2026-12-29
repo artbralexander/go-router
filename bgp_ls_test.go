@@ -827,7 +827,7 @@ func lsFuzzDBs(b []byte) {
 			o.lsdb[l.lsaKey] = l
 		}
 	}
-	for _, typ := range []uint16{lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6IntraPfx} {
+	for _, typ := range []uint16{lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6IntraPfx, lsa6RI, lsa6Locator, lsa6LocatorAS, lsa6ERouter, lsa6EInterPfx, lsa6EExternal, lsa6ENSSA, lsa6EIntraPfx} {
 		l := buildLSA6(lsa6Key{Type: typ, ID: 1, Adv: 1}, initialSeq, b)
 		l.at = time.Now()
 		o6.lsdb[l.lsa6Key] = l
@@ -865,6 +865,7 @@ func lsFuzzShow(b []byte) {
 		lsValue(t, b, false)
 		lsSRValue(lsProtoISIS2, t, b)
 		lsSRValue(lsProtoOSPF, t, b)
+		lsSRValue(lsProtoOSPF6, t, b)
 	}
 }
 
@@ -874,7 +875,10 @@ func lsFuzzSeeds() (nlris, bodies [][]byte) {
 	return [][]byte{raw, lsNodeBytes(1), encodeLSAttr([]lsTLV{{lsTLVNodeName, []byte("r")}, lsU32(lsTLVPrefixMetric, 1), {lsTLVNodeFlags, []byte{0xff}}})},
 		[][]byte{encodeRouterLSA(0, []routerLink{{ID: 1, Data: 9, Type: linkP2P}, {ID: 2, Data: 5, Type: linkTransit}}), encodeRouter6LSA(1, 0x13, []router6Link{{Type: link6P2P, NbrRouterID: 1}}),
 			opaqueTLVs(lsTLV{2, opaqueTLVs(lsU32(2, 2), lsU32(5, 77))}), {tlvExtISReach, 11, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5, 0, tlvExtIPReach, 8, 0, 0, 0, 7, 24, 10, 1, 1},
-			encodeExternal6LSA(pfx("2001:db8::/32"), 20, true, ip("2001:db8::9"))}
+			encodeExternal6LSA(pfx("2001:db8::/32"), 20, true, ip("2001:db8::9")),
+			encodeOSPF6Locator(ospf6Locator{Prefix: pfx("fc00:0:1::/48"), Type: loc6Intra}, &srv6SID{SID: ip("fc00:0:1::1"), Behavior: sidEnd, Block: 32, Node: 16, Func: 16}),
+			append(make([]byte, 12), ospf6Range(srMapping{Prefix: pfx("2001:db8::/32"), Index: 3, Range: 4})...),
+			appendTLV(nil, tlvSRv6Locator, append([]byte{0, 0}, isisLocatorEntry(srv6Loc{Prefix: pfx("fc00:0:1::/48")}, &srv6SID{SID: ip("fc00:0:1::1"), Behavior: sidEnd})...))}
 }
 
 // ---- configuration, show commands

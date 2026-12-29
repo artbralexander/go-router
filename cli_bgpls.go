@@ -19,7 +19,7 @@ func bgpLSShowNode(neighbors func(fam string) *cliNode) *cliNode {
 	}
 	kinds := func() []*cliNode {
 		out := []*cliNode{kw("detail", "Every descriptor and attribute").do(show("", true))}
-		for _, k := range []struct{ word, help string }{{"node", "Routers and LAN pseudonodes"}, {"link", "Links"}, {"prefix", "IPv4 and IPv6 prefixes"}} {
+		for _, k := range []struct{ word, help string }{{"node", "Routers and LAN pseudonodes"}, {"link", "Links"}, {"prefix", "IPv4 and IPv6 prefixes"}, {"srv6-sid", "SIDs of SRv6"}} {
 			out = append(out, kw(k.word, k.help, kw("detail", "Every descriptor and attribute").do(show(k.word, true))).do(show(k.word, false)))
 		}
 		return append(out,
@@ -65,10 +65,10 @@ func (c *cliCtx) showBGPLSTable(rows []BGPRouteStatus) {
 	fmt.Fprintf(c.out, "Default local pref 100, local AS %d\n", sys.ASN)
 	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal")
 	fmt.Fprintln(c.out, "Origin codes:  i - IGP, e - EGP, ? - incomplete")
-	fmt.Fprintln(c.out, "NLRI codes:    V node, E link, T prefix, u unknown; L1/L2 IS-IS level, O OSPF, O3 OSPFv3, D direct, S static, B BGP;")
-	fmt.Fprintln(c.out, "               I instance-id, N local node, R remote node, L link, P prefix; c AS, b BGP-LS identifier, a area,")
+	fmt.Fprintln(c.out, "NLRI codes:    V node, E link, T prefix, S SRv6 SID, u unknown; L1/L2 IS-IS level, O OSPF, O3 OSPFv3, D direct, S static, B BGP;")
+	fmt.Fprintln(c.out, "               I instance-id, N local node, R remote node, L link, P prefix, S SID; c AS, b BGP-LS identifier, a area,")
 	fmt.Fprintln(c.out, "               s system ID, r router ID, d designated router's interface; i interface, n neighbor address, l link IDs,")
-	fmt.Fprintln(c.out, "               t topology, o OSPF route type, p prefix")
+	fmt.Fprintln(c.out, "               t topology, o OSPF route type, p prefix, s SID")
 	fmt.Fprintln(c.out)
 	fmt.Fprintf(c.out, "     %-24s %10s %6s %6s Path\n", "Network / Next Hop", "Metric", "LocPrf", "Weight")
 	last, n := "", 0
@@ -173,7 +173,7 @@ func (c *cliCtx) showBGPLSSources() error {
 			continue
 		}
 		fmt.Fprintf(c.out, "  Database: %d entries\n", s.Entries)
-		fmt.Fprintf(c.out, "  Routes: %d nodes, %d links, %d IPv4 prefixes, %d IPv6 prefixes\n", s.Nodes, s.Links, s.Prefixes4, s.Prefixes6)
+		fmt.Fprintf(c.out, "  Routes: %d nodes, %d links, %d IPv4 prefixes, %d IPv6 prefixes, %d SRv6 SIDs\n", s.Nodes, s.Links, s.Prefixes4, s.Prefixes6, s.SIDs)
 		fmt.Fprintf(c.out, "  Updates: %d advertised, %d withdrawn, last %s\n", s.Advertised, s.Withdrawn, cmp.Or(s.LastRun, "never"))
 		if s.Waiting {
 			fmt.Fprintln(c.out, "  A change is waiting for the throttle timer")

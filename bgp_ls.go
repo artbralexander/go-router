@@ -134,7 +134,7 @@ type lsFeed struct {
 	waiting bool
 	running bool
 	entries int
-	count   [lsPrefix6 + 1]int
+	count   [lsSID + 1]int
 	adv, wd uint64
 }
 
@@ -357,7 +357,7 @@ func (p *lsProducer) publish(f *lsFeed, want map[nlri][]byte) (adv, wd int) {
 			wd++
 		}
 	}
-	f.count = [lsPrefix6 + 1]int{}
+	f.count = [lsSID + 1]int{}
 	for _, n := range slices.SortedFunc(maps.Keys(want), nlriCompare) {
 		typ, _ := lsKeyParts(n)
 		f.count[typ]++
@@ -382,6 +382,7 @@ type LSSource struct {
 	Links      int    `json:"links"`
 	Prefixes4  int    `json:"ipv4_prefixes"`
 	Prefixes6  int    `json:"ipv6_prefixes"`
+	SIDs       int    `json:"srv6_sids"`
 	Advertised uint64 `json:"advertised"` // since the source was configured
 	Withdrawn  uint64 `json:"withdrawn"`
 	LastRun    string `json:"last_update,omitempty"` // how long ago
@@ -397,7 +398,7 @@ func (p *lsProducer) status(now time.Time) []LSSource {
 			continue // a level this router does not run
 		}
 		s := LSSource{Protocol: lsProtoName(f.proto), InstanceID: f.conf.InstanceID, Throttle: int(f.conf.throttle() / time.Second), Running: f.running, Entries: f.entries,
-			Nodes: f.count[lsNode], Links: f.count[lsLink], Prefixes4: f.count[lsPrefix4], Prefixes6: f.count[lsPrefix6], Advertised: f.adv, Withdrawn: f.wd, Waiting: f.waiting}
+			Nodes: f.count[lsNode], Links: f.count[lsLink], Prefixes4: f.count[lsPrefix4], Prefixes6: f.count[lsPrefix6], SIDs: f.count[lsSID], Advertised: f.adv, Withdrawn: f.wd, Waiting: f.waiting}
 		if f.family == "ipv4" {
 			s.Protocol += " address-family ipv4"
 		}

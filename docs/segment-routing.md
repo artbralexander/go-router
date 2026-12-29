@@ -223,8 +223,7 @@ The rest is as in OSPFv2, with these differences:
   family.
 - SIDs of external prefixes are sent and used. freeRtr and Holo 0.9 know no such SIDs and drop
   packets with their label: give no SID to an external prefix that is reached through them.
-- No flexible algorithms, and [BGP link state](routing.md#bgp-link-state) does not carry
-  OSPFv3's SIDs.
+- No flexible algorithms.
 
 ## Flexible algorithms
 

@@ -73,13 +73,43 @@ section theirs "FRR's own routes" && {
 	wait_for 30 "the same objects and values as in FRR" same frr 0
 	wait_for 30 "reflected to r2 unchanged" same r2 0
 }
+section srv6 "OSPFv3 with SIDs for MPLS and SRv6, and flexible algorithms" && {
+	O6="[N[c65000][a0.0.0.0][r10.88.0."
+	list6() { fetch && says "$3" python3 ls.py list "$T/$1" "$2"; }
+	for x in 1:2 2:4; do
+		r=${x%:*} n=${x#*:}
+		goconf r$r "segment-routing srv6" "encapsulation source-address 2001:db8:100::$n" "locators" "locator MAIN" "prefix fc00:0:$n::/48 block-len 32 node-len 16 func-bits 16" "exit" "exit" "exit" \
+			"interface eth0" "segment-routing srv6" "interface eth1" "segment-routing srv6" "exit" \
+			"ipv6 router ospf 1" "segment-routing mpls" "segment-routing srv6 locator MAIN" "exit" >"$T/srv6-r$r" 2>&1
+		goconf r$r "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv4 algorithm 128" "10.88.100.$n/32 index 80$n range 1" "exit" "exit" "exit" \
+			"router ospf 1" "affinity-map RED bit-position 3" "flex-algo 128" "priority 1$n" "affinity exclude-any RED" "advertise-definition" >>"$T/srv6-r$r" 2>&1
+	done
+	check "the configuration is accepted" bash -c "! grep -E '^%|rror|nvalid' $T/srv6-r1 $T/srv6-r2"
+	wait_for 60 "OSPFv3: r1's own block and SRv6 capabilities" attr r1 "[V][O3][I0x2]${O6}4]]" srv6_capabilities '^flags none$'
+	wait_for 30 "r2's global block" attr r1 "[V][O3][I0x2]${O6}4]]" sr_capabilities '^16000-23999$'
+	wait_for 30 "r2's prefix SID" attr r1 "[T][O3][I0x2]${O6}4]][P[o0x01][p2001:db8:100::4/128]]" prefix_sid '^index 104 algorithm 0'
+	wait_for 30 "r2's locator" attr r1 "[T][O3][I0x2]${O6}4]][P[o0x01][pfc00:0:4::/48]]" srv6_locator '^algorithm 0 metric 0'
+	wait_for 30 "r2's End SID is an object" list6 r1 2 '^\[S\]\[O3\].*r10.88.0.4\]\]\[S\[sfc00:0:4:.*srv6_endpoint_behavior=End.* srv6_sid_structure=block 32 node 16 function 16'
+	wait_for 30 "the SID of the adjacency on the point-to-point link" list6 r1 2 '^\[E\]\[O3\].*N.*r10.88.0.4\]\]\[R.*r10.88.0.2\]\].*srv6_endx_sid=fc00:0:4:[0-9a-f:]* behavior End.X'
+	wait_for 30 "those for the neighbors on the LAN" list6 r1 2 '^\[E\]\[O3\].*N.*r10.88.0.4.*srv6_lan_endx_sid=fc00:0:4:'
+	wait_for 30 "FRR reads all of it, the SIDs too" same frr 2
+	check "FRR has the End SID (precondition of the line above)" bash -c "docker exec ls-frr vtysh -c 'show bgp link-state link-state' | grep -q 'fc00:0:4:'"
+	wait_for 30 "r2 as well" same r2 2
+	wait_for 30 "GoBGP reads the SID" says 'fc00:0:4:' gob global rib -a ls
+	wait_for 30 "OSPFv2: r2's definition of algorithm 128" attr r1 "[V][O][I0x1]${O6}4]]" flex_algorithm '^128 metric-type IGP calculation 0 priority 14 exclude-any bits 3$'
+	wait_for 30 "and both SIDs of its loopback" list6 r1 1 '^\[T\]\[O\].*r10.88.0.4\]\].*10.88.100.4/32.*prefix_sid=index 804 algorithm 128'
+	check "FRR took no offence" bash -c '! docker logs ls-frr 2>&1 | grep -iE "BGP-LS.*(malformed|invalid|mismatch)|treat-as-withdraw"'
+	check "show bgp link-state link-state srv6-sid" says 'Displayed [1-9]' go r1 "show bgp link-state link-state srv6-sid"
+	for r in r1 r2; do goconf $r "ipv6 router ospf 1" "no segment-routing srv6 locator MAIN" "no segment-routing mpls" "exit" "router ospf 1" "no flex-algo 128" >/dev/null; done
+	wait_for 30 "taken back: no SID left at FRR" lacks 'fc00:0:' frr "show bgp link-state link-state"
+}
 section gobgp "GoBGP over eBGP" && {
 	gobcount() { [ "$(gob global rib -a ls | grep -c "$1")" "$2" "$3" ]; }
 	wait_for 60 "GoBGP has every route of r1" bash -c 'n=$(docker exec ls-r1 bgprouter cli -c "show bgp link-state link-state" | sed -n "s/^Displayed \([0-9]*\) routes.*/\1/p"); [ "$n" -gt 30 ] && [ "$(docker exec ls-gobgp gobgp global rib -a ls | grep -c "NLRI")" = "$n" ]'
 	check "with the AS path of the eBGP hop and this router as the next hop" says "NLRI.* 10.88.3.2 +65000 " gob global rib -a ls
 	sid=(srv6sid bgp protocol 2 identifier 9 local-asn 65009 local-bgp-ls-id 0 local-igp-router-id 0000.0000.0009 sids 2001:db8:51d::1 multi-topology-id 2 srv6-endpoint-behavior 30 srv6-flags 0 srv6-algo 0 srv6-structure-lb 48 srv6-structure-ln 16 srv6-structure-fun 16 srv6-structure-arg 0)
 	check "GoBGP originates an SRv6 SID (precondition)" gob global rib add -a ls "${sid[@]}"
-	wait_for 30 "an object of a type that r1 does not know (SRv6 SID, type 6) is kept" says '\[u6\]\[0x02' go r1 "show bgp link-state link-state"
+	wait_for 30 "the SID is kept" says '\[S\]\[L2\]\[I0x9\].*s2001:db8:51d::1\]' go r1 "show bgp link-state link-state"
 	wait_for 30 "and passed on: FRR, which knows it, reads the SID" says "2001:db8:51d::1" frr "show bgp link-state link-state json"
 	gob global rib del -a ls "${sid[@]}"
 	wait_for 30 "withdrawn by GoBGP: gone at FRR too" lacks "2001:db8:51d::1" frr "show bgp link-state link-state json"

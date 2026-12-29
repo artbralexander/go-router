@@ -53,6 +53,7 @@ type isisSID struct {
 	Node     int    `json:"node_len,omitempty"`
 	Func     int    `json:"func_len,omitempty"`
 	Arg      int    `json:"arg_len,omitempty"`
+	flags    uint8
 }
 
 // isisLocator is a locator in an LSP.
@@ -63,6 +64,7 @@ type isisLocator struct {
 	Down   bool         `json:"down,omitempty"`
 	MT     uint16       `json:"mt,omitempty"`
 	SIDs   []isisSID    `json:"sids,omitempty"`
+	flags  uint8
 }
 
 // isisSRv6Info is what a router says about SRv6 in its LSPs.
@@ -181,12 +183,12 @@ func parseLocatorTLV(b []byte) (out []isisLocator, err error) {
 		var a [16]byte
 		copy(a[:], b[7:n])
 		l := isisLocator{Prefix: netip.PrefixFrom(netip.AddrFrom16(a), bits).Masked(), Metric: binary.BigEndian.Uint32(b),
-			Down: b[4]&0x80 != 0, Algo: b[5], MT: mt}
+			Down: b[4]&0x80 != 0, Algo: b[5], MT: mt, flags: b[4]}
 		if err := eachSubTLV(b[n+1:n+1+int(b[n])], func(t uint8, v []byte) {
 			if t != locSubEnd || len(v) < 1 {
 				return
 			}
-			var s isisSID
+			s := isisSID{flags: v[0]}
 			// a SID outside its locator is ignored (RFC 9352 section 7.2)
 			if parseSIDTail(v[1:], &s) == nil && l.Prefix.Contains(s.SID) {
 				l.SIDs = append(l.SIDs, s)
@@ -214,7 +216,7 @@ func parseEndX(b []byte, nbr isisNode, name func(sysID) string) (out []isisSID) 
 		default:
 			return
 		}
-		s.Algo, s.Weight = v[1], v[2]
+		s.flags, s.Algo, s.Weight = v[0], v[1], v[2]
 		if parseSIDTail(v[3:], &s) == nil {
 			out = append(out, s)
 		}

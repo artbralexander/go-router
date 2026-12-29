@@ -38,7 +38,6 @@ like multi-WAN with its labs.
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
 | SR policies with SRv6 segment lists; with MPLS [they are done](segment-routing.md#policies) | `segment-routing traffic-eng` | M | - |
 | BGP prefix SIDs for SR-MPLS (RFC 8669) | `segment-routing mpls` | M | - |
-| BGP link state for SRv6 (RFC 9514), for segment routing in OSPFv3 and for flexible algorithms (RFC 9351) | `distribute link-state` | S | - |
 | Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
 
@@ -92,6 +91,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [Babel](babel.md) | source-specific routing (RFC 9079): the routing table and VPP's are keyed by destination alone |
 | [Flexible algorithms](segment-routing.md#flexible-algorithms) | fast reroute per algorithm, measured delay, ASBR metric (FAAM) |
 | [SR policies](segment-routing.md#policies) | originating them in BGP, null end point, `steering invalid drop`, segment types other than labels |
+| [BGP link state](routing.md#bgp-link-state) | application-specific link attributes (RFC 9294), such as a link's colours and delay for flexible algorithms; egress peer engineering (RFC 9086) |
 | [SRv6](srv6.md#what-is-missing) | see its list |
 | [TI-LFA](routing.md#ti-lfa) | a proof on `dataplane vpp`: no lab has shown it with traffic there |
 | [MPLS traffic engineering](mpls-te.md) | inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart |
