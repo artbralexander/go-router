@@ -88,12 +88,16 @@ func TestOSPFMultiArea(t *testing.T) {
 				for _, i := range r1.ifaces {
 					if i.ifc.Name == "r1-a" && i.parent == nil {
 						for _, n := range i.nbrs {
-							at = n.since
+							if n.state == nbrFull {
+								at = n.since
+							}
 						}
 					}
 				}
 				return at
 			}
+			// on a broadcast network it waits for the election of the designated router
+			eventually(t, 20*time.Second, "the interface's own adjacency", func() bool { return !since().IsZero() })
 			was := since()
 			set := func(m []OSPFMultiArea) {
 				r1.mu.Lock()
@@ -109,7 +113,7 @@ func TestOSPFMultiArea(t *testing.T) {
 			ospfWantRoute(t, r1, "10.2.2.2/32", 15)
 			set([]OSPFMultiArea{{Area: "0.0.0.1"}})
 			ospfWantRoute(t, r1, "10.2.2.2/32", 10)
-			if now := since(); !now.Equal(was) || was.IsZero() {
+			if now := since(); !now.Equal(was) {
 				t.Errorf("the interface's own adjacency was reset: %v, then %v", was, now)
 			}
 
@@ -183,7 +187,7 @@ func TestOSPFMultiAreaConfig(t *testing.T) {
 
 // A virtual link in a VRF is taken by the configuration as elsewhere.
 func TestOSPFVirtualLinkInVRF(t *testing.T) {
-	text := "router-id 1.1.1.1\nvrf definition red\n rd 1:1\nrouter ospf 2 vrf red\n area 0.0.0.1 virtual-link 3.3.3.3\n"
+	text := "router-id 1.1.1.1\nvrf definition red\nrouter ospf 2 vrf red\n area 0.0.0.1 virtual-link 3.3.3.3\n"
 	c, err := parseIOS(text)
 	if err != nil {
 		t.Fatal(err)
