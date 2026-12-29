@@ -1384,7 +1384,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies.
+- Several areas on one link: [multi-area adjacencies](configuration.md#ospf-multi-area-adjacency) (RFC 5185).
+- Not implemented: demand circuits.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3

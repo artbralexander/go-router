@@ -157,6 +157,14 @@ func (i *ospfIface) multiDst(dst netip.Addr) netip.Addr {
 	return dst // nobody yet: the hello looks for the neighbor
 }
 
+// wire is the socket of the link: a multi-area adjacency sends through its interface's.
+func (i *ospfIface) wire() pktConn {
+	if i.parent != nil {
+		return i.parent.conn
+	}
+	return i.conn
+}
+
 // names reports whether the link data of one of our point-to-point or transit links means
 // this interface.
 func (i *ospfIface) names(data uint32) bool {
@@ -186,6 +194,27 @@ func lineAddr(links []routerLink, data uint32) bool {
 	return slices.ContainsFunc(links, func(l routerLink) bool {
 		return l.Type == linkStub && l.Data != 0 && l.ID&l.Data == data&l.Data
 	})
+}
+
+// p2pAddrs are the addresses of the two ends of a point-to-point link: link data l of the
+// router with links mine, and back of the other end with links peer; 0 where nothing says it.
+// On a multi-area adjacency the link data is the other end's address (RFC 5185 section 3.2).
+// All routers of the area must find the same, so only its LSAs count.
+func p2pAddrs(mine, peer []routerLink, l, back uint32) (local, remote uint32) {
+	if l == back { // one end has a multi-area adjacency, the other an interface of the area
+		if lineAddr(mine, l) {
+			return l, 0
+		}
+		return 0, l
+	}
+	// Prefix suppression leaves out the networks too, but then other links have none either.
+	numbered := func(links []routerLink) bool {
+		return slices.ContainsFunc(links, func(x routerLink) bool { return x.Type == linkP2P && lineAddr(links, x.Data) })
+	}
+	if !lineAddr(mine, l) && !lineAddr(peer, back) && (numbered(mine) || numbered(peer)) {
+		return back, l
+	}
+	return l, back
 }
 
 func (o *OSPF2IfaceOpts) multiLines() (out []string) {

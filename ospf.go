@@ -450,10 +450,10 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 	conn := i.conn
 	if v := i.virt; v != nil {
 		// everything on a virtual link is unicast to the far end, out of the transit area
-		if v.out == nil || v.out.conn == nil {
+		if v.out == nil || v.out.wire() == nil {
 			return
 		}
-		conn, dst = v.out.conn, v.peerAddr
+		conn, dst = v.out.wire(), v.peerAddr
 	}
 	if i.parent != nil {
 		conn, dst = i.parent.conn, i.multiDst(dst)
@@ -636,18 +636,18 @@ func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 
 func (o *OSPF) receive(p ospfRx) {
 	i := p.ifc
-	if len(p.data) >= 12 && len(i.multis) > 0 {
+	if vi := o.vlinkRx(p); vi != nil {
+		p.ifc, p.src, i = vi, vi.virt.peerAddr, vi // one neighbor, whichever address it sends from
+	} else if len(i.multis) > 0 && p.fromAfar() {
+		return // of a virtual link that is not up here yet, and not of a neighbor
+	}
+	if i.virt == nil && len(p.data) >= 12 && len(i.multis) > 0 {
 		if x := i.multiFor(binary.BigEndian.Uint32(p.data[8:12]), p.src); x != nil {
 			p.ifc, i = x, x
 		}
 	}
 	if len(p.data) >= 12 && i.virt == nil && binary.BigEndian.Uint32(p.data[8:12]) == 0 && i.area != 0 {
-		// a backbone packet that arrived through a transit area: it belongs to a virtual link
-		vi := o.vlinkFrom(p.src, binary.BigEndian.Uint32(p.data[4:8]))
-		if vi == nil || p.dst.IsMulticast() {
-			return
-		}
-		p.ifc, i = vi, vi
+		return // of the backbone, and of no virtual link that is up
 	}
 	if p.src == i.ifc.Addr || i.sham != nil && (p.src != i.sham.dst || p.dst != i.sham.src) {
 		return
@@ -806,7 +806,8 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 		o.bfdSync(n)
 		// nothing has failed when we help it restart (full), or in 2-Way when another router is
 		// the designated one now (farEnds)
-		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) && (st != nbrTwoWay || o.shouldAdj(n)) {
+		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) && (st != nbrTwoWay || o.shouldAdj(n)) && !n.ifc.virtual() {
+			// (a multi-area adjacency has the next hop of the interface's own one, which is well)
 			o.hold.lost(PathKey{n.addr, n.ifc.ifc.Index}, o.cfg.FastReroute.hold(), o.mrib, time.Now()) // igp_microloop.go
 		}
 	}
@@ -1748,6 +1749,8 @@ type OSPFNeighborStatus struct {
 	Opaque  bool   `json:"opaque,omitempty"`
 	Changes int    `json:"state_changes,omitempty"`
 	Uptime  string `json:"state_uptime,omitempty"`
+	// MultiArea: a further adjacency of the interface, in another area (ospf_multiarea.go)
+	MultiArea bool `json:"multi_area,omitempty"`
 }
 
 type OSPFIfaceStatus struct {
@@ -1854,7 +1857,7 @@ func (o *OSPF) Status() OSPFStatus {
 				State: nbrStateNames[n.state], Role: role, DeadIn: (dead - time.Since(n.last)).Round(time.Second).String(),
 				Rxmt: len(n.rxmt), Req: len(n.lsReq), Helper: n.helper,
 				Area: u32ToAddr(i.area).String(), DR: is.DR, BDR: is.BDR, Options: n.options, Opaque: n.opaque, Changes: n.changes,
-				Uptime: time.Since(n.since).Round(time.Second).String(),
+				Uptime: time.Since(n.since).Round(time.Second).String(), MultiArea: i.parent != nil,
 			})
 		}
 		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go

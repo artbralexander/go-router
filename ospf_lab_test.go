@@ -20,6 +20,9 @@ type ospfSeg struct {
 	// mcastOnly drops unicast, like an unnumbered link where the kernel has no
 	// route or ARP entry for the neighbor's address yet (ospf_unnumbered_test.go)
 	mcastOnly bool
+	// far delivers unicast to addresses that are not on this segment, as routers between
+	// would: to the interface it arrives on (setFar)
+	far map[netip.Addr]*memPkt
 }
 
 type memMsg struct {
@@ -44,6 +47,12 @@ func (c *memPkt) LastTTL() int         { return c.last }
 func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 	c.seg.mu.Lock()
 	peers := append([]*memPkt(nil), c.seg.conns...)
+	if f := c.seg.far[dst]; f != nil {
+		select {
+		case f.ch <- memMsg{append([]byte(nil), pkt...), c.addr, dst, 254}:
+		default:
+		}
+	}
 	c.seg.mu.Unlock()
 	for _, o := range peers {
 		if o == c || !(dst.IsMulticast() && !c.seg.nbma || dst == o.addr && !c.seg.mcastOnly) {
@@ -95,6 +104,37 @@ func (l *ospfLab) setDown(iface string, v bool) {
 		l.down = map[string]bool{}
 	}
 	l.down[iface] = v
+}
+
+// setFar routes packets for dst that leave on segment seg to segment last, where they arrive
+// on the interface with address at. It waits until that interface is there.
+func (l *ospfLab) setFar(seg, dst, last, at string) {
+	l.t.Helper()
+	eventually(l.t, 10*time.Second, "the interfaces of "+seg+" and "+last, func() bool {
+		labSegsMu.Lock()
+		from, to := l.segs[seg], l.segs[last]
+		labSegsMu.Unlock()
+		if from == nil || to == nil {
+			return false
+		}
+		to.mu.Lock()
+		n := slices.IndexFunc(to.conns, func(c *memPkt) bool { return c.addr == ip(at) })
+		var c *memPkt
+		if n >= 0 {
+			c = to.conns[n]
+		}
+		to.mu.Unlock()
+		if c == nil {
+			return false
+		}
+		from.mu.Lock()
+		defer from.mu.Unlock()
+		if from.far == nil {
+			from.far = map[netip.Addr]*memPkt{}
+		}
+		from.far[ip(dst)] = c
+		return true
+	})
 }
 
 // setMTU changes an interface's MTU as the kernel would: routers see it the next
