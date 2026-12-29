@@ -70,7 +70,7 @@ type BannerConfig struct {
 }
 
 func (s *SystemConfig) empty() bool {
-	return !s.Maintenance && s == nil || (s.Timezone == nil && s.ClockProtocol == "" && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil && s.Watchdog == nil && s.Kron == nil && s.PasswordMinLength == 0 && s.LoginBlock == nil && len(s.Timestamps) == 0)
+	return s == nil || (!s.Maintenance && s.Timezone == nil && s.ClockProtocol == "" && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil && s.Watchdog == nil && s.Kron == nil && s.PasswordMinLength == 0 && s.LoginBlock == nil && len(s.Timestamps) == 0)
 }
 
 // hostnameRE is what IOS and RFC 1123 allow in a host name: one label.
