@@ -204,7 +204,13 @@ replace() { # MODE: the daemon that runs afterwards is a new process
   start
 }
 # what the other router logged about lost neighbors
-downs() { grep -cE 'session down|neighbor dead|msg="neighbor state".* from=Full|bfd.*to=Down' /tmp/b/log; }
+LOST='session down|neighbor dead|msg="neighbor state".* from=Full|bfd.*to=Down'
+downs() { grep -cE "$LOST" /tmp/b/log; }
+kept() { # COUNT BEFORE: says what was lost
+  : >/tmp/lost; [ "$(downs)" = "$1" ] && return
+  grep -E "$LOST" /tmp/b/log | tail -n +$(($1 + 1)) >/tmp/lost
+  false
+}
 for mode in $MODES; do
   section "$mode"
   was=$(downs)
@@ -216,7 +222,8 @@ for mode in $MODES; do
   t0=${EPOCHREALTIME/./}; check "$mode: a new daemon runs" replace "$mode"
   echo "    the change of the daemon took $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
   while pgrep -x ping >/dev/null; do sleep 0.5; done
-  case " $STRICT " in *" $mode "*) check "$mode: the other router lost no neighbor" [ "$(downs)" = "$was" ] ;; esac
+  case " $STRICT " in *" $mode "*) echo "    started $(date -d @$((t0 / 1000000)) +%T)"
+    check "$mode: the other router lost no neighbor" kept "$was"; cat /tmp/lost ;; esac
   for f in $flows; do
     name=${f%%:*}
     # lost pings, and the longest time without an answer
