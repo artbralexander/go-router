@@ -223,7 +223,7 @@ func TestLinkStateFlexFromOSPF(t *testing.T) {
 		lsTLVFlexDef: {"80 02 00 09  0411 0004 00000005  0413 0004 80000000  0415 0008 00000007 00000008"}})
 	lsWant(t, lsTexts(o.linkState(), org),
 		"[V]"+me, "node_flags=none sr_algorithms=0 128 flex_algorithm=128 metric-type TE calculation 0 priority 9 include-any bits 0,2 flags M exclude-srlg 7,8",
-		"[T]"+me+"[P[o0x01][p192.0.2.1/32]]", "metric=0 prefix_sid=index 1 algorithm 0 flags none prefix_attributes=N flex_algorithm_metric=algorithm 128 metric 44 external type 2")
+		"[T]"+me+"[P[o0x01][p192.0.2.1/32]]", "flex_algorithm_metric=algorithm 128 metric 44 external type 2 metric=0 prefix_sid=index 1 algorithm 0 flags none prefix_attributes=N")
 }
 
 // What GoBGP or a router with BGP egress peer engineering sends is understood too.
@@ -264,14 +264,8 @@ func TestLinkStateSRv6AgreeISIS(t *testing.T) {
 			cs, is = append(cs, c), append(is, isisIf{"eth1", "lan", fmt.Sprintf("10.0.23.%d/24", i)})
 		}
 		cfg := isisCfg(fmt.Sprint("r", i), fmt.Sprintf("000%d", i), "", cs...)
-		cfg.SRv6Locators = []string{"A"}
 		r := n.router(cfg, is...)
-		w := srv6TestWant()
-		w.Locators, w.VRFs = []srv6Loc{testLoc("A", fmt.Sprintf("fc00:0:%d::/48", i), false)}, nil
-		node, _ := testSRv6(t, w)
-		r.s.srv6 = func() *srv6Node { return node }
-		node.subscribe(r.s.srv6Changed)
-		go node.Run(n.ctx)
+		go srv6ISISNode(t, r, fmt.Sprintf("fc00:0:%d::/48", i)).Run(n.ctx)
 		inner := r.s.resolve
 		r.s.resolve = func(name, addr string) (*ifaceInfo, error) {
 			x, err := inner(name, addr)
