@@ -10,6 +10,8 @@ import (
 func system2ShowNodes() []*cliNode {
 	return []*cliNode{
 		kw("watchdog", "Watchdog device and the daemon's health checks").do(func(c *cliCtx, _ []string) error { return c.showWatchdog() }),
+		kw("system", "The router as a whole",
+			kw("mode", "Normal or maintenance mode").do(func(c *cliCtx, _ []string) error { return c.showSystemMode() })),
 		kw("login", "Login policy: block-for, failed-login blocks, password length").do(func(c *cliCtx, _ []string) error { return c.showLogin() }),
 		kw("kron", "Command scheduler",
 			kw("schedule", "Occurrences, their next run and last result",

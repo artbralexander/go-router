@@ -44,6 +44,8 @@ type SystemConfig struct {
 	// wave B (system2.go): watchdog
 	Watchdog *WatchdogConfig `json:"watchdog,omitempty"`
 	Kron     *KronConfig     `json:"kron,omitempty"` // command scheduler (kron.go)
+	// Maintenance is "system mode maintenance" (maintenance.go)
+	Maintenance bool `json:"maintenance,omitempty"`
 	// login.go: "security passwords min-length N", "login block-for ..."
 	PasswordMinLength int         `json:"password_min_length,omitempty"`
 	LoginBlock        *LoginBlock `json:"login_block,omitempty"`
