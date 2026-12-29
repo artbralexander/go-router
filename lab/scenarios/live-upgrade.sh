@@ -204,7 +204,7 @@ replace() { # MODE: the daemon that runs afterwards is a new process
   start
 }
 # what the other router logged about lost neighbors
-downs() { grep -ciE 'session down|neighbor.*(down|lost)|state=down' /tmp/b/log; }
+downs() { grep -cE 'session down|neighbor dead|msg="neighbor state".* from=Full|bfd.*to=Down' /tmp/b/log; }
 for mode in $MODES; do
   section "$mode"
   was=$(downs)
