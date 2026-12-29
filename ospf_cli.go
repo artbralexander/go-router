@@ -36,6 +36,9 @@ func ospfSpelling(mode string, t []string) []string {
 		if (at(0, "ip") || at(0, "ipv6")) && at(1, "ospf") && at(3, "area") {
 			area(4)
 		}
+		if at(0, "ip") && at(1, "ospf") && at(2, "multi-area") {
+			area(3)
+		}
 		if at(0, "ospfv3") && at(3, "area") { // in the shown order already (ospfv3Spelling)
 			area(4)
 		}

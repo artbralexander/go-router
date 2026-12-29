@@ -41,8 +41,6 @@ like multi-WAN with its labs.
 | BGP link state for SRv6 (RFC 9514), for segment routing in OSPFv3 and for flexible algorithms (RFC 9351) | `distribute link-state` | S | - |
 | Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
-| OSPFv2 multi-area adjacency (RFC 5185) | `ip ospf multi-area` | S | - |
-| OSPFv2 virtual links in a VRF | `area N virtual-link` | S | - |
 
 ### Intrusion detection
 

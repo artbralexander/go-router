@@ -582,7 +582,7 @@ the VRF's instance.
 
 Limits:
 
-- Graceful restart (the restarting side), `mpls ldp sync` and OSPF virtual links run in
+- Graceful restart (the restarting side) and `mpls ldp sync` run in
   the default instance only, and a VRF instance that sets them is refused. The helper
   side of graceful restart works in a VRF.
 - A route that BGP gets from OSPF at one PE and gives back to OSPF at another arrives as an

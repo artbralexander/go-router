@@ -527,7 +527,7 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 
 func (o *OSPF) ifaceInArea(a *ospfArea, addr uint32) *ospfIface {
 	for _, i := range a.ifaces {
-		if i.unnum && uint32(i.ifc.Index) == addr || !i.unnum && addrToU32(i.ifc.Addr) == addr {
+		if i.names(addr) {
 			return i // an unnumbered link is named by its ifindex (RFC 2328 12.4.1.1)
 		}
 	}

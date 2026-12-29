@@ -190,6 +190,12 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 			}
 			hit = true
 			o.carrier.lose(i.linkData())
+			for _, x := range i.multis {
+				for _, n := range x.nbrs {
+					o.carrier.lose(x.p2pData(n))
+					o.exitHelper(n, "interface down")
+				}
+			}
 			delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
 			for _, n := range i.nbrs {
 				o.exitHelper(n, "interface down")

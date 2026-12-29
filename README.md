@@ -160,8 +160,8 @@ Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet tab
 Compared with FRR feature by feature in [docs/igp-parity.md](docs/igp-parity.md). OSPFv2, OSPFv3
 and IS-IS run in the default table and [in VRFs](docs/vrf-vpn.md#igp-instances-in-a-vrf).
 
-- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, summaries,
-  unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
+- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, [multi-area
+  adjacencies](docs/configuration.md#ospf-multi-area-adjacency) (RFC 5185), summaries, unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
   HMAC-SHA authentication with key chains, fast hellos, prefix suppression, `max-metric`,
   graceful restart (RFC 3623)
 - **[OSPFv3](docs/routing.md#ospfv3):** the same areas, virtual links and network types;

@@ -167,9 +167,8 @@ func (o *OSPF) ldpSyncLinks(a *ospfArea, links []routerLink) []routerLink {
 		if !o.ldps.max[i.ifc.Name] {
 			continue
 		}
-		addr := addrToU32(i.ifc.Addr)
 		for k := range links {
-			if links[k].Type != linkStub && links[k].Type != linkVirtual && links[k].Data == addr {
+			if links[k].Type != linkStub && links[k].Type != linkVirtual && i.names(links[k].Data) {
 				links[k].Metric = ospfMaxLinkMetric
 			}
 		}
