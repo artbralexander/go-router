@@ -411,7 +411,7 @@ func (o *OSPF) flexGraphOf(a *ospfArea, rd *ospfSRRead) (flexGraph, []*ospfIface
 				continue
 			}
 			if v.root {
-				i := o.ifaceInArea(a, lk.Data)
+				i := o.ifaceInArea(a, lk)
 				if i == nil || i.virtual() {
 					continue
 				}
