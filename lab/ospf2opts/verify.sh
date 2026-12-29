@@ -160,12 +160,12 @@ wait_for 30 "go: and back" govia 10.76.1.3
 echo "== multi-area adjacency =="
 # gb is in area 0 only: without an adjacency in area 1 it has the networks of area 1 from go's
 # summaries, with one from the routers of the area.
-gbintra() { docker exec o2o-gb bgprouter cli -c "show ip route 10.76.100.5/32" | grep -i ospf | grep -qv 'IA' && gb "show ip ospf database router" | grep "10.76.0.5"; }
+gbintra() { gb "show ip ospf database router" | grep -A200 "(Area 0.0.0.1)" | grep "10.76.0.5"; }
 nbrs() { go "show ip ospf neighbor" | grep -c "$1 .*FULL"; }
 export -f gbintra nbrs
 check "gb has no LSA of area 1 yet" bash -c '! gbintra'
 conf go "interface eth2" "ip ospf multi-area 1 cost 7" >/dev/null
-conf gb "interface eth0" "ip ospf multi-area 1 cost 7" >/dev/null
+conf gb "interface eth2" "ip ospf multi-area 1 cost 7" >/dev/null
 wait_for 60 "two adjacencies with gb over one link" bash -c '[ $(nbrs 10.76.0.6) = 2 ]'
 wait_for 30 "gb has the routers of area 1" gbintra
 check "show ip ospf interface names it" bash -c 'go "show ip ospf interface eth2" | grep -qi "multi-area"'
@@ -173,7 +173,7 @@ wait_for 20 "traffic gb to area 1" docker exec o2o-gb ping -c1 -W1 10.76.100.5
 wait_for 20 "FRR fd sees the link in area 1, with the neighbor's address" bash -c 'frr fd "show ip ospf database router 10.76.0.2" | grep -A1 "Neighboring Router ID: 10.76.0.6" | grep -q "10.76.3.6"'
 conf go "interface eth2" "no ip ospf multi-area 1" >/dev/null
 wait_for 20 "taken back at one end: one adjacency stays" bash -c '[ $(nbrs 10.76.0.6) = 1 ] && gb "show ip ospf neighbor" | grep -c FULL | grep -qx 1'
-conf gb "interface eth0" "no ip ospf multi-area 1" >/dev/null
+conf gb "interface eth2" "no ip ospf multi-area 1" >/dev/null
 # the other end may be an ordinary point-to-point interface of the area: FRR
 frrconf fa "interface eth0.9" "ip ospf network point-to-point" >/dev/null
 conf go "interface eth0.9" "ip ospf network point-to-point" "ip ospf 1 area 0" "ip ospf multi-area 1" >/dev/null
