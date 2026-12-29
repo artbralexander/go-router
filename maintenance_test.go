@@ -55,7 +55,6 @@ func TestMaintenanceMode(t *testing.T) {
 func TestMaintenanceModeEverywhere(t *testing.T) {
 	c, err := parseIOS(`router-id 192.0.2.1
 vrf definition red
- rd 64500:1
  address-family ipv4
 !
 system mode maintenance
