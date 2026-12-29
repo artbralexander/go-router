@@ -28,6 +28,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/babel.md](docs/babel.md) | Babel: mesh and tunnel networks, link costs by loss and round-trip time, authentication |
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
+| [docs/vyos-parity.md](docs/vyos-parity.md) | Feature by feature next to VyOS |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
 | [docs/rip.md](docs/rip.md) | RIPv2, RIPv1 and RIPng: commands, redistribution, timers, authentication |
@@ -96,32 +97,303 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 
 ## Features
 
-| Area | What is implemented |
-|---|---|
-| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper and restarting speaker: a planned restart keeps forwarding, RFC 4724 and 8538), route reflection, peer groups, network and redistribute statements. Unnumbered sessions by interface (`neighbor eth1 interface`) over IPv6 link-local addresses, as in FRR. Route leak protection: BGP roles with the Only to Customer attribute (RFC 9234), RPKI origin validation and ASPA path validation (RTR versions 0 to 2). A full internet table (1M+ routes) is tested. |
-| Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy changes are applied live, with no session reset. |
-| IGPs | OSPFv2 (multi-area, ABR, NSSA, virtual links, graceful restart as helper and restarting router (RFC 3623), summarisation, authentication) and OSPFv3 for IPv6 and IPv4 (RFC 5340, address families RFC 5838, multi-area, stub and NSSA areas, ECMP, graceful restart RFC 5187). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6, also in a topology of its own (RFC 5120), summaries, SPF back-off (RFC 8405) and graceful restart (RFC 8706). Interfaces that vanish and return are picked up again. |
-| Layer 2 | VLANs with access/trunk ports and SVIs, classic bridge groups, 802.1D spanning tree, and RSTP, MSTP and Rapid PVST+ (implemented natively) with root, loop and BPDU guard, LACP and static port-channels, MAC table, LLDP (tested against lldpd). IOS commands; see [docs/layer2.md](docs/layer2.md). |
-| Multicast | PIM sparse mode (static RPs, bootstrap router, Auto-RP, anycast RP, MSDP, SSM, asserts, SPT switchover) with IGMPv2/v3, the same for IPv6 with MLD and embedded RPs, static groups, limits, static multicast routes and an IGMP/MLD proxy, in the default table and in VRFs, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd and pim6d. |
-| BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
-| MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
-| Segment routing | SR-MPLS in IS-IS (RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666): prefix, anycast and adjacency SIDs, policies by colour (RFC 9256, and from BGP, RFC 9830), mapping server and LDP interworking (RFC 8661), as transport for VPNs. Tested against FRR, freeRtr and Holo; see [docs/segment-routing.md](docs/segment-routing.md). SRv6: locators, micro-SIDs, L3VPN (RFC 9252) and IS-IS (RFC 9352), with a closed border, tested against FRR; see [docs/srv6.md](docs/srv6.md). |
-| MPLS traffic engineering | RSVP-TE tunnels (RFC 3209) over a TE database in OSPFv2 (RFC 3630) and IS-IS (RFC 5305): bandwidth, priorities, affinities, explicit paths, make-before-break, `autoroute announce`, refresh reduction (RFC 2961), link protection (RFC 4090). Tested with FRR (TE database) and freeRtr (RSVP); see [docs/mpls-te.md](docs/mpls-te.md). |
-| L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. L2TPv3 pseudowires (RFC 3931, 4719) over plain IP, signalled or manual. See [docs/l2vpn.md](docs/l2vpn.md). |
-| EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication), MAC mobility. All-active multihoming (Ethernet segments, types 1 and 4) with FRR-compatible designated forwarder election. Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
-| VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
-| Tracking | [IP SLA probes](docs/policy-routing.md) (ICMP echo, TCP connect, HTTP GET; IPv4 and IPv6, per VRF) and `track` objects over probes, interfaces, routes and boolean lists, with hold-down delays. |
-| Policy routing | [`ip policy route-map`](docs/policy-routing.md#policy-based-routing) on interfaces and `ip local policy route-map`: match access lists (object groups too) and packet length, `set ip next-hop` (with `verify-availability` and track), `set ip default next-hop`, `set interface`, `set vrf`, `set table`; IPv4 and IPv6, VRF-aware, counters in `show ip policy`. |
-| Multi-WAN | [`wan uplink`](docs/multi-wan.md): several DHCP, static or PPPoE uplinks, health by `ip sla`/`track`, failover and recovery, weighted balancing per connection or per source, connections kept on their uplink by conntrack marks, flush on failure; IPv4 and IPv6. |
-| VRRP, HSRP | [HSRP](docs/hsrp.md) versions 1 and 2 for IPv4 and IPv6; [VRRPv3](docs/vrrp.md) for IPv4 and IPv6, VRRPv2 for IPv4: priority, preemption with delay, tracking, sync groups, gratuitous ARP/unsolicited NA, optional virtual MAC, VRFs; `show vrrp`. [HA pairs](docs/ha.md): conntrack synchronisation (NAT bindings, zones, marks) so connections survive a failover, configuration synchronisation (firewall, NAT, DHCP, DNS, policy and more, over TLS), split-brain detection, `vrrp delay`, `show redundancy`. |
-| RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
-| WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
-| WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |
-| IPsec | [IKEv2 site-to-site tunnels](docs/ipsec.md) in Cisco syntax (`crypto ikev2`, `tunnel mode ipsec ipv4`), with pre-shared keys or certificates, protected GRE and DMVPN, and [remote access](docs/ipsec.md#remote-access) for laptops and phones (EAP, address pools); ESP in the kernel. No external security review. |
-| Interfaces | [`mtu` on any interface](docs/configuration.md#mtu-and-jumbo-frames): jumbo frames, room for MPLS labels, and 1500-byte PPPoE sessions (RFC 4638). |
-| VRF access | [GRE](docs/configuration.md#point-to-point-gre) and [PPPoE](docs/configuration.md#pppoe) with separate transport and session VRFs. DHCP clients and servers follow their interfaces. See the [VRF access lab](docs/operations.md#vrf-access-lab). |
-| Home router | DHCPv4 and [DHCPv6 address servers](docs/configuration.md#dhcpv6-lan-server), a [DHCPv6 prefix delegation server and relay agent](docs/dhcp.md#dhcpv6-prefix-delegation-server), IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT, port forwards and IOS extended access lists, optionally [accelerated](docs/firewall-acceleration.md) by an nftables flowtable and XDP programs that never override the nftables decision. [Stateful NAT64](docs/nat64.md) for IPv6-only networks, per VRF, translated in the kernel by an eBPF program, with the prefix advertised in RAs (PREF64). |
-| Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |
+Features are configured with commands in the style of Cisco IOS, and services and protocols
+stay off until they are configured. **Experimental** marks what is not recommended for production yet. The linked
+documents have the commands, the defaults and the limits of each feature. What is missing
+next to Cisco IOS XE is in the [feature tracker](docs/feature-tracker.md).
+
+The labs test against other implementations where one exists, among them FRR, BIRD, freeRtr,
+strongSwan, FreeRADIUS and Wireshark's decoders.
+
+[BGP](#bgp) ·
+[OSPF, IS-IS and other IGPs](#ospf-is-is-and-other-igps) ·
+[Static and policy routing](#static-and-policy-routing) ·
+[Failure detection and fast recovery](#failure-detection-and-fast-recovery) ·
+[Multicast](#multicast) ·
+[VRFs and layer 3 VPNs](#vrfs-and-layer-3-vpns) ·
+[MPLS and segment routing](#mpls-and-segment-routing) ·
+[EVPN](#evpn) ·
+[Layer 2 VPNs](#layer-2-vpns) ·
+[Interfaces](#interfaces) ·
+[Switching](#switching) ·
+[LAN security and access control](#lan-security-and-access-control) ·
+[Tunnels](#tunnels) ·
+[VPNs and encryption](#vpns-and-encryption) ·
+[Firewall](#firewall) ·
+[NAT and IPv6 transition](#nat-and-ipv6-transition) ·
+[Quality of service](#quality-of-service) ·
+[Internet access and LAN services](#internet-access-and-lan-services) ·
+[High availability](#high-availability) ·
+[Management](#management) ·
+[Monitoring and diagnostics](#monitoring-and-diagnostics) ·
+[System and platform](#system-and-platform)
+
+### BGP
+
+Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet table (more than 1M routes).
+
+- **Address families:** IPv4 and IPv6 unicast, multicast and labeled unicast (RFC 8277),
+  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552), route
+  target constraints (RFC 4684), segment routing policies (RFC 9830)
+- **Sessions:** 4-byte AS numbers, peer groups, peer templates, dynamic neighbors
+  (`bgp listen range`), [unnumbered sessions](docs/routing.md#bgp-unnumbered) by interface,
+  `local-as`, route reflection, confederations, one instance per VRF
+- **Session protection:** TCP MD5, TCP-AO, TTL security, `maximum-prefix`, malformed UPDATEs
+  handled without a session reset (RFC 7606)
+- **Policy:** route-maps with `continue`, `on-match`, `goto` and `call`; prefix lists and AS path
+  lists; standard, extended, large and link bandwidth communities; filters per address family.
+  Policy changes apply without a session reset
+- **Path selection:** multipath with link bandwidth weights, ADD-PATH, best external, AIGP
+  (RFC 7311), `table-map`, `backdoor`, route flap dampening
+- **Convergence:** backup paths in the forwarding table (PIC), BFD, `fast-external-fallover`,
+  graceful restart in both roles, long-lived graceful restart (RFC 9494), graceful shutdown (RFC 8326)
+- **Route security:** RPKI origin validation with several caches (RTR versions 0 to 2), ASPA path
+  validation, [BGP roles](docs/routing.md#bgp-roles-and-only-to-customer) with the Only to Customer
+  attribute (RFC 9234)
+- **Refresh and scale:** route refresh, soft reconfiguration, outbound route filtering (RFC 5291,
+  5292), slow peer detection, waiting for the forwarding table before advertising
+- **Monitoring:** BMP version 3
+
+### OSPF, IS-IS and other IGPs
+
+Compared with FRR feature by feature in [docs/igp-parity.md](docs/igp-parity.md). OSPFv2, OSPFv3
+and IS-IS run in the default table and [in VRFs](docs/vrf-vpn.md#igp-instances-in-a-vrf).
+
+- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, summaries,
+  unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
+  HMAC-SHA authentication with key chains, fast hellos, prefix suppression, `max-metric`,
+  graceful restart (RFC 3623)
+- **[OSPFv3](docs/routing.md#ospfv3):** the same areas, virtual links and network types;
+  [address families](docs/routing.md#ospfv3-address-families) for IPv6 and IPv4 (RFC 5838);
+  graceful restart (RFC 5187)
+- **[IS-IS](docs/routing.md#is-is):** Level 1 and 2, IPv4 and IPv6, multi-topology (RFC 5120),
+  authentication, summaries, route leaking between levels, SPF back-off (RFC 8405), graceful restart
+  (RFC 8706)
+- **[EIGRP](docs/eigrp.md):** IPv4 and IPv6, classic and named mode, wide metrics, authentication
+- **[RIP](docs/rip.md):** RIPv1, RIPv2 and RIPng
+- **[Babel](docs/babel.md):** mesh and tunnel networks, costs by loss and round-trip time, authentication
+- **PE-CE routing:** OSPF domain IDs and [sham links](docs/vrf-vpn.md#sham-links)
+- **[LISP](docs/lisp.md):** tunnel routers, proxies, map server and map resolver
+- Redistribution between protocols with route-maps, and administrative distances per protocol
+
+### Static and policy routing
+
+- **Static routes:** ECMP with weights, floating routes, next hops followed by BFD or `track`,
+  next hops in another VRF, discard routes
+- **[Policy-based routing](docs/policy-routing.md#policy-based-routing):** by access list, packet length
+  or application, to a next hop, interface, VRF or table, for forwarded and own traffic
+- **[IP SLA](docs/policy-routing.md#ip-sla-operations):** ICMP echo and jitter, UDP echo and jitter with MOS,
+  TCP connect, HTTP, DNS, path echo, Ethernet delay and loss; responder, reactions, history
+- **[TWAMP and STAMP](docs/policy-routing.md#twamp-and-stamp):** sender, server and reflector
+- **[Track objects](docs/policy-routing.md#track-objects):** probes, interfaces, routes and boolean lists,
+  with delays
+
+### Failure detection and fast recovery
+
+- **[BFD](docs/routing.md#bfd):** single hop and multihop, IPv4 and IPv6, in VRFs, for BGP, OSPF, IS-IS,
+  Babel and static routes
+- **[Fast reroute](docs/routing.md#fast-reroute):** LFA (RFC 5286) in OSPFv2, OSPFv3 and IS-IS;
+  [TI-LFA](docs/routing.md#ti-lfa) (RFC 9855) in OSPFv2 and IS-IS with SR-MPLS; microloop avoidance (RFC 8333)
+- **MPLS traffic engineering:** link protection (RFC 4090)
+- [A lost link](docs/routing.md#a-link-that-goes-down) is acted on at once, and a stopping router
+  [tells its neighbors](docs/routing.md#stopping-an-igp)
+
+### Multicast
+
+Details: [docs/routing.md](docs/routing.md#multicast-pim-sparse-mode-and-igmp). For IPv4 and IPv6, in VRFs too.
+
+- PIM sparse mode, source-specific multicast and [bidirectional PIM](docs/routing.md#bidirectional-pim)
+- Rendezvous points: static, bootstrap router, Auto-RP, anycast RP, embedded RP (IPv6)
+- [MSDP](docs/routing.md#msdp) with mesh groups and filters
+- IGMPv2, IGMPv3 and MLD, static groups, limits and filters, [IGMP and MLD proxy](docs/routing.md#igmp-and-mld-proxy)
+- Static multicast routes
+- [Multicast VPN](docs/mvpn.md) over MPLS with BGP and ingress replication (RFC 6514)
+
+### VRFs and layer 3 VPNs
+
+Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
+
+- VRFs as Linux VRF devices, each with its own routing table and its own BGP, OSPF, IS-IS, RIP, EIGRP
+  and Babel instances
+- [Route leaking](docs/vrf-vpn.md#local-route-leaking) between VRFs, with route-maps
+- MPLS VPNs for IPv4 and IPv6 (VPNv4, VPNv6)
+- [Inter-AS VPNs](docs/interas.md), options A, B and C
+- [Border gateways](docs/vrf-vpn.md#border-gateways) between EVPN fabrics and MPLS VPNs
+- [Router services per VRF](docs/system.md#services-in-vrfs): SSH, DNS, NTP and others
+
+### MPLS and segment routing
+
+- **[LDP](docs/mpls.md):** link and targeted sessions, session protection, synchronisation with the IGP
+- **[MPLS with BGP labels](docs/mpls-bgp.md):** MPLS without LDP or an IGP
+- **[Traffic engineering](docs/mpls-te.md):** RSVP-TE tunnels with bandwidth, priorities, affinities,
+  explicit paths and make-before-break
+- **[SR-MPLS](docs/segment-routing.md):** in OSPFv2, OSPFv3 and IS-IS, with interworking with LDP and a
+  mapping server
+- **[Flexible algorithms](docs/segment-routing.md#flexible-algorithms)** (RFC 9350) in OSPFv2 and IS-IS
+- **[SR policies](docs/segment-routing.md#policies)** (RFC 9256): explicit and dynamic paths, traffic steered by colour
+- **[SRv6](docs/srv6.md):** locators and micro-SIDs in IS-IS and OSPFv3, layer 3 VPNs (RFC 9252)
+- **[Forwarding](docs/mpls-ebpf.md):** the Linux kernel, or an eBPF fast path (experimental)
+
+### EVPN
+
+- **[EVPN over VXLAN](docs/evpn.md):** route types 1 to 8, IPv4 or IPv6 underlay, MAC mobility, duplicate
+  detection, static MAC addresses
+- **[Gateways](docs/evpn-irb.md):** distributed anycast gateway, symmetric IRB, ARP and ND suppression
+- **[Multihoming](docs/evpn-multihoming.md):** all-active and single-active Ethernet segments, with a choice of
+  designated forwarder elections
+- **[Selective multicast](docs/evpn-multicast.md)** (RFC 9251)
+- **[EVPN over MPLS and SRv6](docs/evpn-mpls.md):** bridge domains, multihoming, routing, and
+  [point-to-point services](docs/evpn-mpls.md#point-to-point-services-evpn-vpws) (EVPN-VPWS)
+- **[Interworking](docs/evpn-multisite.md):** one bridge domain across VXLAN, EVPN over MPLS and VPLS, with
+  redundant gateways
+
+### Layer 2 VPNs
+
+- **[Ethernet pseudowires](docs/l2vpn.md)** over MPLS, on ports and VLAN subinterfaces, or
+  [ending in the router](docs/l2vpn.md#ending-a-pseudowire-in-the-router-pw-ether)
+- **[VPLS](docs/l2vpn.md):** members by hand, or found by BGP with LDP or BGP signalling
+- **[L2TPv3 pseudowires](docs/l2vpn.md#l2tpv3-pseudowires)** over IP, signalled or manual
+
+### Interfaces
+
+Details: [docs/interfaces.md](docs/interfaces.md).
+
+- MTU and [jumbo frames](docs/configuration.md#mtu-and-jumbo-frames), MAC address, speed and duplex, loopbacks
+- VLAN subinterfaces, QinQ, secondary addresses, unnumbered interfaces
+- Proxy ARP and ND, static ARP and neighbor entries, TCP MSS clamping
+- Counters, rates and link flap history
+- Interfaces that disappear and come back are set up again
+
+### Switching
+
+- **[VLANs](docs/layer2.md):** access and trunk ports, routed VLAN interfaces, bridge groups
+- **[Spanning tree](docs/layer2.md#spanning-tree):** 802.1D, RSTP, MSTP and Rapid PVST+, with root, loop and BPDU guard and
+  BPDU filter
+- **[Port-channels](docs/layer2.md#port-channels):** LACP and static, and
+  [across two routers](docs/vpc.md) (vPC)
+- **Discovery:** [LLDP](docs/layer2.md#lldp) with LLDP-MED, [CDP](docs/switching.md#cdp),
+  [voice VLANs](docs/switching.md#voice-vlan)
+- **[Port mirroring](docs/switching.md#port-mirroring)** and ERSPAN
+- **Protection:** [storm control](docs/switching.md#storm-control), [private VLANs](docs/switching.md#private-vlans),
+  [UDLD](docs/switching.md#udld), err-disable recovery
+- **[Ethernet OAM](docs/ethernet-oam.md):** connectivity fault management (802.1ag), delay and loss measurement
+  (Y.1731), link OAM (802.3ah), ring protection (G.8032)
+- IGMP and MLD snooping
+
+### LAN security and access control
+
+- **[802.1X and MAC authentication](docs/dot1x.md)** with RADIUS: VLAN and access list from the server, changes to a
+  running session (CoA); the router can also log in to a switch itself
+- **[MACsec](docs/macsec.md)** with pre-shared keys or keys from 802.1X
+- **[LAN guard](docs/lan-guard.md):** DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection
+- **[Port security](docs/layer2.md#port-security):** a limited number of MAC addresses per port
+- **[Subscriber sessions](docs/subscribers.md)** on Ethernet (IPoE): login, address, speed, limits and accounting by RADIUS
+
+### Tunnels
+
+Details: [docs/tunnels.md](docs/tunnels.md).
+
+- GRE over IPv4 and IPv6, IP-in-IP, 6in4 and IPv6 tunnels, with the transport in another VRF
+- Ethernet over GRE, VXLAN and GENEVE as bridge ports
+- GRE keepalives, destinations by host name
+- [DMVPN](docs/dmvpn.md), phases 1 to 3
+
+### VPNs and encryption
+
+- **[WireGuard](docs/wireguard.md)** interfaces, and a [WireGuard mesh](docs/wg-mesh.md) that carries VRFs between sites
+  and finds its peers with BGP
+- **[IPsec with IKEv2](docs/ipsec.md):** route-based tunnels, [protected GRE and DMVPN](docs/ipsec.md#gre-and-dmvpn),
+  [crypto maps](docs/ipsec.md#crypto-maps), pre-shared keys or certificates. It has had no external security review
+- **[Remote access](docs/ipsec.md#remote-access)** with IKEv2 and EAP for laptops and phones, MOBIKE, accounting
+- **[GETVPN](docs/getvpn.md)** with G-IKEv2: key server and group member
+- **[L2TP version 2](docs/l2tp.md):** remote access server (LNS) and PPPoE forwarding (LAC)
+- **[PKI](docs/pki.md):** trustpoints, a local CA, [ACME](docs/pki.md#acme-lets-encrypt) (Let's Encrypt) with renewal,
+  CRL and OCSP
+
+### Firewall
+
+Details: [docs/firewall.md](docs/firewall.md).
+
+- Stateful filtering for IPv4 and IPv6 with extended access lists, time ranges and object groups
+- [Zone-based firewall](docs/firewall.md#zone-based-firewall)
+- [Address lists from URLs](docs/firewall.md#address-lists-from-urls), DNS names in groups, groups filled by rules
+- Rate and connection limits, [SYN proxy](docs/firewall.md#syn-proxy), reverse-path and bogon filtering
+- [Filters on switch ports](docs/firewall.md#port-access-lists-bridge-firewall) by IP and MAC address
+- `show firewall explain`, which tells what happens to a packet and why, and detection of shadowed rules
+- Optional [acceleration](docs/firewall-acceleration.md) with an nftables flowtable and XDP
+
+### NAT and IPv6 transition
+
+Details: [docs/nat.md](docs/nat.md).
+
+- Source NAT with overload, pools and route-maps; port forwards, hairpin NAT, NAT for outside hosts, NAT per VRF
+- NAT66 and stateless prefix translation (NPTv6)
+- [Port mapping](docs/port-mapping.md) by the hosts: UPnP IGD, NAT-PMP and PCP
+- [Carrier-grade NAT](docs/cgnat.md): port blocks, deterministic NAT, limits, logging
+- [NAT64](docs/nat64.md) with an eBPF fast path
+- [IPv4 through an IPv6-only provider](docs/ipv4-over-ipv6.md): 464XLAT, DS-Lite, MAP-E and MAP-T
+- [6rd](docs/tunnels.md#6rd): IPv6 through an IPv4-only provider
+- [Connection tracking helpers](docs/nat.md#connection-tracking-helpers-algs) for FTP, SIP and others
+
+### Quality of service
+
+Details: [docs/qos.md](docs/qos.md).
+
+- Class-maps and policy-maps: shaping, a priority class, bandwidth shares, two- and three-colour policing,
+  DSCP and 802.1p marking
+- Queue disciplines fq_codel and cake
+- [Shaping of received traffic](docs/qos.md#shaping-received-traffic)
+- [Speed per user](docs/qos.md#speed-of-single-users) from RADIUS
+- [Control plane policing](docs/qos.md#control-plane-policing)
+- [Application recognition](docs/nbar.md) for statistics, QoS and policy routing
+
+### Internet access and LAN services
+
+- **Uplinks:** DHCP, static addresses and [PPPoE](docs/home-router.md#pppoe), with DHCPv6 prefix delegation
+- **[Multi-WAN](docs/multi-wan.md):** health checks, failover, weighted balancing
+- **[DHCP](docs/dhcp.md):** servers and relays for IPv4 and IPv6, and a prefix delegation server
+- **[Router advertisements](docs/dhcp.md#router-advertisements)** with DNS and NAT64 options
+- **[DNS forwarder](docs/dns.md):** DNS over TLS and HTTPS, DNSSEC validation, blocklists, split DNS, local names, DNS64
+- **[Dynamic DNS](docs/dns.md#dynamic-dns)** client
+- **PPPoE server** with [RADIUS](docs/aaa.md#ppp-users)
+- **mDNS reflection** between networks, TFTP server, UDP broadcast forwarding
+
+### High availability
+
+- **Gateway redundancy:** [VRRP](docs/vrrp.md) versions 2 and 3, [HSRP](docs/hsrp.md) versions 1 and 2
+- **[Firewall pairs](docs/ha.md):** connections and configuration synchronised between two routers, split-brain detection
+- **Planned restarts** that keep forwarding: graceful restart of BGP, OSPF and IS-IS
+- **Containment:** a component that fails is restarted alone; a hardware watchdog covers the rest
+
+### Management
+
+- **CLI** in the style of Cisco IOS, with completion, `?` help, output filters and [macros](docs/macros.md)
+- **Web UI** and a JSON [HTTP API](#http-api) with an OpenAPI description
+- **[RESTCONF](docs/restconf.md), [NETCONF](docs/netconf.md) and [gNMI](docs/gnmi.md)** on the same YANG models
+- **[Ansible collection](docs/automation.md#ansible)**
+- **[Configuration management](docs/config-management.md):** revisions, comparing, rollback, confirmed changes that
+  undo themselves, locking, remote backups
+- **[Changes in place](docs/reconfiguration.md):** a change interrupts only what it concerns, and a failed one is rolled back
+- **[AAA](docs/aaa.md)** with RADIUS and TACACS+, and [role-based views](docs/roles.md) of the CLI
+- **SSH** access with access classes and a management VRF
+
+### Monitoring and diagnostics
+
+- **[SNMP](docs/monitoring.md#snmp)** v1, v2c and v3, with views, traps and informs
+- **[Flow export](docs/monitoring.md#flow-export)** with NetFlow v9 and IPFIX, and [sFlow](docs/monitoring.md#sflow)
+- **[Prometheus metrics](docs/monitoring.md#metrics)** and [streaming telemetry](docs/restconf.md#model-driven-telemetry)
+- **[Alerts](docs/monitoring.md#alerts)** by webhook and e-mail, and [history graphs](docs/monitoring.md#history)
+- **[Logging](docs/system.md#logging)** to memory, files and syslog, also over TLS
+- **[Diagnostics](docs/diagnostics.md):** ping, traceroute, mtr and TCP tests per VRF, packet capture, `debug`, a support archive
+
+### System and platform
+
+- **Installation:** a [bootable ISO](docs/vm.md#install-on-hardware) for BIOS and UEFI machines, and
+  [VM images](docs/vm.md) for Hyper-V and QEMU
+- **[Upgrades](docs/upgrades.md)** into a second system slot, with a trial boot, fallback, and optional signatures
+- **Time:** [NTP](docs/system.md#ntp) client and server, and [PTP](docs/ptp.md) (IEEE 1588) as ordinary or boundary clock
+- **Automation on the router:** [event manager](docs/system.md#event-manager) and [scheduled commands](docs/system.md#scheduled-commands-kron)
+- **Dataplanes:** the Linux kernel, or [VPP with DPDK](docs/vpp.md) (experimental), where the kernel forwards what VPP cannot
 
 ## Quick start
 
