@@ -152,7 +152,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     vm = VM(["-m", "1024", "-smp", "2", "-nographic", "-serial", "mon:stdio", "-drive", "file=/in/bgprouter.raw,format=raw,snapshot=on",
-             "-nic", "user,model=e1000", "-nic", "tap,ifname=t1,script=no,downscript=no,model=virtio-net-pci,mac=52:54:00:00:01:01",
+             "-nic", "user,model=virtio-net-pci", "-nic", "tap,ifname=t1,script=no,downscript=no,model=virtio-net-pci,mac=52:54:00:00:01:01",
              "-nic", "tap,ifname=t2,script=no,downscript=no,model=virtio-net-pci,mac=52:54:00:00:01:02"])
     vm.login()
     vm.cli("configure terminal", "hostname liveup", "interface GigabitEthernet0/0/0", "ip address dhcp",
