@@ -216,7 +216,8 @@ section config "taking it back" && {
   conf g1 "vrf definition blue" "vni 6010 fabric-external" >/dev/null
   wait_for 60 "and on again" bping4 a b blue 1
   wait_for 60 "with the hosts of the other fabric" kern g1 "10.22.0.10 .*dev l3br6010" "ip route show vrf blue"
-  clean_log() { logs g1 | none "level=ERROR|panic|level=WARN.*(malformed|fib|vrf|evpn)"; }
+  # blue was restarted on purpose above, and the router says so; nothing else may be wrong
+  clean_log() { logs g1 | grep -v 'msg="configuration change disrupts" unit="vrf blue"' | none "level=ERROR|panic|level=WARN.*(malformed|fib|vrf|evpn)"; }
   check "g1 log: no errors" clean_log
 }
 [ -n "$KEEP" ] || down
