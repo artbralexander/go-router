@@ -1,7 +1,8 @@
 # Builds the installer ISO and the upgrade package, boot-tests them in virtual machines and
 # publishes them as a GitHub release (docs/releases.md):
 #
-#   push to main    replaces the pre-release "main-latest"
+#   push to main    replaces "main-latest", and makes the permanent release X.Y.Z when
+#                   main.go has a version that was not released yet
 #   tag vX.Y.Z      makes the permanent release X.Y.Z
 #
 # Nothing is published unless the build, go vet, go test and every installation pass.
@@ -59,8 +60,9 @@ jobs:
         with:
           name: images
           path: vm/out
-      - run: EXPECT=$(git rev-parse --short=7 HEAD) bash lab/install/vm.sh vm/out/bgprouter.iso "$RUN"
+      - run: bash lab/install/vm.sh vm/out/bgprouter.iso "$RUN"
         env:
+          EXPECT: "System image ${{ needs.build.outputs.version }},"
           RUN: ${{ matrix.run }}
   publish:
     needs: [build, install]

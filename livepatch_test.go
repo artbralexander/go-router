@@ -235,6 +235,37 @@ func TestLivePatchThatCrashes(t *testing.T) {
 	r.reaches("later", "failed")
 }
 
+// Planned restarts in quick succession must not cost the router a security fix.
+func TestLivePatchPlannedRestarts(t *testing.T) {
+	r := newPatchRig(t)
+	if err := r.install(r.pack("fix", r.k.release), true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	r.reaches("fix", "committed")
+	r.trial = time.Hour
+	for i := range 2 * livePatchStarts {
+		r.k.reboot(string(rune('a' + i)))
+		r.again()
+		r.trial = time.Hour
+		r.start(nil)
+		if p := r.state("fix"); !p.Loaded || p.State != "committed" {
+			t.Fatalf("start %d: %+v", i, p)
+		}
+		r.orderly()
+	}
+	// after a fault of the kernel the start counts, planned stop or not
+	r.k.oops = true
+	r.k.reboot("z")
+	r.again()
+	r.trial = time.Hour
+	r.start(nil)
+	r.k.oops = true
+	r.orderly()
+	if p := r.state("fix"); p.Starts != 1 {
+		t.Errorf("starts %d", p.Starts)
+	}
+}
+
 func TestLivePatchTakenBack(t *testing.T) {
 	r := newPatchRig(t)
 	r.k.stuck = true

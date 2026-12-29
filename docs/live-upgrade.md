@@ -87,7 +87,7 @@ router# install patch remove fix-1
 - A new patch is on trial for two minutes. It is taken back when the kernel reports an error or
   the router is not healthy. After a crash or restart during the trial it is not loaded again.
 - A proven patch is loaded at each start with the same kernel. After three starts that did not
-  last it is given up. With another kernel it stays unused: the new image should have the fix.
+  last it is given up; planned restarts do not count. With another kernel it stays unused: the new image should have the fix.
 
 ### Make a patch
 

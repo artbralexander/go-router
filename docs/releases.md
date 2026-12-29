@@ -7,8 +7,8 @@ machines and publishes them as a release. The workflow is
 
 | Trigger | Release |
 |---|---|
-| Push to `main` (not for changes to `.md` files only) | The pre-release `main-latest`, replaced each time. Its files are the newest `main`. |
-| Push of a tag `vX.Y.Z` | A permanent release. A tag with a suffix (`v0.4.0-rc1`) makes a pre-release. |
+| Push to `main` (not for changes to `.md` files only) | The permanent release `vX.Y.Z`, when `version` in [main.go](../main.go) has not been released yet; and the pre-release `main-latest`, replaced each time, with the newest `main`. |
+| Push of a tag `vX.Y.Z` | The permanent release, where `main` did not make it. A tag with a suffix (`v0.4.0-rc1`) makes a pre-release. |
 | "Run workflow" on GitHub's Actions page | As a push to the chosen branch. On other branches than `main` nothing is published; the files are kept as artifacts of the run for 3 days. |
 
 Each release has `bgprouter.iso` ([install on hardware](vm.md#install-on-hardware)),
@@ -21,21 +21,27 @@ Hyper-V and QEMU are not published; build them with `bash vm/build.sh`.
 2. `vm/build.sh` makes the ISO and the package.
 3. `lab/install/vm.sh` installs from the ISO in nine jobs at once: DVD and USB stick, BIOS and
    UEFI, SATA and NVMe, and the cases the installer must refuse. Each installed router must
-   boot, show the version and commit of this build, and upgrade itself with the package.
+   boot, show the version of this build, and upgrade itself with the package.
 
 If anything fails nothing is published, and `main-latest` stays as it was. The FRR and VPP
 labs are not part of this; run them before merging into `main`.
 
 ## Making a numbered release
 
-1. Set `version` in [main.go](../main.go), merge that into `main` and push it.
-2. Tag that commit and push the tag:
+Every merge into `main` raises `version` in [main.go](../main.go), and the push releases it:
 
-   ```sh
-   git tag v0.4.0 && git push origin v0.4.0
-   ```
+| Change | Raise | Example |
+|---|---|---|
+| Bug fixes only | the last number | 0.4.0 to 0.4.1 |
+| A new feature, or anything that [behaves differently](upgrades.md#configuration-behaviour-changes) | the middle number, the last becomes 0 | 0.4.1 to 0.5.0 |
+| 1.0.0 and later first numbers | only when the owner says so | |
 
-The build refuses a tag that does not name the version in `main.go`.
+Versions have no commit or date in them. The tag `vX.Y.Z` names the commit. Images that
+`vm/build.sh` makes on another branch are called `X.Y.Z-dev`.
+
+A push that does not raise the version replaces `main-latest` only, and the run shows a
+warning. For a pre-release push a tag such as `v0.5.0-rc1`; the build refuses a tag that does
+not name the version in `main.go`.
 
 ## Upgrading a router from a release
 

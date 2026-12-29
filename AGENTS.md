@@ -28,16 +28,23 @@ cd ../bgprouter-<feature>                                     # work, test and c
   ISO must never lag the code. Build in a private daemon named after the main checkout, as
   in [the VM image commands](#give-each-worktree-its-own-test-environment), but from the
   `main` checkout and with `VERSION` set, because the source copy has no `.git`:
-  `VERSION=<version>-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)`. The build must
+  `VERSION=$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)`. The build must
   produce `vm/out/bgprouter.iso` too. Copy `vm/out/` back to the host. Then:
   - boot `vm/out/bgprouter.raw` under QEMU: log in on the serial console (`linux` /
     `bgprouter`) and check that `rc-service bgprouter status` says started and that
-    `bgprouter cli -c "show version"` shows the merged commit. `lab/wgmesh/vm-boot.sh`
+    `bgprouter cli -c "show version"` shows the new version. `lab/wgmesh/vm-boot.sh`
     shows how to drive QEMU with `expect` in a container.
   - boot `vm/out/bgprouter.iso` under QEMU, install it onto a blank disk, boot the
     installed disk and make the same two checks there. `lab/install/vm.sh` does it (run it
-    inside the private daemon; `/dev/kvm` makes it fast), with `EXPECT=<commit>`:
-    `EXPECT=$(git rev-parse --short HEAD) bash lab/install/vm.sh vm/out/bgprouter.iso`
+    inside the private daemon; `/dev/kvm` makes it fast), with `EXPECT=<version>`:
+    `EXPECT="System image $VERSION," bash lab/install/vm.sh vm/out/bgprouter.iso`
+- **Raise the version with every merge into `main`.** `version` in [main.go](main.go) is
+  `X.Y.Z`, without a commit hash or a date, everywhere: images, releases, titles. Bug fixes
+  only: raise the last number. A new feature or changed behaviour: raise the middle one and
+  set the last to 0. The first number only when the user says so. Raise it in the merge itself,
+  from what `main` has then, so that two branches do not take the same one. Pushing it makes
+  the public release `vX.Y.Z` ([docs/releases.md](docs/releases.md)). Never reuse a number
+  that was pushed. Documentation-only commits keep the version.
 - When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
   `git branch -d <feature>`.
 - Do not touch another agent's worktree or branch.
@@ -78,8 +85,8 @@ docker exec -w $src $lab sh -c 'docker compose up -d --build --force-recreate &&
 # main (see above). vm/build.sh writes vm/out/bgprouter.iso as well, and the docker cp
 # below brings it back with the rest of vm/out/
 # build the lab image first: vm/build.sh reuses an existing one, even if it is stale.
-# The copy has no .git, so pass VERSION or the image loses its commit.
-ver="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)"
+# The copy has no .git, so pass VERSION; without it the image is called "-dev".
+ver="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)-dev" # from main without "-dev"
 docker exec -w $src $lab sh -c "docker compose build && VERSION=$ver bash vm/build.sh"
 mkdir -p vm/out && docker cp $lab:$src/vm/out/. vm/out/
 

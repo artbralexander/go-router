@@ -494,6 +494,26 @@ func (l *livePatcher) remove(name string, out io.Writer) error {
 
 // start loads the proven patches after a start of the system. After a restart of the
 // router alone they are in the kernel still, and nothing happens.
+// orderly is called when the router stops because it was told to: a start that ends in a
+// planned restart, however soon, says nothing against the patches.
+func (l *livePatcher) orderly() {
+	if !l.mu.TryLock() {
+		return // one is being loaded or taken out: nothing to wait for now
+	}
+	defer l.mu.Unlock()
+	ps, err := l.read()
+	if err != nil || l.k.Oops() {
+		return
+	}
+	for _, p := range ps {
+		if _, on, _ := l.k.Enabled(p.Module); on && p.State == "committed" && p.Starts > 0 && p.Kernel == l.k.Release() {
+			if err := l.change(p.Name, func(p *livePatch) { p.Starts-- }); err != nil {
+				slog.Warn("kernel live patch: the planned stop is not recorded", "patch", p.Name, "err", err)
+			}
+		}
+	}
+}
+
 func (l *livePatcher) start(health func() error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

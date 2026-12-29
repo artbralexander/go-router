@@ -20,7 +20,8 @@ import (
 	"time"
 )
 
-var version = "0.3.0"
+// version is raised by every merge into main (AGENTS.md, "Raise the version").
+var version = "0.4.0"
 
 type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
@@ -378,6 +379,9 @@ loop:
 		}
 	}
 	restarting.Store(reload)
+	if ctx.Err() != nil {
+		kernelPatches.orderly()
+	}
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
 	full := grFullStop(cfg.API)
 	if !full {
