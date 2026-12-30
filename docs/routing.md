@@ -933,6 +933,8 @@ no command for it. When an interface loses its carrier, is shut down or is delet
   a flap does not end the restart, and a link that stays away does not hold it up.
   That limit also holds when the kernel is slow to answer about the interface. An interface
   that is only not open yet, whose link is not known to be lost, is waited for without it.
+  All this holds for the only link of an area as well, and also when the instance's own look
+  at its interfaces, every two seconds, finds the loss before the kernel's report.
 - **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
   act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
   IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's

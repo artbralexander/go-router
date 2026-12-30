@@ -189,11 +189,6 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			o.carrier.lose(i.linkData())
-			delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
-			for _, n := range i.nbrs {
-				o.exitHelper(n, "interface down")
-			}
 		}
 	}
 	if !hit || o.ctx == nil {
@@ -202,7 +197,6 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 	now := time.Now()
 	if !up {
 		o.carrier.failed = index // although the link may be back by now: the neighbors saw it go
-		o.spfDirty = true        // its routes go even while the router LSA is rate limited
 	}
 	o.lastWatch = time.Time{}
 	o.watchIfaces()
@@ -216,6 +210,19 @@ func (o *OSPF) linkEvent(index int, name string, up bool) {
 	if o.cfg.SPFThrottle != nil || o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
+}
+
+// linkLost is for an interface that watchIfaces takes down because it is missing or has no
+// link. That may be before the link monitor's report: watchIfaces looks by itself as well.
+func (o *OSPF) linkLost(i *ospfIface) {
+	if !i.passive {
+		o.carrier.lose(i.linkData())
+	}
+	delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
+	for _, n := range i.nbrs {
+		o.exitHelper(n, "interface down")
+	}
+	o.spfDirty = true // its routes go even while the router LSA is rate limited
 }
 
 // linkWake runs what link events left pending.
@@ -245,10 +252,6 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			o.carrier.lose(i.id)
-			for _, n := range i.nbrs {
-				o.exitHelper6(n, "interface down")
-			}
 		}
 	}
 	if !hit || o.ctx == nil {
@@ -257,7 +260,6 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 	now := time.Now()
 	if !up {
 		o.carrier.failed = index
-		o.spfDirty = true
 	}
 	o.lastWatch = time.Time{}
 	o.watchIfaces()
@@ -271,6 +273,17 @@ func (o *OSPF6) linkEvent(index int, name string, up bool) {
 	if o.cfg.SPFThrottle != nil || o.carrier.ready(now, o.linkWake) {
 		o.runPending()
 	}
+}
+
+// linkLost is OSPFv2's.
+func (o *OSPF6) linkLost(i *ospf6Iface) {
+	if !i.passive {
+		o.carrier.lose(i.id)
+	}
+	for _, n := range i.nbrs {
+		o.exitHelper6(n, "interface down")
+	}
+	o.spfDirty = true
 }
 
 func (o *OSPF6) linkWake() {
@@ -299,13 +312,6 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 				continue
 			}
 			hit = true
-			s.carrier.lose(uint32(c.id))
-			delete(s.ldps.since, c.ifc.Name) // the LDP holddown starts again with the link
-			for _, a := range c.adjs {
-				if a.helping { // helper mode is part of the adjacency and ends with it
-					s.log.Info("graceful restart: no longer helping, interface down", "if", c.ifc.Name, "nbr", s.name(a.sys))
-				}
-			}
 		}
 	}
 	if !hit || s.ctx == nil {
@@ -326,6 +332,17 @@ func (s *ISIS) linkEvent(index int, name string, up bool) {
 	s.ldpSyncTick(now)
 	if s.delaysSPF() || s.carrier.ready(now, s.linkWake) { // one back-off: the configured one, or linkBackoff
 		s.runLinkEvent()
+	}
+}
+
+// linkLost is OSPFv2's.
+func (s *ISIS) linkLost(c *isisCircuit) {
+	s.carrier.lose(uint32(c.id))
+	delete(s.ldps.since, c.ifc.Name) // the LDP holddown starts again with the link
+	for _, a := range c.adjs {
+		if a.helping { // helper mode is part of the adjacency and ends with it
+			s.log.Info("graceful restart: no longer helping, interface down", "if", c.ifc.Name, "nbr", s.name(a.sys))
+		}
 	}
 }
 
@@ -370,6 +387,27 @@ func (o *OSPF) grLinkGone(data uint32, now time.Time) (lost, wait bool) {
 		return false, false
 	}
 	return o.carrier.gone(data, now)
+}
+
+// grLinkWaits reports whether a restarting router waits for a lost link. It is not asked per
+// link of the old router LSA only: the lost link may be the last one of its area, or go before
+// a neighbor has given that LSA back.
+func (o *OSPF) grLinkWaits(now time.Time) bool {
+	for k := range o.carrier.lost {
+		if _, wait := o.grLinkGone(k, now); wait {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *OSPF6) grLinkWaits(now time.Time) bool {
+	for k := range o.carrier.lost {
+		if _, wait := o.grLinkGone(k, now); wait {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *OSPF6) grLinkGone(id uint32, now time.Time) (lost, wait bool) {
