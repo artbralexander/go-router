@@ -71,6 +71,11 @@ is lost. The session of one that reads more slowly starts again. The log says so
 `live upgrade: session not handed over`; `live upgrade: the session of the previous process does
 not go on` comes from the new version, when it negotiates the session differently.
 
+The new version announces its routes again and then withdraws what it no longer has: once the
+neighbor has sent nothing for 5 seconds, or, for one that never stops, after a minute. It first
+waits for the routes of every BGP neighbor (at most `bgp graceful-restart select-defer-time`) and
+for the IGPs.
+
 `reload live` is refused during a confirmed commit and while an earlier one is on trial. A
 version whose handover has another form is refused too: use `reload` for that upgrade.
 

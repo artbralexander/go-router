@@ -390,6 +390,11 @@ func liveOpen(m []byte) *bgpOpenMsg {
 // Few send an End-of-RIB after a refresh. Waiting costs nothing: the old routes forward.
 var liveQuiet = 5 * time.Second
 
+// liveLimit is when the old announcements are settled at the latest, once nothing else is
+// waited for: a neighbor with a full table may never be quiet, and those that nobody
+// announces any more would attract traffic for ever.
+var liveLimit = time.Minute
+
 // resumed asks for the neighbor's routes and waits for all of them. Caller holds b.mu.
 func (b *BGP) resumed(s *session, c *liveConn) {
 	s.liveOut = map[string]bool{}
@@ -409,7 +414,8 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 	for _, f := range fams {
 		s.enqueue(encodeRouteRefresh(f))
 	}
-	s.liveHeard.Store(sinceStart(time.Now()))
+	start := sinceStart(time.Now())
+	s.liveHeard.Store(start)
 	go func() {
 		t := time.NewTicker(liveQuiet / 10)
 		defer t.Stop()
@@ -424,16 +430,19 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 				b.mu.Unlock()
 				return
 			}
-			if time.Duration(sinceStart(time.Now())-s.liveHeard.Load()) > liveQuiet {
+			now := sinceStart(time.Now())
+			quiet := time.Duration(now-s.liveHeard.Load()) > liveQuiet
+			if quiet {
 				for _, f := range fams {
 					if !s.eorIn[f] {
 						b.grEOR(s, f)
 					}
 				}
-				// not while an IGP is still learning what is redistributed here
-				if !b.grWait && !igpRestarting() {
-					b.liveSettled(s)
-				}
+			}
+			// not before the other neighbors' routes are here (select-defer-time bounds that),
+			// nor while an IGP is still learning what is redistributed here
+			if (quiet || time.Duration(now-start) > liveLimit) && !b.grWait && !igpRestarting() {
+				b.liveSettled(s)
 			}
 			b.mu.Unlock()
 		}

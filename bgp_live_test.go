@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"strconv"
@@ -302,6 +303,37 @@ func TestLiveBGPDrain(t *testing.T) {
 	b.setLocal(prefixNLRI(pfx("10.2.0.0/16")), &pathAttrs{Origin: originIGP}, nil)
 	if _, sent := se.adjOut[n]; !sent || len(se.adjOut) != 1 || len(se.queue) != q {
 		t.Errorf("exported during the handover: %d routes announced, %d messages more", len(se.adjOut), len(se.queue)-q)
+	}
+}
+
+// A neighbor that never stops sending must not keep the old announcements alive.
+func TestLiveBGPBusyNeighbor(t *testing.T) {
+	liveQuietFor(t, 2*time.Second)
+	defer func(d time.Duration) { liveLimit = d }(liveLimit)
+	liveLimit = 3 * time.Second
+	p := newLiveHand(t, &BGPConfig{Networks: []string{"10.10.0.0/16", "10.11.0.0/16"}, Neighbors: liveNeighbor()})
+	waitFor(t, 20*time.Second, "the first routes", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") != nil })
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				p.nbr.mu.Lock()
+				p.nbr.setLocal(prefixNLRI(pfx("10.99.0.0/16")), &pathAttrs{Origin: originIGP, MED: uint32(i), HasMED: true}, nil)
+				p.nbr.mu.Unlock()
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	p.replace(&BGPConfig{Networks: []string{"10.10.0.0/16"}, Neighbors: liveNeighbor()}, nil)
+	waitFor(t, 30*time.Second, "the old route to go", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") == nil })
+	p.same()
+	s := p.session()
+	if heard := time.Duration(sinceStart(time.Now()) - s.liveHeard.Load()); heard > liveQuiet {
+		t.Fatal(fmt.Sprint("the neighbor was quiet for ", heard, ": this test proves nothing"))
 	}
 }
 
