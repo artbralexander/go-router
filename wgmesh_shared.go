@@ -121,16 +121,23 @@ func sharedMesh(c *Config, keys *keyStore, now time.Time) (*Config, error) {
 		}
 		cert := want
 		cert.WGKey = pub
+		usable := false
 		if old, err := keys.certificate(certName); err == nil {
 			if o, _, _, err := parseCert(old); err == nil && o.WGKey == cert.WGKey && o.SignKey == cert.SignKey && o.SiteID == cert.SiteID &&
 				o.Role == cert.Role && o.ASN == cert.ASN && o.Serial == cert.Serial && o.RootID == cert.RootID &&
-				slices.Equal(o.RTs, cert.RTs) && o.NotAfter.Sub(now) > sharedCertRefresh && !now.Before(o.NotBefore) {
-				return nil
+				slices.Equal(o.RTs, cert.RTs) && now.Before(o.NotAfter) && !now.Before(o.NotBefore) {
+				if o.NotAfter.Sub(now) > sharedCertRefresh {
+					return nil
+				}
+				usable = true
 			}
 		}
 		cert.NotBefore, cert.NotAfter = now.Add(-time.Hour), now.Add(sharedCertLife)
-		_ = keys.remove(certName)
-		return keys.write(certName, keyKindCert, issueCert(cert, root))
+		err = keys.replace(certName, keyKindCert, issueCert(cert, root))
+		if usable {
+			return nil // a full disk, say: there are days left to write the new one
+		}
+		return err
 	}
 	if err := issue(m.IdentityKey, sharedCertName); err != nil {
 		return nil, err

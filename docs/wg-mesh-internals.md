@@ -45,6 +45,8 @@ fields). Everything is standard library only; the WireGuard netlink client is wr
 | BGP side | [wgmesh_bgp.go](../wgmesh_bgp.go) | Discovery receive and export, VPN route admission. |
 | Worker | [wgmesh_runtime.go](../wgmesh_runtime.go) | The only code that changes the OS: devices, peers, routes, nft, BFD watches. |
 | Planner | [wgmesh_plan.go](../wgmesh_plan.go) | Pure: desired peers and AllowedIPs, path choice, diff against the kernel. |
+| Failures | [wgmesh_fail.go](../wgmesh_fail.go) | What a failure concerns, what is kept, how a refused change is taken apart. |
+| System calls | [wgmesh_os.go](../wgmesh_os.go) | The seam to `ip`, `nft`, addresses and files; the tests have a kernel of their own behind it. |
 | Netlink | [wg_msg.go](../wg_msg.go), [wg_linux.go](../wg_linux.go) | WireGuard generic netlink and link management. |
 | Tools | [wgmesh_tool.go](../wgmesh_tool.go) | `bgprouter mesh key ...`, `mesh cert ...`. |
 | Status | [cli_wgmesh.go](../cli_wgmesh.go) | `show wireguard mesh paths`. |
@@ -266,9 +268,35 @@ One pass (`tick`, every second and whenever something changes):
 6. Publish the new view. Sessions to sites that are no longer reachable are closed, and VPN
    routes are re-evaluated.
 
-If a pass fails, the mesh goes **idle**: the reason is shown in `show wireguard mesh paths`, our
-devices and the nft table are removed, and no site is reachable until the next successful
-pass. A failure never leaves a half-configured data plane.
+### When something fails
+
+A failure concerns the device, the peer or the file it happens to. The others keep forwarding,
+and the next pass tries again. It is shown in `show wireguard mesh paths` and
+`/api/wgmesh/paths` (`Problems`, and `Problem` at the peer), and logged once, not in each pass:
+`wireguard mesh: a part does not work, the rest goes on`. After a minute without the failure
+the log says `a part works again`, and only then is the same failure news again.
+
+| What fails | What happens |
+|---|---|
+| Our certificate has expired or is revoked, its root is gone, the identity key is gone, the mesh is no longer configured | The mesh goes **idle**: its devices, routes and the nft table are removed. The reason is `Problem`. What the kernel does not remove is tried again in each pass; the nft table goes last. |
+| `wg-mesh-state.json` cannot be read, or the devices or the nft table cannot be opened, at the start | Idle until it works. There is nothing to keep yet, and without the stored versions an old advertisement would be believed. |
+| A new advertisement cannot be made (WAN address gone, signing key or certificate file unreadable, a route target that the certificate does not allow) | The last one stays in force, and with it the tunnels, as long as its certificate is valid. |
+| `wg-mesh-state.json` cannot be written | The same: a sequence number that is not on the disk is not sent to anybody. |
+| `wg-site-cache.json` cannot be written | Only the cache is old. |
+| The next key of a [rotation](#key-rotation) is refused | The current key goes on alone, and the site does not switch. The delay counts from the announcement that could be made. |
+| A device cannot be read | What worked at the last look goes on while BFD, or a handshake under 180 seconds old, vouches for it. Peers that are no longer in the plan are removed unseen. |
+| A device cannot be made, or somebody else has one of that name | Only its VRF (or, for `wg-ctl`, the control sessions) is without a tunnel. |
+| A device cannot be put into its VRF | Its peers lose their AllowedIPs: customer packets would otherwise be looked up in another table. |
+| The kernel refuses a change | The settings and each peer are sent alone; only those refused are affected. |
+| The kernel refuses to take a peer away | After three passes the device is made again without that peer. A site that has lost its right may not stay because a kernel call fails. |
+| Two sites claim one prefix | The one the kernel has it for keeps it, else the lowest site ID. |
+| A host route | On `wg-ctl` that site has no control session; in a VRF BFD decides. |
+
+Two rules hold in each case. A site whose certificate has expired or is revoked loses its
+AllowedIPs: removals are sent first and by themselves (`wgWorker.configure`), so nothing else
+holds them up. And a route is in the FIB only while the kernel has its AllowedIP: before a
+change takes AllowedIPs away, `MainRIB.wgKeep` takes back their routes, and afterwards
+`MainRIB.wgReady` gets only what the kernel says it has.
 
 ### Keeping routes and AllowedIPs consistent
 
@@ -276,8 +304,8 @@ A VPN route is only given to the FIB once WireGuard has accepted the prefix for 
 peer. `MainRIB.wgReady` records, per VRF, which prefix belongs to which peer on which device
 generation; `syncFIB` programs a `wireguard` route only if the route's peer matches and the
 device index is current. If the device is recreated, the index changes and routes are held back
-until the kernel has accepted the AllowedIPs again. If a prefix would belong to two peers the
-plan is rejected.
+until the kernel has accepted the AllowedIPs again. A prefix never
+belongs to two peers (see [above](#when-something-fails)).
 
 ### Reconfiguration is a diff
 
@@ -290,7 +318,8 @@ split across several netlink messages.
 
 `wg-mesh-state.json` beside the key directory holds **only public values**: our own
 `(epoch, sequence, key)` and the highest version seen for every site. It is written atomically
-(temp file, fsync, rename) before an advertisement is published.
+(temp file, fsync, rename) before an advertisement is published. If that fails, the last
+advertisement stays in force.
 
 - If our public key changes, the epoch increases.
 - If the advertisement changes, the sequence becomes `max(previous + 1, now in ms)`, so a
@@ -396,8 +425,8 @@ roles, new serial) and adds `next-identity key`, `next-certificate` and optional
    arrives, the record is dropped. A restart before then repeats the detection, since the
    cached advertisement still carries the next key.
 
-Removing the next key before the switch cancels the rotation. A next key that cannot be loaded is
-never announced and does not stop the site advertising its current key. Anchors rotate the same
+Removing the next key before the switch cancels the rotation. A next key that cannot be loaded, or whose certificate is refused, is
+never announced; the site goes on with its current key and does not switch. Anchors rotate the same
 way, but the `anchor ... key` line at every spoke must then be updated, because a configured
 anchor must present the configured key.
 
@@ -435,7 +464,8 @@ every holder derives the same root and `trustFor` trusts it (alongside any confi
 issues `mesh-auto-cert` for the identity key (and `mesh-auto-next-cert` for the next one) with the site ID,
 role, `bgp.asn` and the VRFs' export route targets, and returns a copy of the configuration pointing at
 those names with the derived root in `TrustRoots`. Certificates last 30 days and are reissued when fewer
-than 10 remain or when any field changes. Because the rest of the mesh only sees ordinary certificates
+than 10 remain or when any field changes. The new one replaces the file in one step; if it cannot be
+written, the old one is used until it expires. Because the rest of the mesh only sees ordinary certificates
 signed by a root, nothing downstream (verification, the cache, direct peering, rotation) is aware of the
 mode. The serial is a hash of the site ID so it can be revoked by name. The security cost: any holder of the
 secret can issue a certificate for any site, role, ASN or route target.
@@ -538,6 +568,7 @@ rejected advertisement with `-debug`: each rejection is logged with its reason.
 | Config, grammar, round trips | `TestWGMeshConfig*`, `TestWGMeshInactive`, `TestWGMeshGrammarErrors` |
 | Receive rules, version ordering, restart | `TestWGDiscovery*`, `TestWGSequenceRestart`, `TestWGVPNResolution` |
 | Planning, probing, fence, grace | `TestWGPlanPeerDiff`, `TestWGPathProbe`, `TestWGPathSelection`, `TestWGControlFence`, `TestWGStartupGrace`, `TestWGAllowedBeforeFIB` |
+| Failures: each operation that can fail, with and without a revocation at the same time | `TestWGFailure*`, `TestWGIdleForSecurity`, `TestWGOwnerConflict`, `TestWGRevokeRefused`, `TestWGNextKeyRefused`, `TestWGSequenceNotStored`, `TestWGRemovedOverlay` |
 | Netlink codec | `TestWGMsg*` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |

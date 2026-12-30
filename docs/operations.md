@@ -12,8 +12,11 @@ configuration and checks the devices, keys and WAN addresses every second.
 Use `show wireguard mesh paths` or `GET /api/wgmesh/paths` for the current
 site IDs, devices, selected endpoints, key fingerprints, epochs, handshake
 times, byte counters and AllowedIPs. The result includes rejected advertisement
-counts and the last reconciliation error while idle. A path can be waiting
-for its first handshake, stale, down in BFD, or missing a common endpoint.
+counts and what fails at the moment: `Problems` for the mesh, `Problem` at a path. A
+failure of one device, site or file leaves the other tunnels alone. Only an idle mesh
+(`Problem` at the top, `Wireguard mesh idle`) has removed its devices. A path can be waiting
+for its first handshake, stale, down in BFD, missing a common endpoint, in conflict about its
+tunnel address, or on a device outside of its VRF.
 `show wireguard mesh sites` or `GET /api/wgmesh/sites` lists every known site with its ASN, epoch,
 certificate serial and time left, whether it is stale (no anchor vouches for it) and whether a direct
 neighbor exists for it (`show bgp summary` says if that session is established). With `metrics listen ADDRESS:PORT` configured, the same state is served
@@ -2412,6 +2415,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
+| `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json` or `wg-site-cache.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
+| The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, the configuration is incomplete, or `wg-mesh-state.json` beside the `keys` directory cannot be read. A damaged state file is never replaced by itself: it is what protects against replayed advertisements. Restore it, or remove it knowingly. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |

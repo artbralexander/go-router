@@ -86,8 +86,7 @@ func (m *wgMesh) mergeCache(live map[netip.Addr]*wgLearned, now time.Time) map[n
 		}
 		c := e.l
 		switch {
-		case settled, now.Sub(e.seen) > hold, !now.Before(c.cert.NotAfter), now.Before(c.cert.NotBefore),
-			m.trust.Revoked[c.cert.Serial], m.highest[id] != c.version:
+		case settled, now.Sub(e.seen) > hold, !m.trust.holds(c.cert, now), m.highest[id] != c.version:
 			delete(m.cache, id)
 			continue
 		}
@@ -148,7 +147,7 @@ func (m *wgMesh) loadCache(path string, now time.Time) {
 
 // saveCache writes the cache when its contents changed, or when a live site's last-seen
 // time is older on disk than wgCacheSave.
-func (w *wgWorker) saveCache(path string, now time.Time) {
+func (w *wgWorker) saveCache(path string, now time.Time) error {
 	w.b.mu.Lock()
 	var rows []wgCacheFile
 	for id, e := range w.cache {
@@ -168,21 +167,21 @@ func (w *wgWorker) saveCache(path string, now time.Time) {
 	}
 	enc, _ := json.Marshal(key)
 	if string(enc) == w.cacheKey && now.Sub(w.cacheSaved) < wgCacheSave {
-		return
+		return nil
 	}
 	if len(rows) == 0 && w.cacheKey == "" && w.cacheSaved.IsZero() {
 		w.cacheKey, w.cacheSaved = string(enc), now
-		return
+		return nil
 	}
 	data, err := json.Marshal(rows)
 	if err == nil {
-		err = writeFileAtomic(path, data)
+		err = w.sys().save(path, data)
 	}
 	if err != nil {
-		slog.Warn("wireguard mesh: cannot save the site cache", "err", err)
-		return
+		return err
 	}
 	w.cacheKey, w.cacheSaved = string(enc), now
+	return nil
 }
 
 func compareStr(a, b string) int {

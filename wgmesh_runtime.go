@@ -25,8 +25,8 @@ type wgTunnelRoute struct {
 	peer, local netip.Addr
 }
 
-func (r wgTunnelRoute) apply(op string) error {
-	return meshCommand("", "ip", "route", op, wgHost(r.peer), "table", fmt.Sprint(r.table), "dev", r.device, "src", r.local.String(), "proto", "196", "metric", "196")
+func (r wgTunnelRoute) apply(sys wgOS, op string) error {
+	return sys.run("", "ip", "route", op, wgHost(r.peer), "table", fmt.Sprint(r.table), "dev", r.device, "src", r.local.String(), "proto", "196", "metric", "196")
 }
 
 type wgWatch struct {
@@ -41,6 +41,7 @@ type wgWorker struct {
 	inherited  map[string]map[[32]byte]bool
 	watches    map[string]wgWatch
 	*wgMesh
+	os       wgOS
 	dp       wgDataplane
 	guard    bool
 	devices  map[string]int
@@ -50,6 +51,12 @@ type wgWorker struct {
 	state    wgDiskState
 	loaded   bool
 	rot      *wgRotation // the rotation in progress; persisted by sequence
+	rotHeld  bool        // the next key cannot be announced: do not switch to it
+	last     *wgInForce
+	problems map[string]*wgProblem // what fails now (wgmesh_fail.go)
+	seen     map[string]*wgDeviceState
+	stuck    map[string]int // passes in which a device kept a peer that had to go
+	reopen   bool           // the netlink sockets are opened again after an error
 
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
@@ -80,30 +87,22 @@ func (r *wgRotation) clone() *wgRotation {
 	return &c
 }
 
+func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
+	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}}
+}
+
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	if addr := m.cfg.WGMesh.MetricsListen; addr != "" {
 		go m.serveMetrics(ctx, addr)
 	}
-	w := &wgWorker{graceUntil: time.Now().Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{}}
+	w := newWGWorker(m, time.Now())
 	defer w.cleanup()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		m.takeConfig(w)
-		now := time.Now()
-		v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
-		if err := w.tick(v, now); err != nil {
-			v = &wgView{problem: err.Error()}
-			if v.problem != m.view.Load().problem {
-				slog.Warn("wireguard mesh idle", "reason", v.problem)
-			}
-			m.exchange(nil, now)
-			m.b.syncDirect(nil)
-			m.warnExpiry(now)
-			w.cleanup()
-		}
-		m.publish(v)
+		w.pass(time.Now())
 		select {
 		case <-ctx.Done():
 			return
@@ -111,6 +110,26 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// pass is one look at everything: configuration, sites, devices. An error of tick means that
+// the mesh must not run: nothing of it stays. All other failures are notes (wgmesh_fail.go).
+func (w *wgWorker) pass(now time.Time) {
+	m := w.wgMesh
+	m.takeConfig(w)
+	v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
+	if err := w.tick(v, now); err != nil {
+		v = &wgView{problem: err.Error()}
+		if v.problem != m.view.Load().problem {
+			slog.Warn("wireguard mesh idle", "reason", v.problem)
+		}
+		m.exchange(nil, now)
+		m.b.syncDirect(nil)
+		m.warnExpiry(now)
+		w.cleanup()
+	}
+	v.problems = w.settleProblems(now)
+	m.publish(v)
 }
 
 func (m *wgMesh) publish(v *wgView) {
@@ -206,26 +225,35 @@ func wgFence(id netip.Addr, vrfs []VRFConfig) string {
 	return b.String() + "}\n"
 }
 
+// cleanup removes everything the worker made. What cannot be removed stays in devices, and the
+// next pass tries again.
 func (w *wgWorker) cleanup() {
 	for k, b := range w.watches {
 		b.cancel()
 		delete(w.watches, k)
 	}
+	if w.dp == nil && len(w.devices) > 0 {
+		dp, err := w.sys().open()
+		if err != nil {
+			w.note("remove devices", err)
+		} else {
+			w.dp = dp
+		}
+	}
 	if w.dp != nil {
 		for name := range w.devices {
-			if err := w.dp.DeleteDevice(name); err != nil {
-				slog.Warn("mesh device cleanup", "device", name, "err", err)
-				continue
-			}
-			delete(w.devices, name)
+			w.removeDevice(name)
 		}
 		w.dp.Close()
 		w.dp = nil
 	}
 	if w.guard && len(w.devices) == 0 {
-		_ = meshCommand("", "nft", "delete", "table", "inet", "bgprouter_wg")
+		if err := w.sys().run("", "nft", "delete", "table", "inet", "bgprouter_wg"); err != nil {
+			slog.Warn("wireguard mesh: nftables table not removed", "err", err)
+		}
 		w.guard = false
 	}
+	w.last = nil
 	clear(w.routes)
 	clear(w.choices)
 	clear(w.inherited)
@@ -282,34 +310,6 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 			s.Endpoints[i].Seq = next.Local.Seq
 		}
 	}
-	if !reflect.DeepEqual(next, w.state) {
-		data, err := json.Marshal(next)
-		if err != nil {
-			return err
-		}
-		f, err := os.CreateTemp(filepath.Dir(path), ".wg-state-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(f.Name())
-		_, err = f.Write(data)
-		if err == nil {
-			err = f.Sync()
-		}
-		if e := f.Close(); err == nil {
-			err = e
-		}
-		if err != nil {
-			return err
-		}
-		if err = os.Rename(f.Name(), path); err != nil {
-			return err
-		}
-		w.state = next
-	}
-	if changed {
-		clear(w.choices)
-	}
 	sign, err := w.keys.signingKey(w.cfg.WGMesh.signKeyName())
 	if err != nil {
 		return fmt.Errorf("signing key unavailable")
@@ -318,55 +318,68 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	if _, err := w.trust.acceptSite(s, w.cfg.WGMesh.tunnelType(), now); err != nil {
 		return err
 	}
+	if !reflect.DeepEqual(next, w.state) {
+		data, err := json.Marshal(next)
+		if err == nil {
+			err = w.sys().save(path, data)
+		}
+		if err != nil {
+			return fmt.Errorf("cannot store %s: %w", filepath.Base(path), err)
+		}
+		w.state = next
+	}
+	if changed {
+		clear(w.choices)
+	}
 	w.previous = s.container(false, false)
 	return nil
 }
 
+// tick does one pass. It returns an error only when nothing of the mesh may run: without a
+// valid certificate or identity of our own, without a configuration, or at the start, when
+// there is nothing yet to keep.
 func (w *wgWorker) tick(v *wgView, now time.Time) error {
-	eff := w.effective(now)
-	st, local := prepareMesh(eff, w.keys, now, meshInterfaceAddresses)
-	if local == nil {
-		return fmt.Errorf("%s", strings.Join(st.Reasons, ", "))
-	}
-	path := filepath.Join(filepath.Dir(w.keys.dir), "wg-mesh-state.json")
-	if !w.loaded {
+	dir := filepath.Dir(w.keys.dir)
+	if path := filepath.Join(dir, "wg-mesh-state.json"); !w.loaded {
 		if err := w.loadState(path); err != nil {
-			return err
+			return err // without the versions seen, an old advertisement would be believed
 		}
 	}
-	cachePath := filepath.Join(filepath.Dir(w.keys.dir), "wg-site-cache.json")
+	cachePath := filepath.Join(dir, "wg-site-cache.json")
 	if !w.cacheOK {
 		w.loadCache(cachePath, now)
 	}
-	if err := w.sequence(path, local, now); err != nil {
+	local, key, err := w.advert(filepath.Join(dir, "wg-mesh-state.json"), now)
+	if err != nil {
 		return err
 	}
 	if own, err := w.trust.verifyCert(local.Cert, now); err == nil {
 		w.own.Store(own)
 	}
 	w.warnExpiry(now)
-	if w.dp == nil {
-		dp, err := newWGKernel()
-		if err != nil {
+	if w.dp == nil || w.reopen {
+		switch dp, err := w.sys().open(); {
+		case err == nil:
+			if w.dp != nil {
+				w.dp.Close()
+			}
+			w.dp, w.reopen = dp, false
+		case w.dp == nil:
 			return err
+		default:
+			w.note("netlink", err)
 		}
-		w.dp = dp
 	}
 	if !w.guard {
-		if err := meshCommand(wgFence(w.id, w.cfg.VRFs), "nft", "-f", "-"); err != nil {
+		if err := w.sys().run(wgFence(w.id, w.cfg.VRFs), "nft", "-f", "-"); err != nil {
 			return err
 		}
 		w.guard = true
 	}
-	key, err := w.keys.wireguardKey(eff.WGMesh.IdentityKey)
-	if err != nil {
-		return fmt.Errorf("identity key unavailable")
-	}
-	if pub, err := wgPublicKey(key); err != nil || pub != local.PublicKey {
-		return fmt.Errorf("identity changed during reconciliation")
-	}
 	v.sites = w.exchange(local, now)
-	w.saveCache(cachePath, now)
+	if err := w.saveCache(cachePath, now); err != nil {
+		w.note("wg-site-cache.json", err)
+	}
 	if w.began.IsZero() {
 		w.began = now
 	}
@@ -377,9 +390,14 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		w.routes[route] = false
 	}
 	active := map[string]bool{}
+	planned := map[string]bool{}
 	for _, p := range plans {
-		if err := w.apply(p, v, local, &key, now, active); err != nil {
-			return fmt.Errorf("%s: %w", p.name, err)
+		planned[p.name] = true
+		w.apply(p, v, local, key, now, active)
+	}
+	for name := range w.devices {
+		if !planned[name] { // its VRF or its overlay is gone from the configuration
+			w.removeDevice(name)
 		}
 	}
 	for k, b := range w.watches {
@@ -395,8 +413,9 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	}
 	for route, used := range w.routes {
 		if !used {
-			if err := route.apply("del"); err != nil {
-				return err
+			if err := route.apply(w.sys(), "del"); err != nil && !wgRouteGone(err) {
+				w.note("remove route "+route.device+" "+route.peer.String(), err)
+				continue
 			}
 			delete(w.routes, route)
 		}
@@ -406,7 +425,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 
 func (w *wgWorker) ensureHost(route wgTunnelRoute) error {
 	if _, ok := w.routes[route]; !ok {
-		if err := route.apply("replace"); err != nil {
+		if err := route.apply(w.sys(), "replace"); err != nil {
 			return err
 		}
 	}
@@ -416,44 +435,76 @@ func (w *wgWorker) ensureHost(route wgTunnelRoute) error {
 
 func wgHost(id netip.Addr) string { return netip.PrefixFrom(id, id.BitLen()).String() }
 
-func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secretKey, now time.Time, active map[string]bool) error {
-	if err := w.dp.CreateDevice(p.name); err != nil {
-		return err
+// apply brings one device in line with its plan. What fails is noted and concerns only this
+// device or one of its peers. Whatever fails, the peers that are no longer in the plan lose
+// their AllowedIPs, and a route is in the FIB only while the kernel has its AllowedIP.
+func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secretKey, now time.Time, active map[string]bool) {
+	made := w.dp.CreateDevice(p.name)
+	if made != nil {
+		w.noteDP(p.name, made)
 	}
 	d, err := w.dp.Device(p.name)
 	if err != nil {
-		return err
+		w.noteDP(p.name, err)
+		w.carry(p, v, now, active)
+		return
 	}
-	link, err := net.InterfaceByIndex(d.Index)
+	known := w.devices[p.name] == d.Index
+	if made != nil && !known {
+		w.unready(p.name) // not ours, or not marked as ours
+		return
+	}
+	if !known {
+		w.devices[p.name] = d.Index // from now on it is ours to remove
+	}
+	link, err := w.sys().link(d.Index)
 	if err != nil {
-		return err
+		w.note(p.name+" link", err)
+		if !known {
+			w.unready(p.name)
+			delete(w.devices, p.name)
+			w.devices[p.name] = 0 // set up next time
+			return
+		}
 	}
-	if w.devices[p.name] != d.Index || link.Flags&net.FlagUp == 0 || link.MTU != p.mtu || ifaceMaster(p.name) != p.vrf {
-		if w.devices[p.name] == 0 && now.Before(w.graceUntil) && d.PublicKey == local.PublicKey {
+	outside := false
+	if !known || link != nil && (link.Flags&net.FlagUp == 0 || link.MTU != p.mtu) || w.sys().master(p.name) != p.vrf {
+		if !known && w.seen[p.name] == nil && now.Before(w.graceUntil) && d.PublicKey == local.PublicKey {
 			keys := map[[32]byte]bool{}
 			for _, peer := range d.Peers {
 				keys[peer.PublicKey] = true
 			}
 			w.inherited[p.name] = keys
 		}
-		w.devices[p.name] = d.Index
 		for route := range w.routes {
 			if route.device == p.name {
 				delete(w.routes, route)
 			}
 		}
 		if err := w.dp.SetLink(p.name, p.master, p.mtu); err != nil {
-			return err
+			w.noteDP(p.name, err)
+			if w.sys().master(p.name) != p.vrf {
+				// the customers' packets would go through another table: nobody may send any
+				outside = true
+				for _, q := range p.peers {
+					q.AllowedIPs = nil
+				}
+			}
 		}
 	}
-	if p.address.IsValid() && !slices.Contains(meshInterfaceAddresses(p.name), p.address.Addr()) {
-		if err := addrReplace(p.name, p.address, 0, 0); err != nil {
-			return err
+	w.seen[p.name] = d
+	if p.address.IsValid() && !slices.Contains(w.sys().addresses(p.name), p.address.Addr()) {
+		if err := w.sys().addAddress(p.name, p.address); err != nil {
+			w.note(p.name+" address", err)
 		}
 	}
 	old := map[[32]byte]wgPeerState{}
 	for _, q := range d.Peers {
 		old[q.PublicKey] = q
+	}
+	lost := p.settleOwners(d)
+	for id, prefixes := range lost {
+		w.note(p.name+" site "+id.String(), fmt.Errorf("another site has %v too", prefixes))
 	}
 	v.links[p.vrf] = map[netip.Addr]int{}
 	// A next key that has completed a handshake more recently than the current key has
@@ -464,6 +515,12 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		slog.Info("wireguard mesh: site switched to its next key", "site", id, "device", p.name)
 		w.signal()
 	}
+	type peerRow struct {
+		id, remote netip.Addr
+		up         bool
+		wgPathStatus
+	}
+	var rows []*peerRow
 	for id, q := range p.peers {
 		r := v.sites[id]
 		var remote netip.Addr
@@ -475,16 +532,17 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
-		row := wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}
+		row := &peerRow{id: id, remote: remote, wgPathStatus: wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}}
 		if sp := p.spare[id]; sp != nil {
 			row.NextKey = keyFingerprint(sp.PublicKey[:])
 		}
 		if len(opts) == 0 {
 			delete(p.peers, id)
 			delete(p.spare, id)
-			v.paths = append(v.paths, row)
+			v.paths = append(v.paths, row.wgPathStatus)
 			continue
 		}
+		rows = append(rows, row)
 		active[name] = true
 		if w.choices[name] == nil {
 			w.choices[name] = &wgChoice{}
@@ -499,12 +557,6 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
 		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
 		row.State = "waiting"
-		if remote.IsValid() && p.address.IsValid() && p.address.Addr().Is4() == remote.Is4() && !p.address.Contains(remote) {
-			route := wgTunnelRoute{device: p.name, table: w.vrfs.byName[p.vrf].p.table, peer: remote, local: p.address.Addr()}
-			if err := w.ensureHost(route); err != nil {
-				return err
-			}
-		}
 		if p.vrf != "" && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
 			k := bfdKey{peer: remote, local: p.address.Addr(), iface: p.name}
 			watch, ok := w.watches[name]
@@ -522,44 +574,102 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			watch.cancel()
 			delete(w.watches, name)
 		}
-		if up {
-			row.State = "up"
-			v.links[p.vrf][id] = d.Index
-			if p.vrf == "" {
-				if err := w.ensureHost(wgTunnelRoute{device: "wg-ctl", table: rtTableMain, peer: id, local: w.id}); err != nil {
-					return err
-				}
-				v.control[id] = r.asn
-			}
-		} else if !state.LastHandshake.IsZero() && row.State == "waiting" {
-			row.State = "stale"
+		if remote.IsValid() && slices.Contains(lost[id], netip.PrefixFrom(remote, remote.BitLen())) {
+			row.State, row.Problem = "address conflict", "another site has the tunnel address "+remote.String()+" too"
+			up = false // BFD would talk to the other site
 		}
-		v.paths = append(v.paths, row)
+		if outside {
+			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false
+		}
+		row.up = up
 	}
 	if now.Before(w.graceUntil) {
 		p.inherited = w.inherited[p.name]
 	}
+	refused := map[[32]byte]error{}
+	have := func(key [32]byte, _ netip.Prefix) bool { return true }
 	change, err := p.diff(d, priv, local.PublicKey)
 	if err != nil {
-		return err
+		w.note(p.name, err) // settleOwners has left nothing for it to complain about
+		change = nil
+		have = wgHas(d)
 	}
 	if change != nil {
-		if err := w.dp.Configure(change); err != nil {
-			return err
-		}
-	}
-	if p.vrf != "" {
-		allowed := map[netip.Prefix]netip.Addr{}
-		for id, q := range p.peers {
-			if v.links[p.vrf][id] == d.Index {
+		if p.vrf != "" {
+			keep, had := map[netip.Prefix]netip.Addr{}, wgHas(d)
+			for id, q := range p.peers {
 				for _, prefix := range q.AllowedIPs {
-					allowed[prefix] = id
+					if had(q.PublicKey, prefix) {
+						keep[prefix] = id
+					}
 				}
 			}
+			if v := w.vrfs.lookup(p.vrf); v != nil && v.mrib != nil {
+				v.mrib.wgKeep(d.Index, keep)
+			}
 		}
-		w.vrfs.byName[p.vrf].mrib.wgReady(d.Index, allowed)
+		var ok bool
+		if refused, ok = w.configure(p, change); !ok {
+			if w.devices[p.name] == 0 { // it had to go
+				delete(v.links, p.vrf)
+				return
+			}
+			now, err := w.dp.Device(p.name)
+			if err != nil {
+				w.noteDP(p.name, err)
+				now = &wgDeviceState{}
+				for _, q := range d.Peers {
+					// what no message has touched is as it was
+					if !slices.ContainsFunc(change.Peers, func(c wgPeerChange) bool { return c.PublicKey == q.PublicKey }) {
+						now.Peers = append(now.Peers, q)
+					}
+				}
+			} else {
+				w.seen[p.name] = now
+			}
+			have = wgHas(now)
+		}
 	}
-	return nil
+	allowed := map[netip.Prefix]netip.Addr{}
+	for _, row := range rows {
+		q := p.peers[row.id]
+		if err := refused[q.PublicKey]; err != nil {
+			row.Problem = err.Error()
+		}
+		if row.remote.IsValid() && p.address.IsValid() && p.address.Addr().Is4() == row.remote.Is4() && !p.address.Contains(row.remote) && row.State != "address conflict" {
+			route := wgTunnelRoute{device: p.name, table: w.vrfs.byName[p.vrf].p.table, peer: row.remote, local: p.address.Addr()}
+			if err := w.ensureHost(route); err != nil { // BFD tells whether the peer is reached without it
+				w.note(p.name+" route to "+row.remote.String(), err)
+				row.Problem = err.Error()
+			}
+		}
+		if row.up && p.vrf == "" {
+			if !have(q.PublicKey, netip.PrefixFrom(row.id, row.id.BitLen())) {
+				row.up = false
+			} else if err := w.ensureHost(wgTunnelRoute{device: "wg-ctl", table: rtTableMain, peer: row.id, local: w.id}); err != nil {
+				w.note(p.name+" route to "+row.id.String(), err)
+				row.Problem, row.up = err.Error(), false
+			}
+		}
+		if row.up {
+			row.State = "up"
+			v.links[p.vrf][row.id] = d.Index
+			if p.vrf == "" {
+				v.control[row.id] = v.sites[row.id].asn
+			}
+			for _, prefix := range q.AllowedIPs {
+				if have(q.PublicKey, prefix) {
+					allowed[prefix] = row.id
+				}
+			}
+		} else if !row.LastHandshake.IsZero() && row.State == "waiting" {
+			row.State = "stale"
+		}
+		v.paths = append(v.paths, row.wgPathStatus)
+	}
+	if v := w.vrfs.lookup(p.vrf); v != nil && v.mrib != nil {
+		v.mrib.wgReady(d.Index, allowed)
+	}
 }
 
 // A selected VPN route cannot reach the FIB until the kernel has accepted
@@ -572,6 +682,25 @@ func (m *MainRIB) wgReady(index int, owners map[netip.Prefix]netip.Addr) {
 		if r.Encap == "wireguard" {
 			m.syncFIB(m.table[prefix], prefix, r)
 		}
+	}
+}
+
+// wgKeep takes back the routes whose AllowedIP is about to go: only what the kernel has
+// now and keeps stays in the FIB.
+func (m *MainRIB) wgKeep(index int, keep map[netip.Prefix]netip.Addr) {
+	m.mu.Lock()
+	owners := map[netip.Prefix]netip.Addr{}
+	if m.wgIndex == index {
+		for p, id := range m.wgAllowed {
+			if keep[p] == id {
+				owners[p] = id
+			}
+		}
+	}
+	same := m.wgIndex == index && len(owners) == len(m.wgAllowed)
+	m.mu.Unlock()
+	if !same {
+		m.wgReady(index, owners)
 	}
 }
 

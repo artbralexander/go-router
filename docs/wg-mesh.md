@@ -341,7 +341,13 @@ for another BGP update.
   BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
   VRF and site, especially when customer prefixes overlap. Linux needs
   `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
-- The worker retries transient failures. A clean shutdown removes its devices.
+- A failure affects only the device, site or file it happens to. The other tunnels
+  keep forwarding, and the worker tries again every second. `show wireguard mesh paths`
+  has a `Problem:` line for each, and the log says it once. The whole mesh stops only when
+  it must: this site's certificate has expired or is revoked, its identity key is gone, or
+  the mesh is no longer configured. See
+  [when something fails](wg-mesh-internals.md#when-something-fails).
+- A clean shutdown removes the devices.
   If devices survive a process crash, peers with the same local identity
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.

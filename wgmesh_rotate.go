@@ -61,7 +61,7 @@ func (w *wgWorker) effective(now time.Time) *Config {
 		mm.NextIdentityKey, mm.NextCertificate = "", "" // never announce what we cannot rotate to
 		return &cp
 	}
-	if !w.rot.Done && !now.Before(w.rot.Since.Add(m.rotationDelay())) {
+	if !w.rot.Done && !w.rotHeld && !now.Before(w.rot.Since.Add(m.rotationDelay())) {
 		w.rot.Done = true
 		slog.Info("wireguard mesh: switching to the next key")
 	}

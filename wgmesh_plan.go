@@ -19,6 +19,7 @@ type wgPathStatus struct {
 	Result                                          string
 	Stale                                           bool   // served from the site cache
 	NextKey                                         string // fingerprint of the key the site announced to rotate to
+	Problem                                         string `json:",omitempty"` // what fails for this peer, or for its device
 }
 
 type wgChoice struct {
