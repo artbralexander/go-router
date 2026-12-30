@@ -734,7 +734,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.onStop("evpn", func() {
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
-					e.releaseBridges()
+					e.releaseBridges(c.EVPN.VNIs)
 				}
 				if next := r.target; next != nil && (!next.vxlanEVPN() || next.BGP == nil) {
 					e.mh.releaseLinks()

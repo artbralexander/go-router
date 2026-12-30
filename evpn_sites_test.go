@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -388,5 +389,29 @@ func TestSitesEcho(t *testing.T) {
 	}
 	if found != 1 {
 		t.Errorf("%d gateways join the fabrics", found)
+	}
+}
+
+type releaseDP struct {
+	evpnDataplane
+	got []string
+}
+
+func (d *releaseDP) ReleaseBridge(v *evpnVNI) error {
+	d.got = append(d.got, v.bridge)
+	return nil
+}
+
+// VPP makes interfaces with the names of the VNIs' bridges. A VNI in a bridge domain runs in
+// that one's bridge, but the interface "brN" of the configuration had a bridge of its own.
+func TestSitesBridgesForVPP(t *testing.T) {
+	d := &releaseDP{}
+	e := &EVPN{mu: &sync.Mutex{}, dp: d, vnis: map[uint32]*evpnVNI{
+		10100: {vni: 10100, bridge: l2BridgeName(10)},
+		10200: {vni: 10200, bridge: "lan"},
+	}}
+	e.releaseBridges([]EVPNVNIConf{{VNI: 10100}, {VNI: 10200, Bridge: "lan"}})
+	if !slices.Equal(d.got, []string{"br10100", "lan"}) {
+		t.Errorf("released %v", d.got)
 	}
 }

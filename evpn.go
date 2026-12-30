@@ -693,15 +693,21 @@ func evpnChangesDP(inVPP bool, next *Config) bool {
 	return on != inVPP
 }
 
-// releaseBridges gives the names of the VNIs' bridges to VPP.
-func (e *EVPN) releaseBridges() {
+// releaseBridges gives the names of the VNIs' bridges to VPP. They are those of the configuration:
+// a VNI in a bridge domain runs in that one's bridge, and its own is there only for the
+// interface that has its name.
+func (e *EVPN) releaseBridges(conf []EVPNVNIConf) {
 	d, ok := e.dp.(interface{ ReleaseBridge(*evpnVNI) error })
 	if !ok {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, v := range e.sortedVNIs() {
+	for _, vc := range conf {
+		v := &evpnVNI{vni: vc.VNI, bridge: evpnBridgeName(vc)}
+		if x := e.vnis[vc.VNI]; x != nil && x.bridge == v.bridge {
+			v = x
+		}
 		if err := d.ReleaseBridge(v); err != nil {
 			e.log.Warn("evpn moves to VPP", "vni", v.vni, "err", err)
 		}
