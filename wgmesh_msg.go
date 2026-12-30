@@ -39,6 +39,7 @@ const (
 	wgInCert      = 9  // the site's certificate (wgmesh_cert.go)
 	wgInNextCert  = 10 // certificate for the next key
 	wgInDirect    = 11 // direct peering offer: families and a session limit hint
+	wgInRelay     = 12 // reserved: an anchor's offer to relay between sites without a direct path
 
 	// endpoint record flags
 	wgEPStatic   = 0x01 // configured

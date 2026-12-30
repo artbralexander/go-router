@@ -126,7 +126,11 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, base64.StdEncoding.EncodeToString(issueCert(cert, issuer)))
+		raw := issueCert(cert, issuer)
+		if len(raw) > enrollMaxCert {
+			return fmt.Errorf("the certificate would have %d octets, more than the %d that fit an enrollment: use fewer route targets", len(raw), enrollMaxCert)
+		}
+		_, err = fmt.Fprintln(out, base64.StdEncoding.EncodeToString(raw))
 		return err
 	default:
 		return fmt.Errorf("unknown mesh command %q", op)

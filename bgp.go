@@ -547,9 +547,11 @@ func (p *Peer) run(ctx context.Context) {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice(), Zone: la.Zone()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
-			if p.cfg.overlay() {
+			if m := p.bgp.mesh; p.cfg.overlay() && m != nil {
 				device = "wg-ctl"
-				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
+				d.LocalAddr = &net.TCPAddr{IP: m.id.AsSlice()}
+			} else if p.cfg.overlay() {
+				sourceErr = errors.New("the WireGuard mesh is not running")
 			}
 			d.SetMultipathTCP(false)
 			d.Control = bgpDialControl(device, target, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
@@ -1093,7 +1095,7 @@ func (s *session) ourOpen() (*bgpOpenMsg, uint8) {
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	open.ExtNextHopVPN = s.peer.cfg.srv6VPN(famVPNv4) // srv6_bgp.go
 	meshCode := uint8(0)
-	if s.peer.cfg.WGDirect {
+	if s.peer.cfg.WGDirect && b.mesh != nil {
 		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
 			if meshCode == mdnsCap {
 				open.MDNS = false

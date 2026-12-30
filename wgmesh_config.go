@@ -575,6 +575,13 @@ func (c *Config) wgMeshWarnings() (out []string) {
 	if c.BGP == nil {
 		return nil
 	}
+	if c.WGMesh != nil && c.WGMesh.DiscoveryOnly {
+		for _, v := range c.VRFs {
+			if v.WG != nil && v.WG.ListenPort != 0 {
+				out = append(out, "vrf "+v.Name+": this anchor is \"discovery-only\" and exchanges no VPN routes, so the VRF gets none over the mesh. Remove \"discovery-only\" or the VRF's wireguard-overlay")
+			}
+		}
+	}
 	check := func(what string, n NeighborConfig) {
 		switch {
 		case n.idleDiscovery():

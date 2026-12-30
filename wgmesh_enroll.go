@@ -1115,8 +1115,7 @@ func (e *wgEnroll) load(f *enrollFile, now time.Time) {
 		if err != nil || c.SiteID != r.ID {
 			continue
 		}
-		e.renews++
-		r.cert, r.renew = c, e.renews
+		r.cert = c // renew 0: the kernel may still have its tunnel, which must live on
 		e.sites[r.ID] = &r
 		e.members[r.source]++
 	}

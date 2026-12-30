@@ -274,13 +274,16 @@ func (r *Router) meshUnit() *unit {
 			return ""
 		}}
 	u.stop = func() { r.stopUnit("wireguard-mesh") }
-	u.start = func(c *Config) error {
+	bfd := func(c *Config) { // a first overlay may need it, too
 		if needBFD(c) {
 			r.ensureBFD(c)
 			r.bgp.mu.Lock()
 			r.bgp.bfd = r.bfd
 			r.bgp.mu.Unlock()
 		}
+	}
+	u.start = func(c *Config) error {
+		bfd(c)
 		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
 		m.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		b := r.bgp
@@ -291,6 +294,7 @@ func (r *Router) meshUnit() *unit {
 		r.onStop("wireguard-mesh", func() {
 			cancel()
 			<-done
+			b.syncDirect(nil) // the sessions that the mesh made
 			b.mu.Lock()
 			b.mesh = nil
 			b.mu.Unlock()
@@ -298,6 +302,7 @@ func (r *Router) meshUnit() *unit {
 		return nil
 	}
 	u.update = func(_, c *Config) error {
+		bfd(c)
 		r.bgp.mesh.underlay.Store(wgUnderlayMark(c.vrfTable(c.WGMesh.VRF)))
 		r.bgp.mesh.reconfigure(c, keyStoreFor(r.cfgPath))
 		return nil
