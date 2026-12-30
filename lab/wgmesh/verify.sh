@@ -548,7 +548,13 @@ if [ "$DIRECT" = 1 ]; then
     # their caches, because the new key completes a handshake. The first one comes in a VRF's
     # tunnel here: wg-ctl, where only BGP speaks, hears nothing until the others have followed.
     # Its session and the site must stay although the new key has not been seen there.
+    # In blue nothing but the pings of site 2 passes, and site 3 leaves them unanswered: no BFD,
+    # no reply. What site 2 sends there arrives again only when site 3 calls by itself; the
+    # kernel would do so at its next keepalive, 10 to 25 seconds later.
     section rotate "Site 3 rotates its key while the anchor is stopped"
+    for i in 2 3 4; do check "site $i has no BFD in blue" conf $i 'vrf definition blue' wireguard-overlay 'no bfd'; done
+    wait_for 30 "blue is up without it" png 2 blue 3
+    run 3 nft 'add table inet wg_mute; add chain inet wg_mute pre { type filter hook prerouting priority -400; policy accept; }; add rule inet wg_mute pre iifname "wg-blue" ip saddr 10.44.2.1 icmp type echo-request drop'
     cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
     check "site 3 announces its next key" conf 3 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" 'rotation-delay 70' || finish
     sleep 69.5 & due=$!
@@ -558,6 +564,8 @@ if [ "$DIRECT" = 1 ]; then
     wait_for 60 "the direct sessions are up" alldirect
     docker stop -t 4 "$tag-1" >/dev/null
     for i in 2 4; do flow_start $i red 3; done
+    docker exec -d "$tag-3" sh -c 'exec tcpdump -l -n -tt -i wg-blue host 10.44.2.1 > /tmp/oneway 2>/dev/null'
+    sleep 1; flow_start 2 blue 3
     follows() { docker logs "$tag-$1" 2>&1 | grep 'switched to its next key' | grep -F "site=$(sid 3) " | head -n 1 | grep -E "device=wg-${2:-.}"; }
     down2=$(downs 2 3) down4=$(downs 4 3)
     wait "$due"
@@ -568,11 +576,22 @@ if [ "$DIRECT" = 1 ]; then
     pids=(); for i in 2 3 4; do run $i nft delete table inet wg_test & pids+=($!); done; wait "${pids[@]}"
     wait_for 30 "site 3 switches" logged 3 'switching to the next key'
     for i in 2 4; do wait_for 60 "site $i follows, first in a VRF" follows $i '(red|blue)'; done
+    for i in 2 4; do wait_for 30 "site $i follows in wg-ctl after that" logged $i 'switched to its next key' "site=$(sid 3) device=wg-ctl"; done
     sleep 15
+    end=$(run 3 date +%s); run 2 sh -c 'kill -INT $(cat /tmp/flow-blue-3.pid)'; run 3 pkill -INT tcpdump
+    run 3 nft delete table inet wg_mute
+    read -r n back gap <<<"$(run 3 cat /tmp/oneway | awk -v end="$end" '
+      $3 == "10.44.2.1" { if (n++ && $1 - last > gap) gap = $1 - last; last = $1; next } { back++ }
+      END { if (end - last > gap) gap = end - last; printf "%d %d %.1f\n", n, back, gap }')"
+    measure "one way to site 3: arrived" "$n" pings
+    measure "one way to site 3: longest silence" "$gap" s
+    same "packets of site 3 in that tunnel" 0 "$back"
+    check "what only site 2 sends arrives again within 6 s" awk -v g="$gap" -v n="$n" 'BEGIN { print n " pings, longest silence " g " s"; exit !(n > 100 && g <= 6) }'
     for i in 2 4; do flow_check "key change of site 3, seen from site $i" $i red 3 8; done
     check "the direct sessions are still up" alldirect
     check "site 2 has not ended its session" test "$(downs 2 3)" = "$down2"
     check "site 4 has not ended its session" test "$(downs 4 3)" = "$down4"
+    for i in 2 4; do check "site $i has not gone back to the old key" not logged $i 'went back to the key before'; done
     check "traffic with the new key, red" png 2 red 3
     check "traffic with the new key, blue" png 3 blue 4
     docker start "$tag-1" >/dev/null
