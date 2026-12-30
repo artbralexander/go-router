@@ -59,6 +59,12 @@ type wgWorker struct {
 	stuck    map[string]int // passes in which a device kept a peer that had to go
 	reopen   bool           // the netlink sockets are opened again after an error
 
+	enrolled map[netip.Addr]enrolledPeer // in this pass
+	renewed  map[netip.Addr]uint64       // enrolledPeer.Renew as the kernel has it
+	priv     *secretKey                  // of our devices, for when the key store cannot be read
+	told     *Config                     // its warnings were logged
+	warnings []string
+
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
 }
@@ -90,7 +96,7 @@ func (r *wgRotation) clone() *wgRotation {
 
 func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
 	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
-		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}}
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}}
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -100,6 +106,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	}
 	w := newWGWorker(m, time.Now())
 	defer w.cleanup()
+	defer m.startEnrollment(ctx)()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -118,12 +125,14 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 func (w *wgWorker) pass(now time.Time) {
 	m := w.wgMesh
 	m.takeConfig(w)
-	v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
+	w.followConfig()
+	v := &wgView{control: map[netip.Addr]uint32{}, members: map[netip.Addr]wgMember{}, links: map[string]map[netip.Addr]int{}}
 	if err := w.tick(v, now); err != nil {
 		v = &wgView{problem: err.Error()}
 		if v.problem != m.view.Load().problem {
 			slog.Warn("wireguard mesh idle", "reason", v.problem)
 		}
+		m.enroll.configure(nil, now)
 		m.exchange(nil, now)
 		m.b.syncDirect(nil)
 		m.warnExpiry(now)
@@ -135,7 +144,8 @@ func (w *wgWorker) pass(now time.Time) {
 
 func (m *wgMesh) publish(v *wgView) {
 	old := m.view.Swap(v)
-	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites)
+	m.callNew(old, v)
+	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites) || !maps.Equal(old.members, v.members)
 	if !sitesChanged && reflect.DeepEqual(old.links, v.links) {
 		return
 	}
@@ -146,7 +156,8 @@ func (m *wgMesh) publish(v *wgView) {
 		if !sitesChanged || !s.peer.cfg.overlay() {
 			continue
 		}
-		if !m.member(s.peer.addr, s.peer.remoteAS()) {
+		id := s.peer.addr
+		if !m.member(id, s.peer.remoteAS()) || old.control[id] != 0 && v.control[id] == 0 {
 			if s.conn != nil {
 				go s.close()
 			}
@@ -411,8 +422,10 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		w.began = now
 	}
 	w.keepSites(v.sites, w.began, now, w.b.directUp)
-	w.b.syncDirect(w.directWanted(v.sites, nil, local))
-	plans := w.plans(local, v.sites)
+	w.enrollPass(v, local, key, now)
+	w.b.syncDirect(append(w.anchorWanted(w.enrolled), w.directWanted(v.sites, w.enrolled, local)...))
+	plans := w.plans(local, v.sites, w.enrolled)
+	w.setMembers(v, plans[0])
 	for route := range w.routes {
 		w.routes[route] = false
 	}
@@ -520,6 +533,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 	}
 	w.seen[p.name] = d
+	if p.vrf == "" {
+		w.placeID()
+	}
 	if p.address.IsValid() && !slices.Contains(w.sys().addresses(p.name), p.address.Addr()) {
 		if err := w.sys().addAddress(p.name, p.address); err != nil {
 			w.note(p.name+" address", err)
@@ -542,6 +558,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		slog.Info("wireguard mesh: site switched to its next key", "site", id, "device", p.name)
 		w.signal()
 	}
+	if p.vrf == "" {
+		w.enrollHeard(p, old, now)
+	}
 	type peerRow struct {
 		id, remote netip.Addr
 		up         bool
@@ -550,6 +569,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	var rows []*peerRow
 	for id, q := range p.peers {
 		r := v.sites[id]
+		if r == nil { // enrolled, and not advertised yet
+			r = &wgLearned{site: &wgSiteAdvert{}}
+		}
 		var remote netip.Addr
 		port := r.site.Port
 		if p.vrf != "" {
@@ -563,7 +585,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		if sp := p.spare[id]; sp != nil {
 			row.NextKey = keyFingerprint(sp.PublicKey[:])
 		}
-		if len(opts) == 0 {
+		own, calls, why := w.pathByEnrollment(p, id, local, r.site, len(opts) > 0)
+		if len(opts) == 0 && !own.IsValid() && !calls {
+			row.State = why
 			delete(p.peers, id)
 			delete(p.spare, id)
 			v.paths = append(v.paths, row.wgPathStatus)
@@ -576,12 +600,21 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 		ch := w.choices[name]
 		state := old[q.PublicKey]
-		ep, up := ch.selectPath(w.cfg.WGMesh, opts, state, now)
+		var ep netip.AddrPort
+		var up bool
+		if own.IsValid() || calls { // no choice: the address that it enrolled us at, or it calls us
+			ep, up = own, !state.LastHandshake.IsZero() && now.Sub(state.LastHandshake) < 180*time.Second
+		} else {
+			ep, up = ch.selectPath(w.cfg.WGMesh, opts, state, now)
+		}
 		q.Endpoint = ep
 		if sp := p.spare[id]; sp != nil {
 			sp.Endpoint = ep
 		}
-		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
+		if !ep.IsValid() {
+			ep = state.Endpoint // where it called from
+		}
+		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = wgEndpointText(ep), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
 		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
 		row.State = "waiting"
 		if p.vrf != "" && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
@@ -670,19 +703,24 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 				row.Problem = err.Error()
 			}
 		}
-		if row.up && p.vrf == "" {
-			if !have(q.PublicKey, netip.PrefixFrom(row.id, row.id.BitLen())) {
+		// An enrolled site has its route before its first handshake was seen here: its call
+		// must be answered through the tunnel.
+		if e, enrolled := w.enrolled[row.id]; p.vrf == "" && (row.up || enrolled) {
+			if !have(q.PublicKey, netip.PrefixFrom(row.id, row.id.BitLen())) || refused[q.PublicKey] != nil {
 				row.up = false
 			} else if err := w.ensureHost(wgTunnelRoute{device: "wg-ctl", table: rtTableMain, peer: row.id, local: w.id}); err != nil {
 				w.note(p.name+" route to "+row.id.String(), err)
 				row.Problem, row.up = err.Error(), false
+			} else if enrolled {
+				w.renewed[row.id] = e.Renew
+				w.enroll.installed(row.id, e.Renew)
 			}
 		}
 		if row.up {
 			row.State = "up"
 			v.links[p.vrf][row.id] = d.Index
 			if p.vrf == "" {
-				v.control[row.id] = v.sites[row.id].asn
+				v.control[row.id] = v.members[row.id].ASN
 			}
 			for _, prefix := range q.AllowedIPs {
 				if have(q.PublicKey, prefix) {

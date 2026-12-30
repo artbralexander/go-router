@@ -5,13 +5,17 @@ package main
 // the operator sees and clears.
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -258,4 +262,224 @@ func (c *cliCtx) showWGEnrollment(e *wgEnrollStatus, warnings []string) {
 	for _, w := range warnings {
 		fmt.Fprintf(c.out, "  Warning: %s\n", w)
 	}
+}
+
+// ---------------------------------------------------------------- worker
+
+// behindNAT: this site says that it has no public address of the family.
+func (m *WGMeshConfig) behindNAT(v4 bool) bool {
+	return slices.ContainsFunc(m.Endpoints, func(ep WGEndpointConf) bool {
+		return ep.Mode == wgEndpointModeNAT && (ep.Family == "ipv4") == v4
+	})
+}
+
+// startEnrollment gives enrollment its sockets and its state file. The result ends it.
+func (m *wgMesh) startEnrollment(ctx context.Context) func() {
+	run := newEnrollRunner(m.enroll, filepath.Join(filepath.Dir(m.keys.dir), "wg-enroll.json"))
+	run.load(time.Now())
+	m.runner.Store(run)
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run.run(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+		m.runner.Store(nil)
+	}
+}
+
+// followConfig tells the runner which sockets the configuration needs, and the operator what
+// in a new configuration means nothing.
+func (w *wgWorker) followConfig() {
+	c := w.cfg.WGMesh
+	if run := w.runner.Load(); run != nil {
+		s := enrollSockets{client: len(c.Anchors) > 0, vrf: c.VRF}
+		if c.role() == wgRoleAnchor {
+			s.port = c.enrollPort()
+		}
+		run.set(s)
+	}
+	if w.told != w.cfg {
+		w.told = w.cfg
+		now := w.cfg.wgMeshWarnings()
+		for _, s := range now {
+			if !slices.Contains(w.warnings, s) {
+				slog.Warn("wireguard mesh: " + s)
+			}
+		}
+		w.warnings = now
+	}
+}
+
+// enrollPass brings enrollment up to date with our identity and the sites, and takes its peers.
+func (w *wgWorker) enrollPass(v *wgView, local *wgSiteAdvert, key *secretKey, now time.Time) {
+	if key != nil {
+		w.priv = key
+	}
+	if w.priv != nil {
+		if pub, err := wgPublicKey(*w.priv); err == nil && pub == local.PublicKey {
+			w.enroll.configure(w.enrollConf(local, *w.priv), now)
+		}
+	}
+	w.followSites(v.sites, w.enroll.peers(), now)
+	w.enrolled = w.enroll.peers()
+	v.pins = w.enroll.pins()
+	v.noRoutes = w.noVPNRoutes(w.enrolled)
+	if v.noRoutes != "" && v.noRoutes != w.view.Load().noRoutes {
+		slog.Warn("wireguard mesh: " + v.noRoutes)
+	}
+	for id := range w.renewed {
+		if _, ok := w.enrolled[id]; !ok {
+			delete(w.renewed, id)
+		}
+	}
+}
+
+// setMembers notes who gets a peer in wg-ctl, and so may have a session.
+func (w *wgWorker) setMembers(v *wgView, ctl *wgPlan) {
+	for id := range ctl.peers {
+		if e, ok := w.enrolled[id]; ok {
+			v.members[id] = wgMember{e.ASN, e.Role}
+		} else if r := v.sites[id]; r != nil {
+			v.members[id] = wgMember{r.asn, r.cert.Role}
+		}
+	}
+}
+
+// enrollHeard tells enrollment what the kernel knows of its peers, and lets those start with a
+// new handshake whose other end has forgotten the old one.
+func (w *wgWorker) enrollHeard(p *wgPlan, have map[[32]byte]wgPeerState, now time.Time) {
+	p.renew = map[[32]byte]bool{}
+	for id, e := range w.enrolled {
+		q := p.peers[id]
+		if q == nil {
+			continue
+		}
+		st, ok := have[q.PublicKey]
+		w.enroll.tunnel(id, st.LastHandshake, st.RxBytes, w.b.meshUp(id), now)
+		if ok && w.renewed[id] != e.Renew && now.Sub(st.LastHandshake) >= 10*time.Second {
+			p.renew[q.PublicKey] = true
+		}
+	}
+}
+
+// pathByEnrollment finds how a peer is reached when it is not by the endpoints that both sides
+// advertise: an anchor at the address that answered (own), a site that calls us (calls). The
+// reason in why is for a peer that is reached neither way.
+func (w *wgWorker) pathByEnrollment(p *wgPlan, id netip.Addr, local, site *wgSiteAdvert, common bool) (own netip.AddrPort, calls bool, why string) {
+	if e, ok := w.enrolled[id]; ok && p.vrf == "" {
+		return e.Endpoint, !e.Client, ""
+	}
+	if common {
+		return own, false, ""
+	}
+	if !slices.ContainsFunc(site.Endpoints, func(ep wgEndpoint) bool { return ep.Flags == wgEPNAT }) {
+		return own, false, "no common endpoint"
+	}
+	if slices.ContainsFunc(local.Endpoints, func(ep wgEndpoint) bool { return ep.Addr.IsValid() }) {
+		return own, true, ""
+	}
+	return own, false, "no direct path: both sites are behind NAT"
+}
+
+func wgEndpointText(a netip.AddrPort) string {
+	if !a.IsValid() {
+		return "none (it has not called yet)"
+	}
+	return a.String()
+}
+
+// placeID keeps the site ID on wg-ctl while no other interface has it.
+func (w *wgWorker) placeID() {
+	host := netip.PrefixFrom(w.id, w.id.BitLen())
+	other, err := w.sys().elsewhere(w.id)
+	if err != nil {
+		w.note("site ID", err)
+		return
+	}
+	has := slices.Contains(w.sys().addresses("wg-ctl"), w.id)
+	switch {
+	case !other && !has:
+		if err := w.sys().addAddress("wg-ctl", host); err != nil {
+			w.note("site ID", err)
+			return
+		}
+		for r := range w.routes { // the kernel dropped those from an address that was gone
+			if r.device == "wg-ctl" {
+				delete(w.routes, r)
+			}
+		}
+	case other && has:
+		if err := w.sys().dropAddress("wg-ctl", host); err != nil {
+			w.note("site ID", err)
+		}
+	}
+}
+
+func (wgSystem) dropAddress(name string, p netip.Prefix) error { return addrDelete(name, p) }
+
+func (wgSystem) elsewhere(id netip.Addr) (bool, error) {
+	all, err := net.InterfaceAddrs()
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(all, func(a net.Addr) bool {
+		p, err := netip.ParsePrefix(a.String())
+		return err == nil && p.Addr().Unmap() == id
+	}) {
+		return false, nil
+	}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return false, err
+	}
+	for _, i := range ifs {
+		// the address of a port in a VRF is another one
+		if i.Name != "wg-ctl" && slices.Contains(meshInterfaceAddresses(i.Name), id) && ifaceMaster(i.Name) == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// callNew makes the sessions with sites whose tunnel has just come up start now.
+func (m *wgMesh) callNew(old, v *wgView) {
+	for id := range v.control {
+		if old.control[id] != 0 {
+			continue
+		}
+		if p := m.b.peerMap()[id]; p != nil && p.cfg.overlay() {
+			select {
+			case p.kick <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------- sessions
+
+// meshDial opens a session inside wg-ctl; the tests have a network of their own.
+func (p *Peer) meshDial(ctx context.Context, d *net.Dialer, to netip.AddrPort) (net.Conn, error) {
+	if m := p.bgp.mesh; m != nil && m.dial != nil {
+		return m.dial(ctx, to)
+	}
+	return d.DialContext(ctx, "tcp", to.String())
+}
+
+// intoTunnel ties an accepted session to wg-ctl, whatever the routes say later.
+func intoTunnel(conn net.Conn) error {
+	c, ok := conn.(syscall.Conn)
+	f := bindToDevice("wg-ctl")
+	if !ok || f == nil {
+		return nil
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	return f("", "", raw)
 }

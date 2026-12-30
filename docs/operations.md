@@ -24,9 +24,32 @@ as Prometheus text on `/metrics` (handshake age, probe results, rejected adverti
 sites, stale sites, direct sessions, certificate expiry); it is unauthenticated, so bind it to
 loopback or a management address. A certificate within 7 days of expiry logs a daily
 `certificate expires soon` warning.
-Inspect `show bgp summary` for separate unicast discovery and VPN sessions.
+Inspect `show bgp summary` for the one session with each anchor or site: it carries the sites
+(unicast) and the VPN routes.
 Signed discovery prefixes count towards neighbor statistics but do not enter
 the ordinary unicast routing table.
+
+`show wireguard mesh` starts with this site and goes on with [enrollment](wg-mesh.md#configure-the-routers).
+A spoke lists each anchor: `enrolling`, `enrolled` or `enrolling again` (the tunnel or the session was
+lost), the last reason and whether the BGP session is up. An anchor lists its enrolled sites, its
+requests by result, and the last one that it refused. Nothing invalid is ever answered, so a spoke
+only sees `no answer`; the reason is at the anchor.
+
+| Result of a request | Meaning |
+|---|---|
+| `accepted` | The site is a peer of `wg-ctl` and was answered. |
+| `malformed` | Not a request, or made with another anchor key: a wrong `anchor ... key`, or a scan. |
+| `rate-limited` | More than 2 a second (20 at once) from one address or IPv6 /64, or 100 a second in total. |
+| `undecryptable` | Made for this anchor, but damaged or forged. |
+| `certificate` | Expired, revoked, of another root, for another key, AS or site ID family. |
+| `replayed` | Not newer than the site's last request: recorded and sent again, or the site lost its state and its clock is behind. `clear wireguard mesh enrollment SITE-ID` helps the latter. |
+| `clock` | The site's clock is past the end of its certificate. |
+| `duplicate-key` | Another site has the same WireGuard key. |
+| `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
+| `idle` | The anchor's own mesh is not ready. |
+
+The debug log has every refusal with its reason, except malformed ones. The state is in
+`wg-enroll.json` beside `wg-mesh-state.json`: public data and the time of the newest request of each site.
 
 Run `show wireguard mesh` or request `GET /api/wgmesh/status`. Each request
 checks the running configuration, current interface addresses and named files
@@ -2417,6 +2440,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
 | `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json` or `wg-site-cache.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
 | The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, the configuration is incomplete, or `wg-mesh-state.json` beside the `keys` directory cannot be read. A damaged state file is never replaced by itself: it is what protects against replayed advertisements. Restore it, or remove it knowingly. |
+| `show wireguard mesh` on a spoke: `Anchor ...: enrolling`, `no answer` | The anchor's enrollment port (UDP 51819, `enrollment port`) must be open from here, `anchor ... key` must be the anchor's current public key, and the anchor must accept the certificate: its `show wireguard mesh` counts requests by result and shows the last refusal. No count at all means that no packet arrives. |
+| ... `it answered, but the tunnel does not come up` | The anchor's WireGuard port (UDP 51820) is closed, or the `port` of the `anchor` line is wrong. |
+| `Warning: neighbor X: "tunnel-encapsulation wireguard" without "transport overlay" is ignored` | A configuration from before discovery moved into WireGuard: remove the neighbor ([upgrades.md](upgrades.md#wireguard-mesh-discovery-inside-the-tunnel)). |
+| `Warning: no VPN routes are exchanged: the anchors pass on sites only` | The anchors are `discovery-only`: put `direct-peering` on every spoke. |
+| Mesh path `no direct path: both sites are behind NAT` | There is no relay. One of the two needs a public address or a forwarded port (`endpoint advertise ipv4 static ADDRESS`). |
+| A session of the mesh closes for `maximum-prefix` and returns after 5 minutes | The other side sends more than `automatic-sessions maximum-prefix` routes. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |

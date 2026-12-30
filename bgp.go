@@ -555,8 +555,10 @@ func (p *Peer) run(ctx context.Context) {
 			d.Control = bgpDialControl(device, target, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
-			if err == nil {
-				conn, err = d.DialContext(ctx, "tcp", netip.AddrPortFrom(target, uint16(p.cfg.Port)).String())
+			if to := netip.AddrPortFrom(target, uint16(p.cfg.Port)); err == nil && p.cfg.overlay() {
+				conn, err = p.meshDial(ctx, &d, to)
+			} else if err == nil {
+				conn, err = d.DialContext(ctx, "tcp", to.String())
 			}
 			if err == nil {
 				go p.handleConn(conn, true)

@@ -36,11 +36,11 @@ func (m *WGMeshConfig) choices(local, remote *wgSiteAdvert, port uint16) []netip
 	var out []netip.AddrPort
 	for _, pref := range m.pathPreference() {
 		v4 := pref == wgPathIPv4Direct
-		if !slices.ContainsFunc(local.Endpoints, func(ep wgEndpoint) bool { return ep.Addr.Is4() == v4 }) {
+		if !slices.ContainsFunc(local.Endpoints, func(ep wgEndpoint) bool { return ep.Addr.IsValid() && ep.Addr.Is4() == v4 }) && !m.behindNAT(v4) {
 			continue
 		}
 		for _, ep := range remote.Endpoints {
-			if ep.Addr.Is4() == v4 {
+			if ep.Addr.IsValid() && ep.Addr.Is4() == v4 {
 				p := port
 				if p == remote.Port {
 					p = ep.Port
@@ -111,6 +111,9 @@ type wgPlan struct {
 	// spare holds, per site, a second peer for the key it announced to rotate to. It has
 	// no AllowedIPs: it only lets that key's handshake complete.
 	spare map[netip.Addr]*wgPeerChange
+	// renew has the peers that are removed first, so that they start with a new handshake
+	// (enrolledPeer.Renew).
+	renew map[[32]byte]bool
 }
 
 func wgRemoteVRF(site *wgSiteAdvert, imports map[uint64]bool) (wgVRFEntry, bool) {
@@ -129,10 +132,10 @@ func wgRemoteVRF(site *wgSiteAdvert, imports map[uint64]bool) (wgVRFEntry, bool)
 
 // Build one peer set per device. Prefix ownership follows the VRF's selected
 // path, never the union of every candidate or routes in another VRF.
-func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*wgPlan {
+func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned, enrolled map[netip.Addr]enrolledPeer) []*wgPlan {
 	c := m.cfg.WGMesh
 	mtu := 1420
-	if slices.ContainsFunc(local.Endpoints, func(e wgEndpoint) bool { return e.Addr.Is6() }) {
+	if slices.ContainsFunc(local.Endpoints, func(e wgEndpoint) bool { return e.Addr.Is6() }) || c.behindNAT(false) {
 		mtu = 1400
 	}
 	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), fwmark: m.underlay.Load(), peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
@@ -144,6 +147,18 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 			keys[*r.site.NextKey]++
 		}
 	}
+	for id, e := range enrolled {
+		if r := sites[id]; r == nil || e.Key != r.site.PublicKey && (r.site.NextKey == nil || e.Key != *r.site.NextKey) {
+			keys[e.Key]++
+		}
+	}
+	// A site that enrolled has shown that it holds its key, and may have a tunnel before
+	// anything is known of it but its certificate.
+	for id, e := range enrolled {
+		if keys[e.Key] == 1 {
+			ctl.peers[id] = &wgPeerChange{PublicKey: e.Key, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
+		}
+	}
 	for id, r := range sites {
 		if keys[r.site.PublicKey] != 1 || id.Is4() != local.SiteID.Is4() {
 			continue
@@ -152,10 +167,16 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 		if m.cut[id] == r.site.PublicKey {
 			delete(m.cut, id) // the advertisement caught up with the switch
 		}
+		if e, ok := enrolled[id]; ok {
+			if ctl.peers[id] == nil {
+				continue // its key is somebody else's too
+			}
+			primary = e.Key
+		}
 		if nk := r.site.NextKey; nk != nil && keys[*nk] == 1 {
 			if m.cut[id] == *nk {
 				primary = *nk // its next key has completed a handshake: it is the key now
-			} else {
+			} else if primary != *nk {
 				ctl.spare[id] = &wgPeerChange{PublicKey: *nk, ReplaceIPs: true}
 			}
 		}
@@ -183,6 +204,9 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 			}
 		}
 		for id, peer := range ctl.peers {
+			if sites[id] == nil {
+				continue // enrolled, and has not told its VRFs yet
+			}
 			remote, ok := wgRemoteVRF(sites[id].site, v.p.importRT)
 			if !ok {
 				continue
@@ -251,7 +275,12 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 		slices.SortFunc(q.AllowedIPs, wgPrefixOrder)
 		q.AllowedIPs = slices.Compact(q.AllowedIPs)
 		slices.SortFunc(old.AllowedIPs, wgPrefixOrder)
-		if !found || old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || !slices.Equal(old.AllowedIPs, q.AllowedIPs) {
+		if found && p.renew[q.PublicKey] {
+			change.Peers = append(change.Peers, wgPeerChange{PublicKey: q.PublicKey, Remove: true})
+			found = false
+		}
+		// without an endpoint it calls us, and WireGuard knows from where
+		if !found || q.Endpoint.IsValid() && old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || !slices.Equal(old.AllowedIPs, q.AllowedIPs) {
 			change.Peers = append(change.Peers, *q)
 		}
 	}
@@ -260,7 +289,7 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 		delete(existing, q.PublicKey)
 		delete(p.inherited, q.PublicKey)
 		q.Keepalive = &p.keepalive
-		if !found || old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || len(old.AllowedIPs) != 0 {
+		if !found || q.Endpoint.IsValid() && old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || len(old.AllowedIPs) != 0 {
 			change.Peers = append(change.Peers, *q)
 		}
 	}

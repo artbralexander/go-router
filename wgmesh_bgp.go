@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -96,6 +98,7 @@ type wgMesh struct {
 	wake    chan struct{}
 	enroll  *wgEnroll
 	runner  atomic.Pointer[enrollRunner]
+	dial    func(ctx context.Context, to netip.AddrPort) (net.Conn, error) // tests only
 	// underlay is the firewall mark of the devices: the underlay VRF's (wg_underlay.go),
 	// 0 for the global table. Set by the unit before the worker reads it.
 	underlay atomic.Uint32

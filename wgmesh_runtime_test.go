@@ -219,7 +219,7 @@ func TestWGVPNResolution(t *testing.T) {
 		if !ok || selected.Encap != "wireguard" || selected.Ifindex != 19 || len(selected.Labels) != 0 || selected.NextHop.IsValid() {
 			t.Fatalf("bad WG route %+v", selected)
 		}
-		plans := m.plans(&wgSiteAdvert{PublicKey: [32]byte{2}, SiteID: m.id, Port: 51820}, v.sites)
+		plans := m.plans(&wgSiteAdvert{PublicKey: [32]byte{2}, SiteID: m.id, Port: 51820}, v.sites, nil)
 		if len(plans) != 2 || !slices.Contains(plans[1].peers[id].AllowedIPs, p) || slices.Contains(plans[0].peers[id].AllowedIPs, p) {
 			t.Fatal("wrong allowed IP scope")
 		}

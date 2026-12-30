@@ -139,7 +139,7 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	id := site.SiteID
 	sites := map[netip.Addr]*wgLearned{id: {site: site, asn: 4200000002}}
 	local := &wgSiteAdvert{PublicKey: [32]byte{9}, SiteID: m.id, Port: 51820}
-	p := m.plans(local, sites)[0]
+	p := m.plans(local, sites, nil)[0]
 	if p.peers[id].PublicKey != site.PublicKey || len(p.peers[id].AllowedIPs) != 1 {
 		t.Fatal("current key lost its AllowedIPs")
 	}
@@ -171,7 +171,7 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	// With that recorded, the next plan moves the AllowedIPs and drops the old key, before
 	// any new advertisement arrives (or with every anchor gone).
 	m.cut[id] = k2
-	p = m.plans(local, sites)[0]
+	p = m.plans(local, sites, nil)[0]
 	if p.peers[id].PublicKey != k2 || len(p.peers[id].AllowedIPs) != 1 || p.spare[id] != nil {
 		t.Fatalf("AllowedIPs did not move: %+v spare %v", p.peers[id], p.spare[id])
 	}
@@ -190,7 +190,7 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	// The advertisement catches up: the key in it is now the new one, and the record is dropped.
 	site2 := *site
 	site2.PublicKey, site2.NextKey, site2.Epoch = k2, nil, site.Epoch+1
-	m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}})
+	m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}}, nil)
 	if _, ok := m.cut[id]; ok {
 		t.Fatal("cutover record kept after the advertisement caught up")
 	}
@@ -198,7 +198,7 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	other := *site
 	other.SiteID, other.PublicKey = ip("10.255.0.77"), [32]byte{7}
 	other.NextKey = &k2
-	pp := m.plans(local, map[netip.Addr]*wgLearned{id: {site: site}, other.SiteID: {site: &other}})[0]
+	pp := m.plans(local, map[netip.Addr]*wgLearned{id: {site: site}, other.SiteID: {site: &other}}, nil)[0]
 	if len(pp.spare) != 0 {
 		t.Fatal("a next key claimed by two sites was accepted")
 	}

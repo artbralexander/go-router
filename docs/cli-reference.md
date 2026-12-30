@@ -1615,7 +1615,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/mode` | `show system mode`: `mode` (`normal`, `maintenance`), `drained[]`, `holds[]` |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
-| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
+| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result) and `Warnings` |
+| `POST /api/wgmesh/enrollment/clear?site=ID` | WireGuard mesh: forget a site's enrollment and the time of its last request |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes; `Problem` when idle, `Problems` for failures that leave the rest running |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
 | `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |
