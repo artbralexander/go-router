@@ -224,6 +224,10 @@ If one gateway starts while the other stands still, it learns about that one onl
 direct sessions in a full mesh it would take the role, and both would forward until the first BGP timer of the other one ends:
 give two gateways a common route reflector.
 
+A gateway that goes on after it stood still can make the other one give up the role at once, before it can take the role itself.
+Then nobody forwards until it has its BGP sessions again and has listened: 3 to 4 seconds in the labs, once 10. It happened in about one
+of six such pauses. Nothing loops meanwhile.
+
 Back to gateways that do not hear each other: until the first frame arrives, both can forward, for about 300 ms.
 If the
 frames are lost too (a VTEP or PE that drops them, or the gateways do not have each other as
