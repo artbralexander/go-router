@@ -10,7 +10,8 @@
 # No fabric hears of the VTEPs of the other one.
 #
 #   192.168.10.0/24   VNI 10100 in fabric A, VNI 20100 in fabric B; route targets by hand
-#   192.168.20.0/24   VNI 10200 in both, with the route targets that FRR makes itself
+#   192.168.20.0/24   VNI 10201 in both, with the route targets that FRR makes itself
+#                     (an odd number: each gateway forwards one of the two)
 #
 # Each leaf and each gateway has a host in both (namespaces h10 and h20). Frames are counted
 # one by one with lab/evpnmh/probe.py; what it printed stays in the output directory.
@@ -55,7 +56,7 @@ gw_() { # NAME N
      done" >/dev/null
 }
 frr_() { # NAME ROLE N VNI10
-  docker run -d --name "est-$1" --hostname "$1" --network none --privileged --ulimit nofile=65536:65536 -e "ROLE=$2" -e "N=$3" -e "V10=$4" -e V20=10200 \
+  docker run -d --name "est-$1" --hostname "$1" --network none --privileged --ulimit nofile=65536:65536 -e "ROLE=$2" -e "N=$3" -e "V10=$4" -e V20=10201 \
     -v "$here/$1.frr:/lab/frr.conf:ro" -v "$here/frr-start.sh:/lab/start.sh:ro" -v "$here/../evpnmh/probe.py:/probe.py:ro" --entrypoint sh $FRR /lab/start.sh >/dev/null
 }
 down() { for n in $nodes wire; do docker rm -f -v "est-$n" >/dev/null 2>&1; done; }
@@ -164,15 +165,17 @@ mesh() { # LABEL
 section reach "hosts of both fabrics" && {
   wait_for 120 "for each bridge domain one gateway joins the fabrics, one stands by" settled
   measure "forwarding gateway" "$(fwd 10), $(fwd 20)" "of bridge domain 10 and 20"
+  shared() { cli g1 show evpn multisite; [ "$(fwd 10)" != "$(fwd 20)" ]; }
+  check "each gateway forwards one of them" shared
   mesh "both gateways"
   check "b1 knows no way to a1's VTEP" novty b1 "10.0.0.1/32" "show ip route"
   check "a1 none to b1's" novty a1 "10.0.0.3/32" "show ip route"
   vteps() { x a1 vtysh -c "show evpn vni $1" | none "10.0.0.3"; }
   check "a1 has no VTEP of fabric B" vteps 10100
-  check "nor where the number is the same" vteps 10200
+  check "nor where the number is the same" vteps 10201
   onegw() { x b1 bridge fdb show dev vx$1; [ "$(x b1 bridge fdb show dev vx$1 | grep '^00:00:00:00:00:00' | grep -oE 'dst [0-9.]+' | sort -u)" = "dst 10.0.0.1$(fwd "$2" | tr -d g)" ]; }
   wait_for 20 "b1 floods VNI 20100 to one gateway" onegw 20100 10
-  wait_for 20 "and VNI 10200" onegw 10200 20
+  wait_for 20 "and VNI 10201" onegw 10201 20
   atgw() { x b1 vtysh -c "show evpn mac vni 20100" | look "02:00:00:00:10:01 +remote.*10.0.0.1$(fwd 10 | tr -d g)"; }
   wait_for 20 "b1 has a1's host behind the forwarding gateway" atgw
   check "the gateway says which fabric an address is in" has "$(fwd 10)" "02:00:00:00:10:03.*other-fabric" "show evpn multisite mac"
@@ -184,11 +187,20 @@ section move "a machine that moves between the fabrics" && {
   # it keeps its address; where it is not, its port is down
   goes() { local n; for n in $leaves; do sh_ $n "ip link set p-m10 down; ip netns exec m10 ip addr flush dev eth0"; done
     sh_ "$1" "ip link set p-m10 up; ip netns exec m10 sh -c 'ip addr add 192.168.10.99/24 dev eth0; ip link set eth0 up; for i in 1 2 3; do arping -c1 -A -I eth0 192.168.10.99 || ping -c1 -W1 192.168.10.1; done'"; }
+  was= pings=()
   for at in a1 b1 a2 b1 a1; do
-    t0=$(date +%s%N); goes $at >/dev/null 2>&1
+    fresh "the machine goes to $at"
+    # 50 pings a second for 16 s from both fabrics; those lost are the time without the machine
+    for from in a1 b1; do h $from 10 ping -q -c800 -i0.02 -W1 192.168.10.99 > "$d/$from" 2>&1 & pings+=($!); done
+    sleep 2; goes $at >/dev/null 2>&1; await 40 "${pings[@]}"; pings=()
+    if [ -n "$was" ]; then for from in a1 b1; do
+      tx=$(sed -nE 's/^([0-9]+) packets transmitted.*/\1/p' "$d/$from"); rx=$(sed -nE 's/.*, ([0-9]+) (packets )?received.*/\1/p' "$d/$from")
+      measure "from $was to $at, seen from $from" "$(((${tx:-0} - ${rx:-0}) * 20))" "ms without it, with the lab's commands (${rx:-0} of ${tx:-0} answers)"
+      moved() { cat "$d/$from"; [ "${tx:-0}" = 800 ] && [ $((tx - rx)) -le 250 ]; }
+      check "from $was to $at: $from misses it for 5 s at most" moved
+    done; fi
     for from in a1 a2 b1; do wait_for 15 "at $at: $from reaches it" pinged $from 10 99; done
-    measure "at $at: reached from every leaf after" "$((($(date +%s%N) - t0) / 1000000))" "ms, with the commands of the lab"
-    side=vxlan; [ $at = b1 ] && side=other-fabric
+    was=$at side=vxlan; [ $at = b1 ] && side=other-fabric
     wait_for 10 "at $at: the gateway has it on the side $side" has "$(fwd 10)" "02:00:00:00:10:99.*$side" "show evpn multisite mac"
   done
   nodup() { cli g1 show evpn multisite mac | none duplicate && cli g2 show evpn multisite mac | none duplicate; }
@@ -210,6 +222,10 @@ section failure "a gateway fails" && {
   event "the daemon of $one is back" 3000 45 sh_ $one 'rm /hold'
   wait_for 60 "both share the work again" settled
   one=$(fwd 10)
+  two=$(fwd 20)
+  event "the daemon of $two is killed, the other bridge domain" 4000 14 sh_ $two 'touch /hold; pkill -KILL -x bgprouter'
+  event "the daemon of $two is back" 3000 45 sh_ $two 'rm /hold'
+  wait_for 60 "both share the work again" settled
   event "the daemon of $one stands still for 14 s" 6000 50 sh_ $one 'pkill -STOP -x bgprouter; sleep 14; pkill -CONT -x bgprouter'
   wait_for 60 "both share the work again" settled
   one=$(fwd 10)

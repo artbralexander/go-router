@@ -353,3 +353,40 @@ func TestSitesNeighbors(t *testing.T) {
 		t.Error("layer 2 routes of another fabric are taken without a VNI for them")
 	}
 }
+
+// What another gateway of the site says about a host of the other fabric is not a place where
+// the host is. Such a route can only be there while the role changes hands, or while the
+// gateways do not hear each other.
+func TestSitesEcho(t *testing.T) {
+	w := newMSNet(t, 1, msModes("vxlan"))
+	defer w.close()
+	w.place()
+	w.deliverAll()
+	w.pass(20 * time.Second)
+	w.announce()
+	w.pass(4 * time.Second)
+	found := 0
+	for _, name := range w.names {
+		for _, e := range w.nodes[name].engines() {
+			for _, g := range e.gateways() {
+				if !g.stitched() || !g.joint() {
+					continue
+				}
+				found++
+				const mac = "02:00:00:00:77:01"
+				r := &evpnProg{vni: g.mv.vni, kind: evpnMACIP, vtep: ip("10.0.9.9"), site: g.x.ms.site}
+				g.mv.routes[mac] = map[nlri]*evpnProg{{EVPN: "x"}: r}
+				if g.m.bestRoute(g.mv, mac) != nil {
+					t.Errorf("%s: takes the word of a gateway of its own site", name)
+				}
+				if r.site++; g.m.bestRoute(g.mv, mac) != r {
+					t.Errorf("%s: a gateway of another site is a VTEP like others", name)
+				}
+				delete(g.mv.routes, mac)
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d gateways join the fabrics", found)
+	}
+}
