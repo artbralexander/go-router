@@ -1950,6 +1950,13 @@ bash lab/wgmesh/verify.sh               # WireGuard mesh, VPN routes over the me
 bash lab/verify.sh                      # main lab: VRF blue (VPNv4/VPNv6 against FRR)
 ```
 
+The relay and the hole punching for mesh sites behind NAT have a bench of their own, about 8
+minutes: `bash lab/test.sh wgmesh:nat`, or `bash lab/wgmesh/nat.sh [CASE...]` for some cases
+(`eim sym symsym cone cones open double same short blocked switch vrf flood speed`). It ends with
+a table: for each pair of NATs what should happen, what did, and the endpoint or the reason. A line
+`FAIL NAT of a: want ...` means that the bench's NAT does not behave as named, so the result of
+that pair says nothing. See [Sites behind NAT](wg-mesh-internals.md#sites-behind-nat).
+
 [lab/l2vpn](../lab/l2vpn/README.md) (pseudowires and VPLS against a Cisco) is run by hand.
 
 | Symptom in the lab | Meaning |

@@ -424,7 +424,7 @@ func (r *mnRelay) bind(port uint16, from netip.AddrPort, b []byte, now time.Time
 		e.refused = r.assign(e, p, other.dev)
 	}
 	before := p.relayed()
-	direct := e.flags & mnDirect
+	told := e.flags & (mnDirect | mnVaries) // what the other site hears of it
 	e.at, e.txn, e.flags, e.local, e.acked = now, m.Txn, m.Flags, m.Local, m.Attempt
 	if p.attempt != 0 && now.Sub(p.started) < relaySpacing {
 		e.flags &^= mnWant // it does not know yet that the attempt it asks for has begun
@@ -451,7 +451,7 @@ func (r *mnRelay) bind(port uint16, from netip.AddrPort, b []byte, now time.Time
 	}
 	fresh := r.attempt(p, now)
 	r.status(p, i, port, from, m.Txn, now)
-	if !fresh && (p.relayed() != before || e.flags&mnDirect != direct) {
+	if !fresh && (p.relayed() != before || e.flags&(mnDirect|mnVaries) != told) {
 		r.push(p, 1-i, now)
 	}
 	return "bound"

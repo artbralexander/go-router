@@ -139,7 +139,7 @@ func mnFilter(ip bool, ids []mnKeyID) [][4]uint32 {
 	f = append(f,
 		[4]uint32{ldh, 0, 0, 4},
 		[4]uint32{0x15, 1, 0, 8 + mnRelayLen},
-		[4]uint32{0x15, 0, 4, 8 + mnPingLen},
+		[4]uint32{0x15, 0, 3, 8 + mnPingLen},
 		[4]uint32{ld, 0, 0, 8},
 		[4]uint32{0x54, 0, 0, 0xfffffff0},
 		[4]uint32{0x15, 1, 0, 'b'<<24 | 'w'<<16 | 'n'<<8 | 1<<4},
