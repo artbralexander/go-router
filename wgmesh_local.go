@@ -108,7 +108,7 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 	}
 	var addresses []netip.Addr
 	for _, ep := range m.Endpoints {
-		if ep.Address == "" {
+		if ep.Address == "" && ep.Mode != wgEndpointModeNAT {
 			addresses = lookup(m.SourceInterface)
 			break
 		}
@@ -121,6 +121,10 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 	st.State = "prepared"
 	st.Fingerprint = keyFingerprint(advert.PublicKey[:])
 	for _, ep := range advert.Endpoints {
+		if ep.Flags == wgEPNAT {
+			st.Endpoints = append(st.Endpoints, "behind NAT")
+			continue
+		}
 		st.Endpoints = append(st.Endpoints, netip.AddrPortFrom(ep.Addr, ep.Port).String())
 	}
 	return st, advert
@@ -135,6 +139,10 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	}
 	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer()}
 	for _, ep := range m.Endpoints {
+		if ep.Mode == wgEndpointModeNAT {
+			s.Endpoints = append(s.Endpoints, wgEndpoint{Flags: wgEPNAT, LocalPort: s.Port, Seq: uint64(now.UnixMilli())})
+			continue
+		}
 		addr, _ := netip.ParseAddr(ep.Address)
 		if ep.Address == "" {
 			for _, a := range addresses {

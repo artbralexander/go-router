@@ -49,7 +49,6 @@ type wgLearned struct {
 	from       netip.Addr
 	asn        uint32
 	at         time.Time // when this advertisement was received (cache: when last vouched for)
-	peerAS     uint32    // the AS of the session it came from, for the configured-anchor check
 	stale      bool      // served from the site cache: no discovery session vouches for it now
 	staleSince time.Time // stale entries: when a discovery session last vouched for it
 }
@@ -58,8 +57,9 @@ type wgLearned struct {
 // snapshots and never wait for the worker or call each other under a lock.
 type wgView struct {
 	sites   map[netip.Addr]*wgLearned
-	members map[netip.Addr]wgMember // who has a peer in wg-ctl: may have a session
-	control map[netip.Addr]uint32   // those whose tunnel is up: may be called
+	members map[netip.Addr]wgMember   // who has a peer in wg-ctl: may have a session
+	pins    map[netip.Addr][][32]byte // the keys an anchor that we enrolled with may have
+	control map[netip.Addr]uint32     // those whose tunnel is up: may be called
 	links   map[string]map[netip.Addr]int
 	paths   []wgPathStatus
 	problem string
@@ -168,11 +168,11 @@ func wgOrigin(a *pathAttrs) uint32 {
 }
 
 // verifyAdvert runs every check on a discovery advertisement that does not depend on a
-// live session: decoding, the certificate, the signature, the origin AS, the bootstrap key
+// live session: decoding, the certificate, the signature, the origin AS, the key
 // of a configured anchor, the endpoint records and the newest-version rule. It returns the
 // reason in why, empty on success. The same checks vet an advertisement read back from the
 // disk cache, which is untrusted.
-func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAttrs, now time.Time) (site *wgSiteAdvert, cert *wgCert, v wgVersion, why string) {
+func (m *wgMesh) verifyAdvert(id netip.Addr, a *pathAttrs, now time.Time) (site *wgSiteAdvert, cert *wgCert, v wgVersion, why string) {
 	conf := m.cfg.WGMesh
 	if len(a.TunnelEncap) == 0 {
 		return nil, nil, wgVersion{}, "no tunnel encapsulation attribute (a router on the path may have dropped it)"
@@ -197,19 +197,19 @@ func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAtt
 	if err := cert.checkASN(wgOrigin(a)); err != nil {
 		return nil, nil, wgVersion{}, err.Error()
 	}
-	// An anchor's own site must match its configured bootstrap key.
-	for _, anchor := range conf.Anchors {
-		if ip, err := netip.ParseAddr(anchor.Address); err == nil && ip == peerAddr && wgOrigin(a) == peerAS {
-			if cert.Role != certRoleAnchor || base64.StdEncoding.EncodeToString(site.PublicKey[:]) != anchor.Key {
-				return nil, nil, wgVersion{}, "does not match the configured anchor"
-			}
-		}
+	// An anchor that we enrolled with keeps its configured key, or one it rotated to.
+	if keys, ok := m.view.Load().pins[id]; ok && (cert.Role != certRoleAnchor || !slices.Contains(keys, site.PublicKey)) {
+		return nil, nil, wgVersion{}, "does not match the configured anchor"
 	}
 	if site.NextKey != nil && (*site.NextKey == site.PublicKey || site.NextKeyEpoch != site.Epoch+1) {
 		return nil, nil, wgVersion{}, "next key does not follow the current epoch"
 	}
 	v = wgVersion{Epoch: site.Epoch, Key: site.PublicKey}
 	for _, ep := range site.Endpoints {
+		if ep.Flags == wgEPNAT && !ep.Addr.IsValid() { // it calls, nobody calls it
+			v.Seq = max(v.Seq, ep.Seq)
+			continue
+		}
 		if (ep.Flags != wgEPStatic && ep.Flags != wgEPDynamic) || !ep.Addr.IsGlobalUnicast() || ep.Addr.Is4In6() || ep.Port == 0 || ep.LocalPort != site.Port {
 			return nil, nil, wgVersion{}, "unusable endpoint record"
 		}
@@ -292,7 +292,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 		why = "maximum-prefix"
 		return
 	}
-	site, cert, v, reason := m.verifyAdvert(id, s.peer.addr, s.peer.remoteAS(), a, now)
+	site, cert, v, reason := m.verifyAdvert(id, a, now)
 	if reason != "" {
 		why = reason
 		return
@@ -301,7 +301,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	if s.wgIn == nil {
 		s.wgIn = map[netip.Addr]*wgLearned{}
 	}
-	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), peerAS: s.peer.remoteAS(), at: now}
+	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), at: now}
 	valid = true
 }
 

@@ -221,7 +221,7 @@ func TestWGRotationReceiveChecks(t *testing.T) {
 		}
 		at := &pathAttrs{TunnelEncap: raw}
 		at.prepend(4200000002)
-		_, _, _, why := w.verifyAdvert(s.SiteID, ip("192.0.2.1"), 4200000099, at, now)
+		_, _, _, why := w.verifyAdvert(s.SiteID, at, now)
 		return why
 	}
 	if why := check(a); why != "" {

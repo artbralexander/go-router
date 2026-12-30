@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	mrand "math/rand"
 	"net/netip"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -497,6 +498,7 @@ type enrollFrom struct {
 type wgEnroll struct {
 	mu      sync.Mutex
 	conf    *enrollConf
+	checked *enrollConf // the settings that the certificates in the tables were checked with
 	sites   map[netip.Addr]*enrollRecord
 	seen    map[netip.Addr]uint64
 	anchors []*enrollAnchor
@@ -515,8 +517,8 @@ type wgEnroll struct {
 
 	send    func(to enrollFrom, msg []byte) // answers
 	ask     func(to netip.AddrPort, msg []byte) error
-	reserve func(clock uint64) error // writes the ceiling before a time above the old one is used
-	wake    func()                   // a peer has to be installed
+	reserve func(*enrollFile) error // writes the ceiling before a time above the old one is used
+	wake    func()                  // a peer has to be installed
 	rnd     func() float64
 }
 
@@ -542,11 +544,20 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 			a.doubted(now)
 		}
 	}
-	e.conf = c
+	// The signatures are checked again only when something they were checked against changed.
+	same := e.checked != nil && e.checked.ID == c.ID && e.checked.ASN == c.ASN && reflect.DeepEqual(e.checked.Trust.Roots, c.Trust.Roots)
+	e.conf, e.checked = c, c
+	check := func(cert *wgCert, raw []byte, key [32]byte, asn uint32, role uint8) (*wgCert, string) {
+		if same && now.After(cert.NotBefore) && now.Before(cert.NotAfter) && !c.Trust.Revoked[cert.Serial] {
+			return cert, ""
+		}
+		return e.accept(raw, key, asn, role, now)
+	}
 	for id, r := range e.sites {
-		if _, why := e.accept(r.Cert, r.Key, r.ASN, 0, now); why != "" || !c.Server {
+		if _, why := check(r.cert, r.Cert, r.Key, r.ASN, 0); why != "" || !c.Server {
 			slog.Info("wireguard mesh: enrolled site removed", "site", id, "reason", orStr(why, "not an anchor any more"))
 			e.drop(id)
+			e.wake()
 		}
 	}
 	old := map[[32]byte]*enrollAnchor{}
@@ -566,10 +577,11 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 			a.addr = 0
 		}
 		if a.Cert != nil {
-			cert, why := e.accept(a.Cert, a.Key, a.ASN, certRoleAnchor, now)
+			cert, why := check(a.cert, a.Cert, a.Key, a.ASN, certRoleAnchor)
 			if why != "" {
 				a.forget(why, now)
 				e.dirty = true
+				e.wake()
 			}
 			a.cert = cert
 		}
@@ -905,9 +917,12 @@ func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error
 	if t > e.ceiling {
 		c := t + uint64(enrollReserve/time.Millisecond)
 		if e.reserve != nil {
-			if err := e.reserve(c); err != nil {
+			f := e.fileLocked()
+			f.Clock = c
+			if err := e.reserve(f); err != nil {
 				return fmt.Errorf("cannot save the enrollment clock: %w", err)
 			}
+			e.dirty = false
 		}
 		e.ceiling = c
 	}
@@ -929,6 +944,9 @@ func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error
 // enrolledPeer is a peer that wg-ctl gets from an enrollment.
 type enrolledPeer struct {
 	Key      [32]byte
+	Cert     *wgCert
+	Raw      []byte         // the certificate as received
+	Asked    netip.AddrPort // of an anchor: the address that answered
 	ASN      uint32
 	Role     uint8
 	Endpoint netip.AddrPort // an anchor's; a site calls us, from wherever it is
@@ -937,7 +955,8 @@ type enrolledPeer struct {
 	Renew    uint64
 }
 
-// peers are the peers of now. An anchor that we enrolled with stays one when it enrolls here.
+// peers are the peers of now, for the worker: enrolled sites, and the anchors that we
+// enrolled with. wake is called when one comes, goes or changes. An anchor that we enrolled with stays one when it enrolls here.
 func (e *wgEnroll) peers() map[netip.Addr]enrolledPeer {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -946,11 +965,11 @@ func (e *wgEnroll) peers() map[netip.Addr]enrolledPeer {
 		return out
 	}
 	for id, r := range e.sites {
-		out[id] = enrolledPeer{Key: r.Key, ASN: r.ASN, Role: r.cert.Role, Renew: r.renew}
+		out[id] = enrolledPeer{Key: r.Key, Cert: r.cert, Raw: r.Cert, ASN: r.ASN, Role: r.cert.Role, Renew: r.renew}
 	}
 	for _, a := range e.anchors {
 		if a.cert != nil && a.addr < len(a.conf.Tunnel) {
-			p := enrolledPeer{Key: a.Key, ASN: a.ASN, Role: a.cert.Role, Endpoint: a.conf.Tunnel[a.addr], Client: true, Only: a.Only, Renew: max(a.renew, out[a.ID].Renew)}
+			p := enrolledPeer{Key: a.Key, Cert: a.cert, Raw: a.Cert, Asked: a.conf.Asks[a.addr], ASN: a.ASN, Role: a.cert.Role, Endpoint: a.conf.Tunnel[a.addr], Client: true, Only: a.Only, Renew: max(a.renew, out[a.ID].Renew)}
 			out[a.ID] = p
 		}
 	}
@@ -996,6 +1015,7 @@ func (e *wgEnroll) follow(id netip.Addr, key [32]byte, raw []byte, now time.Time
 		if cert, why := e.accept(raw, key, r.ASN, 0, now); why == "" && cert.SiteID == id {
 			r.Key, r.Cert, r.cert = key, bytes.Clone(raw), cert
 			e.dirty = true
+			e.wake()
 		}
 	}
 	for _, a := range e.anchors {
@@ -1003,6 +1023,7 @@ func (e *wgEnroll) follow(id netip.Addr, key [32]byte, raw []byte, now time.Time
 			if cert, why := e.accept(raw, key, a.ASN, certRoleAnchor, now); why == "" && cert.SiteID == id {
 				a.Key, a.Cert, a.cert, a.Next = key, bytes.Clone(raw), cert, nil
 				e.dirty = true
+				e.wake()
 			}
 		}
 	}
@@ -1019,6 +1040,19 @@ func (e *wgEnroll) announced(id netip.Addr, next *[32]byte) {
 			a.Next, e.dirty = &k, true
 		}
 	}
+}
+
+// pins are the keys that an anchor's advertisement may have.
+func (e *wgEnroll) pins() map[netip.Addr][][32]byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := map[netip.Addr][][32]byte{}
+	for _, a := range e.anchors {
+		if a.ID.IsValid() {
+			out[a.ID] = a.keys()
+		}
+	}
+	return out
 }
 
 // forgetSite removes a site and the time of its last request: for one whose clock was wrong
@@ -1044,6 +1078,10 @@ func (e *wgEnroll) file(always bool) *enrollFile {
 		return nil
 	}
 	e.dirty = false
+	return e.fileLocked()
+}
+
+func (e *wgEnroll) fileLocked() *enrollFile {
 	f := &enrollFile{Clock: e.ceiling, Seen: map[string]uint64{}}
 	for _, r := range e.sites {
 		f.Sites = append(f.Sites, *r)
@@ -1084,6 +1122,8 @@ func (e *wgEnroll) load(f *enrollFile, now time.Time) {
 		a := f.Anchors[i]
 		if c, _, _, err := parseCert(a.Cert); err != nil || c.SiteID != a.ID {
 			a.ID, a.Cert = netip.Addr{}, nil
+		} else {
+			a.cert = c
 		}
 		a.next, a.backoff, a.doubt = now, enrollFirstRetry, now
 		e.anchors = append(e.anchors, &a)

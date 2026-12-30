@@ -129,14 +129,7 @@ func (x *enNode) boot() {
 		x.w.send(netip.AddrPortFrom(x.addr, 40000), to, msg)
 		return nil
 	}
-	x.e.reserve = func(c uint64) error {
-		f := &enrollFile{}
-		if x.disk != nil {
-			if err := json.Unmarshal(x.disk, f); err != nil {
-				return err
-			}
-		}
-		f.Clock = c
+	x.e.reserve = func(f *enrollFile) error {
 		x.disk, _ = json.Marshal(f)
 		return nil
 	}
@@ -173,10 +166,14 @@ func (w *enWorld) at(a netip.Addr) *enNode {
 	return nil
 }
 
-// run lets time pass, in steps of 100 ms.
+// run lets time pass, in steps of 100 ms, or larger ones when it is long.
 func (w *enWorld) run(d time.Duration) {
+	step := 100 * time.Millisecond
+	if d > 10*time.Minute {
+		step = 5 * time.Second
+	}
 	for end := w.now.Add(d); w.now.Before(end); {
-		w.now = w.now.Add(100 * time.Millisecond)
+		w.now = w.now.Add(step)
 		q := w.queue
 		w.queue = nil
 		for _, p := range q {
@@ -689,7 +686,7 @@ func TestEnrollClockIsReserved(t *testing.T) {
 	if s.e.clock <= last {
 		t.Fatalf("time %d after %d", s.e.clock, last)
 	}
-	s.e.reserve = func(uint64) error { return fmt.Errorf("read-only file system") }
+	s.e.reserve = func(*enrollFile) error { return fmt.Errorf("read-only file system") }
 	s.e.clock, s.e.ceiling = 5, 5
 	n := len(w.log)
 	s.e.anchors[0].doubted(s.clock().Add(time.Minute))
