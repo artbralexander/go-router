@@ -134,6 +134,10 @@ type bfdSession struct {
 
 	clients map[int]func(up bool)
 
+	// live upgrade (bfd_live.go): until when the long transmit interval is announced, and
+	// until when a session of the previous process waits for its first client
+	slowUntil, adopted time.Time
+
 	upSince, downSince time.Time
 	rxCount, txCount   uint64
 	upCount, downCount uint64
@@ -457,6 +461,8 @@ func (b *BFD) watch(peer, local netip.Addr, iface string, multi bool, profile st
 		// the peer may be several hops away. Configured peers default to 254.
 		s.minTTL = 1
 		s.profile = profile
+	} else if !s.adopted.IsZero() {
+		b.claimed(s, profile)
 	}
 	b.nextCli++
 	id := b.nextCli
@@ -507,7 +513,7 @@ func (b *BFD) setState(s *bfdSession, st, diag uint8, now time.Time) []func() {
 		return nil
 	}
 	was := s.state
-	s.state, s.diag = st, diag
+	s.state, s.diag, s.slowUntil = st, diag, time.Time{}
 	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag), "remoteDiag", bfdDiagName(s.remoteDiag))
 	var out []func()
 	switch {
@@ -716,6 +722,9 @@ func (b *BFD) tick(now time.Time) {
 	var notes []func()
 	b.mu.Lock()
 	for _, s := range b.sessions {
+		if b.liveTick(s, now) {
+			continue
+		}
 		if s.sender == nil && now.Sub(s.dialAt) >= time.Second {
 			b.redial(s, now)
 		}
@@ -758,6 +767,7 @@ func (b *BFD) Run(ctx context.Context) error {
 	b.init()
 	b.mu.Lock()
 	b.running = true
+	b.adoptLive(time.Now()) // bfd_live.go
 	b.mu.Unlock()
 	for _, port := range []int{bfdPortSingle, bfdPortMulti, bfdPortEcho} {
 		ln, err := b.listen(port)

@@ -166,6 +166,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 		return fmt.Errorf("live upgrade: %w", err)
 	}
 	slog.Info("live upgrade: handing over", "program", req.program)
+	r.bfd.liveSlow() // the neighbors' patience; liveLosses has said who has none
 	r.ipsecHold(c)
 	if c.BGP != nil {
 		if err := grWriteMarker(c.API); err != nil {
@@ -489,6 +490,7 @@ func (r *Router) liveLosses() []string {
 	if len(ipsecProtected(c)) > 0 || c.IPsec != nil && len(c.IPsec.MapBindings) > 0 {
 		out = append(out, "IPsec: the tunnels are negotiated again; their traffic is held meanwhile, not sent in clear")
 	}
+	out = append(out, r.bfd.liveSlow()...)
 	for _, b := range r.allBGP() {
 		for _, p := range b.peerMap() {
 			p.mu.Lock()

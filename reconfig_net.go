@@ -272,7 +272,10 @@ func (b *BFD) retime(s *bfdSession, over BFDProfile) (notes []func()) {
 	case !shut && s.shutdown:
 		notes = b.setState(s, bfdDown, bfdDiagNone, now)
 	case changed && s.state == bfdUp:
-		s.advTx, s.polling = tx, true // renegotiate without leaving Up (RFC 5880 6.8.3)
+		s.advTx, s.polling, s.slowUntil = tx, true, time.Time{} // renegotiate without leaving Up (RFC 5880 6.8.3)
+		if tx < s.opTx {                                        // the neighbor expects more packets as soon as it reads this
+			s.opTx, s.txAt = tx, now
+		}
 	}
 	s.shutdown = shut
 	echo, etx, erx, demand := b.resolveEcho(s.profile, over)

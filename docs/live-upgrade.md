@@ -47,7 +47,7 @@ CLI and web sessions end and can log in again at once.
 | Static and connected routes, VRFs, switching, VLANs, firewall, NAT, QoS | untouched |
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
 | BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
-| BFD sessions | handed over; the neighbor sees no reset |
+| BFD sessions | handed over; the neighbors are [asked for patience](#bfd) first |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | PPPoE client and server sessions | go on |
@@ -65,6 +65,7 @@ CLI and web sessions end and can log in again at once.
   or of the WireGuard mesh and the mDNS relay, and those whose settings changed since they came up
   in a way that only a new session applies, such as the hold time. With graceful restart on both
   ends the neighbor keeps the routes meanwhile.
+- What depends on BFD, when a BFD neighbor does not confirm a longer detection time.
 
 A BGP neighbor must also take the updates that wait for it within 3 seconds, so that no withdrawal
 is lost. The session of one that reads more slowly starts again. The log says so with
@@ -78,6 +79,21 @@ for the IGPs.
 
 `reload live` is refused during a confirmed commit and while an earlier one is on trial. A
 version whose handover has another form is refused too: use `reload` for that upgrade.
+
+### BFD
+
+A BFD neighbor with the default timers takes this router for dead after 900 ms, which is less than
+the software needs to start. Before it hands over, the router therefore announces a longer transmit
+interval to each neighbor (RFC 5880, section 6.8.3), which makes the neighbor wait at least 10
+seconds. The router goes on sending at the usual rate until the neighbor has confirmed. The usual
+timers come back 5 seconds after the new version has started, or after 30 seconds when no handover
+follows. Meanwhile this neighbor notices a real failure of this router later.
+
+`reload live` waits up to 2 seconds for the confirmations and names each neighbor that gave none.
+Nothing helps with a neighbor in demand mode, which decides by itself how long it waits for an
+answer. If such a neighbor reports the failure, the BGP sessions, OSPF or IS-IS adjacencies and
+static routes that use BFD go down on its side until BFD is up again. Raise its timers, or take
+BFD off, before `reload live`.
 
 ## Kernel fixes: live patches
 

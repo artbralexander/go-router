@@ -1629,6 +1629,8 @@ VRF is noticed about a second later.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
   next hop is up and withdraws it when the session goes down.
+- **Live upgrade:** `reload live` hands the sessions over and asks the neighbors for a longer
+  detection time meanwhile, see [live-upgrade.md](live-upgrade.md#bfd).
 - **VRFs:** a session belongs to one table. A BGP neighbor under `address-family ipv4|ipv6
   vrf NAME`, a static route in a VRF (`ip route vrf NAME ...`) and `peer ADDRESS vrf NAME`
   send from sockets bound to the VRF device; a session with an interface (OSPF, OSPFv3,
