@@ -84,7 +84,13 @@ var live struct {
 	sync.Mutex
 	st   LiveStatus
 	from *liveHandover
+	path string  // of the handover file, which is gone
+	cfg  *Config // what this process starts or runs
+	ran  bool    // the router has run in this process
 }
+
+// livePings ask the main loop for a sign of life.
+var livePings = make(chan struct{})
 
 func liveStatus() LiveStatus {
 	live.Lock()
@@ -138,13 +144,19 @@ func takeLiveHandover() *liveHandover {
 	}
 	liveAdoptChildren(kept)
 	live.Lock()
-	live.from = h
+	live.from, live.path, live.cfg, live.ran = h, path, nil, false
 	live.st = LiveStatus{From: h.From, At: h.Stopped, State: "on trial", Sessions: len(bgp)}
 	if h.Back != "" {
 		live.st.State, live.st.Reason = "returned", h.Back
 	}
 	live.Unlock()
 	slog.Info("live upgrade: taking over", "from", h.From, "to", version, "bgp_sessions", len(bgp), "bfd_sessions", len(h.BFD))
+	if h.Back == "" { // from here on, whatever hangs
+		a := &liveAlarm{}
+		a.begin()
+		curAlarm.Store(a)
+		go a.run(time.Tick(liveTick), func(why string) { liveReturn(h, why) })
+	}
 	return h
 }
 
@@ -408,30 +420,69 @@ var (
 	liveGood  = 6
 )
 
-// liveStarted is called when the router runs.
-func (r *Router) liveStarted(h *liveHandover) {
+// liveStarting is called before each start of the router in this process.
+func liveStarting(c *Config) {
+	live.Lock()
+	live.cfg = c
+	live.Unlock()
+	curAlarm.Load().begin()
+}
+
+// liveNotStarted goes back when the new version could not even start the router. Its
+// configuration worked a moment ago, so it is not the one to blame, and must not be
+// replaced by an older one. A configuration applied later is.
+func liveNotStarted(err error) {
+	live.Lock()
+	h, trial := live.from, live.st.State == "on trial" && !live.ran
+	live.Unlock()
+	if trial {
+		liveReturn(h, "it did not start: "+err.Error())
+	}
+}
+
+// liveStarted is called when the router runs: after the takeover, and again when a change
+// of the configuration has restarted all of it. The trial then begins anew.
+func (r *Router) liveStarted() {
+	live.Lock()
+	h, first, trial := live.from, !live.ran, live.st.State == "on trial"
+	live.ran = true
+	if h != nil && first {
+		live.st.TookMs = time.Since(h.Stopped).Milliseconds()
+	}
+	took := live.st.TookMs
+	live.Unlock()
 	if h == nil {
 		return
 	}
-	live.Lock()
-	live.st.TookMs = time.Since(h.Stopped).Milliseconds()
-	took := live.st.TookMs
-	live.Unlock()
-	slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
-	time.AfterFunc(time.Minute, dropLiveBGP)
-	if h.Back != "" {
-		slog.Error("live upgrade: back on this version", "reason", h.Back)
-		_ = os.Remove(h.Target + ".next")
+	if first {
+		slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
+		time.AfterFunc(time.Minute, dropLiveBGP)
+		if h.Back != "" {
+			slog.Error("live upgrade: back on this version", "reason", h.Back)
+			_ = os.Remove(h.Target + ".next")
+		}
+	}
+	if !trial {
 		return
 	}
+	alarm := curAlarm.Load()
+	alarm.running()
 	healthy := func() error { return r.healthSince(h.Troubled) }
 	go func() {
 		if err := liveWatch(r.ctx, healthy, liveTrial, livePause, liveGood); err != nil {
 			if r.ctx.Err() != nil {
-				return
+				return // the next run goes on with the trial
 			}
 			slog.Error("live upgrade: the new version is not healthy, going back", "err", err)
 			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error()}
+			return
+		}
+		select {
+		case livePings <- struct{}{}: // the main loop answers; if not, the alarm goes off
+		case <-r.ctx.Done():
+			return
+		}
+		if !alarm.end() {
 			return
 		}
 		if err := acceptLive(liveSelf(), h.Target); err != nil {

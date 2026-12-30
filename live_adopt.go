@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"strings"
 	"sync"
 )
@@ -68,6 +69,19 @@ func tunnelsToHandOver(c *Config) map[string]string {
 			out[ic.Name] = cmds
 		}
 	}
+	return out
+}
+
+// allLiveTunnels are the tunnels of this process and those it has not come to. Who takes
+// them over leaves out the ones that cannot go on (setLiveTunnels).
+func allLiveTunnels() map[string]string {
+	liveTunnels.Lock()
+	defer liveTunnels.Unlock()
+	out := maps.Clone(liveTunnels.left)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, liveTunnels.made)
 	return out
 }
 
