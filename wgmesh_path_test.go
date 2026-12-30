@@ -123,6 +123,7 @@ type wgSimTunnel struct {
 	bfd      bool        // BFD runs in it
 	state    uint8
 	heardAt  time.Time
+	upAt     time.Time
 	bfdAt    time.Time // the next BFD packet
 	aliveAt  time.Time // the next keepalive
 	up       bool      // what the path choice said
@@ -211,14 +212,15 @@ func (n *wgSimNet) send(from int, d string, bfd int) {
 	case b.state == bfdDown && bfd == bfdDown:
 		b.state = bfdInit
 	case b.state == bfdDown && bfd == bfdInit, b.state == bfdInit && bfd != bfdDown:
-		b.state = bfdUp
+		b.state, b.upAt = bfdUp, n.now
 	case b.state == bfdUp && bfd == bfdDown:
 		b.state = bfdDown
 	}
 }
 
-func (s *wgSimTunnel) detect() time.Duration {
-	if s.state == bfdUp {
+// detect: the short interval counts only when both ends have agreed on it.
+func (s *wgSimTunnel) detect(now time.Time) time.Duration {
+	if s.state == bfdUp && now.Sub(s.upAt) > 3*time.Second {
 		return 900 * time.Millisecond
 	}
 	return 3 * time.Second
@@ -229,7 +231,7 @@ func (n *wgSimNet) step() {
 	for i, e := range n.ends {
 		for _, d := range simDevs {
 			s := e.tun[d]
-			if s.bfd && s.state != bfdDown && n.now.Sub(s.heardAt) > s.detect() {
+			if s.bfd && s.state != bfdDown && n.now.Sub(s.heardAt) > s.detect(n.now) {
 				s.state = bfdDown
 				e.passAt = n.now // the worker is woken
 			}
@@ -257,7 +259,7 @@ func (n *wgSimNet) step() {
 		e.passAt = n.now.Add(time.Second)
 		for _, d := range simDevs {
 			s := e.tun[d]
-			ch, ep, up := wgChoose(e.choices, e.conf, d, "x", e.opts, s.peer, wgSense{bfd: s.bfd, up: s.state == bfdUp, detect: s.detect()}, n.now)
+			ch, ep, up := wgChoose(e.choices, e.conf, d, "x", e.opts, s.peer, wgSense{bfd: s.bfd, up: s.state == bfdUp, detect: s.detect(n.now)}, n.now)
 			if ep != s.lastPath {
 				s.moves++
 				s.lastPath = ep
