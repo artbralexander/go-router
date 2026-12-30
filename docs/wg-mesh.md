@@ -124,12 +124,13 @@ wireguard mesh
  shared-secret key SECRET
 ```
 
-`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
-it). The router derives the mesh root from the secret, generates its own signing key on first use
+`shared-secret` replaces `trust root-key`, `signing key`, `certificate` and `next-certificate` (they are refused
+alongside it). The router derives the mesh root from the secret, generates its own signing key on first use
 (`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
 site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
 renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
-`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+For a [key rotation](#rotating-a-sites-wireguard-key) give only `next-identity key`: the certificate
+of the next key is issued automatically. The serial is
 derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
 serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
 need the spokes' `anchor ... key` to bootstrap.
@@ -287,15 +288,25 @@ for another BGP update.
   an interface-only route after WireGuard accepts that prefix. An ordinary
   MPLS VPN neighbor keeps the existing label-based path.
 - Direct IPv6 is preferred over IPv4 when both sites advertise both families.
-  Initial failure triggers fallback after ten seconds. Preferred-path probes
-  run with jitter and either fixed or exponential backoff. A probe uses a
-  two-second window for fresh handshake or receive activity. The default MTU
+  When BFD of a VRF tunnel goes down, the tunnel changes to the other endpoint at
+  once; the control tunnel and tunnels with `no bfd` follow when BFD is up there.
+  A path that never worked is left after ten seconds. Probes of the preferred path
+  run with jitter and either fixed or exponential backoff, first in the control
+  tunnel; a VRF tunnel follows, and stays only if BFD stays up. See
+  [choosing a path](wg-mesh-internals.md#11-choosing-a-path). The default MTU
   is 1420 for IPv4-only sites and 1400 when advertising IPv6.
-- A handshake expires after 180 seconds. With compatible tunnel addresses,
+- Keep BFD on in at least one VRF per pair of sites. Without it a dead path is noticed
+  only when the handshake expires after 180 seconds. With compatible tunnel addresses,
   BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
   VRF and site, especially when customer prefixes overlap. Linux needs
   `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
-- The worker retries transient failures. A clean shutdown removes its devices.
+- A failure affects only the device, site or file it happens to. The other tunnels
+  keep forwarding, and the worker tries again every second. `show wireguard mesh paths`
+  has a `Problem:` line for each, and the log says it once. The whole mesh stops only when
+  it must: this site's certificate has expired or is revoked, its identity key is gone, or
+  the mesh is no longer configured. See
+  [when something fails](wg-mesh-internals.md#when-something-fails).
+- A clean shutdown removes the devices.
   If devices survive a process crash, peers with the same local identity
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
@@ -357,7 +368,14 @@ site switches and advertises the new key as the current one; the others move the
 as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
 loses no pings). This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
-lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+lines.
+
+**Rotating an anchor** also means a new key in its `anchor ... key` line at every spoke, because a
+spoke refuses an anchor that does not present the configured key. Change these lines *after* the
+anchor has announced its next key and *before* it switches, so give it a `rotation-delay` that is
+long enough for that. In the lab that costs 10 of 568 pings, an interruption of 2.2 seconds.
+A spoke whose line is changed only after the switch has no contact to that anchor until then; it
+asks for the advertisement again as soon as the line is changed.
 
 ## Losing every anchor
 

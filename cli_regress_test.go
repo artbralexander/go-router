@@ -123,6 +123,17 @@ func TestCLIMeshRotationLinesAreHeldTogether(t *testing.T) {
 	wantLines(t, g.state().running, pair...)
 }
 
+// With a shared secret there is no certificate to configure: the next key alone is a rotation.
+func TestCLIMeshRotationWithSharedSecret(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 10.0.0.1\n anchor 192.0.2.1 port 51820 key "+testAnchorKey+"\n shared-secret key S\n")
+	g.mustApply(t, "wireguard mesh", "next-identity key K2", "end")
+	wantLines(t, g.state().running, "shared-secret key S", "next-identity key K2")
+	g.mustApply(t, "wireguard mesh", "no next-identity key", "end")
+	if run := g.state().running; strings.Contains(run, "K2") {
+		t.Errorf("the next key is still there:\n%s", run)
+	}
+}
+
 // "no neighbor A remote-as N" removes the neighbor with everything said about it.
 func TestCLINoRemoteASRemovesNeighbor(t *testing.T) {
 	g := newModelRig(t, "router-id 1.1.1.1\nrouter bgp 65001\n neighbor 10.0.0.2 remote-as 65002\n neighbor 10.0.0.2 description peer\n"+

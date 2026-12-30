@@ -222,13 +222,15 @@ func (s *cfgSession) incompleteInterface() bool {
 		return true // until "@"
 	}
 	if s.mode() == modeWGMesh {
-		// a key rotation is two lines that are only valid together
-		var key, cert bool
+		// a key rotation is two lines that are only valid together, except with a shared secret,
+		// which issues the certificate
+		var key, cert, shared bool
 		for _, l := range *s.container() {
 			key = key || strings.HasPrefix(l.text, "next-identity key ")
 			cert = cert || strings.HasPrefix(l.text, "next-certificate ")
+			shared = shared || strings.HasPrefix(l.text, "shared-secret key ")
 		}
-		return key != cert
+		return key != cert && !shared
 	}
 	depth := len(s.stack) - 1
 	if s.mode() == modeWGPeer {

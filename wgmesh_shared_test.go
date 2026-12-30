@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/netip"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -127,10 +130,29 @@ func TestWGSharedSecretConfig(t *testing.T) {
 	if err != nil || again.WGMesh.SharedSecretKey != "S" {
 		t.Fatalf("round trip: %v %+v", err, again)
 	}
+	// the secret stands for the certificate of the next key too (parseIOS ends in parseConfig)
+	next, err := parseIOS(base + " next-identity key K2\n rotation-delay 60\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err = parseIOS(renderIOS(next)); err != nil || again.WGMesh.NextIdentityKey != "K2" || again.WGMesh.NextCertificate != "" || !reflect.DeepEqual(again, next) {
+		t.Fatalf("round trip with a next key: %v %+v", err, again)
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err = parseConfig(raw); err != nil || again.WGMesh.NextIdentityKey != "K2" {
+		t.Fatalf("JSON with a next key: %v", err)
+	}
+	if _, err := parseIOS(strings.Replace(base, "shared-secret key S", "trust root-key "+testRootKey, 1) + " next-identity key K2\n"); err == nil {
+		t.Error("a next key without a certificate or a shared secret was accepted")
+	}
 	for name, extra := range map[string]string{
-		"with a root":        " trust root-key " + testRootKey + "\n",
-		"with a signing key": " signing key SK\n",
-		"with a certificate": " certificate C\n",
+		"with a root":             " trust root-key " + testRootKey + "\n",
+		"with a signing key":      " signing key SK\n",
+		"with a certificate":      " certificate C\n",
+		"with a next certificate": " next-identity key K2\n next-certificate C2\n",
 	} {
 		if _, err := parseIOS(base + extra); err == nil {
 			t.Errorf("shared-secret %s was accepted", name)

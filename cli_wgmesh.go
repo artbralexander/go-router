@@ -11,6 +11,8 @@ type wgPaths struct {
 	Paths    []wgPathStatus
 	Rejected uint64
 	Problem  string
+	// Problems are the parts that fail while the rest of the mesh works
+	Problems []string `json:",omitempty"`
 	// Underlay is the mesh's "vrf" (wg_underlay.go), FwMark its devices' mark
 	Underlay string `json:",omitempty"`
 	FwMark   uint32 `json:",omitempty"`
@@ -18,7 +20,7 @@ type wgPaths struct {
 
 func (m *wgMesh) status() wgPaths {
 	v := m.view.Load()
-	st := wgPaths{Paths: slices.Clone(v.paths), Rejected: m.rejected.Load(), Problem: v.problem, FwMark: m.underlay.Load()}
+	st := wgPaths{Paths: slices.Clone(v.paths), Rejected: m.rejected.Load(), Problem: v.problem, Problems: v.problems, FwMark: m.underlay.Load()}
 	m.b.mu.Lock()
 	if m.cfg != nil && m.cfg.WGMesh != nil {
 		st.Underlay = m.cfg.WGMesh.VRF
@@ -45,6 +47,9 @@ func (c *cliCtx) showWGPaths() error {
 	if st.Problem != "" {
 		fmt.Fprintf(c.out, "  Idle: %s\n", st.Problem)
 	}
+	for _, p := range st.Problems {
+		fmt.Fprintf(c.out, "  Problem: %s\n", p)
+	}
 	for _, p := range st.Paths {
 		note := ""
 		if p.Stale {
@@ -54,6 +59,9 @@ func (c *cliCtx) showWGPaths() error {
 			note += ", next key " + p.NextKey
 		}
 		fmt.Fprintf(c.out, "  %s site %s via %s %s, epoch %d, key %s%s\n", p.Device, p.Site, p.Endpoint, p.State, p.Epoch, p.Fingerprint, note)
+		if p.Problem != "" {
+			fmt.Fprintf(c.out, "    Problem: %s\n", p.Problem)
+		}
 		hs := "never"
 		if !p.LastHandshake.IsZero() {
 			hs = p.LastHandshake.Format(time.RFC3339)
