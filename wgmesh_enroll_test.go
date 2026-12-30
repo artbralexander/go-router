@@ -353,7 +353,8 @@ func TestEnrollReplaysChangeNothing(t *testing.T) {
 	w.run(5 * time.Second)
 	a.boot()
 	w.run(20 * time.Second)
-	s.boot() // more than one request on record
+	s.disk = nil // it has forgotten the anchor: a second request on record
+	s.boot()
 	w.run(5 * time.Second)
 	if len(w.log) < 2 {
 		t.Fatal("only one request was sent")
