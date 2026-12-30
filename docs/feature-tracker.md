@@ -30,7 +30,6 @@ like multi-WAN with its labs.
 | [Intrusion detection](#intrusion-detection) with Suricata | `utd` | L | third-party software |
 | [Application hosting](#application-hosting) | `iox`, `app-hosting` | L | a decision, third-party software |
 | [Captive portal](#captive-portal-for-guest-networks) for guest networks | `ip admission`, `parameter-map type consent` | M | a decision |
-| An L3VNI that differs between two VXLAN fabrics. [Layer 3 with one L3VNI](vrf-vpn.md#border-gateways) and [layer 2 VNIs](evpn-multisite.md#two-vxlan-fabrics) are done | `evpn multisite` (NX-OS) | M | - |
 | Multicast underlay for EVPN instead of ingress replication (type 3 with a PIM tunnel) | `mcast-group` (NX-OS) | M | - |
 | VLAN-aware EVPN instances: several bridge domains in one instance, by the Ethernet Tag of route types 1 to 3 (RFC 7432 section 6.3). freeRtr's bridged EVPN over MPLS works that way | `l2vpn evpn instance N vlan-aware` | M | - |
 | Joining [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) to VXLAN and VPLS in a bridge domain; over MPLS [it is done](evpn-multisite.md) | `bridge-domain` | M | - |
@@ -98,6 +97,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [MPLS traffic engineering](mpls-te.md) | inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart |
 | [LISP](lisp.md) | LISP-DDT, LISP-SEC, publish/subscribe, NAT traversal |
 | [EVPN type 5 routes](vrf-vpn.md#a-gateway-address-in-type-5-routes) | the Ethernet segment as overlay index |
+| [Border gateways with two L3VNIs](vrf-vpn.md#another-l3vni-in-the-other-fabric) | a VNI and route targets for each of several other fabrics; own route targets for a fabric with the same L3VNI; a route distinguisher of choice; a change without restarting the VRF |
 | [EVPN static MAC addresses](evpn.md#static-mac-addresses) | in an MPLS instance without a VNI |
 | [EVPN over MPLS and SRv6](evpn-mpls.md) | a test of bridge domains with another PE implementation (EVPN-VPWS is tested with freeRtr); over SRv6, spanning tree and CDP frames do not cross, because the kernel's End.DX2 drops 802.3 frames |
 | [Selective multicast in EVPN](evpn-multicast.md#limits) | instances over MPLS and SRv6; a test with another implementation |

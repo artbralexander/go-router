@@ -220,7 +220,8 @@ Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
 - [Route leaking](docs/vrf-vpn.md#local-route-leaking) between VRFs, with route-maps
 - MPLS VPNs for IPv4 and IPv6 (VPNv4, VPNv6)
 - [Inter-AS VPNs](docs/interas.md), options A, B and C
-- [Border gateways](docs/vrf-vpn.md#border-gateways) between EVPN fabrics and MPLS VPNs
+- [Border gateways](docs/vrf-vpn.md#border-gateways) between EVPN fabrics and MPLS VPNs, also with
+  [another L3VNI in each fabric](docs/vrf-vpn.md#another-l3vni-in-the-other-fabric)
 - [Router services per VRF](docs/system.md#services-in-vrfs): SSH, DNS, NTP and others
 
 ### MPLS and segment routing

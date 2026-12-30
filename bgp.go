@@ -127,6 +127,7 @@ type BGP struct {
 	// bgp_bestext.go)
 	vrfRIBs     atomic.Pointer[func() []*MainRIB]
 	ownRD       func(routeDist) bool
+	fabricHosts bool // guarded by mu (evpn_fabricvni.go)
 	onVPNBackup func(n nlri, backup *bgpPath)
 }
 

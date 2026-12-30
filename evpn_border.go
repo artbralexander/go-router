@@ -271,7 +271,7 @@ func (v *VRF) onward(n nlri, best *bgpPath) (vpn, evpn bool, a *pathAttrs) {
 func (s *session) fabricSends(best *bgpPath) bool {
 	to := s.peer.cfg.fabricExternal()
 	if best.src != nil {
-		return best.src.peer.cfg.fabricExternal() == to
+		return best.src.peer.cfg.fabricExternal() == to && (!to || isType5(best.NLRI))
 	}
 	if to {
 		return isType5(best.NLRI) && best.Attrs.fabric != fabricInternal
@@ -279,8 +279,11 @@ func (s *session) fabricSends(best *bgpPath) bool {
 	return best.Attrs.fabric != fabricExternal
 }
 
-// fabricTakes reports whether an EVPN route is accepted from a neighbor.
-func (s *session) fabricTakes(n nlri) bool { return !s.peer.cfg.fabricExternal() || isType5(n) }
+// fabricTakes reports whether an EVPN route is accepted from a neighbor. hosts: a VRF uses
+// the hosts of other fabrics (evpn_fabricvni.go).
+func (s *session) fabricTakes(n nlri, hosts bool) bool {
+	return !s.peer.cfg.fabricExternal() || isType5(n) || hosts && isHostRoute(n)
+}
 
 func isType5(n nlri) bool { return len(n.EVPN) > 0 && n.EVPN[0] == evpnIPPrefix }
 

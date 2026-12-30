@@ -119,7 +119,7 @@ func (m *VRFs) demoted(c hostCand, all []hostCand) bool {
 		return false
 	}
 	return slices.ContainsFunc(all, func(o hostCand) bool {
-		return o.h.esi == c.h.esi && o.h.vni == c.h.vni && o.h.label != 0 && o.seq == c.seq && !gone[o.best.Attrs.NextHop] &&
+		return o.h.esi == c.h.esi && o.h.vni == c.h.vni && o.h.ext == c.h.ext && o.h.label != 0 && o.seq == c.seq && !gone[o.best.Attrs.NextHop] &&
 			slices.ContainsFunc(o.best.Attrs.ExtCommunities, func(x uint64) bool {
 				return isRouteTarget(x) && slices.Contains(c.best.Attrs.ExtCommunities, x)
 			})

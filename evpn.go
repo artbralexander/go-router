@@ -267,7 +267,10 @@ func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*E
 // enqueue is called by BGP with its lock held: never block.
 func (e *EVPN) enqueue(n nlri, best *bgpPath) {
 	if e.far != nil {
-		e.far.enqueue(n, best)
+		e.far.enqueue(n, best) // with the routes of the other fabric, which are its own
+	}
+	if best.otherFabricPath() {
+		best = nil // for the VRFs only (evpn_fabricvni.go)
 	}
 	e.qmu.Lock()
 	e.queue = append(e.queue, evpnEvent{n, best})

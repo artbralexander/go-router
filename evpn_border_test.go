@@ -92,8 +92,14 @@ type bgNet struct {
 }
 
 func (w *bgNet) node(name string, i int, plan borderPlan) *bgNode {
+	return w.nodeVRF(name, i, plan, VRFConfig{RouteTargets: []string{"65000:5000"}, VNI: 5000})
+}
+
+// nodeVRF is node with other settings of the VRF.
+func (w *bgNet) nodeVRF(name string, i int, plan borderPlan, vc VRFConfig) *bgNode {
 	addr := netip.AddrFrom4([4]byte{10, 255, 0, byte(i)})
-	r := newVRFRig(w.t, VRFConfig{Name: "red", RD: fmt.Sprintf("65000:%d", i), RouteTargets: []string{"65000:5000"}, VNI: 5000}, &PolicyConfig{})
+	vc.Name, vc.RD = "red", fmt.Sprintf("65000:%d", i)
+	r := newVRFRig(w.t, vc, &PolicyConfig{})
 	r.v.rmac, r.m.vtep, r.v.border = routerMAC(addr), addr, plan
 	n := &bgNode{vrfRig: r, name: name, addr: addr, sess: map[string]*session{}, sent: map[string]map[nlri]string{}}
 	w.nodes[name] = n

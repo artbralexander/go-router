@@ -25,9 +25,11 @@ func (c *Config) internalDevices() map[string]bool {
 	out := map[string]bool{}
 	for _, v := range c.VRFs {
 		out[v.Name] = true
-		if v.VNI != 0 {
-			br, vx := l3vniNames(v.VNI)
-			out[br], out[vx] = true, true
+		for _, vni := range []uint32{v.VNI, v.externalVNI()} {
+			if vni != 0 {
+				br, vx := l3vniNames(vni)
+				out[br], out[vx] = true, true
+			}
 		}
 	}
 	for _, p := range macsecPorts(c) { // macsec.go

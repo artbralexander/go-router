@@ -117,7 +117,7 @@ func (r *Router) identity(c *Config, name string) string {
 		p.importRT, p.exportRT = nil, nil
 	}
 	b, _ := json.Marshal([]any{p.table, p.label, p.rd.String(), p.vpn, p.evpnRD.String(), rtStrings(p.exportRT),
-		rtStrings(p.evpnExportRT), fmt.Sprint(p.importRT), fmt.Sprint(p.evpnImportRT), v.VNI, c.routerID, asn})
+		rtStrings(p.evpnExportRT), fmt.Sprint(p.importRT), fmt.Sprint(p.evpnImportRT), v.VNI, c.routerID, asn, p.fabric.identity()})
 	return string(b)
 }
 
@@ -166,6 +166,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		}
 		r.vrfs.mu.Lock()
 		v.cfg, v.p, v.hostRoutes, v.gw, v.border = &vc, p, c.vrfHostRoutes(name), c.vrfGateways(name), c.borderPlan()
+		r.vrfs.syncFabricHosts()
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
@@ -212,15 +213,25 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if c.EVPN != nil {
 			vtep, _ = netip.ParseAddr(c.EVPN.VTEP)
 		}
-		if v.brIdx, v.vxIdx, err = m.dp.EnsureL3VNI(idx, p.table, vc.VNI, vtep, v.rmac); err != nil {
-			return fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
-		}
-		vni := vc.VNI
-		r.onStop(uname, func() {
-			if !grExiting.Load() { // kept by a graceful BGP restart (bgp_grrestart.go)
-				_ = m.dp.DeleteL3VNI(vni)
+		device := func(vni uint32) (br, vx int, err error) {
+			if br, vx, err = m.dp.EnsureL3VNI(idx, p.table, vni, vtep, v.rmac); err != nil {
+				return 0, 0, fmt.Errorf("vrf %s l3vni %d: %w", name, vni, err)
 			}
-		})
+			r.onStop(uname, func() {
+				if !grExiting.Load() { // kept by a graceful BGP restart (bgp_grrestart.go)
+					_ = m.dp.DeleteL3VNI(vni)
+				}
+			})
+			return br, vx, nil
+		}
+		if v.brIdx, v.vxIdx, err = device(vc.VNI); err != nil {
+			return err
+		}
+		if p.fabric != nil { // evpn_fabricvni.go
+			if v.brExt, v.vxExt, err = device(p.fabric.vni); err != nil {
+				return err
+			}
+		}
 	}
 	var fib FIB
 	if *c.InstallRoutes {
@@ -278,6 +289,9 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	r.onStop(uname, func() { r.delVPNPop(name) })
 	m.add(v)
 	r.onStop(uname, func() { m.remove(v) })
+	m.mu.Lock()
+	m.syncFabricHosts()
+	m.mu.Unlock()
 	if b := v.bgp; b != nil {
 		r.launch(uname, "bgp vrf "+name, b.Run)
 		r.onStop(uname, b.Shutdown)
