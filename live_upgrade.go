@@ -483,6 +483,13 @@ func (r *Router) liveLosses() []string {
 	stops(c.Dot1x != nil, "port access control")
 	stops(len(subPorts(c)) > 0, "subscriber sessions")
 	stops(c.PIM != nil || c.PIM6 != nil, "multicast routing")
+	stops(slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.GRE.access() }), "464XLAT, MAP, DS-Lite or 6rd")
+	if ps, _ := planNAT64(c); len(ps) > 0 {
+		out = append(out, "NAT64 starts again: its traffic stops until it is back, and its connections must be opened again")
+	}
+	if ps, _ := c.pppSessions(); slices.ContainsFunc(ps, func(p PPPoEConfig) bool { return p.Role == "server" && p.aaa }) {
+		out = append(out, "PPPoE server with AAA method lists: its users are disconnected and dial again")
+	}
 	if c.VPDN != nil {
 		out = append(out, "L2TP sessions of users are dialed again")
 	}

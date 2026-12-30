@@ -227,3 +227,21 @@ func TestLiveCheck(t *testing.T) {
 		t.Error("a configuration that does not load is accepted")
 	}
 }
+
+// Features that end with the process are named before the command begins.
+func TestLiveLosses(t *testing.T) {
+	for _, x := range []struct{ name, conf, want string }{
+		{"nat64", nat64Base + "nat64 prefix stateful 64:ff9b::/96\nnat64 v6v4 static 2001:db8:1::80 203.0.113.80\n", "NAT64"},
+		{"464xlat", "interface Tunnel1\n tunnel source eth0\n tunnel mode nat64 clat\n", "464XLAT"},
+		{"ds-lite", "interface Tunnel1\n tunnel source eth0\n tunnel destination 2001:db8::1\n tunnel mode ds-lite\n", "DS-Lite"},
+		{"pppoe with lists", pppAAAText, "PPPoE server with AAA"},
+		{"pppoe without", "ip local pool S 10.8.0.10 10.8.0.12\npppoe server eth1 10.8.0.1 pool S\n", ""},
+	} {
+		c := pppAAAParse(t, x.conf)
+		r := &Router{cfg: c}
+		got := strings.Join(r.liveLosses(), "\n")
+		if x.want == "" && got != "" || !strings.Contains(got, x.want) {
+			t.Errorf("%s: %q, want %q", x.name, got, x.want)
+		}
+	}
+}
