@@ -582,7 +582,13 @@ if [ "$DIRECT" = 1 ]; then
     check "the other one stays" est 2 4
     finish
   fi
-  sleep 25   # longer than the BGP hold time (9 s)
+  # 30 s, longer than the BGP hold time (9 s). The sites live from the cache now, which is no
+  # reason to send the routes again: about 9 keepalives, not the table in every second.
+  sent() { cli 2 'show bgp neighbors' | awk -v n="$(sid 4)," '/^BGP neighbor is/ { on = $4 == n } on && /Total messages:/ { print $5; exit }'; }
+  sleep 5; m1=$(sent); sleep 25; m2=$(sent)
+  measure "messages from site 2 to 4 in 25 s without an anchor" "$((${m2:-0} - ${m1:-0}))" messages
+  few() { echo "sent before: '$m1', after: '$m2'"; [ -n "$m1" ] && [ -n "$m2" ] && [ $((m2 - m1)) -ge 1 ] && [ $((m2 - m1)) -le 25 ]; }
+  check "the direct session is quiet" few
   check "the direct sessions stay up" alldirect
   check "traffic from 2 to 4" png 2 red 4
   check "traffic from 4 to 3" png 4 blue 3
