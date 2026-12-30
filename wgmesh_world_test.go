@@ -30,6 +30,10 @@ type meshWorld struct {
 	queue []func()
 	log   []enPacket // all requests ever sent
 	clear int        // attempts to open a session that is not inside a tunnel
+	// block keeps two devices from a new handshake; what they have goes on
+	block func(x, y *meshNode, dev string) bool
+	// quiet: nobody sends anything in a tunnel but keepalives that the worker asks for
+	quiet bool
 }
 
 type meshNode struct {
@@ -348,6 +352,9 @@ func (w *meshWorld) wire(now time.Time) {
 						p.RxBytes++
 						continue
 					}
+					if w.block != nil && w.block(x, y, dev) || w.quiet && d.calls[p.PublicKey] == 0 {
+						continue
+					}
 					// x calls y: it needs y's address, and no NAT may be in front of y unless y
 					// has called before
 					to := netip.AddrPortFrom(y.wan, uint16(y.k.devs[dev].ListenPort))
@@ -355,6 +362,7 @@ func (w *meshWorld) wire(now time.Time) {
 						continue
 					}
 					p.LastHandshake, q.LastHandshake = now, now
+					delete(d.calls, p.PublicKey)
 					q.Endpoint = netip.AddrPortFrom(x.wan, uint16(d.ListenPort))
 				}
 			}

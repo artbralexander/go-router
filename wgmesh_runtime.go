@@ -63,6 +63,8 @@ type wgWorker struct {
 	enrolled map[netip.Addr]enrolledPeer // in this pass
 	renewed  map[netip.Addr]uint64       // enrolledPeer.Renew as the kernel has it
 	called   map[netip.Addr]time.Time    // the answer of an anchor after which we called it
+	changed  map[string]wgCall           // devices whose own key has changed
+	ctlKeys  map[netip.Addr]wgCut        // the key of each peer in wg-ctl, and when it replaced another
 	priv     *secretKey                  // of our devices, for when the key store cannot be read
 	told     *Config                     // its warnings were logged
 	warnings []string
@@ -108,7 +110,7 @@ func (r *wgRotation) clone() *wgRotation {
 
 func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
 	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
-		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}}
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}, ctlKeys: map[netip.Addr]wgCut{}, changed: map[string]wgCall{}}
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -577,8 +579,15 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	// taken over: the site switched. Move the AllowedIPs to it on the next tick instead of
 	// waiting for an advertisement, which may never come when the anchors are gone.
 	for id, key := range p.switched(old) {
-		w.cut[id] = key
-		slog.Info("wireguard mesh: site switched to its next key", "site", id, "device", p.name)
+		if c, ok := w.cut[wgTunnel{p.name, id}]; ok && now.Sub(c.at) < wgFlip {
+			continue // two that have its keys must not move the tunnel at every pass
+		}
+		w.cut[wgTunnel{p.name, id}] = wgCut{key, now}
+		msg := "wireguard mesh: site switched to its next key"
+		if r := v.sites[id]; r != nil && r.site.PublicKey == key {
+			msg = "wireguard mesh: site went back to the key before"
+		}
+		slog.Info(msg, "site", id, "device", p.name)
 		w.signal()
 	}
 	if p.vrf == "" {
@@ -587,6 +596,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	type peerRow struct {
 		id, remote netip.Addr
 		up         bool
+		rekeying   bool // up only because the tunnel gets the time for a handshake with a new key
 		wgPathStatus
 	}
 	var rows []*peerRow
@@ -606,7 +616,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
 		row := &peerRow{id: id, remote: remote, wgPathStatus: wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}}
-		if sp := p.spare[id]; sp != nil {
+		if sp := p.spare[id]; sp != nil && r.site.NextKey != nil && sp.PublicKey == *r.site.NextKey {
 			row.NextKey = keyFingerprint(sp.PublicKey[:])
 		}
 		own, calls, why := w.pathByEnrollment(p, id, local, r.site, len(opts) > 0)
@@ -673,6 +683,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		if outside {
 			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false
 		}
+		if p.vrf == "" {
+			row.rekeying = w.rekeying(id, q.PublicKey, up, now)
+			up = up || row.rekeying
+		}
 		row.up = up
 	}
 	if now.Before(w.graceUntil) {
@@ -722,7 +736,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			have = wgHas(now)
 		}
 	}
-	w.poke(p, pokes)
+	if change != nil && change.PrivateKey != nil && d.HasKey {
+		w.changed[p.name] = wgCall{now, w.changed[p.name].last} // when it fails, it does so at every pass
+	}
+	w.poke(p, append(pokes, w.callAll(p, old, now)...))
 	allowed := map[netip.Prefix]netip.Addr{}
 	for _, row := range rows {
 		q := p.peers[row.id]
@@ -751,7 +768,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			}
 		}
 		if row.up {
-			row.State = "up"
+			if !row.rekeying {
+				row.State = "up"
+			}
 			v.links[p.vrf][row.id] = d.Index
 			if p.vrf == "" {
 				v.control[row.id] = v.members[row.id].ASN
@@ -769,6 +788,60 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	if v := w.vrfs.lookup(p.vrf); v != nil && v.mrib != nil {
 		v.mrib.wgReady(d.Index, allowed)
 	}
+}
+
+// wgRekey is the time that a control tunnel gets for its first handshake after a change of the
+// site's key. WireGuard repeats an unanswered one every 5 seconds.
+const wgRekey = 30 * time.Second
+
+// wgFlip is the shortest time between two changes of the key that a tunnel uses for a site.
+const wgFlip = 10 * time.Second
+
+// wgCall is a change of a device's own key, and when its peers were called last because of it.
+type wgCall struct{ at, last time.Time }
+
+// callAll lists the peers of a device that have to hear that our key has changed. The kernel
+// says nothing: it makes a handshake with the next packet, and until then what the others
+// send to the old key is lost. A call within 5 seconds of a handshake that the kernel has
+// begun before is not sent, so those who did not answer are called again.
+func (w *wgWorker) callAll(p *wgPlan, old map[[32]byte]wgPeerState, now time.Time) (keys [][32]byte) {
+	c, ok := w.changed[p.name]
+	switch {
+	case !ok:
+		return nil
+	case now.Sub(c.at) >= wgRekey: // from here on the keepalives do it
+		delete(w.changed, p.name)
+		return nil
+	case now.Sub(c.last) < 5*time.Second:
+		return nil
+	}
+	for _, peers := range []map[netip.Addr]*wgPeerChange{p.peers, p.spare} {
+		for _, q := range peers {
+			if !old[q.PublicKey].LastHandshake.After(c.at) {
+				keys = append(keys, q.PublicKey)
+			}
+		}
+	}
+	c.last = now
+	w.changed[p.name] = c
+	return keys
+}
+
+// rekeying tells whether a control tunnel that worked has a new key and may still be on its
+// way to the first handshake with it. Meanwhile the BGP session in it stays.
+func (w *wgWorker) rekeying(id netip.Addr, key [32]byte, up bool, now time.Time) bool {
+	k, ok := w.ctlKeys[id]
+	if !ok {
+		k.key = key
+	}
+	if k.key != key {
+		k = wgCut{key, now}
+	}
+	if up {
+		k.at = time.Time{}
+	}
+	w.ctlKeys[id] = k
+	return !up && !k.at.IsZero() && now.Sub(k.at) < wgRekey && w.view.Load().control[id] != 0
 }
 
 // poke makes peers send a keepalive now, over the endpoint they just got: the kernel does so

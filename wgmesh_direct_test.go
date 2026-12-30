@@ -83,6 +83,7 @@ func TestWGDirectWanted(t *testing.T) {
 	st.stale, st.staleSince = true, t0
 	count := func(d *WGDirectConf, began, now time.Time, up func(netip.Addr) bool) int {
 		m.cfg.WGMesh.DirectPeering = d
+		clear(m.direct)
 		c := map[netip.Addr]*wgLearned{}
 		for k, v := range sites {
 			c[k] = v
@@ -111,6 +112,16 @@ func TestWGDirectWanted(t *testing.T) {
 	}
 	if got := count(&WGDirectConf{StaleGrace: 5}, t0, t0.Add(6*time.Second), none); got != n-1 {
 		t.Fatalf("drop-after 5: %d of %d", got, n)
+	}
+	// The end of a direct session starts it as well: a short break costs no site.
+	m.cfg.WGMesh.DirectPeering = &WGDirectConf{}
+	keep := func(at time.Duration, up func(netip.Addr) bool) bool {
+		c := map[netip.Addr]*wgLearned{ip("10.255.0.3"): st}
+		m.keepSites(c, t0, t0.Add(at), up)
+		return len(c) == 1
+	}
+	if !keep(time.Hour, all) || !keep(time.Hour+59*time.Second, none) || keep(time.Hour+61*time.Second, none) {
+		t.Fatal("the grace does not start with the end of the direct session")
 	}
 	if got := count(&WGDirectConf{KeepStale: true}, t0, t0.Add(48*time.Hour), none); got != n {
 		t.Fatalf("stale-sites keep dropped a site: %d of %d", got, n)

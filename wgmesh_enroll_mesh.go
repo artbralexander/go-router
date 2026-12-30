@@ -63,9 +63,17 @@ func (m *wgMesh) followSites(sites map[netip.Addr]*wgLearned, enrolled map[netip
 		if r == nil {
 			continue
 		}
-		if k := r.site.NextKey; k != nil && m.cut[id] == *k && p.Key != *k {
-			m.enroll.follow(id, *k, r.site.NextCert, now) // its next key has completed a handshake
-			continue
+		// Has another of its keys completed a handshake in wg-ctl since it enrolled? What a VRF's
+		// tunnel has seen does not count: the session runs in this one.
+		if c, ok := m.cut[wgTunnel{"wg-ctl", id}]; ok && c.at.After(p.Since) && c.key != p.Key {
+			switch k := r.site.NextKey; {
+			case k != nil && c.key == *k:
+				m.enroll.follow(id, c.key, r.site.NextCert, now)
+				continue
+			case k != nil && c.key == r.site.PublicKey:
+				m.enroll.follow(id, c.key, r.site.Cert, now)
+				continue
+			}
 		}
 		if r.stale || r.from != id || !r.at.After(p.Since) {
 			continue

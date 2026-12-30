@@ -407,7 +407,7 @@ wireguard mesh
 Direct sessions are what keep the mesh alive without anchors: an established direct session to a site
 lives as long as the session does, even when every anchor is gone and the site is only known from the cache.
 A stale site whose session is not established (or never came up) is dropped, with its tunnels, after
-`direct-peering stale-sites drop-after` seconds (default 60), and no session is started to it. `stale-sites
+`direct-peering stale-sites drop-after` seconds (default 60) without a session, and then no session is started to it. `stale-sites
 keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
 Both ends must announce a private BGP OPEN capability (default code 249, `direct-peering
@@ -471,7 +471,8 @@ Each site keeps the verified advertisements it has seen (`wg-site-cache.json`, p
 re-verified on every load). When the last session with an anchor drops, those sites become **stale**. A
 stale site is kept only while a direct eBGP session to it is established (see Direct peering). With no
 direct session it is dropped, with its tunnels, after `direct-peering stale-sites drop-after` seconds
-(default 60; a restart gets the same time from its start, so it can dial from the cache). It is also
+(default 60). The time counts from the end of its last direct session, so a session that breaks for a moment
+can come back; a restart gets the same time from its start, so it can dial from the cache. It is also
 dropped when:
 
 - the certificate of a site expires, or it is added to `trust revoke serial`;

@@ -168,30 +168,33 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	if got[id] != k2 {
 		t.Fatal("did not notice the switch")
 	}
-	// With that recorded, the next plan moves the AllowedIPs and drops the old key, before
+	// With that recorded, the next plan moves the AllowedIPs, before
 	// any new advertisement arrives (or with every anchor gone).
-	m.cut[id] = k2
+	m.cut[wgTunnel{"wg-ctl", id}] = wgCut{k2, t0}
 	p = m.plans(local, sites, nil)[0]
-	if p.peers[id].PublicKey != k2 || len(p.peers[id].AllowedIPs) != 1 || p.spare[id] != nil {
+	if p.peers[id].PublicKey != k2 || len(p.peers[id].AllowedIPs) != 1 || p.spare[id] == nil || p.spare[id].PublicKey != site.PublicKey {
 		t.Fatalf("AllowedIPs did not move: %+v spare %v", p.peers[id], p.spare[id])
 	}
 	d = &wgDeviceState{HasKey: true, PublicKey: local.PublicKey, Peers: []wgPeerState{{PublicKey: site.PublicKey, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}, {PublicKey: k2}}}
 	if ch, err = p.diff(d, &secretKey{}, local.PublicKey); err != nil || ch == nil {
 		t.Fatal(err)
 	}
-	removed, added := false, false
+	disarmed, added := false, false
 	for _, c := range ch.Peers {
-		removed = removed || c.Remove && c.PublicKey == site.PublicKey
+		disarmed = disarmed || !c.Remove && c.PublicKey == site.PublicKey && c.ReplaceIPs && len(c.AllowedIPs) == 0
 		added = added || !c.Remove && c.PublicKey == k2 && len(c.AllowedIPs) == 1
 	}
-	if !removed || !added {
-		t.Fatalf("old key not removed or new key not authorised: %+v", ch.Peers)
+	if !disarmed || !added {
+		t.Fatalf("the old key still has AllowedIPs or new key not authorised: %+v", ch.Peers)
 	}
 	// The advertisement catches up: the key in it is now the new one, and the record is dropped.
 	site2 := *site
 	site2.PublicKey, site2.NextKey, site2.Epoch = k2, nil, site.Epoch+1
-	m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}}, nil)
-	if _, ok := m.cut[id]; ok {
+	p = m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}}, nil)[0]
+	if p.peers[id].PublicKey != k2 || p.spare[id] != nil {
+		t.Fatal("the old key is accepted after the advertisement caught up")
+	}
+	if len(m.cut) != 0 {
 		t.Fatal("cutover record kept after the advertisement caught up")
 	}
 	// Another site claiming the same next key gets no spare peer.

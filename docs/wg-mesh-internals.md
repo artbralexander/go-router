@@ -574,8 +574,9 @@ overlay sessions included (there is no stale retention for them). `publish` also
 sender's site has left the view, so an expired or revoked certificate still ends the route. What the
 cache buys is the sites, so that direct sessions can be dialed and kept without an anchor. `keepSites`
 (run each tick after the merge) drops a stale site that has no established direct session once
-`stale-sites drop-after` seconds (default 60) have passed since an anchor last vouched for it or since the
-process started, whichever is later.
+`stale-sites drop-after` seconds (default 60) have passed since an anchor last vouched for it, since the
+process started, or since its last direct session ended (`wgMesh.direct`), whichever is latest. So a
+session that breaks for a moment has that time to come back, however long the anchors have been away.
 
 After a restart with every anchor down the cache rebuilds the sites, and with them the
 `wg-ctl` and per-VRF peers. VPN routes are not persisted: they need a BGP session, so traffic
@@ -615,7 +616,7 @@ router-ID tie-breaks but after local preference, AS-path length, origin and MED.
 
 **Survivability.** The direct session, not the anchor, keeps a site reachable. When every anchor is gone
 the sites are stale (served from the cache), but an established direct session stays up. A stale site whose
-session is not established is dropped after `stale-sites drop-after` seconds (default 60), and no session
+session is not established is dropped `stale-sites drop-after` seconds (default 60) after the session ended, and then no session
 is started to it from the cache. Expiry, revocation and the end of the cache hold remove the site, and
 `syncDirect` then removes its session.
 
@@ -637,15 +638,28 @@ roles, new serial) and adds `next-identity key`, `next-certificate` and optional
    site's devices take the next key, the epoch becomes n+1 (the existing rule: the epoch rises
    when the public key changes) and the sequence rises. The state keeps the site on the new key
    until the operator replaces `local-identity key` and removes the `next-` lines, which then
-   changes nothing on the wire.
+   changes nothing on the wire. The kernel keeps quiet after a change of its key until it has a packet to
+   send, and what the others send to the old key is lost. So the site sends a keepalive to every peer
+   of every device at once, and every 5 seconds for 30 seconds to those that do not answer (`callAll`).
 4. **Follow.** A receiver does not wait for the new advertisement: when the spare peer
    completes a handshake more recently than the current peer (`wgPlan.switched`), it records
-   the site in `wgMesh.cut`, and the next plan moves the AllowedIPs to the new key and removes
-   the old peer. Only the site can complete that handshake, because the key is named in the
+   that in `wgMesh.cut`, and the next plan moves the AllowedIPs to the new key. Each device goes by its
+   own handshakes (`tunnelKeys`): the devices of a site change one after the other, and one that
+   took the new key because another works with it would have no tunnel until its own handshake. In `wg-ctl` that
+   would end the BGP session. Only the site can complete that handshake, because the key is named in the
    root-signed next certificate. This works from the site cache with every anchor gone, and
    direct BGP sessions inside `wg-ctl` ride through it. When the advertisement for the new key
-   arrives, the record is dropped. A restart before then repeats the detection, since the
+   arrives, the record is dropped. It can arrive before `wg-ctl` has a handshake with the new key: then the
+   control tunnel counts as up for 30 seconds more (`wgRekey`), so its session stays. One that is dead is
+   noticed after that, and without a new advertisement when the last handshake is 180 seconds old. A restart before then repeats the detection, since the
    cached advertisement still carries the next key.
+
+Until the new advertisement arrives, the old key stays as the spare peer, without AllowedIPs. A site that
+has switched and is then restored from an older backup comes back with it, and the others follow its
+handshake in the same way. A tunnel changes the key at most every 10 seconds (`wgFlip`), so two
+that hold the two keys cannot keep the others busy. Once an advertisement for the new key was seen, the old one is refused as older. So
+while no anchor can be reached, the old key can still take the tunnels back: against a stolen key only the
+revocation of its certificate helps.
 
 Removing the next key before the switch cancels the rotation. A next key that cannot be loaded, or whose certificate is refused, is
 never announced; the site goes on with its current key and does not switch. Anchors rotate the same
@@ -828,7 +842,7 @@ originator's.
 | Configurations from before enrollment | `TestWGOld*`, `testdata/config-compat/v0.5.0-wg-mesh-*` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |
-| Key rotation | `TestWGRotation*` |
+| Key rotation | `TestWGRotation*`; switches that one device sees before the others, several sites at once, a site that goes back, a dead control tunnel, tunnels without traffic: `TestWGMeshSiteSwitchesKey`, `TestWGMeshSiteReturnsToOldKey`, `TestWGSwitch*` |
 | Metrics, sites listing, expiry warning | `TestWGMetrics*`, `TestShowWGSites`, `TestWGCertificateExpiryWarning`, `TestRejectCategory` |
 | Shared-secret certificates, `mesh key import` | `TestWGSharedSecret*`, `TestWGMeshToolKeyImport` |
 | Real kernel (needs root) | `TestWGKernel`, `TestWGKernelHandshake` |
