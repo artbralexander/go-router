@@ -40,7 +40,9 @@ Versions have no commit or date in them. The tag `vX.Y.Z` names the commit. Imag
 `vm/build.sh` makes on another branch are called `X.Y.Z-dev`.
 
 A push that does not raise the version replaces `main-latest` only, and the run shows a
-warning. For a pre-release push a tag such as `v0.5.0-rc1`; the build refuses a tag that does
+warning. The same happens when the tag `vX.Y.Z` already names another commit, with or without
+a release: a release only ever has files built from the commit its tag names. You may push
+`main` and the tag of the same commit together; whichever run is later finds the release made. For a pre-release push a tag such as `v0.5.0-rc1`; the build refuses a tag that does
 not name the version in `main.go`.
 
 ## Upgrading a router from a release
@@ -73,6 +75,7 @@ a DNS server and the right time for `https`. Read
 | Symptom | Cause and remedy |
 |---|---|
 | `tag ... does not match version ... in main.go` | Change `version` first, then delete the tag and set it again. |
+| `tag ... names commit ..., not ...` | The tag was moved after the run began. Run the workflow of the tag again. |
 | The build fails in `go test`, but not on your machine | Read the test's name in the log. A timing test can fail on a busy runner: use "Re-run failed jobs". |
 | `main-latest` is missing for a moment | It is deleted and made again at the end of a run. If the run stopped just then, use "Re-run failed jobs". |
 | `main-latest` is older than `main` | The run for the newer commit failed or still waits, or the commit changed `.md` files only. |
