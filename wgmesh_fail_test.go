@@ -81,6 +81,7 @@ func (k *wgFakeOS) run(input, name string, args ...string) error {
 	}
 	return nil
 }
+func (k *wgFakeOS) fenceMark() (string, error) { return k.table, k.try("mark") }
 func (k *wgFakeOS) link(index int) (*net.Interface, error) {
 	for n, d := range k.devs {
 		if d.Index == index {
@@ -288,12 +289,14 @@ type wgFailRig struct {
 	w     *wgWorker
 	m     *wgMesh
 	s     *session
+	b     *BGP
 	keys  *keyStore
 	now   time.Time
 	sites []wgFailSite
+	dual  bool // the remote sites have an IPv6 endpoint too
 }
 
-func newWGFailRig(t *testing.T) *wgFailRig {
+func newWGFailRig(t *testing.T, opts ...func(r *wgFailRig, c *Config)) *wgFailRig {
 	t.Helper()
 	e, keys, now := localSiteRig(t)
 	c := e.r.config()
@@ -301,7 +304,7 @@ func newWGFailRig(t *testing.T) *wgFailRig {
 	b.cfg.ASN = c.BGP.ASN
 	b.sessions[s] = struct{}{}
 	s.as4, s.refresh = true, true
-	r := &wgFailRig{t: t, s: s, keys: keys, now: now}
+	r := &wgFailRig{t: t, s: s, b: b, keys: keys, now: now}
 	r.k = &wgFakeOS{t: t, now: func() time.Time { return r.now }, devs: map[string]*wgFakeDev{}, routes: map[string]bool{},
 		files: map[string][]byte{}, asked: map[string]int{}, ribs: map[string]*MainRIB{}, wan: []netip.Addr{ip("198.51.100.7")}}
 	vs := newVRFs(b, b.pol, nil, ip("10.255.0.2"))
@@ -316,6 +319,9 @@ func newWGFailRig(t *testing.T) *wgFailRig {
 		vb.vrf = vc.Name
 		vs.add(&VRF{cfg: vc, p: p, name: vc.Name, idx: 50 + i, mrib: vb.mrib, bgp: vb})
 		r.k.ribs["wg-"+vc.Name] = vb.mrib
+	}
+	for _, f := range opts {
+		f(r, c)
 	}
 	r.m = newWGMesh(c, b, vs, keys)
 	b.mesh = r.m
@@ -354,6 +360,11 @@ func (r *wgFailRig) learn(n byte, seq uint64) wgFailSite {
 		{RT: mustRT("65550:100"), Port: 51901, TunnelAddr: netip.PrefixFrom(id, 32)},
 		{RT: mustRT("65550:200"), Port: 51902, TunnelAddr: netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 2, n}), 24)},
 	}, Endpoints: []wgEndpoint{{Flags: wgEPStatic, Addr: netip.AddrFrom4([4]byte{192, 0, 2, n}), LocalPort: 51820, Port: 51820, Seq: seq}}}
+	if r.dual {
+		a := ip("2001:db8:1::").As16()
+		a[15] = n
+		ad.Endpoints = append(ad.Endpoints, wgEndpoint{Flags: wgEPStatic, Addr: netip.AddrFrom16(a), LocalPort: 51820, Port: 51820, Seq: seq})
+	}
 	ad.sign(sign, conf.tunnelType())
 	raw, err := ad.attr(conf.tunnelType(), conf.containerCode())
 	if err != nil {
@@ -473,6 +484,9 @@ func wgFailCases() []wgFailCase {
 		{name: "the state file, own change", fail: []string{"save wg-mesh-state.json"}, change: func(r *wgFailRig) { r.k.wan = []netip.Addr{ip("198.51.100.99")} }, says: "wg-mesh-state.json"},
 		{name: "the state file, another site's change", fail: []string{"save wg-mesh-state.json"}, change: func(r *wgFailRig) { r.learn(11, 2) }, says: "wg-mesh-state.json"},
 		{name: "the site cache", fail: []string{"save wg-site-cache.json"}, change: func(r *wgFailRig) { r.learn(11, 2) }, says: "wg-site-cache.json"},
+		{name: "nftables", fail: []string{"nft"}, change: func(r *wgFailRig) {
+			r.configure(func(c *Config) { wg := *c.VRFs[1].WG; wg.NoMSSClamp, wg.MSS = false, 1234; c.VRFs[1].WG = &wg })
+		}, says: "nft"},
 		{name: "the WAN address", change: func(r *wgFailRig) {
 			r.k.wan = nil
 			r.configure(func(c *Config) { c.WGMesh.Endpoints = []WGEndpointConf{{Family: "ipv4", Mode: "dynamic"}} })
@@ -706,5 +720,66 @@ func TestWGRemovedOverlay(t *testing.T) {
 	}
 	if !r.forwards(0, r.sites[0]) || !r.control(r.sites[0]) {
 		t.Fatal("the other VRF was disturbed")
+	}
+}
+
+// TestWGFenceFollows: the nftables table follows the configuration and comes back when
+// somebody deletes it, always by one transaction, and is not loaded without a reason.
+func TestWGFenceFollows(t *testing.T) {
+	r := newWGFailRig(t)
+	loads := r.k.loads
+	r.pass(5)
+	if loads != 1 || r.k.loads != 1 {
+		t.Fatalf("loaded %d times", r.k.loads)
+	}
+	mss := func(f func(wg *VRFWGConf)) {
+		r.configure(func(c *Config) { wg := *c.VRFs[1].WG; f(&wg); c.VRFs[1].WG = &wg })
+		r.pass(1)
+	}
+	mss(func(wg *VRFWGConf) { wg.NoMSSClamp, wg.MSS = false, 1234 })
+	if !strings.Contains(r.k.table, "size set 1234") {
+		t.Fatal("a new MSS is not in the table")
+	}
+	mss(func(wg *VRFWGConf) { wg.MSS = 1111 })
+	if strings.Contains(r.k.table, "1234") || !strings.Contains(r.k.table, "size set 1111") {
+		t.Fatal("a changed MSS is not in the table")
+	}
+	mss(func(wg *VRFWGConf) { wg.NoMSSClamp, wg.MSS = true, 0 })
+	if strings.Contains(r.k.table, "wg-BLUE") {
+		t.Fatal("a removed MSS is still in the table")
+	}
+	want := r.k.table
+	r.k.table = ""
+	r.pass(1)
+	if r.k.table != want {
+		t.Fatal("the deleted table did not come back")
+	}
+	r.k.table = strings.ReplaceAll(want, "drop", "accept") // edited
+	r.pass(1)
+	if r.k.table != want {
+		t.Fatal("the edited table was not replaced")
+	}
+	r.healthy("afterwards", "")
+}
+
+// TestWGRulesMark: the mark is made of the rules of our table only.
+func TestWGRulesMark(t *testing.T) {
+	rule := func(table, body string) []byte {
+		return rtattr(rtattr([]byte{1, 0, 0, 9}, nftaRuleTable, []byte(table+"\x00")), 4, []byte(body))
+	}
+	mark := func(rules ...[]byte) string {
+		m, err := wgRulesMark(rules)
+		noErr(t, err)
+		return m
+	}
+	a, b, other := rule(wgFenceTable, "a"), rule(wgFenceTable, "b"), rule("filter", "c")
+	if mark() != "" || mark(other) != "" {
+		t.Error("a mark without rules")
+	}
+	if mark(a, b) == "" || mark(a, other, b) != mark(a, b) || mark(a) == mark(a, b) || mark(b, a) == mark(a, b) {
+		t.Error("the mark does not stand for the rules")
+	}
+	if _, err := wgRulesMark([][]byte{{1}}); err == nil {
+		t.Error("a truncated rule passed")
 	}
 }
