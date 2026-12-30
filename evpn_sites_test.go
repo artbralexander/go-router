@@ -286,6 +286,7 @@ func TestSitesIdle(t *testing.T) {
 		{" vtep source 10.0.0.1\n", "", "no vtep source"},
 		{"  stitching vni 20100\n", "  stitching vni 20100\n vni 20100\n", "vni 20100 is a VNI of this fabric"},
 		{"hostname gw1\n", "vrf definition red\n rd 65000:1\n vni 20100\n", "the L3VNI of vrf red"},
+		{"hostname gw1\n", "vrf definition red\n rd 65000:1\n vni 5000\n vni 20100 fabric-external\n", "the fabric-external L3VNI of vrf red"},
 		{"  route-target import 65100:20100 stitching\n  route-target export 65100:20100 stitching\n  stitching vni 20100\n", "  route-target both 65000:10100 stitching\n", "nothing tells their routes apart"},
 	} {
 		if !strings.Contains(sitesConfigText, x.cut) {

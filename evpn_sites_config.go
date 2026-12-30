@@ -78,6 +78,9 @@ func (c *Config) vniUsers() map[uint32]string {
 		if c.VRFs[i].VNI != 0 {
 			out[c.VRFs[i].VNI] = "the L3VNI of vrf " + c.VRFs[i].Name
 		}
+		if n := c.VRFs[i].externalVNI(); n != 0 {
+			out[n] = "the fabric-external L3VNI of vrf " + c.VRFs[i].Name
+		}
 	}
 	if c.EVPN != nil {
 		for _, v := range c.EVPN.VNIs {
