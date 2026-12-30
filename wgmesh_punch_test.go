@@ -159,7 +159,7 @@ func (x *simNAT) send(p simPkt) { // from inside
 	p.src = netip.AddrPortFrom(x.out, m.out)
 	if p.dst.Addr() == x.out {
 		if x.kind.hairpin {
-			x.recv(p)
+			x.n.after(time.Millisecond, func() { x.recv(p) })
 		}
 		return
 	}
@@ -495,10 +495,11 @@ func TestWGPunchSwitchLosesNoTraffic(t *testing.T) {
 		w.jitter = 20 * time.Millisecond
 		pass := w.public[ip("192.0.2.1")]
 		w.public[ip("192.0.2.1")] = func(p simPkt) { w.after(slow, func() { pass(p) }) }
-		for w.a.status().Path != "relay" || w.b.status().Path != "relay" {
-			w.run(20 * time.Millisecond)
+		for i := 0; w.a.status().Path == "down" || w.b.status().Path == "down"; i++ {
+			if w.run(20 * time.Millisecond); i > 500 {
+				t.Fatal("no relay")
+			}
 		}
-		w.run(200 * time.Millisecond)
 		lost := w.flows(15 * time.Second)
 		if w.paths() != "punched/punched" {
 			t.Fatalf("seed %d: %s", seed, w.paths())

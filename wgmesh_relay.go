@@ -426,6 +426,9 @@ func (r *mnRelay) bind(port uint16, from netip.AddrPort, b []byte, now time.Time
 	before := p.relayed()
 	direct := e.flags & mnDirect
 	e.at, e.txn, e.flags, e.local, e.acked = now, m.Txn, m.Flags, m.Local, m.Attempt
+	if p.attempt != 0 && now.Sub(p.started) < relaySpacing {
+		e.flags &^= mnWant // it does not know yet that the attempt it asks for has begun
+	}
 	if port == e.port && e.addr != from {
 		if e.addr.IsValid() {
 			delete(r.flows, relayFlow{e.port, e.addr})
