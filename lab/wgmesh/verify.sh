@@ -168,7 +168,7 @@ flow_check() {
   measure "$1: longest silence" "$gap" s
   check "$1: traffic stands still for at most $5 s" awk -v g="$gap" -v m="$5" -v n="$got" 'BEGIN { print "replies " n ", longest silence " g " s"; exit !(n > 0 && g <= m) }'
 }
-downs() { docker logs "$tag-$1" 2>&1 | grep 'session down' | grep -c -- "$(sid "$2")\b"; } # site other: ended BGP sessions
+downs() { docker logs "$tag-$1" 2>&1 | grep 'session down' | grep -cE -- "$(sid "$2")([^0-9]|$)"; } # site other: ended BGP sessions
 enrolled() { has 'Anchor 172\.29\.231\.11.*: enrolled, BGP session up' cli "$1" 'show wireguard mesh'; }
 tool() { # container command...: wgmesh_labtool_test.go
   local c=$1; shift
@@ -443,7 +443,7 @@ if [ "$HOSTILE" = 1 ]; then
     for i in $(seq 67 85); do ip addr add "172.29.231.$i/32" dev eth0; done; exec sleep 36000' >/dev/null || infra "the hostile host does not start"
   nodes+=("$tag-evil")
   a=172.29.231.11:51819
-  requests() { cli 1 'show wireguard mesh' | sed -n "s/.*Requests: .*\b$1 \([0-9]*\).*/\1/p" | grep . || echo 0; }
+  requests() { cli 1 'show wireguard mesh' | sed -n "s/.*Requests:.* $1 \([0-9]*\).*/\1/p" | grep . || echo 0; }
   # everything about the peers and sites that an attacker might change
   state() {
     paths 1 | grep ' site ' | sort
@@ -487,7 +487,7 @@ if [ "$HOSTILE" = 1 ]; then
   section flood "A flood of requests that only the anchor can tell from good ones"
   flow_start 2 red 3
   d="$(downs 1 2) $(downs 1 3)"
-  tool evil flood 60 1000 $a $(seq -f '172.29.231.%g' 67 85) > "$_lab_cap.flood" 2>&1 &
+  tool evil flood 60 1000 $a $(seq 67 85 | sed 's/^/172.29.231./') > "$_lab_cap.flood" 2>&1 &
   flood=$!
   sleep 15
   same "BGP sessions that ended in the flood" "$d" "$(downs 1 2) $(downs 1 3)"
