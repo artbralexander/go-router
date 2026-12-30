@@ -114,7 +114,6 @@ an unused number (from 16777215 down). It sends with the real one, and an nftabl
 (`bgprouter_evpnfar`) gives received frames the device's number by the sender's address, before the kernel looks for the device.
 The frames of a sender that is in neither fabric are dropped. With different numbers there is no such table.
 
-
 ## What a gateway does
 
 - **Flooding.** The gateway sends its own type 3 route on each side. A frame flooded by a VTEP goes

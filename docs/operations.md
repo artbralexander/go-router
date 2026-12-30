@@ -746,7 +746,7 @@ link and a gateway that fail, and the lines taken back. Sections: `fabrics`, `lo
 
 ## EVPN lab with two fabrics at layer 2
 
-`bash lab/evpnsites/verify.sh` (about 15 minutes, in your private Docker daemon after the lab image is built; suite
+`bash lab/evpnsites/verify.sh` (about 12 minutes, in your private Docker daemon after the lab image is built; suite
 `interop:evpnsites`) runs two bgprouters as border gateways between two VXLAN fabrics of FRR routers. Frames are counted one by one:
 nothing may arrive twice or come back, also while a gateway fails. Sections: `reach`, `flood`, `move`, `failure`, `config`.
 `KEEP=1` and `BIN=` as above. See [evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics).
