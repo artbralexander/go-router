@@ -530,7 +530,8 @@ if [ "$DIRECT" = 1 ]; then
     section only "The anchor is for discovery only"
     warns() { has 'no VPN routes are exchanged' cli 4 'show wireguard mesh'; }
     check "the sites know that" has 'discovery only' cli 2 'show wireguard mesh'
-    check "the anchor has no customer route" hasnt '10\.44\.' cli 1 'show bgp vpnv4'
+    check "a spoke has the others' VPN routes in BGP" has '10\.44\.3\.' cli 2 'show bgp vpnv4 unicast all'
+    check "the anchor has no customer route" hasnt '10\.44\.' cli 1 'show bgp vpnv4 unicast all'
     check "site 4 has nothing to complain about" not warns
     check "site 4 loses direct-peering" conf 4 'wireguard mesh' 'no direct-peering'
     wait_for 20 "it says that it gets no routes" warns
