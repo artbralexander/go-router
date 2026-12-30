@@ -981,9 +981,10 @@ wait_for 60 "type-5: host3 reaches FRR's side" ip netns exec host3 ping -c 2 -W 
 echo "== a border gateway in VPP: another L3VNI in each fabric =="
 # VRF far has VNI 5500 at FRR (host13 behind it) and VNI 6500 at the other bgprouter, which is
 # now in another fabric. This router has no port in it: packets go from tunnel to tunnel in VPP.
+ip netns add host13 # not inside "ip netns exec": nobody else could use it
+ip link add h13 netns vtep type veth peer name eth0 netns host13
 ip netns exec vtep sh -c '
-  ip link add far type vrf table 1003 && ip link set far up
-  ip netns add host13; ip link add h13 type veth peer name eth0 netns host13; ethtool -K h13 tx off >/dev/null
+  ip link add far type vrf table 1003 && ip link set far up; ethtool -K h13 tx off >/dev/null
   ip link set h13 master far up; ip addr add 10.51.0.1/24 dev h13; ip -6 addr add 2001:db8:51::1/64 dev h13 nodad'
 ip netns exec host13 sh -c 'sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0; ip link set lo up; ip link set eth0 mtu 1400 up; ethtool -K eth0 tx off >/dev/null
   ip addr add 10.51.0.10/24 dev eth0; ip -6 addr add 2001:db8:51::10/64 dev eth0 nodad; ip route add default via 10.51.0.1; ip -6 route add default via 2001:db8:51::1'
