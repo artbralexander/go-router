@@ -291,7 +291,7 @@ if [ "$ANCHOR" != 0 ]; then
   wait_for 30 "every spoke has its VPN session with the anchor" sessions
   flow_start 2 red 3; flow_start 3 blue 2
   cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
-  check "the anchor announces its next key" conf 1 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" "rotation-delay $delay"
+  check "the anchor announces its next key" conf 1 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" "rotation-delay $delay" || finish
   wait_for 30 "every spoke knows the next key" announced
   [ "$ANCHOR" = before ] && lines
   wait_for $((delay + 20)) "the anchor switches" logged 1 'switching to the next key'
@@ -344,7 +344,7 @@ if [ "$DIRECT" = 1 ]; then
     # their caches, because the new key completes a handshake.
     section rotate "Site 3 rotates its key while the anchor is stopped"
     cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
-    check "site 3 announces its next key" conf 3 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" 'rotation-delay 70'
+    check "site 3 announces its next key" conf 3 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" 'rotation-delay 70' || finish
     announced() { has "wg-ctl site $(sid 3) .*next key" paths "$1"; }
     wait_for 60 "site 2 knows the next key" announced 2
     wait_for 60 "site 4 knows the next key" announced 4
