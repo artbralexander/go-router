@@ -349,7 +349,19 @@ sequences that no frame arrives twice (`LAB_FULL=1` for more, `MS_SEED=N` for on
 `bash lab/evpnsites/verify.sh` (in the private Docker daemon; `interop:evpnsites` of `lab/test.sh`) joins two VXLAN fabrics whose
 leaves and spines are FRR by two bgprouters, one subnet with different VNI numbers and one with the same number. It counts
 flooded frames at every leaf, moves a machine between the fabrics, and measures flows and broadcasts while a gateway stops, starts,
-loses its daemon or a link, or stands still.
+loses its daemon or a link, or stands still. Measured there, in containers with BGP timers of 3 and 9 seconds; "silent" is
+the longest gap of 400 packets a second between the fabrics:
+
+| Event at the gateway that forwards | Silent |
+|---|---|
+| It stops properly | 0.9 s |
+| Its daemon is killed, the kernel goes on | 0.8 to 1.1 s |
+| Its daemon stands still for 14 s | 0.7 s |
+| It starts again and takes the role back | 0.1 s |
+| It loses its link to the other fabric | 3.1 s (the 3 seconds of a lost side) |
+| A machine moves to the other fabric | 0.1 to 0.3 s |
+
+Bridge domains that the other gateway forwards lost nothing, and no frame arrived twice.
 
 `bash lab/evpn-interwork/run.sh` (in the private Docker daemon; `vmkernel:evpn-interwork` of `lab/test.sh`) boots a
 VM whose kernel has MPLS. FRR is the VTEP, the P router, both route reflectors and an LDP neighbor of the
