@@ -115,6 +115,10 @@ answer. If such a neighbor reports the failure, the BGP sessions, OSPF or IS-IS 
 static routes that use BFD go down on its side until BFD is up again. Raise its timers, or take
 BFD off, before `reload live`.
 
+OSPF exchanges its databases again after the upgrade. A neighbor that ends its BFD session for
+that and begins a new one, as bgprouter did before 0.4.0, makes the adjacency go down for some
+seconds. Upgrade such neighbors first, or take BFD off the OSPF interface.
+
 ## Kernel fixes: live patches
 
 A live patch replaces functions of the running kernel, using the kernel's own livepatch

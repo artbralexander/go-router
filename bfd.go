@@ -503,6 +503,12 @@ func (s *bfdSession) detectTime() time.Duration {
 	return time.Duration(uint64(s.remoteMult)*uint64(rx)) * time.Microsecond
 }
 
+// rxLate is how long after a packet the next one is late: a session heard within that time
+// still has its peer.
+func (s *bfdSession) rxLate() time.Duration {
+	return time.Duration(max(s.cfgRx, s.remoteDesiredTx)) * time.Microsecond * 3 / 2
+}
+
 func (s *bfdSession) txInterval() time.Duration {
 	return time.Duration(max(s.opTx, s.remoteMinRx)) * time.Microsecond
 }
@@ -586,10 +592,10 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 	} else {
 		// Match by VRF and peer address; prefer a session of the packet's own VRF to one
 		// that only leaks into it, then a link-local peer's session on the packet's link,
-		// then one that has not learned a discriminator.
-		best := 0
+		// then the one whose discriminator it carries, then one that waits for its peer.
+		best, same := 0, false
 		for _, c := range b.sessions {
-			if c.key.peer != src || c.key.multi != multi {
+			if c.key.peer != src || c.key.multi != multi || c.state == bfdAdminDown {
 				continue
 			}
 			if iface != "" && c.key.iface != "" && c.key.iface != iface && c.key.iface != in.vrf {
@@ -604,17 +610,30 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 			}
 			rank := 1
 			if own {
-				rank += 4
+				rank += 8
 			}
 			if iface != "" && c.key.iface == iface {
-				rank += 2
+				rank += 4
 			}
-			if c.remoteDisc == 0 {
+			if c.remoteDisc == p.MyDisc {
+				rank += 2
+			} else if c.remoteDisc == 0 || c.state == bfdDown {
 				rank++
 			}
-			if rank > best {
-				s, best = c, rank
+			switch {
+			case rank > best:
+				s, best, same = c, rank, false
+			case rank == best:
+				if same = true; c.lastRx.Before(s.lastRx) {
+					s = c
+				}
 			}
+		}
+		// The peer may have two sessions with this router (BGP names no interface, OSPF does)
+		// and have begun only one of them again. It is the one that has become silent: a packet
+		// that could be for either must not end one that is well.
+		if same && s.remoteDisc != p.MyDisc && s.state != bfdDown && now.Sub(s.lastRx) < s.rxLate() {
+			s = nil
 		}
 	}
 	if s == nil || s.state == bfdAdminDown {

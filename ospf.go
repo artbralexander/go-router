@@ -171,6 +171,7 @@ type ospfNbr struct {
 	rxmt     map[lsaKey]*ospfLSA
 	rxmtAt   time.Time
 	bfdStop  func()
+	bfdAddr  netip.Addr // the address bfdStop is about
 
 	// graceful restart helper mode (RFC 3623): while set, the neighbor's adjacency is
 	// kept in our router LSA although it has gone silent
@@ -802,6 +803,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	}
 	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) || old == nbrFull || st == nbrFull // sr_ospf.go
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if st < nbrExStart {
+		o.bfdSync(n) // also of a neighbor that did not get to Full again
+	}
 	if old == nbrFull || st == nbrFull {
 		// SPF takes the next hop of a point-to-point link from the neighbor, and the router
 		// LSA stays the same when it returns at once or with another address
@@ -818,13 +822,15 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 
 func (i *ospfIface) Name() string { return i.ifc.Name }
 
-// bfdSync starts or stops the BFD watch as the neighbor enters or leaves Full.
+// bfdSync starts the BFD watch when the neighbor becomes Full, and stops it when the
+// adjacency ends. Databases exchanged again, as with a neighbor that restarts, do not end it:
+// a session that is dropped and made again takes down the neighbor's.
 func (o *OSPF) bfdSync(n *ospfNbr) {
+	if n.bfdStop != nil && (n.state < nbrExStart || n.state == nbrFull && n.bfdAddr != n.addr) {
+		n.bfdStop()
+		n.bfdStop = nil
+	}
 	if n.state != nbrFull {
-		if n.bfdStop != nil {
-			n.bfdStop()
-			n.bfdStop = nil
-		}
 		return
 	}
 	if n.bfdStop == nil {
@@ -838,6 +844,7 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 		dev, multi = o.vrf, true
 	}
 	index, addr := n.ifc.ifc.Index, n.addr
+	n.bfdAddr = n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
 		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {

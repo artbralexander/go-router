@@ -133,6 +133,7 @@ type ospf6Nbr struct {
 	helper      bool
 	helperUntil time.Time
 	bfdStop     func()
+	bfdAddr     netip.Addr // the address bfdStop is about
 	ifc         *ospf6Iface
 	rid         uint32
 	addr        netip.Addr // its link-local address
@@ -806,6 +807,9 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 		n.guard.done()
 	}
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if st < nbrExStart {
+		o.bfdSync(n) // also of a neighbor that did not get to Full again
+	}
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
 		o.bfdSync(n)
@@ -815,13 +819,15 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 	}
 }
 
-// bfdSync starts or stops the BFD watch as the neighbor enters or leaves Full.
+// bfdSync starts the BFD watch when the neighbor becomes Full, and stops it when the
+// adjacency ends. Databases exchanged again, as with a neighbor that restarts, do not end it:
+// a session that is dropped and made again takes down the neighbor's.
 func (o *OSPF6) bfdSync(n *ospf6Nbr) {
+	if n.bfdStop != nil && (n.state < nbrExStart || n.state == nbrFull && n.bfdAddr != n.addr) {
+		n.bfdStop()
+		n.bfdStop = nil
+	}
 	if n.state != nbrFull {
-		if n.bfdStop != nil {
-			n.bfdStop()
-			n.bfdStop = nil
-		}
 		return
 	}
 	if n.bfdStop == nil {
@@ -835,6 +841,7 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 		dev, multi = o.vrf, true
 	}
 	index, addr := n.ifc.ifc.Index, o.nextHopOf(n)
+	n.bfdAddr = n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, dev, multi, "", func(up bool) {
 		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {

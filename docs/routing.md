@@ -1627,8 +1627,14 @@ VRF is noticed about a second later.
   BFD session in AdminDown, BGP stays up (RFC 5882 section 4.2). Adding, changing and
   removing it [does not reset the session](reconfiguration.md#bfd-of-a-running-neighbor). `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
   interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
-  link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
+  link-local IPv6 address) and drop them when BFD goes down. The session stays while OSPF
+  exchanges its databases again, as with a neighbor that restarts gracefully, and ends with
+  the adjacency. Clients create their BFD
   session on demand; a configured `peer` entry with the same address only sets timers.
+- **Two sessions with one peer:** BGP and static routes name no interface and OSPF and IS-IS
+  do, so between two bgprouters each has a session of its own. When the peer begins one of
+  them again, its first packets do not say which. They are given to the session that has
+  become silent; while both are heard, they are ignored, for at most one and a half intervals.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
   next hop is up and withdraws it when the session goes down.

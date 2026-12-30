@@ -216,6 +216,7 @@ func (b *BFD) resume(s *bfdSession, now time.Time) {
 	}
 	s.opTx = s.advTx
 	s.txAt, s.detectAt = now, now.Add(s.detectTime()+bfdLiveGrace)
+	s.lastRx = now // the previous process has just heard it
 }
 
 // adoptLive goes on with the sessions of the previous process whose clients have not come

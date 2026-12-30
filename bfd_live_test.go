@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -239,4 +240,107 @@ func TestBabelBFDAlreadyUp(t *testing.T) {
 		t.Error("BFD went down, the neighbor stays")
 	}
 	a.stop()
+}
+
+// Two sessions with one peer, as BGP (which names no interface) and OSPF make them. The peer
+// begins one of them again: its first packets name no discriminator of ours, and must reach
+// that one and not the session that is well. A live upgrade lost BGP this way.
+func TestBFDPeerRestartsOneOfTwoSessions(t *testing.T) {
+	t.Parallel()
+	for i := range 6 { // the sessions are in a map: which one is looked at first changes
+		steady(t, 900*time.Millisecond, 500*time.Millisecond, func() error {
+			w := newBFDWire()
+			a, b := w.node(t, "10.0.0.1", BFDConfig{}), w.node(t, "10.0.0.2", BFDConfig{})
+			none := func(bool) {}
+			a.Watch(ip("10.0.0.2"), netip.Addr{}, "", false, "", none)
+			a.Watch(ip("10.0.0.2"), netip.Addr{}, "eth0", false, "", none)
+			var again func()
+			b.Watch(ip("10.0.0.1"), netip.Addr{}, "", false, "", none)
+			again = b.Watch(ip("10.0.0.1"), netip.Addr{}, "eth0", false, "", none)
+			up := func(n *BFD, peer string) bool {
+				return n.IsUp(ip(peer), netip.Addr{}, "", false) && n.IsUp(ip(peer), netip.Addr{}, "eth0", false)
+			}
+			waitFor(t, 20*time.Second, "all sessions", func() bool { return up(a, "10.0.0.2") && up(b, "10.0.0.1") })
+			// which session of a talks to which of b is up to them
+			b.mu.Lock()
+			well := b.sessions[bfdKey{peer: ip("10.0.0.1")}].remoteDisc
+			b.mu.Unlock()
+			a.mu.Lock()
+			downs := a.byDisc[well].downCount
+			a.mu.Unlock()
+			again()
+			b.Watch(ip("10.0.0.1"), netip.Addr{}, "eth0", false, "", none)
+			time.Sleep(1200 * time.Millisecond)
+			waitFor(t, 20*time.Second, "all sessions again", func() bool { return up(a, "10.0.0.2") && up(b, "10.0.0.1") })
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if s := a.byDisc[well]; s == nil || s.downCount != downs {
+				return fmt.Errorf("run %d: the session that was well went down: %+v", i, s)
+			}
+			return nil
+		})
+	}
+}
+
+// Databases that are exchanged again, as with a neighbor that restarts, leave the BFD session
+// alone; the end of the adjacency ends it, also when the neighbor was not Full any more.
+func TestOSPFKeepsBFDWhileExchangingAgain(t *testing.T) {
+	t.Parallel()
+	one := func(b *BFD) *bfdSession {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, s := range b.sessions {
+			return s
+		}
+		return nil
+	}
+	check := func(t *testing.T, b *BFD, sync func(), set func(int)) {
+		sync()
+		was := one(b)
+		if was == nil {
+			t.Fatal("no session with a Full neighbor")
+		}
+		for _, st := range []int{nbrExStart, nbrExchange, nbrLoading, nbrFull, nbrExStart} {
+			if set(st); one(b) != was {
+				t.Fatalf("another session in state %s", nbrStateNames[st])
+			}
+		}
+		if set(nbrInit); one(b) != nil {
+			t.Fatal("the session stays without an adjacency")
+		}
+	}
+	t.Run("OSPFv2", func(t *testing.T) {
+		l := newOSPFLab(t)
+		o := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.0.1/24", cost: 10})
+		l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.0.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+		ospfWantRoute(t, o, "10.2.2.2/32", 10)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.bfd, _ = liveBFDNode()
+		for _, i := range o.ifaces {
+			for _, n := range i.nbrs {
+				i.cfg.BFD = true
+				check(t, o.bfd, func() { o.bfdSync(n) }, func(st int) { o.setNbrState(n, st) })
+				return
+			}
+		}
+		t.Fatal("no neighbor")
+	})
+	t.Run("OSPFv3", func(t *testing.T) {
+		l := newOSPF6Lab(t)
+		o := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
+		l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10}, labIf6{addr: "2001:db8:2::2/128", loop: true})
+		ospf6WantRoute(t, o, "2001:db8:2::2/128", 10)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.bfd, _ = liveBFDNode()
+		for _, i := range o.ifaces {
+			for _, n := range i.nbrs {
+				i.cfg.BFD = true
+				check(t, o.bfd, func() { o.bfdSync(n) }, func(st int) { o.setNbrState(n, st) })
+				return
+			}
+		}
+		t.Fatal("no neighbor")
+	})
 }
