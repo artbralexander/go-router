@@ -106,7 +106,7 @@ X
   avrf=""; [[ $opts != *" vrf "* ]] || avrf=vrf
   site a 192.168.1.10 192.168.1.1 $avrf; site b 192.168.2.10 192.168.2.1
 }
-delays() { local d; for d in anc ia ib; do n inet tc qdisc add dev $d root netem delay 8ms 2>/dev/null; done; }
+delays() { local d; for d in anc ia ib; do n inet tc qdisc add dev $d root netem delay 8ms limit 100000 2>/dev/null; done; }
 
 # same HAIRPIN ISOLATED: both sites behind na, in one LAN or in two that do not reach each other
 same() {
@@ -254,12 +254,21 @@ c_short() {
   check "traffic at once" traffic
 }
 
+block() { # MATCH: nothing passes between the two NATs
+  n inet nft -f - <<X || no "nft block"
+table ip f {
+  chain forw {
+    type filter hook forward priority 0
+    ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } $1 drop
+  }
+}
+X
+}
+
 c_blocked() {
   echo "== UDP between the sites is blocked, then not, then dies =="
   topo eim eim
-  n inet nft -f - <<X
-table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } udp dport 1024-65535 counter drop; } }
-X
+  block "udp dport 1024-65535 counter"
   expect "eim - eim, UDP blocked" relay
   n inet nft delete table ip f
   check "punched by a later attempt" await punched 90
@@ -267,9 +276,7 @@ X
   n a ping -q -i .02 -c 1500 10.9.0.2 >$S/ping 2>&1 &
   local pid=$!
   sleep 5
-  n inet nft -f - <<X
-table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
-X
+  block ""
   check "back on the relay after the direct path died" await relay 20
   wait $pid
   echo "    ping during the failure: $(grep loss $S/ping)"
@@ -281,9 +288,7 @@ X
 c_switch() {
   echo "== traffic while the path changes =="
   topo eim eim
-  n inet nft -f - <<X
-table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
-X
+  block ""
   start; await relay 20
   for i in $(seq 60); do grep -q 'hole punching failed' $S/a.log && break; sleep .2; done
   n inet nft delete table ip f
