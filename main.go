@@ -203,7 +203,10 @@ func main() {
 			}
 		}
 		reload, err := run(cfg, *cfgPath, strict, handover)
-		handover = nil
+		handover = nil // its trial goes on in the next run (liveStarted)
+		if err != nil {
+			liveNotStarted(err)
+		}
 		if err != nil && fromPending {
 			slog.Error("unsaved configuration failed, going back to the previous one", "err", err)
 			revertPending(err)
@@ -307,6 +310,7 @@ func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool
 	if handover != nil {
 		setLiveTunnels(handover.Tunnels, cfg)
 	}
+	liveStarting(cfg) // live_upgrade.go
 	r, err := startRouter(ctx, cfg, cfgPath, strict)
 	if err != nil {
 		return false, err
@@ -340,7 +344,7 @@ func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool
 	cfgMgr(cfgPath).started(r, "boot") // configuration archive (cfgmgmt.go)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
-	r.liveStarted(handover)
+	r.liveStarted()
 	go kernelPatches.start(r.liveHealth) // livepatch.go
 
 	reload := false
@@ -369,7 +373,9 @@ loop:
 		case <-r.reload:
 			reload = true
 			break loop
+		case <-livePings:
 		case req := <-liveRequests:
+			curAlarm.Load().begin() // when this way back hangs, the alarm takes another one
 			if err := r.liveSwitch(req); err != nil {
 				slog.Error("live upgrade failed", "err", err)
 			}
@@ -379,6 +385,11 @@ loop:
 		}
 	}
 	restarting.Store(reload)
+	if reload || err != nil {
+		curAlarm.Load().begin()
+	} else {
+		curAlarm.Load().end() // the router stops: nobody goes back
+	}
 	if ctx.Err() != nil {
 		kernelPatches.orderly()
 	}

@@ -91,6 +91,19 @@ func (s *supervisor) degraded() []string {
 	return out
 }
 
+// troubled is degraded, and the components that have failed and run again for less than
+// the longest pause between two attempts: they may be about to fail once more.
+func (s *supervisor) troubled() []string {
+	var out []string
+	for _, c := range s.Status() {
+		if c.State == compRetrying || c.State == compFailed ||
+			c.State == compRunning && c.LastError != "" && time.Since(c.Since) < s.maxDelay {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // unavailable records a component that could not be created. In strict mode it returns
 // the error, which must abort the start; otherwise the router runs without it.
 func (s *supervisor) unavailable(name string, err error) error {

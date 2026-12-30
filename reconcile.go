@@ -87,6 +87,7 @@ func (r *reconciler) settled() {
 	if r.settle != nil {
 		r.settle()
 	}
+	curAlarm.Load().progress() // a live upgrade on trial (live_alarm.go)
 }
 
 func newReconciler(units func(old, new *Config) []*unit) *reconciler {

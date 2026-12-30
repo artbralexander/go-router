@@ -13,7 +13,8 @@ import (
 // detach gives a command a session of its own, so that it outlives this process.
 func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
-func liveCloseFD(fd int) { _ = syscall.Close(fd) }
+func liveCloseFD(fd int)     { _ = syscall.Close(fd) }
+func liveCloseOnExec(fd int) { syscall.CloseOnExec(fd) }
 
 // liveSelf is the file this process runs from.
 func liveSelf() string {

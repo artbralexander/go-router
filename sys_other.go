@@ -21,6 +21,7 @@ func liveConnOf(int) (*net.TCPConn, error)                    { return nil, errN
 func liveExec(string, []string, []string, map[int]bool) error { return errNotLinux }
 func detach(*exec.Cmd)                                        {}
 func liveCloseFD(int)                                         {}
+func liveCloseOnExec(int)                                     {}
 func liveAdoptChildren(map[int]bool)                          {}
 
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }

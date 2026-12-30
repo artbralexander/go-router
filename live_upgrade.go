@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +56,8 @@ type liveHandover struct {
 	// live_hold.go
 	Gateways []liveGateway `json:"gateways,omitempty"`
 	PPP      []livePPP     `json:"ppp,omitempty"`
+	// Troubled are the components that did not work before: no reason to go back
+	Troubled []string `json:"troubled,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -80,7 +84,13 @@ var live struct {
 	sync.Mutex
 	st   LiveStatus
 	from *liveHandover
+	path string  // of the handover file, which is gone
+	cfg  *Config // what this process starts or runs
+	ran  bool    // the router has run in this process
 }
+
+// livePings ask the main loop for a sign of life.
+var livePings = make(chan struct{})
 
 func liveStatus() LiveStatus {
 	live.Lock()
@@ -99,6 +109,7 @@ func takeLiveHandover() *liveHandover {
 		return nil
 	}
 	_ = os.Unsetenv(liveEnv) // not for programs that the router starts
+	fds := takeLiveFDs()
 	b, err := os.ReadFile(path)
 	_ = os.Remove(path)
 	h := &liveHandover{}
@@ -110,6 +121,10 @@ func takeLiveHandover() *liveHandover {
 	}
 	if err != nil {
 		slog.Error("live upgrade: the handover is not readable, starting as after a crash", "err", err)
+		for _, fd := range fds {
+			liveCloseFD(fd)
+		}
+		liveAdoptChildren(nil)
 		return nil
 	}
 	var bgp []liveSession
@@ -129,14 +144,48 @@ func takeLiveHandover() *liveHandover {
 	}
 	liveAdoptChildren(kept)
 	live.Lock()
-	live.from = h
+	live.from, live.path, live.cfg, live.ran = h, path, nil, false
 	live.st = LiveStatus{From: h.From, At: h.Stopped, State: "on trial", Sessions: len(bgp)}
 	if h.Back != "" {
 		live.st.State, live.st.Reason = "returned", h.Back
 	}
 	live.Unlock()
 	slog.Info("live upgrade: taking over", "from", h.From, "to", version, "bgp_sessions", len(bgp), "bfd_sessions", len(h.BFD))
+	if h.Back == "" { // from here on, whatever hangs
+		a := &liveAlarm{}
+		a.begin()
+		curAlarm.Store(a)
+		go a.run(time.Tick(liveTick), func(why string) { liveReturn(h, why) })
+	}
 	return h
+}
+
+// liveFDEnv lists the descriptors that the next process inherits, so that it can close them
+// when it cannot read the handover: a neighbor would see a session that nobody serves.
+const liveFDEnv = "BGPROUTER_LIVE_FDS"
+
+func liveEnviron(path string, keep map[int]bool) []string {
+	var fds []string
+	for _, fd := range slices.Sorted(maps.Keys(keep)) {
+		if fd > 2 {
+			fds = append(fds, strconv.Itoa(fd))
+		}
+	}
+	return append(os.Environ(), liveEnv+"="+path, liveFDEnv+"="+strings.Join(fds, ","))
+}
+
+// takeLiveFDs reads them. They must not reach the programs that the router starts.
+func takeLiveFDs() []int {
+	s := os.Getenv(liveFDEnv)
+	_ = os.Unsetenv(liveFDEnv)
+	var out []int
+	for _, f := range strings.Split(s, ",") {
+		if fd, err := strconv.Atoi(f); err == nil && fd > 2 {
+			liveCloseOnExec(fd)
+			out = append(out, fd)
+		}
+	}
+	return out
 }
 
 // liveConfig is the configuration that the previous process ran without having saved it.
@@ -157,6 +206,9 @@ func (h *liveHandover) liveConfig() *Config {
 func (r *Router) liveSwitch(req liveRequest) error {
 	c := r.config()
 	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c)}
+	if r.super != nil {
+		h.Troubled = r.super.troubled()
+	}
 	if takePending() != nil {
 		h.Config = renderIOS(c)
 	}
@@ -206,7 +258,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 		_ = os.Remove(path)
 	}
 	logs.flush(100 * time.Millisecond)
-	env := append(os.Environ(), liveEnv+"="+path)
+	env := liveEnviron(path, keep)
 	err = liveExec(req.program, os.Args, env, keep)
 	// nothing runs any more: this program is known to start
 	slog.Error("live upgrade: the new version did not start, starting this one again", "err", err)
@@ -368,29 +420,69 @@ var (
 	liveGood  = 6
 )
 
-// liveStarted is called when the router runs.
-func (r *Router) liveStarted(h *liveHandover) {
+// liveStarting is called before each start of the router in this process.
+func liveStarting(c *Config) {
+	live.Lock()
+	live.cfg = c
+	live.Unlock()
+	curAlarm.Load().begin()
+}
+
+// liveNotStarted goes back when the new version could not even start the router. Its
+// configuration worked a moment ago, so it is not the one to blame, and must not be
+// replaced by an older one. A configuration applied later is.
+func liveNotStarted(err error) {
+	live.Lock()
+	h, trial := live.from, live.st.State == "on trial" && !live.ran
+	live.Unlock()
+	if trial {
+		liveReturn(h, "it did not start: "+err.Error())
+	}
+}
+
+// liveStarted is called when the router runs: after the takeover, and again when a change
+// of the configuration has restarted all of it. The trial then begins anew.
+func (r *Router) liveStarted() {
+	live.Lock()
+	h, first, trial := live.from, !live.ran, live.st.State == "on trial"
+	live.ran = true
+	if h != nil && first {
+		live.st.TookMs = time.Since(h.Stopped).Milliseconds()
+	}
+	took := live.st.TookMs
+	live.Unlock()
 	if h == nil {
 		return
 	}
-	live.Lock()
-	live.st.TookMs = time.Since(h.Stopped).Milliseconds()
-	took := live.st.TookMs
-	live.Unlock()
-	slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
-	time.AfterFunc(time.Minute, dropLiveBGP)
-	if h.Back != "" {
-		slog.Error("live upgrade: back on this version", "reason", h.Back)
-		_ = os.Remove(h.Target + ".next")
+	if first {
+		slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
+		time.AfterFunc(time.Minute, dropLiveBGP)
+		if h.Back != "" {
+			slog.Error("live upgrade: back on this version", "reason", h.Back)
+			_ = os.Remove(h.Target + ".next")
+		}
+	}
+	if !trial {
 		return
 	}
+	alarm := curAlarm.Load()
+	alarm.running()
+	healthy := func() error { return r.healthSince(h.Troubled) }
 	go func() {
-		if err := liveWatch(r.ctx, r.liveHealth, liveTrial, livePause, liveGood); err != nil {
+		if err := liveWatch(r.ctx, healthy, liveTrial, livePause, liveGood); err != nil {
 			if r.ctx.Err() != nil {
-				return
+				return // the next run goes on with the trial
 			}
 			slog.Error("live upgrade: the new version is not healthy, going back", "err", err)
 			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error()}
+			return
+		}
+		select {
+		case livePings <- struct{}{}: // the main loop answers; if not, the alarm goes off
+		case <-r.ctx.Done():
+			return
+		}
+		if !alarm.end() {
 			return
 		}
 		if err := acceptLive(liveSelf(), h.Target); err != nil {
@@ -426,11 +518,15 @@ func liveWatch(ctx context.Context, healthy func() error, trial, pause time.Dura
 	}
 }
 
-func (r *Router) liveHealth() error {
+func (r *Router) liveHealth() error { return r.healthSince(nil) }
+
+// healthSince is the router's health, apart from components that had trouble before.
+func (r *Router) healthSince(before []string) error {
 	if e := lastApplyError(); e != "" {
 		return errors.New(e)
 	}
-	if d := r.degraded(); len(d) > 0 {
+	d := slices.DeleteFunc(r.degraded(), func(n string) bool { return slices.Contains(before, n) })
+	if len(d) > 0 {
 		return fmt.Errorf("components not working: %s", strings.Join(d, ", "))
 	}
 	return nil
@@ -483,6 +579,13 @@ func (r *Router) liveLosses() []string {
 	stops(c.Dot1x != nil, "port access control")
 	stops(len(subPorts(c)) > 0, "subscriber sessions")
 	stops(c.PIM != nil || c.PIM6 != nil, "multicast routing")
+	stops(slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.GRE.access() }), "464XLAT, MAP, DS-Lite or 6rd")
+	if ps, _ := planNAT64(c); len(ps) > 0 {
+		out = append(out, "NAT64 starts again: its traffic stops until it is back, and its connections must be opened again")
+	}
+	if ps, _ := c.pppSessions(); slices.ContainsFunc(ps, func(p PPPoEConfig) bool { return p.Role == "server" && p.aaa }) {
+		out = append(out, "PPPoE server with AAA method lists: its users are disconnected and dial again")
+	}
 	if c.VPDN != nil {
 		out = append(out, "L2TP sessions of users are dialed again")
 	}

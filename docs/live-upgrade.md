@@ -37,8 +37,21 @@ What happens:
    which goes on forwarding.
 3. The new process brings the kernel in line with the configuration. For one to two seconds
    no routing protocol answers.
-4. The new version is on trial for up to two minutes. When it is healthy it becomes the installed
-   one. When it is not, or crashes, the old version comes back. `show reload live` says which.
+4. The new version is on trial for up to two minutes from the moment the router runs. When it is
+   healthy for half a minute it becomes the installed one. When it is not, or crashes, the old
+   version comes back. `show reload live` says which.
+
+The trial in detail:
+
+- Healthy means that every component works which worked before. One that already failed under
+  the old version does not count, even when it now fails for another reason.
+- A new version that cannot start the router goes back at once.
+- One that hangs goes back by itself: when a single step of its start takes longer than three
+  minutes, or when the running router has not been judged after three. A start with many steps
+  may take as long as it needs. After a hang the BGP sessions start again, because their state
+  is lost with the version that hung; the routes stay in the kernel.
+- A change of the configuration that restarts the whole router begins the trial anew.
+- Another `reload live` is refused until the trial is over.
 
 CLI and web sessions end and can log in again at once.
 
@@ -49,14 +62,17 @@ CLI and web sessions end and can log in again at once.
 | BGP and BFD sessions | handed over; the neighbor sees no reset |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
-| PPPoE client and server sessions | go on |
+| PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
 - IGPs in VRFs, RIP, EIGRP, Babel, LDP and RSVP-TE.
 - IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
-- L2TP version 2 sessions.
+- L2TP version 2 sessions, and all sessions of a PPPoE server with
+  [AAA method lists](aaa.md#ppp-users): the users dial again.
+- NAT64, 464XLAT, MAP, DS-Lite and 6rd. Their interfaces are made again. Connections through
+  stateful NAT64 must be opened again.
 - Pseudowires and VPLS, EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
   over IPv6, spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
@@ -64,8 +80,12 @@ CLI and web sessions end and can log in again at once.
   or of the WireGuard mesh and the mDNS relay. With graceful restart on both ends the neighbor
   keeps the routes meanwhile.
 
-`reload live` is refused during a confirmed commit and while an earlier one is on trial. A
-version whose handover has another form is refused too: use `reload` for that upgrade.
+`reload live` is also refused during a confirmed commit, and for a version whose handover has
+another form: use `reload` for that upgrade.
+
+When the new version cannot read the handover, it starts as after a crash: it closes the BGP
+sessions it inherited, uses the saved configuration and is not on trial. The log says `the handover
+is not readable`, and the next start of the router runs the installed version.
 
 ## Kernel fixes: live patches
 

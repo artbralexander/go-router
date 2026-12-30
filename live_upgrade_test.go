@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -225,5 +226,59 @@ func TestLiveCheck(t *testing.T) {
 	}
 	if err := runLiveCheck(strings.NewReader("no such command\n"), &out); err == nil {
 		t.Error("a configuration that does not load is accepted")
+	}
+}
+
+// Features that end with the process are named before the command begins.
+func TestLiveLosses(t *testing.T) {
+	for _, x := range []struct{ name, conf, want string }{
+		{"nat64", nat64Base + "nat64 prefix stateful 64:ff9b::/96\nnat64 v6v4 static 2001:db8:1::80 203.0.113.80\n", "NAT64"},
+		{"464xlat", "interface Tunnel1\n tunnel source eth0\n tunnel mode nat64 clat\n", "464XLAT"},
+		{"ds-lite", "interface Tunnel1\n tunnel source eth0\n tunnel destination 2001:db8::1\n tunnel mode ds-lite\n", "DS-Lite"},
+		{"pppoe with lists", pppAAAText, "PPPoE server with AAA"},
+		{"pppoe without", "ip local pool S 10.8.0.10 10.8.0.12\npppoe server eth1 10.8.0.1 pool S\n", ""},
+	} {
+		c := pppAAAParse(t, x.conf)
+		r := &Router{cfg: c}
+		got := strings.Join(r.liveLosses(), "\n")
+		if x.want == "" && got != "" || !strings.Contains(got, x.want) {
+			t.Errorf("%s: %q, want %q", x.name, got, x.want)
+		}
+	}
+}
+
+func liveTestRouter(comps map[string]string) (*Router, context.CancelFunc) {
+	r := &Router{super: newSupervisor(false)}
+	for n, st := range comps {
+		r.super.set(n, st, errors.New("no such device"))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.ctx = ctx
+	return r, cancel
+}
+
+// What did not work before the takeover does not count against the new version.
+func TestLiveHealthJudgesNewFailuresOnly(t *testing.T) {
+	old, stop := liveTestRouter(map[string]string{"wan": compFailed, "ddns": compRetrying, "ntp": compRunning})
+	defer stop()
+	before := old.super.troubled()
+	if !slices.Equal(before, []string{"ddns", "ntp", "wan"}) { // ntp has just been started once more
+		t.Fatalf("before: %v", before)
+	}
+	old.super.comps["ntp"].Since = time.Now().Add(-time.Hour)
+	if slices.Contains(old.super.troubled(), "ntp") {
+		t.Error("a component that has recovered counts as one in trouble")
+	}
+	r, stop2 := liveTestRouter(map[string]string{"wan": compFailed, "ddns": compRetrying})
+	defer stop2()
+	if err := r.healthSince(before); err != nil {
+		t.Errorf("goes back for an old failure: %v", err)
+	}
+	if r.liveHealth() == nil {
+		t.Error("a kernel patch is not told of the failures")
+	}
+	r.super.set("evpn", compFailed, errors.New("new"))
+	if err := r.healthSince(before); err == nil || !strings.Contains(err.Error(), "evpn") || strings.Contains(err.Error(), "wan") {
+		t.Errorf("new failure: %v", err)
 	}
 }

@@ -204,11 +204,11 @@ replace() { # MODE: the daemon that runs afterwards is a new process
   start
 }
 # what the other router logged about lost neighbors
-LOST='session down|neighbor dead|msg="neighbor state".* from=Full|bfd.*to=Down'
-downs() { grep -cE "$LOST" /tmp/b/log; }
+lost() { awk -f lost-neighbors.awk /tmp/b/log; }
+downs() { lost | wc -l; }
 kept() { # COUNT BEFORE: says what was lost
   : >/tmp/lost; [ "$(downs)" = "$1" ] && return
-  grep -E "$LOST" /tmp/b/log | tail -n +$(($1 + 1)) >/tmp/lost
+  lost | tail -n +$(($1 + 1)) >/tmp/lost
   false
 }
 for mode in $MODES; do

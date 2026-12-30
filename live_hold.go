@@ -52,6 +52,11 @@ func setLiveKept(gs []liveGateway, ps []livePPP) {
 	liveKept.Lock()
 	liveKept.gateways, liveKept.pppFrom, liveKept.until = gs, ps, time.Now().Add(liveGatewayWait)
 	liveKept.Unlock()
+	for _, g := range gs {
+		if g.FD > 2 {
+			liveCloseOnExec(g.FD) // not for programs that the router starts
+		}
+	}
 	if slices.ContainsFunc(gs, func(g liveGateway) bool { return g.FD > 2 }) {
 		time.AfterFunc(liveGatewayWait, func() {
 			for _, g := range gs {
