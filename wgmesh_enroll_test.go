@@ -230,7 +230,7 @@ func (x *enNode) work() {
 				}
 			}
 		}
-		x.e.tunnel(id, p.hs, p.rx, x.tunnelUp(id), x.clock())
+		x.e.tunnel(id, p.Key, p.hs, p.rx, x.tunnelUp(id), x.clock())
 	}
 	x.e.tick(x.clock())
 	if f := x.e.file(false); f != nil {
@@ -541,6 +541,7 @@ func TestEnrollFlood(t *testing.T) {
 	s := w.node(2, certRoleSpoke, a)
 	w.run(3 * time.Second)
 	w.wantUp(s, a)
+	a.boot() // it knows its sites' addresses after a restart, too
 	// valid codes from very many addresses: anybody who knows the anchor's public key can
 	priv, _ := enKey(200)
 	junk, _, err := sealEnrollRequest(priv, a.conf.Pub, enrollInfo{Time: 1, ASN: 1, Cert: []byte{1}}, nil)
@@ -885,4 +886,129 @@ func TestEnrollStolenOldKey(t *testing.T) {
 	a.boot()
 	w.run(45 * time.Second)
 	w.wantUp(s, a)
+}
+
+// thiefOf answers in the anchor's place with a stolen key, and names cert as the key in use.
+func (x *enNode) thiefOf(stolen enrollIdentity, cert []byte) *enNode {
+	x.down = true
+	y := &enNode{w: x.w, name: x.name, addr: x.addr, conf: x.conf}
+	y.conf.Priv, y.conf.Pub, y.conf.Cert, y.conf.Also = stolen.Priv, stolen.Pub, cert, nil
+	x.w.nodes = append(x.w.nodes, y)
+	y.boot()
+	return y
+}
+
+// A thief of the old key can name the right new key with a false AS and a false
+// discovery-only flag. The holder of the new key is asked as well, and his word stays.
+func TestEnrollThiefTellsLies(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first bool // the spoke has never enrolled before
+		early bool // the thief goes on while the anchor is back, and the spoke has no tunnel
+	}{{"known anchor", false, false}, {"first contact", true, false}, {"known anchor, again and again", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newEnWorld(t)
+			a := w.node(1, certRoleAnchor)
+			s := w.node(2, certRoleSpoke, a)
+			if tc.first {
+				s.down = true
+			}
+			w.run(5 * time.Second)
+			old := enrollIdentity{Priv: a.conf.Priv, Pub: a.conf.Pub}
+			// a certificate without an AS leaves that to the answer
+			priv, pub := enKey(61)
+			c := testCert(a.name, pub, testKey(101), certRoleAnchor)
+			c.ASN, c.Serial = 0, 61
+			asn, cert := a.conf.ASN, issueCert(c, w.root)
+			x := a.thiefOf(old, cert)
+			x.conf.ASN, x.conf.DiscoveryOnly = 64999, true
+			if tc.first {
+				s.boot()
+			}
+			w.run(4 * time.Minute)
+			anchor := func() *enrollAnchor { return s.e.anchors[0] }
+			if r := anchor(); r.Key != pub || !r.Heard || r.Prev == nil || *r.Prev != old.Pub || r.Left || r.ASN != 64999 || !r.Only {
+				t.Fatalf("after the thief's answer: %+v", r)
+			}
+			s.boot() // it remembers that this is hearsay
+			w.run(time.Second)
+			a.conf.Priv, a.conf.Pub, a.conf.Cert, a.conf.Also = priv, pub, cert, []enrollIdentity{old}
+			if tc.early {
+				// genuine answers, but no handshake yet: the thief is asked in between
+				a.e.configure(&a.conf, w.now)
+				for range 3 {
+					for _, who := range []*enNode{a, x} {
+						key := map[*enNode][32]byte{a: pub, x: old.Pub}[who]
+						s.e.mu.Lock()
+						_ = s.e.askLocked(anchor(), key, w.now)
+						s.e.mu.Unlock()
+						q := w.queue[len(w.queue)-1]
+						o, err := openEnrollRequest(who.conf.Priv, who.conf.Pub, q.msg)
+						if err != nil {
+							t.Fatal(err)
+						}
+						msg, _ := o.reply(enrollInfo{ASN: who.conf.ASN, DiscoveryOnly: who.conf.DiscoveryOnly, Cert: cert})
+						if !s.e.answer(netip.AddrPortFrom(a.addr, 51819), msg, w.now) {
+							t.Fatal("not an answer")
+						}
+						if r := anchor(); r.ASN != asn || r.Only || r.Heard || r.Prev == nil {
+							t.Fatalf("the thief has the last word: %+v", r)
+						}
+					}
+				}
+				w.queue = nil
+			}
+			x.down, a.down = true, false
+			a.boot()
+			w.run(75 * time.Second)
+			w.wantUp(s, a)
+			if r := anchor(); r.Heard || r.Prev != nil || !r.Left || r.ASN != asn || r.Only || r.Was != a.conf.ID {
+				t.Fatalf("with the anchor back: %+v", r)
+			}
+			n := w.sent
+			w.run(5 * time.Minute)
+			if w.sent != n {
+				t.Fatal("still asking")
+			}
+		})
+	}
+}
+
+// At the first contact a thief can name the key of another anchor. That takes neither the
+// place of the other one nor keeps the spoke from the right one.
+func TestEnrollThiefNamesAnotherAnchor(t *testing.T) {
+	w := newEnWorld(t)
+	a, other := w.node(1, certRoleAnchor), w.node(3, certRoleAnchor)
+	next, cert := a.identity(61, 61)
+	old := enrollIdentity{Priv: a.conf.Priv, Pub: a.conf.Pub}
+	s := w.node(2, certRoleSpoke, a, other)
+	other.down = true
+	x := a.thiefOf(old, other.conf.Cert)
+	w.run(time.Minute)
+	if r := s.e.anchors[0]; r.ID != other.conf.ID || !r.Heard || r.Was.IsValid() {
+		t.Fatalf("the test needs the thief's answer: %+v", r)
+	}
+	other.boot()
+	a.conf.Priv, a.conf.Pub, a.conf.Cert, a.conf.Also = next.Priv, next.Pub, cert, []enrollIdentity{old}
+	x.down, a.down = true, false
+	a.boot()
+	w.run(2 * time.Minute)
+	w.wantUp(s, a, other)
+}
+
+// "clear wireguard mesh enrollment" works while the mesh is idle, too.
+func TestEnrollForgetWhileIdle(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	w.wantUp(s, a)
+	a.e.configure(nil, w.now)
+	if !a.e.forgetSite(s.conf.ID) || a.e.forgetSite(s.conf.ID) {
+		t.Fatal("it must be there once")
+	}
+	f := a.e.file(true)
+	if len(f.Sites) != 0 || len(f.Seen) != 0 || len(a.e.members) != 0 {
+		t.Fatalf("left behind: %+v", f)
+	}
 }

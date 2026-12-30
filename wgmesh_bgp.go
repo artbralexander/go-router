@@ -232,6 +232,23 @@ func (m *wgMesh) verifyAdvert(id netip.Addr, a *pathAttrs, now time.Time) (site 
 	return site, cert, v, ""
 }
 
+// meshNow is the mesh for those that do not hold mu; nil when its unit does not run.
+func (b *BGP) meshNow() *wgMesh {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mesh
+}
+
+// meshCapCode is the capability code of direct sessions; 0 without them.
+func (b *BGP) meshCapCode() uint8 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.mesh == nil {
+		return 0
+	}
+	return b.mesh.cfg.WGMesh.DirectPeering.capCode()
+}
+
 // attachMesh gives the speaker its mesh. BGP runs before the mesh does: what a discovery
 // session brought until now was dropped, and nobody would send it again.
 func (b *BGP) attachMesh(m *wgMesh) {
@@ -239,6 +256,15 @@ func (b *BGP) attachMesh(m *wgMesh) {
 	defer b.mu.Unlock()
 	b.mesh = m
 	b.askDiscovery()
+}
+
+// detachMesh ends the sessions that the mesh made. Those of configured neighbors stay, but
+// bring and get nothing without it.
+func (b *BGP) detachMesh() {
+	b.syncDirect(nil)
+	b.mu.Lock()
+	b.mesh = nil
+	b.mu.Unlock()
 }
 
 // askDiscovery asks every discovery neighbor for its advertisements again. One that supports

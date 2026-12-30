@@ -460,9 +460,12 @@ type enrollRecord struct {
 	At    time.Time // when it was accepted
 	Alive time.Time // last WireGuard handshake seen
 
-	cert   *wgCert
-	source netip.Addr
-	renew  uint64 // changes when the peer must be made anew in the kernel
+	// Source is the address it enrolled from: after a restart, too, a flood from elsewhere
+	// must not crowd it out.
+	Source netip.Addr
+
+	cert  *wgCert
+	renew uint64 // changes when the peer must be made anew in the kernel
 }
 
 // enrollAnchor is the client's side of one anchor.
@@ -473,13 +476,16 @@ type enrollAnchor struct {
 	// Prev is the key before, until a handshake proves the one in use. Left: the configured
 	// key was given up by the anchor. It is not asked any more, since a thief of an old key
 	// must not get us back to it.
-	Prev *[32]byte  `json:",omitempty"`
-	Left bool       `json:",omitempty"`
-	Was  netip.Addr // the site ID it had when it last answered
-	ID   netip.Addr // the rest is known once it has answered
-	ASN  uint32
-	Cert []byte
-	Only bool // discovery-only: it passes no VPN routes on
+	Prev *[32]byte `json:",omitempty"`
+	Left bool      `json:",omitempty"`
+	// Heard: Key, ASN and Only come from an answer that was sealed with another key of the
+	// anchor. Whoever has only that one may have sent it, so the holder of Key is asked, too.
+	Heard bool       `json:",omitempty"`
+	Was   netip.Addr // the site ID that the holder of its key has proved
+	ID    netip.Addr // the rest is known once it has answered
+	ASN   uint32
+	Cert  []byte
+	Only  bool // discovery-only: it passes no VPN routes on
 
 	cert      *wgCert
 	conf      enrollAnchorConf
@@ -634,7 +640,7 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 }
 
 func (a *enrollAnchor) forget(why string, now time.Time) {
-	a.ID, a.ASN, a.Cert, a.cert, a.Only, a.reason = netip.Addr{}, 0, nil, nil, false, why
+	a.ID, a.ASN, a.Cert, a.cert, a.Only, a.Heard, a.reason = netip.Addr{}, 0, nil, nil, false, false, why
 	a.doubted(now)
 }
 
@@ -681,8 +687,8 @@ func (e *wgEnroll) drop(id netip.Addr) {
 }
 
 func (e *wgEnroll) unlist(r *enrollRecord) {
-	if e.members[r.source]--; e.members[r.source] <= 0 {
-		delete(e.members, r.source)
+	if e.members[r.Source]--; e.members[r.Source] <= 0 {
+		delete(e.members, r.Source)
 	}
 }
 
@@ -800,7 +806,7 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	}
 	e.renews++
 	r := &enrollRecord{ID: id, Key: o.Static, ASN: o.Info.ASN, Cert: o.Info.Cert, Time: o.Info.Time, At: now, Alive: now,
-		cert: cert, source: enrollSource(from.Addr.Addr()), renew: e.renews}
+		cert: cert, Source: enrollSource(from.Addr.Addr()), renew: e.renews}
 	if old != nil {
 		e.unlist(old)
 	}
@@ -808,7 +814,7 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 		slog.Info("wireguard mesh: site enrolled", "site", id, "remote_as", r.ASN, "role", certRoleName(cert.Role), "from", from.Addr, "fingerprint", keyFingerprint(r.Key[:]))
 	}
 	e.sites[id] = r
-	e.members[r.source]++
+	e.members[r.Source]++
 	delete(e.seen, id)
 	e.answers[id] = enrollAnswer{to: from, req: o, renew: r.renew}
 	e.dirty = true
@@ -889,6 +895,10 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enroll
 		why = fmt.Sprintf("it was the anchor %s, and names the key of the anchor %s as its new one", a.Was, cert.SiteID)
 	}
 	for _, o := range e.anchors {
+		if why == "" && o != a && o.ID == cert.SiteID && o.Heard && asked == key {
+			o.back(now) // only hearsay had put it there
+			continue
+		}
 		if why == "" && o != a && o.ID == cert.SiteID {
 			why = fmt.Sprintf("the anchor with the key %s has the same site ID %s", keyFingerprint(o.Key[:]), o.ID)
 		}
@@ -902,6 +912,11 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enroll
 		}
 		a.reason = why
 		return
+	}
+	if asked != key && a.cert != nil && a.Key == key && !a.Heard {
+		info.ASN, info.DiscoveryOnly = a.ASN, a.Only // the holder of the key has said it himself
+	} else {
+		a.Heard = asked != key
 	}
 	if a.ID != cert.SiteID || a.Key != key {
 		slog.Info("wireguard mesh: enrolled", "anchor", cert.SiteID, "address", a.conf.Asks[at], "remote_as", info.ASN, "discovery_only", info.DiscoveryOnly)
@@ -925,12 +940,23 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enroll
 		a.Next = nil
 	}
 	a.ID, a.ASN, a.Cert, a.cert, a.Only, a.Key = cert.SiteID, info.ASN, info.Cert, cert, info.DiscoveryOnly, key
-	a.Was = a.ID
+	if !a.Heard {
+		a.Was = a.ID
+	}
 	a.tellLine()
 	a.addr, a.answered, a.since, a.reason, a.pending = at, now, now, "", nil
 	a.next = now.Add(max(a.backoff, enrollCalm)) // the time a handshake may take
 	e.dirty = true
 	e.wake()
+}
+
+// back returns to the key before the one that was only hearsay.
+func (a *enrollAnchor) back(now time.Time) {
+	if a.Prev != nil {
+		a.Key = *a.Prev
+	}
+	a.Prev = nil
+	a.forget("", now)
 }
 
 func certSite(c *wgCert) netip.Addr {
@@ -941,8 +967,14 @@ func certSite(c *wgCert) netip.Addr {
 }
 
 // needs reports whether the client has to ask an anchor: it never answered, its tunnel is
-// dead, or something says that it may have forgotten us and no handshake has come since.
+// dead, something says that it may have forgotten us and no handshake has come since, or what we
+// know about it is hearsay.
 func (a *enrollAnchor) needs(now time.Time) bool {
+	return a.Heard || a.down(now)
+}
+
+// down: there is no tunnel, or none that we may rely on.
+func (a *enrollAnchor) down(now time.Time) bool {
 	return a.Cert == nil || a.handshake.Before(a.doubt) || now.Sub(a.handshake) > enrollTunnelDead
 }
 
@@ -974,7 +1006,7 @@ func (e *wgEnroll) tick(now time.Time) {
 		a.backoff = min(enrollMaxRetry, 2*a.backoff)
 		key := a.Key
 		// the key it rotated to, or went back from: tried in turn
-		if alt := a.keys(); len(alt) > 1 {
+		if alt := a.keys(); len(alt) > 1 && a.down(now) {
 			key = alt[(a.tries/max(1, len(a.conf.Asks)))%len(alt)]
 		}
 		a.tries++
@@ -1074,15 +1106,15 @@ func (e *wgEnroll) peers() map[netip.Addr]enrolledPeer {
 }
 
 // tunnel tells the engine what the kernel and BGP say about an enrolled peer.
-func (e *wgEnroll) tunnel(id netip.Addr, handshake time.Time, rx uint64, session bool, now time.Time) {
+func (e *wgEnroll) tunnel(id netip.Addr, key [32]byte, handshake time.Time, rx uint64, session bool, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if r := e.sites[id]; r != nil && handshake.After(r.Alive) {
+	if r := e.sites[id]; r != nil && r.Key == key && handshake.After(r.Alive) {
 		r.Alive = handshake
 	}
 	for _, a := range e.anchors {
-		if a.ID != id {
-			continue
+		if a.ID != id || a.Key != key {
+			continue // of the key before: it proves nothing about this one
 		}
 		if handshake.After(a.handshake) {
 			a.handshake = handshake
@@ -1093,7 +1125,7 @@ func (e *wgEnroll) tunnel(id netip.Addr, handshake time.Time, rx uint64, session
 		}
 		if rx != a.rx || a.rxAt.IsZero() {
 			a.rx, a.rxAt = rx, now
-		} else if now.Sub(a.rxAt) > enrollStall && !a.needs(now) {
+		} else if now.Sub(a.rxAt) > enrollStall && !a.down(now) {
 			a.rxAt = now
 			a.doubted(now)
 		}
@@ -1166,9 +1198,11 @@ func (e *wgEnroll) forgetSite(id netip.Addr) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, had := e.seen[id]
-	had = had || e.sites[id] != nil
-	if e.conf != nil {
-		e.drop(id)
+	if r := e.sites[id]; r != nil { // also while the mesh is idle
+		had = true
+		e.unlist(r)
+		delete(e.sites, id)
+		delete(e.answers, id)
 	}
 	delete(e.seen, id)
 	e.dirty = e.dirty || had
@@ -1196,7 +1230,7 @@ func (e *wgEnroll) fileLocked() *enrollFile {
 		f.Seen[id.String()] = t
 	}
 	for _, a := range e.anchors {
-		f.Anchors = append(f.Anchors, enrollAnchor{Pin: a.Pin, Key: a.Key, Next: a.Next, ID: a.ID, ASN: a.ASN, Cert: a.Cert, Only: a.Only, Prev: a.Prev, Left: a.Left, Was: a.Was})
+		f.Anchors = append(f.Anchors, enrollAnchor{Pin: a.Pin, Key: a.Key, Next: a.Next, ID: a.ID, ASN: a.ASN, Cert: a.Cert, Only: a.Only, Prev: a.Prev, Left: a.Left, Heard: a.Heard, Was: a.Was})
 	}
 	return f
 }
@@ -1215,7 +1249,7 @@ func (e *wgEnroll) load(f *enrollFile, now time.Time) {
 		}
 		r.cert = c // renew 0: the kernel may still have its tunnel, which must live on
 		e.sites[r.ID] = &r
-		e.members[r.source]++
+		e.members[r.Source]++
 	}
 	for s, t := range f.Seen {
 		if id, err := netip.ParseAddr(s); err == nil {

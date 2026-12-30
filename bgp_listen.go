@@ -571,7 +571,7 @@ func (b *BGP) serve(ctx context.Context, l *bgpListener, ln net.Listener, find f
 			continue
 		}
 		if p.cfg.overlay() {
-			if err := intoTunnel(conn); err != nil {
+			if err := p.bgp.meshNow().intoTunnel(conn); err != nil {
 				b.log.Info("rejecting connection", "addr", ra, "reason", err)
 				conn.Close()
 				continue

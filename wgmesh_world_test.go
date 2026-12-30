@@ -756,3 +756,78 @@ func TestWGMeshAnchorRotates(t *testing.T) {
 		t.Errorf("the status says %q", l)
 	}
 }
+
+// The mesh goes away while its sessions are up and their goroutines ask for it (run with
+// -race). The automatic session ends, the operator's stays without bringing anything, and
+// nothing new is dialed until the mesh is back.
+func TestWGMeshRemovedUnderSessions(t *testing.T) {
+	t.Parallel()
+	w := newMeshWorld(t)
+	a := w.node(1, meshAnchorText).boot()
+	a2 := w.node(4, meshAnchorText).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine(), a2.anchorLine())
+	b.text = strings.Replace(b.text, "router bgp 4200000002\n", `router bgp 4200000002
+ neighbor 10.255.0.1 remote-as external
+ neighbor 10.255.0.1 route-server
+ neighbor 10.255.0.1 transport overlay
+ address-family ipv4 unicast
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 tunnel-encapsulation wireguard send receive
+ exit-address-family
+ address-family vpnv4
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 next-hop wireguard-overlay
+ exit-address-family
+`, 1)
+	b.boot()
+	c := w.node(3, meshSpokeText, a.anchorLine()).boot()
+	c.lan("10.44.3.0/24")
+	w.wait("both sessions", func() bool { return len(b.sessions()) == 2 && b.forwards("10.44.3.0/24", c) })
+	power := func(on bool) { // the worker does not run while the mesh is off
+		w.mu.Lock()
+		b.up = on
+		w.mu.Unlock()
+	}
+	for range 3 {
+		power(false)
+		p := b.b.peerMap()[a.id]
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 200 {
+				select {
+				case p.kick <- struct{}{}:
+				default:
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		b.b.detachMesh()
+		c.lan("10.44.5.0/24") // an update for a session without a mesh
+		<-done
+		if b.b.peerMap()[a2.id] != nil {
+			t.Fatal("the automatic session is still there")
+		}
+		w.mu.Lock()
+		conns := b.conns
+		b.conns = nil
+		w.mu.Unlock()
+		for _, x := range conns {
+			x.Close() // now the operator's neighbor wants to dial, and may not
+		}
+		w.wait("the session to end", func() bool { return len(b.sessions()) == 0 })
+		b.b.attachMesh(b.m)
+		power(true)
+		w.wait("everything again", func() bool { return len(b.sessions()) == 2 && b.forwards("10.44.5.0/24", c) })
+	}
+}
+
+// A connection that cannot be tied to wg-ctl is no session of the mesh.
+func TestWGMeshUnboundConnectionRefused(t *testing.T) {
+	x, y := net.Pipe()
+	defer x.Close()
+	defer y.Close()
+	if (*wgMesh)(nil).intoTunnel(x) == nil || new(wgMesh).intoTunnel(x) == nil {
+		t.Fatal("accepted")
+	}
+}
