@@ -109,7 +109,7 @@ func labSiteRun(c natLab) error {
 	priv, pub := labKey(c.Name)
 	_, peer := labKey(other)
 	_, anchor := labKey("anchor")
-	conf := &mnSiteConf{Priv: priv, Pub: pub, Local: []netip.Addr{c.Local}, Anchors: []mnAnchor{{ID: ip("10.255.0.101"), Key: anchor, Addr: netip.AddrPortFrom(c.Anchor, defaultRelayPort)}}}
+	conf := &mnSiteConf{ID: labSite(c.Name), Priv: priv, Pub: pub, Local: []netip.Addr{c.Local}, Anchors: []mnAnchor{{ID: ip("10.255.0.101"), Key: anchor, Addr: netip.AddrPortFrom(c.Anchor, defaultRelayPort)}}}
 	n := map[string]int{"a": 1, "b": 2}
 	for i, dev := range labDevices {
 		port, zero := labDevPort+i, 0
@@ -145,6 +145,9 @@ func labSiteRun(c natLab) error {
 		}
 	}
 	e.configure(conf, time.Now())
+	if err := raw.hear(e.keyIDs()); err != nil {
+		return err
+	}
 	go raw.serve(func(port uint16, from netip.AddrPort, b []byte) bool { return e.input(port, from, b, time.Now()) })
 	last := time.Time{}
 	for {
@@ -423,13 +426,18 @@ func TestWGPunchRawSocket(t *testing.T) {
 		}()
 		d, _ := mnDirection(make([]byte, 32), [32]byte{1}, [32]byte{2})
 		m := d.seal(mnPing, []byte{1}, mnPingPad)
-		for _, b := range [][]byte{wgTestPacket(mnPingLen), []byte("bwn"), append(bytes.Clone(m), 0), m} {
+		many := make([]mnKeyID, mnFilterIDs-1, mnFilterIDs) // the last of the longest filter
+		if err := raw.hear(append(many, d.id)); err != nil {
+			t.Fatal(err)
+		}
+		stranger, _ := mnDirection(make([]byte, 32), [32]byte{3}, [32]byte{4})
+		for _, b := range [][]byte{wgTestPacket(mnPingLen), stranger.seal(mnPing, []byte{1}, mnPingPad), []byte("bwn"), append(bytes.Clone(m), 0), m} {
 			if err := raw.send(port(u), netip.AddrPortFrom(ip(a), port(v)), b); err != nil {
 				t.Fatal(err)
 			}
 		}
 		buf := make([]byte, 500)
-		for range 4 {
+		for range 5 {
 			_ = v.SetReadDeadline(time.Now().Add(5 * time.Second))
 			_, from, err := v.ReadFromUDPAddrPort(buf)
 			if err != nil || from.Port() != port(u) {
@@ -494,6 +502,9 @@ func TestWGPunchKernelIgnoresMessages(t *testing.T) {
 	}
 	defer c.Close()
 	x, _ := mnDirection(make([]byte, 32), [32]byte{1}, [32]byte{2})
+	if err := raw.hear([]mnKeyID{x.id}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.Write(x.seal(mnBind, []byte{1}, mnRelayPad)); err != nil {
 		t.Fatal(err)
 	}

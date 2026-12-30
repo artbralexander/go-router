@@ -51,17 +51,7 @@ func openMNRaw(device string, mark uint32) (*mnRaw, error) {
 			return nil, fmt.Errorf("raw socket: %w", err)
 		}
 		socks[i] = s
-		var filter []syscall.SockFilter
-		for _, f := range mnFilter(i == 0) {
-			filter = append(filter, syscall.SockFilter{Code: uint16(f[0]), Jt: uint8(f[1]), Jf: uint8(f[2]), K: f[3]})
-		}
-		prog := syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-		err = s.control(func(fd int) error {
-			if _, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET, syscall.SO_ATTACH_FILTER, uintptr(unsafe.Pointer(&prog)), unsafe.Sizeof(prog), 0); e != 0 {
-				return e
-			}
-			return nil
-		})
+		err = mnAttach(s, mnFilter(i == 0, []mnKeyID{}))
 		if err == nil {
 			probes[i], err = open(fam, syscall.SOCK_DGRAM, 0)
 		}
@@ -134,7 +124,38 @@ func openMNRaw(device string, mark uint32) (*mnRaw, error) {
 		}
 		wg.Wait()
 	}
-	return &mnRaw{send: send, serve: serve, Close: closeAll}, nil
+	hear := func(ids []mnKeyID) error {
+		if ids == nil {
+			ids = []mnKeyID{}
+		}
+		for i, s := range socks {
+			if s == nil {
+				continue
+			}
+			// A kernel with little memory for filters: hear everything that looks like ours.
+			if mnAttach(s, mnFilter(i == 0, ids)) != nil {
+				if err := mnAttach(s, mnFilter(i == 0, nil)); err != nil {
+					return fmt.Errorf("raw socket: filter: %w", err)
+				}
+			}
+		}
+		return nil
+	}
+	return &mnRaw{send: send, serve: serve, hear: hear, Close: closeAll}, nil
+}
+
+func mnAttach(s *sockFD, insns [][4]uint32) error {
+	filter := make([]syscall.SockFilter, len(insns))
+	for i, f := range insns {
+		filter[i] = syscall.SockFilter{Code: uint16(f[0]), Jt: uint8(f[1]), Jf: uint8(f[2]), K: f[3]}
+	}
+	prog := syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
+	return s.control(func(fd int) error {
+		if _, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), syscall.SOL_SOCKET, syscall.SO_ATTACH_FILTER, uintptr(unsafe.Pointer(&prog)), unsafe.Sizeof(prog), 0); e != 0 {
+			return e
+		}
+		return nil
+	})
 }
 
 func mnSockaddr(a netip.AddrPort) syscall.Sockaddr {

@@ -240,7 +240,7 @@ func (s *simSite) apply() {
 		return
 	}
 	s.e.observe(s.key, wgPeerState{Endpoint: s.endpoint, RxBytes: s.rx, TxBytes: s.tx}, s.n.now)
-	if w := s.e.endpoints()[s.key]; w.IsValid() {
+	if w := s.e.endpoints(s.n.now)[s.key].Addr; w.IsValid() {
 		s.endpoint = w
 	}
 }
@@ -342,7 +342,7 @@ func newSimWorld(seed int64, na, nb []simNATKind, same bool, anchors int) *simWo
 		pc := mnPairConf{Device: "wg-RED", Port: simPort, Peer: s.peer.id, PeerKey: s.peer.pub, PeerPort: simPort}
 		s.key = pc.key()
 		s.e.wake = func() { w.after(5*time.Millisecond, s.apply) }
-		s.e.configure(&mnSiteConf{Priv: s.priv, Pub: s.pub, Anchors: conf, Pairs: []mnPairConf{pc}, Local: []netip.Addr{s.addr}}, w.now)
+		s.e.configure(&mnSiteConf{ID: s.id, Priv: s.priv, Pub: s.pub, Anchors: conf, Pairs: []mnPairConf{pc}, Local: []netip.Addr{s.addr}}, w.now)
 		s.tick()
 		s.data()
 	}
@@ -738,3 +738,45 @@ func (w *simWorld) nat(out string) *simNAT { return w.nats[ip(out)] }
 func mustAP(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
 
 func oneNAT(k simNATKind) []simNATKind { return []simNATKind{k} }
+
+type endpointKernel struct {
+	wgDataplane
+	d   wgDeviceState
+	got []wgPeerChange
+}
+
+func (k *endpointKernel) Device(string) (*wgDeviceState, error) { d := k.d; return &d, nil }
+func (k *endpointKernel) Configure(c *wgDeviceChange) error {
+	k.got = append(k.got, c.Peers...)
+	return nil
+}
+
+// Only one site starts the first handshake; a session that exists is moved by both at once.
+func TestWGPunchOneSiteStartsTheHandshake(t *testing.T) {
+	w := newSimWorld(1, oneNAT(simSym), oneNAT(simSym), false, 1)
+	for w.paths() != "relay/relay" {
+		w.run(10 * time.Millisecond)
+	}
+	began := w.now
+	for _, c := range []struct {
+		s     *simSite
+		since time.Duration // of the last handshake; 0: never
+		later time.Duration
+		sets  bool
+	}{{w.a, 0, 0, true}, {w.b, 0, 0, false}, {w.b, time.Hour, 0, false}, {w.b, 0, punchFollow, true}, {w.b, time.Minute, 0, true}} {
+		k := &endpointKernel{d: wgDeviceState{Peers: []wgPeerState{{PublicKey: c.s.peer.pub}}}}
+		if c.since > 0 {
+			k.d.Peers[0].LastHandshake = began.Add(-c.since)
+		}
+		pc := mnPairConf{Device: "wg-RED", Port: simPort, Peer: c.s.peer.id, PeerKey: c.s.peer.pub, PeerPort: simPort}
+		if err := mnApply(k, c.s.e, "wg-RED", []mnPairConf{pc}, 25, began.Add(c.later)); err != nil {
+			t.Fatal(err)
+		}
+		if (len(k.got) == 2) != c.sets {
+			t.Errorf("site %s, handshake %v ago, %v later: %d changes", c.s.name, c.since, c.later, len(k.got))
+		}
+		if c.sets && (*k.got[0].Keepalive != 0 || !k.got[0].Endpoint.IsValid() || *k.got[1].Keepalive != 25) {
+			t.Errorf("%+v", k.got)
+		}
+	}
+}

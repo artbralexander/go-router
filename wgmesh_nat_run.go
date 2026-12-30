@@ -116,28 +116,42 @@ func (s *mnRelayServer) Close() {
 type mnRaw struct {
 	send  func(port uint16, to netip.AddrPort, b []byte) error
 	serve func(input func(port uint16, from netip.AddrPort, b []byte) bool) // until Close
+	// hear names the key IDs of the messages that the socket takes (mnPunch.keyIDs).
+	hear  func(ids []mnKeyID) error
 	Close func()
 }
 
-// mnFilter accepts our messages by the first 32 bits and the length, in the kernel: nothing
-// else that arrives for the router wakes the daemon. ip: the packet begins with its IPv4
+// mnFilterIDs is how many key IDs the filter compares: old kernels limit its size. With more
+// of them it does not look at them.
+const mnFilterIDs = 1000
+
+// mnFilter accepts our messages by the first 32 bits, the length and the first half of the key
+// ID, in the kernel: nothing else that arrives for the router wakes the daemon, and strangers,
+// who cannot know a key ID, cannot fill the socket's buffer. ids nil: any key ID. ip: the packet begins with its IPv4
 // header. Offsets: the UDP length is at 4, the payload at 8.
-func mnFilter(ip bool) [][4]uint32 {
+func mnFilter(ip bool, ids []mnKeyID) [][4]uint32 {
 	var f [][4]uint32
 	ld, ldh := uint32(syscallBPFLdW), uint32(syscallBPFLdH)
 	if ip {
 		f = append(f, [4]uint32{0xb1, 0, 0, 0}) // ldxb 4*([0]&0xf)
 		ld, ldh = 0x40, 0x48                    // [x+k]
 	}
-	return append(f,
+	f = append(f,
 		[4]uint32{ldh, 0, 0, 4},
 		[4]uint32{0x15, 1, 0, 8 + mnRelayLen},
 		[4]uint32{0x15, 0, 4, 8 + mnPingLen},
 		[4]uint32{ld, 0, 0, 8},
 		[4]uint32{0x54, 0, 0, 0xfffffff0},
-		[4]uint32{0x15, 0, 1, 'b'<<24 | 'w'<<16 | 'n'<<8 | 1<<4},
-		[4]uint32{0x06, 0, 0, 0xffff},
+		[4]uint32{0x15, 1, 0, 'b'<<24 | 'w'<<16 | 'n'<<8 | 1<<4},
 		[4]uint32{0x06, 0, 0, 0})
+	if ids == nil || len(ids) > mnFilterIDs {
+		return append(f, [4]uint32{0x06, 0, 0, 0xffff})
+	}
+	f = append(f, [4]uint32{ld, 0, 0, 12})
+	for _, id := range ids {
+		f = append(f, [4]uint32{0x15, 0, 1, binary.BigEndian.Uint32(id[:])}, [4]uint32{0x06, 0, 0, 0xffff})
+	}
+	return append(f, [4]uint32{0x06, 0, 0, 0})
 }
 
 const (
@@ -212,14 +226,17 @@ func mnApply(k wgDataplane, e *mnPunch, device string, pairs []mnPairConf, keepa
 			}
 		}
 	}
-	want := e.endpoints()
+	want := e.endpoints(now)
 	off := 0
 	first, second := &wgDeviceChange{Name: device}, &wgDeviceChange{Name: device}
 	for _, c := range pairs {
 		st, ok := state[c.PeerKey]
-		ep := want[c.key()]
+		ep := want[c.key()].Addr
 		if !ok || c.Device != device || !ep.IsValid() || netip.AddrPortFrom(st.Endpoint.Addr().Unmap(), st.Endpoint.Port()) == ep {
 			continue
+		}
+		if want[c.key()].Wait && now.Sub(st.LastHandshake) > 150*time.Second {
+			continue // no session: the other site starts it
 		}
 		first.Peers = append(first.Peers, wgPeerChange{PublicKey: c.PeerKey, UpdateOnly: true, Endpoint: ep, Keepalive: &off})
 		second.Peers = append(second.Peers, wgPeerChange{PublicKey: c.PeerKey, UpdateOnly: true, Keepalive: &keepalive})

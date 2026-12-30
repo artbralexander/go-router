@@ -10,7 +10,9 @@ export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
 tag=bgp-wgnat-$$-$RANDOM
 trap 'docker rm -f "$tag" >/dev/null 2>&1 || true; docker volume rm "$tag" >/dev/null 2>&1 || true' EXIT
+# the runtime image has no bash; this layer is built once
+image=$(printf 'FROM %s\nRUN apk add --no-cache -q bash\n' "${IMAGE:-bgplab-gorouter}" | docker build -q -)
 docker volume create "$tag" >/dev/null
 docker run --rm --network none -v "$root:/src:ro" -v "$tag:/lab" -w /src -e CGO_ENABLED=0 golang:1.24 go test -c -o /lab/wgnat.test .
 docker run --rm --name "$tag" --privileged --network none -v "$root/lab/wgmesh:/w:ro" -v "$tag:/lab" --entrypoint bash \
-  "${IMAGE:-bgplab-gorouter}" /w/nat-inside.sh "$@"
+  "$image" /w/nat-inside.sh "$@"

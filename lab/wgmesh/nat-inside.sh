@@ -121,21 +121,20 @@ same() {
   link b eth0 192.168.2.10/24 na lanb 192.168.2.1/24
   local iso="" hair=""
   [ "$2" = 0 ] || iso='iifname { "lana", "lanb" } oifname { "lana", "lanb" } ct original ip daddr 192.168.0.0/16 drop;'
-  [ "$1" = 0 ] || hair='ip daddr 198.51.100.1 dnat ip to udp dport map { 34567 : 192.168.1.10 . 51821, 34568 : 192.168.1.10 . 51822, 35567 : 192.168.2.10 . 51821, 35568 : 192.168.2.10 . 51822 };'
+  [ "$1" = 0 ] || hair='iifname { "lana", "lanb" } ip daddr 198.51.100.1 dnat ip to udp dport map { 34567 : 192.168.1.10 . 51821, 34568 : 192.168.1.10 . 51822, 35567 : 192.168.2.10 . 51821, 35568 : 192.168.2.10 . 51822 };'
   n na nft -f - <<X || no "nft same NAT"
 table ip nat {
-  chain pre { type nat hook prerouting priority dstnat; iifname { "lana", "lanb" } $hair }
+  chain pre { type nat hook prerouting priority dstnat; $hair }
   chain post { type nat hook postrouting priority srcnat
     oif wan ip saddr 192.168.1.10 snat ip to 198.51.100.1 : udp sport map { 51821 : 34567, 51822 : 34568 }
     oif wan ip saddr 192.168.2.10 snat ip to 198.51.100.1 : udp sport map { 51821 : 35567, 51822 : 35568 }
     ct status dnat ip saddr 192.168.1.10 snat ip to 198.51.100.1 : udp sport map { 51821 : 34567, 51822 : 34568 }
     ct status dnat ip saddr 192.168.2.10 snat ip to 198.51.100.1 : udp sport map { 51821 : 35567, 51822 : 35568 }
   }
-  chain fwd { type filter hook forward priority 0; $iso }
+  chain forw { type filter hook forward priority 0; $iso }
   chain in { type filter hook input priority 0; iif wan udp dport 1024-65535 drop; iifname { "lana", "lanb" } ip daddr 198.51.100.1 drop; }
 }
 X
-  [ "$1" = 1 ] || n na nft delete chain ip nat pre 2>/dev/null
   avrf=""
   delays
   site a 192.168.1.10 192.168.1.1; site b 192.168.2.10 192.168.2.1
@@ -259,7 +258,7 @@ c_blocked() {
   echo "== UDP between the sites is blocked, then not, then dies =="
   topo eim eim
   n inet nft -f - <<X
-table ip f { chain fwd { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } udp dport 1024-65535 counter drop; } }
+table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } udp dport 1024-65535 counter drop; } }
 X
   expect "eim - eim, UDP blocked" relay
   n inet nft delete table ip f
@@ -269,7 +268,7 @@ X
   local pid=$!
   sleep 5
   n inet nft -f - <<X
-table ip f { chain fwd { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
+table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
 X
   check "back on the relay after the direct path died" await relay 20
   wait $pid
@@ -283,7 +282,7 @@ c_switch() {
   echo "== traffic while the path changes =="
   topo eim eim
   n inet nft -f - <<X
-table ip f { chain fwd { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
+table ip f { chain forw { type filter hook forward priority 0; ip saddr { 198.51.100.1, 203.0.113.1 } ip daddr { 198.51.100.1, 203.0.113.1 } drop; } }
 X
   start; await relay 20
   for i in $(seq 60); do grep -q 'hole punching failed' $S/a.log && break; sleep .2; done

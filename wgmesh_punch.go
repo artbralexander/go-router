@@ -10,6 +10,7 @@ package main
 // sites know that. So a failed attempt costs nothing, and both change at nearly the same time.
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"log/slog"
@@ -64,6 +65,7 @@ type mnPairKey struct {
 }
 
 type mnSiteConf struct {
+	ID        netip.Addr
 	Priv      secretKey
 	Pub       [32]byte
 	Anchors   []mnAnchor
@@ -362,6 +364,17 @@ func (p *punchPair) first() *punchLeg {
 
 func (p *punchPair) running(now time.Time) bool {
 	return p.att != nil && !p.att.alone && now.Before(p.att.end)
+}
+
+// keyIDs are those of the messages that this site takes, for the filter of its socket.
+func (e *mnPunch) keyIDs() (ids []mnKeyID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id := range e.ids {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b mnKeyID) int { return bytes.Compare(a[:], b[:]) })
+	return ids
 }
 
 // input takes a datagram that arrived at the listen port of a device, and tells whether it
@@ -883,20 +896,32 @@ func (p *punchPair) relay(a netip.Addr) bool {
 	return slices.ContainsFunc(p.legs, func(l *punchLeg) bool { return l.anchor.Addr.Addr() == a })
 }
 
-// endpoints says where each peer in the kernel should send; no address: no path yet.
-func (e *mnPunch) endpoints() map[mnPairKey]netip.AddrPort {
+// mnEndpoint is where a peer in the kernel should send; no address: no path yet.
+//
+// Wait: the other site is about to start the handshake, and WireGuard takes the address from
+// that. Both sites get their paths at the same moment. If both then started a handshake, each
+// would give up its own for the other's, and nothing would pass until the next try, 5 seconds
+// later. So the site with the lower ID starts. It matters only without a session.
+type mnEndpoint struct {
+	Addr netip.AddrPort
+	Wait bool
+}
+
+const punchFollow = 2 * time.Second
+
+func (e *mnPunch) endpoints(now time.Time) map[mnPairKey]mnEndpoint {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := map[mnPairKey]netip.AddrPort{}
+	out := map[mnPairKey]mnEndpoint{}
 	for k, p := range e.pairs {
+		ep := mnEndpoint{Wait: p.Peer.Less(e.conf.ID) && now.Sub(p.since) < punchFollow}
 		switch {
 		case p.state == pathDirect:
-			out[k] = p.direct
+			ep.Addr = p.direct
 		case p.state == pathRelay && p.leg != nil:
-			out[k] = p.leg.endpoint()
-		default:
-			out[k] = netip.AddrPort{}
+			ep.Addr = p.leg.endpoint()
 		}
+		out[k] = ep
 	}
 	return out
 }
