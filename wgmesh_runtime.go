@@ -418,7 +418,8 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	}
 	active := map[string]bool{}
 	planned := map[string]bool{}
-	for _, p := range plans {
+	// the control tunnels last: they go where BFD is up in the VRFs' tunnels
+	for _, p := range append(slices.Clone(plans[1:]), plans[0]) {
 		planned[p.name] = true
 		w.apply(p, v, local, key, now, active)
 	}
@@ -548,6 +549,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		wgPathStatus
 	}
 	var rows []*peerRow
+	var pokes [][32]byte
 	for id, q := range p.peers {
 		r := v.sites[id]
 		var remote netip.Addr
@@ -571,20 +573,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 		rows = append(rows, row)
 		active[name] = true
-		if w.choices[name] == nil {
-			w.choices[name] = &wgChoice{}
-		}
-		ch := w.choices[name]
 		state := old[q.PublicKey]
-		ep, up := ch.selectPath(w.cfg.WGMesh, opts, state, now)
-		q.Endpoint = ep
-		if sp := p.spare[id]; sp != nil {
-			sp.Endpoint = ep
-		}
-		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
-		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
-		row.State = "waiting"
-		if p.vrf != "" && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
+		conflict := remote.IsValid() && slices.Contains(lost[id], netip.PrefixFrom(remote, remote.BitLen()))
+		var sense wgSense
+		if p.vrf != "" && !conflict && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
 			k := bfdKey{peer: remote, local: p.address.Addr(), iface: p.name}
 			watch, ok := w.watches[name]
 			if !ok || watch.key != k {
@@ -593,17 +585,32 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 				}
 				w.watches[name] = wgWatch{key: k, cancel: w.b.bfd.Watch(k.peer, k.local, k.iface, false, "", func(bool) { w.signal() })}
 			}
-			if !w.b.bfd.IsUp(k.peer, k.local, k.iface, false) {
-				row.State = "bfd down"
-				up = false
-			}
+			sense.bfd = true
+			sense.up, sense.detect = w.b.bfd.pathState(k)
 		} else if watch, ok := w.watches[name]; ok {
 			watch.cancel()
 			delete(w.watches, name)
 		}
-		if remote.IsValid() && slices.Contains(lost[id], netip.PrefixFrom(remote, remote.BitLen())) {
+		ch, ep, up := wgChoose(w.choices, w.cfg.WGMesh, p.name, id.String(), opts, state, sense, now)
+		if ch.poke {
+			pokes = append(pokes, q.PublicKey)
+			if !ch.probing {
+				slog.Info("wireguard mesh: path changed", "site", id, "device", p.name, "endpoint", ep, "reason", ch.why)
+			}
+		}
+		q.Endpoint = ep
+		if sp := p.spare[id]; sp != nil {
+			sp.Endpoint = ep
+		}
+		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
+		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
+		row.State = "waiting"
+		if sense.bfd && !sense.up {
+			row.State = "bfd down"
+		}
+		if conflict { // BFD would talk to the other site
 			row.State, row.Problem = "address conflict", "another site has the tunnel address "+remote.String()+" too"
-			up = false // BFD would talk to the other site
+			up = false
 		}
 		if outside {
 			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false
@@ -657,6 +664,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			have = wgHas(now)
 		}
 	}
+	w.poke(p, pokes)
 	allowed := map[netip.Prefix]netip.Addr{}
 	for _, row := range rows {
 		q := p.peers[row.id]
@@ -696,6 +704,23 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	}
 	if v := w.vrfs.lookup(p.vrf); v != nil && v.mrib != nil {
 		v.mrib.wgReady(d.Index, allowed)
+	}
+}
+
+// poke makes peers send a keepalive now, over the endpoint they just got: the kernel does so
+// when the interval changes from 0.
+func (w *wgWorker) poke(p *wgPlan, keys [][32]byte) {
+	if len(keys) == 0 {
+		return
+	}
+	off := 0
+	c := &wgDeviceChange{Name: p.name}
+	for _, key := range keys {
+		c.Peers = append(c.Peers, wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &off},
+			wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &p.keepalive})
+	}
+	if err := w.dp.Configure(c); err != nil {
+		w.noteDP(p.name+" keepalive", err)
 	}
 }
 

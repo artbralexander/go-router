@@ -339,7 +339,9 @@ func newWGFailRig(t *testing.T, opts ...func(r *wgFailRig, c *Config)) *wgFailRi
 		}
 	}
 	r.pass(2)
-	r.healthy("at the start", "")
+	if !r.dual { // see wgPathRig
+		r.healthy("at the start", "")
+	}
 	return r
 }
 

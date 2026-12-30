@@ -270,11 +270,15 @@ for another BGP update.
   an interface-only route after WireGuard accepts that prefix. An ordinary
   MPLS VPN neighbor keeps the existing label-based path.
 - Direct IPv6 is preferred over IPv4 when both sites advertise both families.
-  Initial failure triggers fallback after ten seconds. Preferred-path probes
-  run with jitter and either fixed or exponential backoff. A probe uses a
-  two-second window for fresh handshake or receive activity. The default MTU
+  When BFD of a VRF tunnel goes down, the tunnel changes to the other endpoint at
+  once; the control tunnel and tunnels with `no bfd` follow when BFD is up there.
+  A path that never worked is left after ten seconds. Probes of the preferred path
+  run with jitter and either fixed or exponential backoff, first in the control
+  tunnel; a VRF tunnel follows, and stays only if BFD stays up. See
+  [choosing a path](wg-mesh-internals.md#11-choosing-a-path). The default MTU
   is 1420 for IPv4-only sites and 1400 when advertising IPv6.
-- A handshake expires after 180 seconds. With compatible tunnel addresses,
+- Keep BFD on in at least one VRF per pair of sites. Without it a dead path is noticed
+  only when the handshake expires after 180 seconds. With compatible tunnel addresses,
   BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
   VRF and site, especially when customer prefixes overlap. Linux needs
   `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
