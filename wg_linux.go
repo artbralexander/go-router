@@ -21,6 +21,30 @@ type wgKernel struct {
 
 func newWGKernel() (wgDataplane, error) { return newWGKernelAs(wgOwnerAlias) }
 
+// wgFenceMark reads the rules of the mesh's nftables table (wgRulesMark).
+func wgFenceMark() (string, error) {
+	s, err := newNLSockProto(netlinkNetfilter)
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	msgs, err := s.dump(nftMsgGetRule, wgFenceQuery())
+	if errors.Is(err, syscall.ENOENT) {
+		return "", nil // no such table
+	}
+	if err != nil {
+		return "", err
+	}
+	var rules [][]byte
+	for _, m := range msgs {
+		if m.Header.Flags&nlmFDumpIntr != 0 {
+			return "", errors.New("the ruleset changed while it was read")
+		}
+		rules = append(rules, m.Data)
+	}
+	return wgRulesMark(rules)
+}
+
 func newWGKernelAs(alias string) (wgDataplane, error) {
 	rt, err := newNLSock()
 	if err != nil {

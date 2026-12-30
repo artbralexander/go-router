@@ -43,7 +43,8 @@ type wgWorker struct {
 	*wgMesh
 	os       wgOS
 	dp       wgDataplane
-	guard    bool
+	fence    string // the nftables script that is loaded
+	mark     string // the rules the kernel made of it (wgOS.fenceMark); "" = not known
 	devices  map[string]int
 	routes   map[wgTunnelRoute]bool
 	choices  map[string]*wgChoice
@@ -225,6 +226,35 @@ func wgFence(id netip.Addr, vrfs []VRFConfig) string {
 	return b.String() + "}\n"
 }
 
+// keepFence loads the nftables table when the configuration wants another one, and when
+// somebody has deleted or changed it. The script replaces the table in one transaction, so
+// that wg-ctl is never without its rules, and a script that nft refuses leaves the old ones.
+// Without a table nothing starts; what runs already goes on, and each pass tries again.
+func (w *wgWorker) keepFence() error {
+	want := wgFence(w.id, w.cfg.VRFs)
+	if w.fence == want {
+		mark, err := w.sys().fenceMark()
+		if err != nil || mark == w.mark && mark != "" {
+			return nil // as it should be, or nothing is known about it
+		}
+		if mark != "" && w.mark == "" {
+			w.mark = mark // it could not be read after it was loaded
+			return nil
+		}
+		w.note("nftables", errors.New("somebody has changed or deleted the table inet bgprouter_wg, loading it again"))
+	}
+	if err := w.sys().run(want, "nft", "-f", "-"); err != nil {
+		if w.fence == "" {
+			return err
+		}
+		w.note("nftables", err)
+		return nil
+	}
+	w.fence = want
+	w.mark, _ = w.sys().fenceMark()
+	return nil
+}
+
 // cleanup removes everything the worker made. What cannot be removed stays in devices, and the
 // next pass tries again.
 func (w *wgWorker) cleanup() {
@@ -247,11 +277,11 @@ func (w *wgWorker) cleanup() {
 		w.dp.Close()
 		w.dp = nil
 	}
-	if w.guard && len(w.devices) == 0 {
+	if w.fence != "" && len(w.devices) == 0 {
 		if err := w.sys().run("", "nft", "delete", "table", "inet", "bgprouter_wg"); err != nil {
 			slog.Warn("wireguard mesh: nftables table not removed", "err", err)
 		}
-		w.guard = false
+		w.fence, w.mark = "", ""
 	}
 	w.last = nil
 	clear(w.routes)
@@ -370,11 +400,8 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 			w.note("netlink", err)
 		}
 	}
-	if !w.guard {
-		if err := w.sys().run(wgFence(w.id, w.cfg.VRFs), "nft", "-f", "-"); err != nil {
-			return err
-		}
-		w.guard = true
+	if err := w.keepFence(); err != nil {
+		return err
 	}
 	v.sites = w.exchange(local, now)
 	if err := w.saveCache(cachePath, now); err != nil {

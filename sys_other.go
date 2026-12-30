@@ -95,6 +95,7 @@ func openISISSocket(ifc *ifaceInfo) (frameConn, error) { return nil, errNotLinux
 func newEVPNDataplane() (evpnDataplane, error)  { return nil, errNotLinux }
 func newWGKernel() (wgDataplane, error)         { return nil, errNotLinux }
 func newWGKernelAs(string) (wgDataplane, error) { return nil, errNotLinux }
+func wgFenceMark() (string, error)              { return "", errNotLinux }
 
 func listenUDPDevice(ifname string, port int) (net.PacketConn, error) { return nil, errNotLinux }
 func listenDHCPClient4(string) (net.PacketConn, error)                { return nil, errNotLinux }
