@@ -274,7 +274,7 @@ func (c *Config) validateWGMesh() error {
 	if m.RotationDelay < 0 || m.RotationDelay > 7*86400 {
 		return e("rotation-delay must be 1-604800 seconds")
 	}
-	if (m.NextIdentityKey == "") != (m.NextCertificate == "") {
+	if (m.NextIdentityKey == "") != (m.NextCertificate == "") && m.SharedSecretKey == "" { // the shared secret issues it
 		return e("next-identity key and next-certificate go together")
 	}
 	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
@@ -388,7 +388,7 @@ func (c *Config) validateWGMesh() error {
 		}
 	}
 	if m.SharedSecretKey != "" && (len(m.TrustRoots) > 0 || m.SigningKey != "" || m.Certificate != "" || m.NextCertificate != "") {
-		return e("shared-secret replaces trust root-key, signing key and certificate: remove them")
+		return e("shared-secret replaces trust root-key, signing key, certificate and next-certificate: remove them")
 	}
 	for _, r := range m.TrustRoots {
 		if !validB64Key(r) {
