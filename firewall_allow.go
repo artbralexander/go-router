@@ -100,6 +100,9 @@ func (a *allowList) bgp() {
 		}
 	}
 	for _, n := range neighbors {
+		if e := b.effective(n); e.meshPeer() {
+			continue // only inside wg-ctl: wireguard()
+		}
 		if n.Interface { // bgp_unnum.go; router discovery is ICMPv6, accepted above
 			m := a.ifaces([]string{n.Address}) + "ip6 saddr fe80::/10 ip6 daddr fe80::/10 "
 			a.add("bgp interface neighbor", "%stcp dport %s", m, port)
@@ -116,6 +119,9 @@ func (a *allowList) bgp() {
 		}
 	}
 	for _, r := range b.ListenRanges {
+		if e := b.effective(NeighborConfig{PeerGroup: r.PeerGroup}); e.meshPeer() {
+			continue
+		}
 		if m, ok := fromPeer(r.Prefix); ok {
 			a.add("bgp listen range", "%stcp dport %s", m, port)
 		}
@@ -444,6 +450,9 @@ func (a *allowList) wireguard() {
 		return
 	}
 	a.add("wireguard mesh", "udp dport %d", m.listenPort())
+	if m.role() == wgRoleAnchor {
+		a.add("wireguard mesh enrollment", "udp dport %d", m.enrollPort())
+	}
 	inside := []string{nftQuote("wg-ctl")}
 	for _, v := range a.c.VRFs {
 		if v.WG != nil {

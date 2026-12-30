@@ -73,6 +73,9 @@ func validateWireGuard(c *Config) error {
 	ports := map[int]string{} // UDP ports in use
 	if m := c.WGMesh; m != nil {
 		ports[m.listenPort()] = "wireguard mesh"
+		if m.EnrollPort != 0 && m.role() == wgRoleAnchor {
+			ports[m.EnrollPort] = "wireguard mesh enrollment"
+		}
 	}
 	for _, v := range c.VRFs {
 		if v.WG != nil && v.WG.ListenPort != 0 {

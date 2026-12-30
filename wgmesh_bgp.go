@@ -17,11 +17,16 @@ import (
 func (n *NeighborConfig) discovery() bool { return len(n.WGDiscovery) > 0 }
 func (n *NeighborConfig) overlay() bool   { return n.WGOverlay || len(n.WGVPN) > 0 }
 func (n *NeighborConfig) meshPeer() bool  { return n.discovery() || n.overlay() }
+
+// idleDiscovery is a neighbor of the time when discovery had its own session outside of
+// WireGuard. No such session is made (wgMeshWarnings).
+func (n *NeighborConfig) idleDiscovery() bool { return n.discovery() && !n.WGOverlay }
+
 func (n *NeighborConfig) vpnFamily(f afiSafi) bool {
 	return n.WGOverlay && isVPN(f) && contains(n.WGVPN, f.String())
 }
 func (n *NeighborConfig) discoveryFamily(f afiSafi) bool {
-	return (f == famIPv4 || f == famIPv6) && contains(n.WGDiscovery, strings.TrimSuffix(f.String(), "-unicast"))
+	return n.WGOverlay && (f == famIPv4 || f == famIPv6) && contains(n.WGDiscovery, strings.TrimSuffix(f.String(), "-unicast"))
 }
 
 type wgVersion struct {

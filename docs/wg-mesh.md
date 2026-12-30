@@ -119,14 +119,38 @@ need the spokes' `anchor ... key` to bootstrap.
 
 ## Configure the routers
 
-Use reachable underlay addresses and put each site ID on a local loopback
-before starting the daemon. Use distinct UDP ports for the control and VRF
-devices. Allow BGP and the chosen WireGuard UDP ports between the participating
-hosts. The example assumes TCP 179, IPv4 site IDs and directly reachable
-endpoints. Substitute your addresses and base64 public keys.
+No BGP of the mesh crosses the Internet in clear. A spoke knows an anchor's address and
+WireGuard key from its `anchor` line. It sends the anchor its certificate in one encrypted UDP
+datagram (the **enrollment**); the anchor checks it, lets the spoke's key into its control
+tunnel `wg-ctl` and answers with its own certificate. Everything else runs inside that tunnel,
+over one BGP session per spoke and anchor.
 
-Spoke B uses this local configuration together with the
-[BGP session example](configuration.md#bgp-sessions-for-the-mesh).
+**There are no BGP neighbors to configure.** The anchor makes the session to each enrolled site,
+and the spoke the one to each of its anchors, with the site ID and the AS of the certificates.
+`router bgp ASN` is all that both ends need for the mesh.
+
+The certificate names the site ID and the AS, so both must match the configuration. Use distinct
+UDP ports for the control tunnel, the enrollment and each VRF. Substitute your addresses and
+base64 public keys.
+
+An anchor needs an address that does not change, and these open ports: UDP 51819 for enrollment
+and UDP 51820 for `wg-ctl`. Its whole configuration is:
+
+```
+router-id 10.255.0.1
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.1
+ role anchor
+ endpoint advertise ipv4 static 192.0.2.1
+ trust root-key ROOT_PUBLIC
+!
+router bgp 4200000001
+```
+
+A spoke with one VRF:
 
 ```
 router-id 10.255.0.2
@@ -135,11 +159,10 @@ wireguard mesh
  signing key SIGN
  certificate SITE
  site-id 10.255.0.2
- role spoke
  source-interface GigabitEthernet0/0/0
  endpoint advertise ipv4 dynamic
- trust root-key ROOT_PUBLIC
  anchor 192.0.2.1 port 51820 key ANCHOR_WG_PUBLIC
+ trust root-key ROOT_PUBLIC
 !
 vrf definition red
  rd 10.255.0.2:100
@@ -154,57 +177,97 @@ router bgp 4200000002
  exit-address-family
 ```
 
+Put the customer network in the named VRF and use the usual VRF BGP network or redistribution
+commands. For another spoke change the site ID, ASN, RD, tunnel address and customer network, and
+keep the shared route target. An overlay VRF name must fit after the `wg-` prefix in 15 bytes. The
+name `ctl` is reserved.
+
 Interface names follow `service interface-naming`: the VM image uses the Cisco spelling
 (`GigabitEthernet0/0/0`), a plain Linux install uses `eth0`. Both are accepted as input either
 way, and `source-interface` looks the address up on the kernel device.
 
-Put the customer network in the named VRF and use the usual VRF BGP
-network or redistribution commands. For another spoke change the site ID,
-ASN, RD, tunnel address and local customer network. Keep the shared RT.
-An overlay VRF name must fit after the `wg-` prefix in 15 bytes. The name
-`ctl` is reserved.
+The site ID needs no interface: when no interface has it, the mesh puts it on `wg-ctl` and takes it
+back when it stops, or when another interface gets it. An address that you configured on a loopback
+stays as it is. Prefer a loopback on a full router, whose site ID also serves other purposes: the
+address then stays while the mesh is off.
 
-The corresponding anchor uses the following configuration. Narrow the
-discovery listen range to your underlay. The VPN range must cover spoke
-loopbacks. For overlapping ranges the longest prefix wins.
+| Command | Meaning |
+|---|---|
+| `enrollment port N` | The UDP port an anchor takes enrollments on (default 51819). |
+| `anchor ADDR port P key K enrollment-port N` | The same port, as the spoke sees it. |
+| `endpoint advertise ipv4 nat` (or `ipv6`) | The site is behind NAT: see below. |
+| `discovery-only` | The sessions between this router and its anchors, or its sites, carry only sites, no VPN routes. |
+
+### An anchor for discovery only
+
+By default an anchor also passes the VPN routes on, as a route server. With `discovery-only` on the
+anchor (or on both ends) its sessions carry only the signed site advertisements, and the sites
+exchange their VPN routes over [direct sessions](#direct-sessions-between-sites). Every spoke then
+needs `direct-peering`:
 
 ```
-router-id 10.255.0.1
+! anchor
 wireguard mesh
- local-identity key WG
- signing key SIGN
- certificate SITE
- site-id 10.255.0.1
  role anchor
- endpoint advertise ipv4 static 192.0.2.1
- trust root-key ROOT_PUBLIC
-!
-router bgp 4200000001
- bgp listen range 192.0.2.0/24 peer-group DISC
- bgp listen range 10.255.0.0/24 peer-group VPN
- neighbor DISC peer-group
- neighbor DISC remote-as external
- neighbor DISC route-server-client
- neighbor DISC ebgp-multihop 255
- neighbor VPN peer-group
- neighbor VPN remote-as external
- neighbor VPN route-server-client
- neighbor VPN transport overlay
- neighbor VPN update-source Loopback0
- neighbor VPN ebgp-multihop 2
+ discovery-only
+! every spoke
+wireguard mesh
+ direct-peering
+```
+
+An anchor needs no VRF, no interface configuration and no other protocol.
+[What it changes on its host](wg-mesh-internals.md#what-an-anchor-changes-on-its-host) is listed in
+the reference.
+
+### Several anchors
+
+Give a spoke one `anchor` line per anchor. It enrolls with all of them and keeps a session to each.
+Anchors that should tell each other about their sites list each other with `anchor` lines too. An
+anchor with two addresses (IPv4 and IPv6) gets two lines with the same key: the spoke tries them in
+turn and keeps one tunnel.
+
+### A site behind NAT
+
+A site without a public address of its own says so:
+
+```
+wireguard mesh
+ endpoint advertise ipv4 nat
+```
+
+It enrolls, keeps its session to the anchors and calls the sites that have a public endpoint; those
+learn its address from its packets, also after it changes. Two sites that are both behind NAT have
+**no direct path**: they know each other's routes and do not use them. `show wireguard mesh paths`
+says `no direct path: both sites are behind NAT`. There is no hole punching and no relay. An anchor
+cannot be behind NAT.
+
+### Explicit neighbors
+
+A `neighbor` line for the site ID of an anchor or a site, or a `bgp listen range` with a peer group
+that has `transport overlay`, takes the place of the automatic session. Use it for a timer, a
+description or a policy; it must then say everything itself. On a spoke:
+
+```
+router bgp 4200000002
+ neighbor 10.255.0.1 remote-as external
+ neighbor 10.255.0.1 route-server
+ neighbor 10.255.0.1 transport overlay
  address-family ipv4 unicast
-  neighbor DISC activate
-  neighbor DISC tunnel-encapsulation wireguard send receive
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 tunnel-encapsulation wireguard send receive
  exit-address-family
  address-family vpnv4
-  neighbor VPN activate
-  neighbor VPN next-hop wireguard-overlay
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 next-hop wireguard-overlay
  exit-address-family
  address-family vpnv6
-  neighbor VPN activate
-  neighbor VPN next-hop wireguard-overlay
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 next-hop wireguard-overlay
  exit-address-family
 ```
+
+On an anchor use `route-server-client` instead of `route-server`. With IPv6 site IDs, discovery is in
+`address-family ipv6 unicast`.
 
 ### Underlay in a VRF
 

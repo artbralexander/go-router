@@ -344,7 +344,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 		}
 		return n
 	})
-	if !ok {
+	if !ok || cfg.idleDiscovery() {
 		return nil
 	}
 	if cfg.Port == 0 {
@@ -644,7 +644,7 @@ func (p *Peer) holdOff(d time.Duration) {
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily || p.cfg.idleDiscovery()
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
