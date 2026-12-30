@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -542,10 +543,18 @@ func TestWGMeshAnchorRestart(t *testing.T) {
 	b.lan("10.44.2.0/24")
 	routes := func() bool { return c.forwards("10.44.2.0/24", b) }
 	w.wait("the customer network", routes)
-	for _, files := range []bool{true, false} {
+	for _, files := range []string{"all", "no wg-enroll.json", "none"} {
 		a.halt(true)
 		w.wait("the route to go", func() bool { return !routes() })
-		if !files {
+		switch files {
+		case "no wg-enroll.json":
+			if _, err := os.Stat(filepath.Join(a.dir, "wg-site-cache.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(a.dir, "wg-enroll.json")); err != nil {
+				t.Fatal(err)
+			}
+		case "none":
 			a.keys = &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
 			priv, pub := enKey(1)
 			cert := testCert(a.name, pub, testKey(101), certRoleAnchor, "65000:100")
@@ -558,9 +567,36 @@ func TestWGMeshAnchorRestart(t *testing.T) {
 		}
 		a.boot()
 		start := time.Now()
-		w.wait(fmt.Sprintf("the customer network again (files kept: %v)", files), routes)
-		t.Logf("files kept %v: back after %v", files, time.Since(start).Round(100*time.Millisecond))
+		w.wait(fmt.Sprintf("the customer network again (files kept: %s)", files), routes)
+		t.Logf("files kept %s: back after %v", files, time.Since(start).Round(100*time.Millisecond))
 	}
+}
+
+// "clear wireguard mesh enrollment" on a site that works: its session ends and comes back.
+func TestWGMeshClearEnrollment(t *testing.T) {
+	t.Parallel()
+	w := newMeshWorld(t)
+	a := w.node(1, meshAnchorText).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine()).boot()
+	c := w.node(3, meshSpokeText, a.anchorLine()).boot()
+	b.lan("10.44.2.0/24")
+	routes := func() bool { return c.forwards("10.44.2.0/24", b) }
+	w.wait("the customer network", routes)
+	at := func() (t time.Time) {
+		for _, s := range a.m.enroll.status(time.Now()).Sites {
+			if s.Site == b.name {
+				t = s.Enrolled
+			}
+		}
+		return t
+	}
+	was := at()
+	if !a.m.enroll.forgetSite(b.id) {
+		t.Fatal("nothing to forget")
+	}
+	start := time.Now()
+	w.wait("the site to enroll again", func() bool { return at().After(was) && slices.Contains(a.sessions(), b.name) && routes() })
+	t.Logf("back after %v", time.Since(start).Round(100*time.Millisecond))
 }
 
 // A discovery-only anchor passes no VPN routes on: the spokes exchange them directly, and one

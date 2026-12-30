@@ -61,12 +61,18 @@ type enNode struct {
 	offset  time.Duration // its clock is wrong by this
 	down    bool
 	replies int
+	noBGP   bool                    // its BGP makes no sessions
+	cache   map[netip.Addr][32]byte // its site cache: peers of sites that may not be enrolled
+	renewed map[netip.Addr]uint64
 }
 
 type enPeer struct {
 	enrolledPeer
-	hs time.Time
-	rx uint64
+	hs, heard time.Time
+	shake     int // the number of the handshake
+	rx        uint64
+	calls     int
+	up        bool // a BGP session
 }
 
 type enPacket struct {
@@ -84,7 +90,9 @@ type enWorld struct {
 	queue []enPacket
 	log   []enPacket // every request that reached somebody
 	sent  int
-	root  ed25519.PrivateKey
+	// shakes counts the handshakes
+	shakes int
+	root   ed25519.PrivateKey
 }
 
 func newEnWorld(t *testing.T) *enWorld {
@@ -122,6 +130,7 @@ func (x *enNode) clock() time.Time { return x.w.now.Add(x.offset) }
 // boot starts the process anew: only the disk stays.
 func (x *enNode) boot() {
 	x.e, x.peers, x.down = newWGEnroll(), map[netip.Addr]*enPeer{}, false
+	x.renewed = map[netip.Addr]uint64{}
 	x.e.rnd = x.w.rnd.Float64
 	x.e.send = func(to enrollFrom, msg []byte) {
 		x.replies++
@@ -199,18 +208,33 @@ func (w *enWorld) run(d time.Duration) {
 	}
 }
 
-// work is the part of the worker and of WireGuard.
+// work is the part of the worker, of WireGuard and of BGP.
 func (x *enNode) work() {
 	c := x.conf
 	x.e.configure(&c, x.clock())
-	want := x.e.peers()
+	enrolled := x.e.peers()
+	want := map[netip.Addr]enrolledPeer{}
+	for id, key := range x.cache {
+		want[id] = enrolledPeer{Key: key} // the worker makes peers of all sites that it knows
+	}
+	for id, p := range enrolled {
+		want[id] = p
+	}
 	for id, p := range want {
-		if o := x.peers[id]; o == nil || o.Renew != p.Renew || o.Key != p.Key {
-			x.peers[id] = &enPeer{enrolledPeer: p}
-		} else {
-			o.enrolledPeer = p
+		o := x.peers[id]
+		_, known := enrolled[id]
+		renew := o != nil && known && x.renewed[id] != p.Renew && x.w.now.Sub(o.hs) >= 10*time.Second
+		if o == nil || renew || o.Key != p.Key {
+			o = &enPeer{heard: x.w.now}
+			x.peers[id] = o
 		}
-		x.e.installed(id, p.Renew)
+		o.enrolledPeer = p
+		if known {
+			x.renewed[id] = p.Renew
+			x.e.installed(id, p.Renew, !o.hs.IsZero() && x.w.now.Sub(o.hs) < wgFresh)
+		} else {
+			delete(x.renewed, id)
+		}
 	}
 	for id := range x.peers {
 		if _, ok := want[id]; !ok {
@@ -221,16 +245,32 @@ func (x *enNode) work() {
 		if p.Client {
 			if a := x.w.at(p.Endpoint.Addr()); a != nil && a.conf.Pub == p.Key {
 				if q := a.peers[x.conf.ID]; q != nil && q.Key == x.conf.Pub {
-					// WireGuard: a peer made anew needs a handshake, which the other end takes
-					if x.w.now.Sub(p.hs) > 120*time.Second || q.hs.IsZero() {
-						p.hs, q.hs = x.clock(), a.clock()
+					// WireGuard: a handshake when it has no key, when the key is old, or when
+					// nothing came back for 15 seconds. The other end takes it if it has the peer.
+					if p.hs.IsZero() || x.w.now.Sub(p.hs) > 120*time.Second || x.w.now.Sub(p.heard) > 15*time.Second {
+						x.w.shakes++
+						p.shake, q.shake = x.w.shakes, x.w.shakes
+						p.hs, q.hs = x.w.now, x.w.now
 					}
-					p.rx++
-					q.rx++
+					if p.shake == q.shake {
+						p.rx, q.rx = p.rx+1, q.rx+1
+						p.heard, q.heard = x.w.now, x.w.now
+					}
 				}
 			}
 		}
-		x.e.tunnel(id, p.Key, p.hs, p.rx, x.tunnelUp(id), x.clock())
+		up := x.talks(id)
+		if !up {
+			p.calls = 0
+		} else if p.calls++; p.calls < 5 {
+			up = false // a session takes a moment
+		}
+		p.up = up
+		var hs time.Time
+		if !p.hs.IsZero() {
+			hs = p.hs.Add(x.offset)
+		}
+		x.e.tunnel(id, p.Key, hs, p.rx, up, x.clock())
 	}
 	x.e.tick(x.clock())
 	if f := x.e.file(false); f != nil {
@@ -238,19 +278,54 @@ func (x *enNode) work() {
 	}
 }
 
-// tunnelUp: both ends have each other and a handshake.
-func (x *enNode) tunnelUp(id netip.Addr) bool {
-	p := x.peers[id]
-	if p == nil || p.hs.IsZero() {
-		return false
-	}
+// other is the router with a site ID, if it runs.
+func (x *enNode) other(id netip.Addr) *enNode {
 	for _, y := range x.w.nodes {
 		if y.conf.ID == id && !y.down {
-			q := y.peers[x.conf.ID]
-			return q != nil && !q.hs.IsZero() && q.Key == x.conf.Pub && p.Key == y.conf.Pub
+			return y
 		}
 	}
-	return false
+	return nil
+}
+
+// tunnelUp: both ends have each other, and the keys of the same handshake.
+func (x *enNode) tunnelUp(id netip.Addr) bool {
+	p, y := x.peers[id], x.other(id)
+	if p == nil || y == nil || p.hs.IsZero() {
+		return false
+	}
+	q := y.peers[x.conf.ID]
+	return q != nil && q.shake == p.shake && q.Key == x.conf.Pub && p.Key == y.conf.Pub
+}
+
+// talks: BGP can have a session. Both ends must have the neighbor, which follows from the
+// enrollment and not from the peer in WireGuard.
+func (x *enNode) talks(id netip.Addr) bool {
+	if !x.tunnelUp(id) || x.noBGP {
+		return false
+	}
+	y := x.other(id)
+	_, here := x.e.peers()[id]
+	_, there := y.e.peers()[x.conf.ID]
+	return here && there && !y.noBGP
+}
+
+func (x *enNode) sessionWith(y *enNode) bool {
+	p := x.peers[y.conf.ID]
+	return p != nil && p.up
+}
+
+// wantSession waits for the session and returns how long it took.
+func (w *enWorld) wantSession(x, y *enNode, most time.Duration) time.Duration {
+	w.t.Helper()
+	start := w.now
+	for !x.sessionWith(y) || !y.sessionWith(x) {
+		if w.now.Sub(start) > most {
+			w.t.Fatalf("%s: no session with %s after %v: %+v", x.name, y.name, most, x.e.anchors[0])
+		}
+		w.run(100 * time.Millisecond)
+	}
+	return w.now.Sub(start)
 }
 
 func (w *enWorld) wantUp(x *enNode, anchors ...*enNode) {
@@ -344,6 +419,125 @@ func TestEnrollRestarts(t *testing.T) {
 	w.wantUp(s, a)
 }
 
+// An anchor that has lost its state but not its site cache has peers for its sites, which
+// complete a handshake with it at once, and no BGP neighbors for them.
+func TestEnrollAnchorLostState(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cache, polite bool
+		away          time.Duration
+	}{
+		{"cache kept", true, true, 3 * time.Second},
+		{"cache kept, away for minutes", true, true, 4 * time.Minute},
+		{"cache kept, crashed", true, false, 3 * time.Second},
+		{"cache lost", false, true, 3 * time.Second},
+		{"cache lost, away for minutes", false, true, 4 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newEnWorld(t)
+			a := w.node(1, certRoleAnchor)
+			s := w.node(2, certRoleSpoke, a)
+			w.run(2 * time.Minute)
+			w.wantSession(s, a, 0)
+			a.disk, a.cache = nil, nil
+			if tc.cache {
+				a.cache = map[netip.Addr][32]byte{s.conf.ID: s.conf.Pub}
+			}
+			if tc.polite {
+				a.down = true
+				w.run(tc.away)
+			}
+			a.boot()
+			took := w.wantSession(s, a, 40*time.Second)
+			t.Logf("a session after %v", took)
+			if tc.away < time.Minute && took > 12*time.Second {
+				t.Errorf("the session took %v", took)
+			}
+			n, shakes := w.sent, w.shakes
+			w.run(10 * time.Minute)
+			if w.sent != n || w.shakes-shakes > 6 {
+				t.Errorf("then %d requests and %d handshakes in ten minutes", w.sent-n, w.shakes-shakes)
+			}
+		})
+	}
+}
+
+// "clear wireguard mesh enrollment" of a site that works: it is back within seconds.
+func TestEnrollClearLiveSite(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		w := newEnWorld(t)
+		a := w.node(1, certRoleAnchor)
+		s := w.node(2, certRoleSpoke, a)
+		w.run(90 * time.Second)
+		w.wantSession(s, a, 0)
+		if cached {
+			a.cache = map[netip.Addr][32]byte{s.conf.ID: s.conf.Pub}
+		}
+		n, shakes := w.sent, w.shakes
+		a.e.forgetSite(s.conf.ID)
+		w.run(200 * time.Millisecond)
+		took := w.wantSession(s, a, 5*time.Second)
+		t.Logf("cached %v: a session after %v, %d requests", cached, took, w.sent-n)
+		if cached && w.shakes != shakes {
+			t.Error("the tunnel was made anew although the anchor still had it")
+		}
+	}
+}
+
+// A session that is held down for another reason costs the anchor little, and the tunnel is
+// not touched. When it may come up again, it does.
+func TestEnrollNoSession(t *testing.T) {
+	for _, flaps := range []bool{false, true} {
+		w := newEnWorld(t)
+		a := w.node(1, certRoleAnchor)
+		var spokes []*enNode
+		for n := byte(10); n < 15; n++ {
+			spokes = append(spokes, w.node(n, certRoleSpoke, a))
+		}
+		w.run(2 * time.Minute)
+		n, shakes := w.sent, w.shakes
+		renewed := map[netip.Addr]uint64{}
+		for id, p := range a.e.peers() {
+			renewed[id] = p.Renew
+		}
+		a.noBGP = true
+		for range 60 {
+			if flaps {
+				a.noBGP = !a.noBGP
+			}
+			w.run(10 * time.Second)
+		}
+		sent, shakes := w.sent-n, w.shakes-shakes
+		t.Logf("flaps %v: %d requests and %d handshakes of %d sites in ten minutes", flaps, sent, shakes, len(spokes))
+		if sent > 10*len(spokes) || sent == 0 || shakes > 6*len(spokes) {
+			t.Errorf("flaps %v: %d requests, %d handshakes", flaps, sent, shakes)
+		}
+		for id, p := range a.e.peers() {
+			if p.Renew != renewed[id] {
+				t.Errorf("flaps %v: the peer %v was made anew", flaps, id)
+			}
+		}
+		for _, s := range spokes {
+			if st := s.e.status(w.now).Anchors[0]; !flaps && (st.State != "enrolled" || !strings.Contains(st.Reason, "no BGP session")) {
+				t.Errorf("status: %+v", st)
+			}
+			w.wantUp(s, a)
+		}
+		a.noBGP = false
+		w.run(time.Second)
+		for _, s := range spokes {
+			w.wantSession(s, a, time.Second)
+		}
+		// an anchor that forgets its sites while no session is there to tell: the next request heals
+		w.run(2 * time.Minute)
+		a.noBGP = true
+		w.run(time.Minute)
+		a.noBGP, a.disk = false, nil
+		a.boot()
+		w.wantSession(spokes[0], a, 90*time.Second)
+	}
+}
+
 func TestEnrollReplaysChangeNothing(t *testing.T) {
 	w := newEnWorld(t)
 	a := w.node(1, certRoleAnchor)
@@ -370,7 +564,7 @@ func TestEnrollReplaysChangeNothing(t *testing.T) {
 			w.now = w.now.Add(time.Second)
 		}
 		for id := range a.e.peers() {
-			a.e.installed(id, a.e.peers()[id].Renew)
+			a.e.installed(id, a.e.peers()[id].Renew, true)
 		}
 		after, _ := json.Marshal(a.e.file(true))
 		if !bytes.Equal(before, after) || a.replies != replies || fmt.Sprint(had) != fmt.Sprint(a.e.peers()) {

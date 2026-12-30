@@ -152,7 +152,10 @@ func (e *wgEnroll) status(now time.Time) *wgEnrollStatus {
 		}
 		row.Line = a.lineText()
 		switch {
-		case !a.needs(now):
+		case !a.Heard && !a.down(now):
+			if !a.session && row.Reason == "" {
+				row.Reason = "the tunnel is up, but there is no BGP session with the anchor"
+			}
 			row.State = "enrolled"
 		case a.cert != nil:
 			row.State = "enrolling again"
@@ -255,7 +258,9 @@ func (c *cliCtx) showWGEnrollment(e *wgEnrollStatus, warnings []string) {
 			if a.Line != "" {
 				fmt.Fprintf(c.out, "    Note: %s\n", a.Line)
 			}
-			if a.Reason != "" {
+			if a.Reason != "" && a.Tries == 0 {
+				fmt.Fprintf(c.out, "    %s\n", a.Reason)
+			} else if a.Reason != "" {
 				fmt.Fprintf(c.out, "    %s (try %d)\n", a.Reason, a.Tries)
 			}
 		}
@@ -348,6 +353,7 @@ func (w *wgWorker) enrollPass(v *wgView, local *wgSiteAdvert, key *secretKey, no
 	}
 	w.followSites(v.sites, w.enroll.peers(), now)
 	w.enrolled = w.enroll.peers()
+	w.callAnswered()
 	v.pins = w.enroll.pins()
 	v.noRoutes = w.noVPNRoutes(w.enrolled)
 	if v.noRoutes != "" && v.noRoutes != w.view.Load().noRoutes {
@@ -491,17 +497,31 @@ func (wgSystem) elsewhere(id netip.Addr) (bool, error) {
 	return false, nil
 }
 
+// callAnswered starts the sessions with the anchors that have just answered: they know us now.
+func (w *wgWorker) callAnswered() {
+	for id, p := range w.enrolled {
+		if p.Client && !w.called[id].Equal(p.Since) {
+			w.called[id] = p.Since
+			w.callNow(id)
+		}
+	}
+}
+
+// callNow makes a neighbor that waits for its next attempt to connect try at once.
+func (m *wgMesh) callNow(id netip.Addr) {
+	if p := m.b.peerMap()[id]; p != nil && p.cfg.overlay() {
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // callNew makes the sessions with sites whose tunnel has just come up start now.
 func (m *wgMesh) callNew(old, v *wgView) {
 	for id := range v.control {
-		if old.control[id] != 0 {
-			continue
-		}
-		if p := m.b.peerMap()[id]; p != nil && p.cfg.overlay() {
-			select {
-			case p.kick <- struct{}{}:
-			default:
-			}
+		if old.control[id] == 0 {
+			m.callNow(id)
 		}
 	}
 }

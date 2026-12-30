@@ -206,7 +206,9 @@ certificate below about 70 route targets, or it does not fit the enrollment data
 `mesh cert issue` refuses a larger one.
 
 An anchor that restarts knows its enrolled sites from `wg-enroll.json`. If that file is lost, the
-sites notice that their session is gone and enroll again within seconds.
+sites notice that their session is gone and enroll again within seconds of its return, also when the anchor still has its
+site cache and so their tunnels. (After a long absence it can take up to half a minute: sites ask at a slower pace then.)
+`clear wireguard mesh enrollment` on a site that works does the same: its session ends and is back within seconds.
 
 **Clocks.** The anchor takes only requests that are newer than the last one of the same site. A site
 remembers the last time it used in its own `wg-enroll.json`, so a clock that goes back does no harm.
