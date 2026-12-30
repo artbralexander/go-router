@@ -860,6 +860,9 @@ func TestEnrollStolenOldKey(t *testing.T) {
 		"another anchor's":      other.conf.Cert,
 	} {
 		x := thief(cert)
+		if name == "another anchor's" {
+			x.conf.ASN = other.conf.ASN
+		}
 		w.run(time.Minute)
 		if x.e.counts["accepted"] == 0 {
 			t.Fatalf("%s: the spoke has not asked", name)
@@ -984,6 +987,7 @@ func TestEnrollThiefNamesAnotherAnchor(t *testing.T) {
 	s := w.node(2, certRoleSpoke, a, other)
 	other.down = true
 	x := a.thiefOf(old, other.conf.Cert)
+	x.conf.ASN = other.conf.ASN
 	w.run(time.Minute)
 	if r := s.e.anchors[0]; r.ID != other.conf.ID || !r.Heard || r.Was.IsValid() {
 		t.Fatalf("the test needs the thief's answer: %+v", r)

@@ -107,6 +107,7 @@ const ctQuery = "family proto address source destination port sport dport zone n
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
 	"session":        "Number of a NETCONF session (show netconf-yang sessions), or local ID of an L2TP session in its tunnel",
+	"site":           "Site ID of the WireGuard mesh, an address",
 	"remote":         "Address of the peer",
 	"address":        "Address",
 	"af":             "Address family: ipv4 or ipv6; without it both",
@@ -378,7 +379,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/wireguard/keys":            {Sum: "Generate a key (empty body) or import one", Query: "name! kind", Body: "pem", Out: storedKey{}},
 	"DELETE /api/wireguard/keys":          {Sum: "Remove a key", Query: "name!", Out: json.RawMessage{}},
 	"GET /api/wgmesh/status":              {Sum: "WireGuard mesh: this site", Out: wgLocalStatus{}},
-	"POST /api/wgmesh/enrollment/clear":   {Sum: "WireGuard mesh: forget a site's enrollment", Query: "site", Out: apiCleared{}},
+	"POST /api/wgmesh/enrollment/clear":   {Sum: "WireGuard mesh: forget a site's enrollment", Query: "site!", Out: apiCleared{}},
 	"GET /api/wgmesh/paths":               {Sum: "WireGuard mesh: paths", Out: wgPaths{}},
 	"GET /api/wgmesh/sites":               {Sum: "WireGuard mesh: sites", Out: wgSites{}},
 
