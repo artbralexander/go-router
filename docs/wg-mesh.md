@@ -370,15 +370,15 @@ wireguard mesh
 
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
-as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
-loses no pings). This works when the anchors are down, if the announcement reached the sites
+as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
+loses 2 to 7 of about 420 pings, at most one second in a row). This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
 lines.
 
 **Rotating an anchor** also means a new key in its `anchor ... key` line at every spoke, because a
 spoke refuses an anchor that does not present the configured key. Change these lines *after* the
 anchor has announced its next key and *before* it switches, so give it a `rotation-delay` that is
-long enough for that. In the lab that costs 10 of 568 pings, an interruption of 2.2 seconds.
+long enough for that. In the lab that costs 9 of about 320 pings, an interruption of 2 seconds.
 A spoke whose line is changed only after the switch has no contact to that anchor until then; it
 asks for the advertisement again as soon as the line is changed.
 
