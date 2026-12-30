@@ -586,7 +586,11 @@ to addresses that a site has proven to be its own.
 
 The forwarder is a goroutine per port with one system call to receive and one to send for each packet,
 and one lock for the table.
-@@SPEED@@
+Measured by the lab with everything (sender, relay, both sites) on one virtual machine with 8 CPUs,
+two runs, no limits set: 57000 to 61000 packets a second of 96 octets, 56000 to 67000 of 1452 octets
+(650 to 780 Mbit/s), and 250 to 260 Mbit/s for one TCP connection through WireGuard and the relay.
+A small server with one CPU was not measured; expect less, and note that the traffic crosses its line
+twice.
 
 A forwarder in the kernel would not need another design: the table maps (relay port, source address,
 source port) to (new source port, new destination), which is a stateless rewrite. In nftables that is
@@ -618,7 +622,29 @@ each NAT maps and filters as its name says (RFC 4787). Every site is a NAT route
 conntrack, masquerading and an input chain that drops. The engines run in a test program until they
 are part of the mesh.
 
-@@RESULTS@@
+Results on kernel 6.12. Each pair ended with traffic in both directions on both devices:
+
+| Site a | Site b | Path | Time to punch, or reason logged |
+|---|---|---|---|
+| port-restricted | port-restricted | punched | 25 ms |
+| port-restricted | symmetric | relay | the other site's NAT gives another port per destination |
+| symmetric | symmetric | relay | both NATs give another port per destination |
+| full cone | symmetric | punched | 157 to 210 ms |
+| full cone | port-restricted | punched | 25 ms |
+| no firewall on the NAT | the same | punched | 25 ms |
+| home router behind a port-restricted carrier NAT | port-restricted | punched | 25 ms |
+| home router behind a symmetric carrier NAT | port-restricted | relay | our NAT gives another port per destination |
+| same NAT, one LAN to the other open | | punched, private addresses | 1 ms |
+| same NAT, LANs apart, hairpin | | punched, public address | 157 ms |
+| same NAT, LANs apart, no hairpin | | relay | both sites are behind the same NAT, which does not connect its own hosts |
+| NAT forgets UDP after 12 s | port-restricted | punched, still after 45 s without traffic | 25 ms |
+| UDP between the sites blocked | | relay; punched by the second attempt after the block ended | no answer: a firewall or NAT between the sites drops UDP |
+| port-restricted, underlay in a VRF | port-restricted | punched | 25 ms |
+
+- Change from the relay to the direct path: 1 of 5084 pings lost, at 100 a second.
+- Direct path cut with traffic running: about 6.5 seconds without traffic, then the relay.
+- A flood of 120000 packets a second that look like the messages, sent to a site by a stranger: the
+  direct path stays, the daemon uses 0.4% of a CPU, 5 of 400 pings are lost.
 
 The same pairs run in `wgmesh_punch_test.go` in simulated time, with loss, reordering, restarts and
 failures (`LAB_FULL=1` for more seeds).
