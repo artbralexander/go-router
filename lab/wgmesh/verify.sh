@@ -545,21 +545,34 @@ if [ "$DIRECT" = 1 ]; then
   if [ "$ROTATE" = 1 ]; then
     # Site 3 announces a new key; every site learns it from the anchor, then the anchor is
     # stopped. Site 3 switches while pings run through its VRF, and the others follow it from
-    # their caches, because the new key completes a handshake.
+    # their caches, because the new key completes a handshake. The first one comes in a VRF's
+    # tunnel here: wg-ctl, where only BGP speaks, hears nothing until the others have followed.
+    # Its session and the site must stay although the new key has not been seen there.
     section rotate "Site 3 rotates its key while the anchor is stopped"
     cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
     check "site 3 announces its next key" conf 3 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" 'rotation-delay 70' || finish
+    sleep 69.5 & due=$!
     announced() { has "wg-ctl site $(sid 3) .*next key" paths "$1"; }
     wait_for 60 "site 2 knows the next key" announced 2
     wait_for 60 "site 4 knows the next key" announced 4
     wait_for 60 "the direct sessions are up" alldirect
     docker stop -t 4 "$tag-1" >/dev/null
     for i in 2 4; do flow_start $i red 3; done
-    wait_for 100 "site 3 switches" logged 3 'switching to the next key'
-    for i in 2 4; do wait_for 60 "site $i follows" logged $i 'switched to its next key' "site=$(sid 3)"; done
+    follows() { docker logs "$tag-$1" 2>&1 | grep 'switched to its next key' | grep -F "site=$(sid 3) " | head -n 1 | grep -E "device=wg-${2:-.}"; }
+    down2=$(downs 2 3) down4=$(downs 4 3)
+    wait "$due"
+    pids=(); for i in 2 3 4; do
+      run $i nft 'add table inet wg_test; add chain inet wg_test input { type filter hook input priority -40; policy accept; }; add rule inet wg_test input udp dport 51820 drop' & pids+=($!)
+    done; wait "${pids[@]}"
+    n=0; until follows 2 >/dev/null && follows 4 >/dev/null || [ $((n+=1)) -gt 40 ]; do sleep 0.1; done
+    pids=(); for i in 2 3 4; do run $i nft delete table inet wg_test & pids+=($!); done; wait "${pids[@]}"
+    wait_for 30 "site 3 switches" logged 3 'switching to the next key'
+    for i in 2 4; do wait_for 60 "site $i follows, first in a VRF" follows $i '(red|blue)'; done
     sleep 15
     for i in 2 4; do flow_check "key change of site 3, seen from site $i" $i red 3 8; done
     check "the direct sessions are still up" alldirect
+    check "site 2 has not ended its session" test "$(downs 2 3)" = "$down2"
+    check "site 4 has not ended its session" test "$(downs 4 3)" = "$down4"
     check "traffic with the new key, red" png 2 red 3
     check "traffic with the new key, blue" png 3 blue 4
     docker start "$tag-1" >/dev/null
