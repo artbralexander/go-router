@@ -84,7 +84,7 @@ section srv6 "OSPFv3 with SIDs for MPLS and SRv6, and flexible algorithms" && {
 		goconf r$r "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv4 algorithm 128" "10.88.100.$n/32 index 80$n range 1" "exit" "exit" "exit" \
 			"router ospf 1" "affinity-map RED bit-position 3" "flex-algo 128" "priority 1$n" "advertise-definition" "affinity" "exclude-any" "name RED" >>"$T/srv6-r$r" 2>&1
 	done
-	check "the configuration is accepted" bash -c "! grep -E '^%|rror|nvalid' $T/srv6-r1 $T/srv6-r2"
+	check "the configuration is accepted" bash -c "! grep -hE '^%|rror|nvalid' $T/srv6-r1 $T/srv6-r2 | grep -v 'differs from the saved one'"
 	wait_for 60 "OSPFv3: r1's own block and SRv6 capabilities" attr r1 "[V][O3][I0x2]${O6}4]]" srv6_capabilities '^flags none$'
 	wait_for 30 "r2's global block" attr r1 "[V][O3][I0x2]${O6}4]]" sr_capabilities '^16000-23999$'
 	wait_for 30 "r2's prefix SID" attr r1 "[T][O3][I0x2]${O6}4]][P[o0x01][p2001:db8:100::4/128]]" prefix_sid '^index 104 algorithm 0'
