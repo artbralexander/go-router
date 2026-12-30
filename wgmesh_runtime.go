@@ -53,6 +53,7 @@ type wgWorker struct {
 	loaded   bool
 	rot      *wgRotation // the rotation in progress; persisted by sequence
 	rotHeld  bool        // the next key cannot be announced: do not switch to it
+	identity string      // name of the identity key that sequence works with
 	last     *wgInForce
 	problems map[string]*wgProblem // what fails now (wgmesh_fail.go)
 	seen     map[string]*wgDeviceState
@@ -73,6 +74,16 @@ type wgDiskState struct {
 	Local    wgVersion
 	Highest  map[netip.Addr]wgVersion
 	Rotation *wgRotation `json:",omitempty"`
+	Identity string      `json:",omitempty"` // name of the key in Local
+	Retired  *wgRetired  `json:",omitempty"`
+}
+
+// wgRetired is the identity key before the last change. An anchor still takes enrollments
+// with it for a while (enrollRetired), as long as the key is in the key store.
+type wgRetired struct {
+	Name  string
+	Key   [32]byte
+	Until int64 // Unix time
 }
 
 // wgRotation is a key rotation in progress. It is persisted, so a restart neither forgets
@@ -145,6 +156,11 @@ func (w *wgWorker) pass(now time.Time) {
 func (m *wgMesh) publish(v *wgView) {
 	old := m.view.Swap(v)
 	m.callNew(old, v)
+	if !reflect.DeepEqual(old.pins, v.pins) {
+		m.b.mu.Lock()
+		m.b.askDiscovery() // an advertisement refused for its key may be good now
+		m.b.mu.Unlock()
+	}
 	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites) || !maps.Equal(old.members, v.members)
 	if !sitesChanged && reflect.DeepEqual(old.links, v.links) {
 		return
@@ -329,8 +345,11 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	w.b.mu.Lock()
 	highest := maps.Clone(w.highest)
 	w.b.mu.Unlock()
-	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone()}
+	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone(), Identity: w.identity, Retired: w.state.Retired}
 	if next.Local.Key != s.PublicKey {
+		if w.state.Identity != "" {
+			next.Retired = &wgRetired{w.state.Identity, next.Local.Key, now.Add(enrollRetired).Unix()}
+		}
 		next.Local.Epoch++
 		if next.Local.Epoch == 0 {
 			return fmt.Errorf("mesh key epoch exhausted")

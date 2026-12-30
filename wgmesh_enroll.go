@@ -53,9 +53,12 @@ const (
 	enCert  = 4
 
 	enFlagDiscoveryOnly = 1
+	enFlagNext          = 2 // in an answer: the key that was asked is the anchor's next one
 
 	enrollMaxCert = enrollPayload - (3 + 8) - (3 + 4) - (3 + 1) - 3
 )
+
+const enrollNoAnswer = `no answer: are the address, the enrollment port and the key of the "anchor" line right? If the anchor has changed its key while this router was away, the line needs the new one`
 
 var errEnroll = errors.New("malformed enrollment")
 
@@ -66,6 +69,7 @@ type enrollInfo struct {
 	Time          uint64 // requests only
 	ASN           uint32
 	DiscoveryOnly bool
+	Next          bool
 	Cert          []byte
 }
 
@@ -76,6 +80,9 @@ func (i enrollInfo) bytes() ([]byte, error) {
 	flags := byte(0)
 	if i.DiscoveryOnly {
 		flags = enFlagDiscoveryOnly
+	}
+	if i.Next {
+		flags |= enFlagNext
 	}
 	var b []byte
 	b = appendInner(b, enTime, binary.BigEndian.AppendUint64(nil, i.Time))
@@ -109,7 +116,7 @@ func parseEnrollInfo(b []byte) (i enrollInfo, err error) {
 		case enASN:
 			i.ASN = binary.BigEndian.Uint32(x)
 		case enFlags:
-			i.DiscoveryOnly = x[0]&enFlagDiscoveryOnly != 0
+			i.DiscoveryOnly, i.Next = x[0]&enFlagDiscoveryOnly != 0, x[0]&enFlagNext != 0
 		case enCert:
 			i.Cert = bytes.Clone(x)
 		default:
@@ -286,6 +293,7 @@ type enrollOpened struct {
 	Info   enrollInfo
 	noise  *noiseState
 	e      []byte
+	next   bool // it was sealed to our next key
 }
 
 func openEnrollRequest(priv secretKey, pub [32]byte, msg []byte) (*enrollOpened, error) {
@@ -407,6 +415,7 @@ const (
 	enrollIdle        = 24 * time.Hour    // a site gone for longer gives way when the table is full
 	enrollReserve     = 10 * time.Minute  // clock written to disk ahead of its use
 	enrollOutstanding = 4
+	enrollRetired     = 30 * 24 * time.Hour // how long an anchor answers with its key of before
 )
 
 // enrollAnchorConf is one anchor as configured: one key, one or more addresses.
@@ -414,6 +423,15 @@ type enrollAnchorConf struct {
 	Key    [32]byte
 	Asks   []netip.AddrPort // where it takes enrollments
 	Tunnel []netip.AddrPort // its wg-ctl, in the same order
+}
+
+// enrollIdentity is a key that an anchor answers with beside its own: the next one while it
+// rotates, and for a time the one before. The answer always has the certificate of the key in
+// use, so a site that knows only the other key learns it.
+type enrollIdentity struct {
+	Priv secretKey
+	Pub  [32]byte
+	Next bool
 }
 
 // enrollConf is what the worker gives the engine every time it runs. Without one, or while
@@ -424,6 +442,7 @@ type enrollConf struct {
 	Cert          []byte
 	Priv          secretKey
 	Pub           [32]byte
+	Also          []enrollIdentity
 	Trust         meshTrust
 	DiscoveryOnly bool
 	Server        bool
@@ -448,9 +467,15 @@ type enrollRecord struct {
 
 // enrollAnchor is the client's side of one anchor.
 type enrollAnchor struct {
-	Pin  [32]byte   // the configured key
-	Key  [32]byte   // the key in use: the configured one, or the one it rotated to
-	Next *[32]byte  // the key it announced
+	Pin  [32]byte  // the configured key
+	Key  [32]byte  // the key in use: the configured one, or the one it rotated to
+	Next *[32]byte // the key it announced
+	// Prev is the key before, until a handshake proves the one in use. Left: the configured
+	// key was given up by the anchor. It is not asked any more, since a thief of an old key
+	// must not get us back to it.
+	Prev *[32]byte  `json:",omitempty"`
+	Left bool       `json:",omitempty"`
+	Was  netip.Addr // the site ID it had when it last answered
 	ID   netip.Addr // the rest is known once it has answered
 	ASN  uint32
 	Cert []byte
@@ -473,6 +498,7 @@ type enrollAnchor struct {
 	since     time.Time // when Key and Cert were learned
 	renew     uint64
 	reason    string
+	told      string // the last lineText in the log
 }
 
 // enrollFile is the state on disk. Certificates are checked again when it is read.
@@ -565,6 +591,21 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 	old := map[[32]byte]*enrollAnchor{}
 	for _, a := range e.anchors {
 		old[a.Pin] = a
+	}
+	for _, ac := range c.Anchors {
+		if old[ac.Key] != nil {
+			continue
+		}
+		for _, a := range e.anchors {
+			// the operator has written the key that we follow, or its next one
+			kept := slices.ContainsFunc(c.Anchors, func(x enrollAnchorConf) bool { return x.Key == a.Pin })
+			if !kept && (a.Key == ac.Key || a.Next != nil && *a.Next == ac.Key) {
+				delete(old, a.Pin)
+				a.Pin, a.Left, e.dirty = ac.Key, false, true
+				old[ac.Key] = a
+				break
+			}
+		}
 	}
 	was := len(e.anchors)
 	e.anchors = nil
@@ -707,21 +748,32 @@ func (e *wgEnroll) requestLocked(from enrollFrom, msg []byte, now time.Time) (st
 	if c == nil || !c.Server {
 		return "idle", "the mesh is idle"
 	}
+	id := enrollIdentity{Priv: c.Priv, Pub: c.Pub}
 	if !enrollCheap(c.Pub, msg) {
-		return "malformed", ""
+		i := slices.IndexFunc(c.Also, func(x enrollIdentity) bool { return enrollCheap(x.Pub, msg) })
+		if i < 0 {
+			return "malformed", ""
+		}
+		id = c.Also[i]
 	}
 	if !e.allowed(from.Addr.Addr(), now) {
 		return "rate-limited", "too many requests"
 	}
-	o, err := openEnrollRequest(c.Priv, c.Pub, msg)
+	o, err := openEnrollRequest(id.Priv, id.Pub, msg)
 	if err != nil {
 		return "undecryptable", err.Error()
 	}
+	o.next = id.Next
 	cert, why := e.accept(o.Info.Cert, o.Static, o.Info.ASN, 0, now)
 	if why != "" {
 		return "certificate", why
 	}
-	id := cert.SiteID
+	return e.admit(from, o, cert, now)
+}
+
+// admit takes a site whose certificate is good.
+func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now time.Time) (string, string) {
+	c, id := e.conf, cert.SiteID
 	old := e.sites[id]
 	last := e.seen[id]
 	if old != nil {
@@ -790,7 +842,7 @@ func (e *wgEnroll) installed(id netip.Addr, renew uint64) {
 		return
 	}
 	delete(e.answers, id)
-	msg, err := a.req.reply(enrollInfo{ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Cert: e.conf.Cert})
+	msg, err := a.req.reply(enrollInfo{ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Next: a.req.next, Cert: e.conf.Cert})
 	if err != nil {
 		slog.Warn("wireguard mesh: cannot answer an enrollment", "site", id, "err", err)
 		return
@@ -824,8 +876,18 @@ func (e *wgEnroll) answer(from netip.AddrPort, msg []byte, now time.Time) bool {
 	return false
 }
 
-func (e *wgEnroll) enrolled(a *enrollAnchor, at int, key [32]byte, info enrollInfo, now time.Time) {
+// enrolled takes an answer that was sealed with the key asked. The certificate in it names the
+// key that the anchor uses now: the one asked, or, when the anchor has rotated or is about to,
+// another one that the root has certified for the same anchor.
+func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enrollInfo, now time.Time) {
+	key := asked
+	if c, _, _, err := parseCert(info.Cert); err == nil {
+		key = c.WGKey
+	}
 	cert, why := e.accept(info.Cert, key, info.ASN, certRoleAnchor, now)
+	if why == "" && key != asked && a.Was.IsValid() && a.Was != cert.SiteID {
+		why = fmt.Sprintf("it was the anchor %s, and names the key of the anchor %s as its new one", a.Was, cert.SiteID)
+	}
 	for _, o := range e.anchors {
 		if why == "" && o != a && o.ID == cert.SiteID {
 			why = fmt.Sprintf("the anchor with the key %s has the same site ID %s", keyFingerprint(o.Key[:]), o.ID)
@@ -848,7 +910,23 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, key [32]byte, info enrollIn
 		e.renews++
 		a.renew = e.renews // a new handshake at once, not when the old keys have run out
 	}
+	if a.Key != key {
+		if a.Prev == nil && !(info.Next && a.Key == asked) {
+			k := a.Key
+			a.Prev = &k
+		}
+		if key == a.Pin {
+			a.Left = false
+		}
+	}
+	if info.Next && asked != key {
+		a.Next = &asked
+	} else if a.Next != nil && *a.Next == key {
+		a.Next = nil
+	}
 	a.ID, a.ASN, a.Cert, a.cert, a.Only, a.Key = cert.SiteID, info.ASN, info.Cert, cert, info.DiscoveryOnly, key
+	a.Was = a.ID
+	a.tellLine()
 	a.addr, a.answered, a.since, a.reason, a.pending = at, now, now, "", nil
 	a.next = now.Add(max(a.backoff, enrollCalm)) // the time a handshake may take
 	e.dirty = true
@@ -884,7 +962,7 @@ func (e *wgEnroll) tick(now time.Time) {
 			continue
 		}
 		if a.tries > 0 && a.reason == "" {
-			a.reason = "no answer"
+			a.reason = enrollNoAnswer
 			if !a.answered.Before(a.doubt) {
 				a.reason = "it answered, but the tunnel does not come up: is its WireGuard port open?"
 			}
@@ -907,12 +985,24 @@ func (e *wgEnroll) tick(now time.Time) {
 	}
 }
 
+// tellLine logs once that the anchor line needs another key.
+func (a *enrollAnchor) tellLine() {
+	if text := a.lineText(); text != a.told {
+		if a.told = text; text != "" {
+			slog.Warn("wireguard mesh: "+text, "anchor", a.ID)
+		}
+	}
+}
+
 func (a *enrollAnchor) keys() [][32]byte {
 	out := [][32]byte{a.Key}
 	if a.Next != nil && *a.Next != a.Key {
 		out = append(out, *a.Next)
 	}
-	if a.Pin != a.Key && !slices.Contains(out, a.Pin) {
+	if a.Prev != nil && !slices.Contains(out, *a.Prev) {
+		out = append(out, *a.Prev)
+	}
+	if !a.Left && !slices.Contains(out, a.Pin) {
 		out = append(out, a.Pin)
 	}
 	return out
@@ -996,6 +1086,10 @@ func (e *wgEnroll) tunnel(id netip.Addr, handshake time.Time, rx uint64, session
 		}
 		if handshake.After(a.handshake) {
 			a.handshake = handshake
+			if a.Prev != nil && !handshake.Before(a.since) {
+				// it holds the key that it named: the one before has no say any more
+				a.Left, a.Prev, e.dirty = a.Left || *a.Prev == a.Pin, nil, true
+			}
 		}
 		if rx != a.rx || a.rxAt.IsZero() {
 			a.rx, a.rxAt = rx, now
@@ -1028,7 +1122,11 @@ func (e *wgEnroll) follow(id netip.Addr, key [32]byte, raw []byte, now time.Time
 	for _, a := range e.anchors {
 		if a.ID == id && (a.Key != key || !bytes.Equal(a.Cert, raw)) {
 			if cert, why := e.accept(raw, key, a.ASN, certRoleAnchor, now); why == "" && cert.SiteID == id {
+				if a.Key != key {
+					a.Left, a.Prev = key != a.Pin && (a.Left || a.Key == a.Pin), nil
+				}
 				a.Key, a.Cert, a.cert, a.Next, a.since = key, bytes.Clone(raw), cert, nil, now
+				a.tellLine()
 				e.dirty = true
 				e.wake()
 			}
@@ -1098,7 +1196,7 @@ func (e *wgEnroll) fileLocked() *enrollFile {
 		f.Seen[id.String()] = t
 	}
 	for _, a := range e.anchors {
-		f.Anchors = append(f.Anchors, enrollAnchor{Pin: a.Pin, Key: a.Key, Next: a.Next, ID: a.ID, ASN: a.ASN, Cert: a.Cert, Only: a.Only})
+		f.Anchors = append(f.Anchors, enrollAnchor{Pin: a.Pin, Key: a.Key, Next: a.Next, ID: a.ID, ASN: a.ASN, Cert: a.Cert, Only: a.Only, Prev: a.Prev, Left: a.Left, Was: a.Was})
 	}
 	return f
 }

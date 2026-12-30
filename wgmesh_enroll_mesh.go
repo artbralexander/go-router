@@ -111,6 +111,9 @@ type wgAnchorStatus struct {
 	DiscoveryOnly, Session                    bool
 	Answered, LastHandshake                   time.Time
 	Tries                                     int // since the last answer that led to a tunnel
+	// Line says what the operator should change in the anchor line, whose key is not the one
+	// in use
+	Line string `json:",omitempty"`
 }
 
 // wgEnrollStatus is the enrollment part of GET /api/wgmesh/status.
@@ -146,6 +149,7 @@ func (e *wgEnroll) status(now time.Time) *wgEnrollStatus {
 		if a.cert != nil {
 			row.Site, row.ASN, row.DiscoveryOnly = a.ID.String(), a.ASN, a.Only
 		}
+		row.Line = a.lineText()
 		switch {
 		case !a.needs(now):
 			row.State = "enrolled"
@@ -157,6 +161,18 @@ func (e *wgEnroll) status(now time.Time) *wgEnrollStatus {
 		st.Anchors = append(st.Anchors, row)
 	}
 	return st
+}
+
+// lineText compares the key of the anchor line with the one in use.
+func (a *enrollAnchor) lineText() string {
+	switch {
+	case a.cert == nil || a.Key == a.Pin:
+		return ""
+	case a.Next != nil && *a.Next == a.Pin:
+		return "the \"anchor\" line has the key that the anchor will change to"
+	}
+	return fmt.Sprintf("the \"anchor\" line has the old key %s: the anchor uses %s now. Write \"key %s\" in the line",
+		keyFingerprint(a.Pin[:]), keyFingerprint(a.Key[:]), base64.StdEncoding.EncodeToString(a.Key[:]))
 }
 
 // meshStatus is localMeshStatus with what the running mesh knows.
@@ -234,6 +250,9 @@ func (c *cliCtx) showWGEnrollment(e *wgEnrollStatus, warnings []string) {
 					only = ", discovery only"
 				}
 				fmt.Fprintf(c.out, "    Site %s, AS %d, key %s%s, last handshake %s\n", a.Site, a.ASN, a.Fingerprint, only, ago(a.LastHandshake))
+			}
+			if a.Line != "" {
+				fmt.Fprintf(c.out, "    Note: %s\n", a.Line)
 			}
 			if a.Reason != "" {
 				fmt.Fprintf(c.out, "    %s (try %d)\n", a.Reason, a.Tries)
@@ -321,7 +340,9 @@ func (w *wgWorker) enrollPass(v *wgView, local *wgSiteAdvert, key *secretKey, no
 	}
 	if w.priv != nil {
 		if pub, err := wgPublicKey(*w.priv); err == nil && pub == local.PublicKey {
-			w.enroll.configure(w.enrollConf(local, *w.priv), now)
+			conf := w.enrollConf(local, *w.priv)
+			conf.Also = w.otherKeys(local, now)
+			w.enroll.configure(conf, now)
 		}
 	}
 	w.followSites(v.sites, w.enroll.peers(), now)
@@ -336,6 +357,30 @@ func (w *wgWorker) enrollPass(v *wgView, local *wgSiteAdvert, key *secretKey, no
 			delete(w.renewed, id)
 		}
 	}
+}
+
+// otherKeys are the identity keys that an anchor answers enrollments with beside the one in
+// use: the next one from its announcement on, and the one before for a time.
+func (w *wgWorker) otherKeys(local *wgSiteAdvert, now time.Time) (out []enrollIdentity) {
+	if w.cfg.WGMesh.role() != wgRoleAnchor {
+		return nil
+	}
+	add := func(name string, want [32]byte, next bool) {
+		key, err := w.keys.wireguardKey(name)
+		if err != nil {
+			return // the operator has removed it
+		}
+		if pub, err := wgPublicKey(key); err == nil && pub == want && pub != local.PublicKey {
+			out = append(out, enrollIdentity{Priv: key, Pub: pub, Next: next})
+		}
+	}
+	if w.rot != nil && local.NextKey != nil && *local.NextKey == w.rot.Next {
+		add(w.rot.KeyName, w.rot.Next, true)
+	}
+	if r := w.state.Retired; r != nil && now.Unix() < r.Until {
+		add(r.Name, r.Key, false)
+	}
+	return out
 }
 
 // setMembers notes who gets a peer in wg-ctl, and so may have a session.

@@ -94,6 +94,7 @@ func (w *wgWorker) advert(path string, now time.Time) (*wgSiteAdvert, *secretKey
 	}
 	err := errors.New(strings.Join(st.Reasons, ", "))
 	if local != nil {
+		w.identity = eff.WGMesh.IdentityKey
 		if err = w.sequence(path, local, now); err == nil {
 			w.last = &wgInForce{local, eff.WGMesh.IdentityKey}
 		}

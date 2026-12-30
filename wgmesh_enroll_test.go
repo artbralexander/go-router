@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -707,4 +708,179 @@ func enrollSeed(t testing.TB) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// identity makes another WireGuard key with a certificate for a node's site ID.
+func (x *enNode) identity(n byte, serial uint64) (enrollIdentity, []byte) {
+	priv, pub := enKey(n)
+	c := testCert(x.name, pub, testKey(101), certRoleAnchor)
+	c.ASN, c.Serial = x.conf.ASN, serial
+	return enrollIdentity{Priv: priv, Pub: pub}, issueCert(c, x.w.root)
+}
+
+// An anchor rotates its key. Whenever the spoke hears of it, and whenever the operator changes
+// the "anchor" line, the tunnel is back within seconds, also after a restart of the spoke and
+// with the old certificate revoked.
+func TestEnrollAnchorRotates(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hears bool // the announcement
+		away  bool // from before the announcement until after the switch
+		line  int  // when the line gets the new key: 0 never, 1 before the switch, 2 after it
+		gone  bool // the anchor has deleted the old key
+	}{
+		{"heard, line stays", true, false, 0, true},
+		{"heard, line early", true, false, 1, true},
+		{"heard, line late", true, false, 2, true},
+		{"not heard, line stays", false, false, 0, false},
+		{"not heard, line early", false, false, 1, true},
+		{"not heard, line late", false, false, 2, true},
+		{"away, line stays", false, true, 0, false},
+		{"away, line late", false, true, 2, true},
+		{"away, line late, old key kept", false, true, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newEnWorld(t)
+			a := w.node(1, certRoleAnchor)
+			s := w.node(2, certRoleSpoke, a)
+			w.run(5 * time.Second)
+			w.wantUp(s, a)
+			old := enrollIdentity{Priv: a.conf.Priv, Pub: a.conf.Pub}
+			next, cert := a.identity(61, 61)
+			next.Next = true
+			line := func(when int) {
+				if tc.line == when {
+					s.conf.Anchors = slices.Clone(s.conf.Anchors)
+					s.conf.Anchors[0].Key = next.Pub
+				}
+			}
+			s.down = tc.away
+			a.conf.Also = []enrollIdentity{next}
+			w.run(time.Second)
+			if tc.hears {
+				s.e.announced(a.conf.ID, &next.Pub)
+			}
+			line(1)
+			w.run(10 * time.Second)
+			if !tc.away {
+				w.wantUp(s, a)
+			}
+			if a.conf.Pub != old.Pub || !tc.away && s.e.peers()[a.conf.ID].Key != old.Pub {
+				t.Fatal("the new key is used before the switch")
+			}
+			a.conf.Priv, a.conf.Pub, a.conf.Cert, a.conf.Also = next.Priv, next.Pub, cert, []enrollIdentity{old}
+			if tc.gone {
+				a.conf.Also = nil
+			}
+			revoked := map[uint64]bool{1: true}
+			a.conf.Trust.Revoked, s.conf.Trust.Revoked = revoked, revoked
+			w.run(5 * time.Second)
+			line(2)
+			if tc.away {
+				s.boot()
+			}
+			w.run(20 * time.Second)
+			for _, when := range []string{"after the switch", "after a restart"} {
+				w.wantUp(s, a)
+				if k := s.e.peers()[a.conf.ID].Key; k != next.Pub {
+					t.Fatalf("%s: the spoke uses the key %x", when, k)
+				}
+				text := s.e.status(w.now).Anchors[0].Line
+				if old := strings.Contains(text, "old key"); old != (tc.line == 0) || old && !strings.Contains(text, base64.StdEncoding.EncodeToString(next.Pub[:])) {
+					t.Fatalf("%s: %q", when, text)
+				}
+				a.conf.Also = nil // the old key is not needed again
+				s.disk, _ = json.Marshal(s.e.file(true))
+				s.boot()
+				w.run(20 * time.Second)
+			}
+		})
+	}
+}
+
+// A spoke that was away for the whole rotation, and an anchor that has deleted its old key:
+// nothing proves the new key. The spoke says what to do, and the new line is all it needs.
+func TestEnrollAnchorRotatedLongAgo(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	next, cert := a.identity(61, 61)
+	a.conf.Priv, a.conf.Pub, a.conf.Cert = next.Priv, next.Pub, cert
+	s.disk = nil
+	s.boot()
+	w.run(time.Minute)
+	if s.tunnelUp(a.conf.ID) {
+		t.Fatal("a tunnel with a key that nothing proves")
+	}
+	if why := s.e.status(w.now).Anchors[0].Reason; !strings.Contains(why, "changed its key") {
+		t.Fatalf("%q", why)
+	}
+	s.conf.Anchors = slices.Clone(s.conf.Anchors)
+	s.conf.Anchors[0].Key = next.Pub
+	w.run(5 * time.Second)
+	w.wantUp(s, a)
+}
+
+// Whoever has stolen the anchor's old key and answers in its place cannot lead a spoke to a
+// key that the root has not certified for this anchor, and not back to the old one.
+func TestEnrollStolenOldKey(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	other := w.node(3, certRoleAnchor)
+	w.run(5 * time.Second)
+	w.wantUp(s, a)
+	oldKey, oldCert := enrollIdentity{Priv: a.conf.Priv, Pub: a.conf.Pub}, a.conf.Cert
+	thief := func(cert []byte) *enNode {
+		a.down = true
+		x := &enNode{w: w, name: a.name, addr: a.addr, conf: a.conf}
+		x.conf.Priv, x.conf.Pub, x.conf.Cert, x.conf.Also = oldKey.Priv, oldKey.Pub, cert, nil
+		w.nodes = append(w.nodes, x)
+		x.boot()
+		return x
+	}
+	mine := func(change func(*wgCert)) []byte {
+		_, pub := enKey(66)
+		c := testCert(a.name, pub, testKey(101), certRoleAnchor)
+		c.ASN = a.conf.ASN
+		root := w.root
+		if change == nil {
+			root = testKey(67)
+		} else {
+			change(&c)
+		}
+		return issueCert(c, root)
+	}
+	for name, cert := range map[string][]byte{
+		"signed by himself":     mine(nil),
+		"a spoke's certificate": mine(func(c *wgCert) { c.Role = certRoleSpoke }),
+		"another anchor's":      other.conf.Cert,
+	} {
+		x := thief(cert)
+		w.run(time.Minute)
+		if x.e.counts["accepted"] == 0 {
+			t.Fatalf("%s: the spoke has not asked", name)
+		}
+		if k := s.e.anchors[0].Key; k != oldKey.Pub {
+			t.Fatalf("%s: the spoke follows to %x", name, k)
+		}
+		x.down, a.down = true, false
+		a.boot()
+		w.run(45 * time.Second)
+		w.wantUp(s, a)
+	}
+	// after the rotation the old key gets nothing at all, even with its certificate valid
+	next, cert := a.identity(61, 61)
+	a.conf.Priv, a.conf.Pub, a.conf.Cert, a.conf.Also = next.Priv, next.Pub, cert, []enrollIdentity{oldKey}
+	w.run(45 * time.Second)
+	w.wantUp(s, a)
+	x := thief(oldCert)
+	w.run(5 * time.Minute)
+	if x.e.counts["accepted"] != 0 || s.e.peers()[a.conf.ID].Key != next.Pub {
+		t.Fatal("the old key was used again")
+	}
+	x.down, a.down = true, false
+	a.boot()
+	w.run(45 * time.Second)
+	w.wantUp(s, a)
 }

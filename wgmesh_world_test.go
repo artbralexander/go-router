@@ -713,3 +713,46 @@ func TestWGMeshSiteIDPlace(t *testing.T) {
 	w.wait("the site ID back", on)
 	w.wait("the session", func() bool { return len(a.sessions()) == 1 })
 }
+
+// An anchor rotates its key. The spokes follow by themselves, keep their routes, and find the
+// anchor again after a restart, although their "anchor" line has the old key.
+func TestWGMeshAnchorRotates(t *testing.T) {
+	t.Parallel()
+	w := newMeshWorld(t)
+	a := w.node(1, meshAnchorText).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine()).boot()
+	c := w.node(3, meshSpokeText, a.anchorLine()).boot()
+	b.lan("10.44.2.0/24")
+	routes := func() bool { return c.forwards("10.44.2.0/24", b) }
+	w.wait("the customer network", routes)
+	priv, pub := enKey(61)
+	cert := testCert(a.name, pub, testKey(101), certRoleAnchor)
+	cert.Serial, cert.ASN = 61, 4200000001
+	cert.NotBefore, cert.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour)
+	_ = a.keys.write("WG2", keyKindWireGuard, priv[:])
+	_ = a.keys.write("SITE2", keyKindCert, issueCert(cert, testKey(10)))
+	change := func(from, to string) {
+		a.text = strings.Replace(a.text, from, to, 1)
+		a.m.reconfigure(a.config(), a.keys)
+	}
+	uses := func(x *meshNode) bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		p := x.m.enroll.peers()[a.id]
+		return p.Key == pub && x.tunnel(a, "wg-ctl")
+	}
+	change(" certificate SITE\n", " certificate SITE\n next-identity key WG2\n next-certificate SITE2\n rotation-delay 3\n")
+	w.wait("the new key", func() bool { return uses(b) && uses(c) })
+	w.wait("the routes with the new key", routes)
+	c.halt(true)
+	c.boot()
+	w.wait("a restarted spoke", func() bool { return uses(c) && routes() })
+	change(" local-identity key WG\n signing key SIGN\n certificate SITE\n next-identity key WG2\n next-certificate SITE2\n rotation-delay 3\n",
+		" local-identity key WG2\n signing key SIGN\n certificate SITE2\n")
+	// a spoke that comes for the first time, with the old line
+	d := w.node(4, meshSpokeText, a.anchorLine()).boot()
+	w.wait("a new spoke with the old key", func() bool { return uses(d) && d.forwards("10.44.2.0/24", b) && routes() })
+	if l := d.m.enroll.status(time.Now()).Anchors[0].Line; !strings.Contains(l, "old key") {
+		t.Errorf("the status says %q", l)
+	}
+}
