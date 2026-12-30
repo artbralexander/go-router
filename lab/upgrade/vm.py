@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -151,7 +152,9 @@ def main():
     vm.wait("the uplink has an address", "ip -4 addr show eth0", "10.0.2.15")
 
     out = vm.cli("show boot")
-    check("fresh install: slot a runs, slot b is empty", "test-1  [running, default]" in out and "Slot b: (empty)" in out, out)
+    m = re.search(r"Slot a: (\S+)  \[running, default\]", out)
+    was = m.group(1) if m else "test-1"  # an image of an older release has its own name
+    check("fresh install: slot a runs, slot b is empty (%s)" % was, m and "Slot b: (empty)" in out, out)
     out = vm.cli("install http://10.0.2.2:8000/missing.upg")
     check("a URL that does not exist is refused", "404" in out, out)
     out = vm.cli("show software authenticity")
@@ -183,14 +186,14 @@ def main():
         out = vm.cli("install http://10.0.2.2:8000/%s.upg" % name, "delete flash:%s.upg" % name)
         check("refused: " + name, want in out and "Installed" not in out, out)
     out = vm.cli("show boot")
-    check("the other slot was not touched", "Slot a: test-1" in out and "next reload" not in out, out)
+    check("the other slot was not touched", "Slot a: " + was in out and "next reload" not in out, out)
 
     print("== back to the old release and forward again ==", flush=True)
     out = vm.cli("install previous")
-    check("install previous arms the old release", "Version test-1 boots" in out, out)
+    check("install previous arms the old release", "Version %s boots" % was in out, out)
     vm.p.sendline("reboot")
     vm.login()
-    vm.wait("the old release runs again", "bgprouter cli -c 'show boot'", "Slot a: test-1  [running, default]")
+    vm.wait("the old release runs again", "bgprouter cli -c 'show boot'", "Slot a: %s  [running, default]" % was)
     vm.cli("install previous")
     vm.p.sendline("reboot")
     vm.login()
