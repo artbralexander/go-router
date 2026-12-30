@@ -770,10 +770,10 @@ func (m *wgMesh) takeConfig(w *wgWorker) {
 		return
 	}
 	m.b.mu.Lock()
-	trust := !reflect.DeepEqual(m.trust, n.trust)
+	changed := !reflect.DeepEqual(m.trust, n.trust) || !slices.Equal(m.cfg.WGMesh.anchors(), n.cfg.WGMesh.anchors())
 	m.cfg, m.trust = n.cfg, n.trust
-	if trust {
-		m.b.askDiscovery() // what the old trust refused may be good now
+	if changed {
+		m.b.askDiscovery() // what the old trust, or an anchor's old key, refused may be good now
 	}
 	m.b.mu.Unlock()
 	for _, v := range m.vrfs.list() {

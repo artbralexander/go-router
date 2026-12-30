@@ -215,6 +215,13 @@ func (m *WGMeshConfig) keepalive() int {
 	return m.Keepalive
 }
 
+func (m *WGMeshConfig) anchors() []WGAnchorConf {
+	if m == nil {
+		return nil
+	}
+	return m.Anchors
+}
+
 func (m *WGMeshConfig) role() string {
 	if m.Role == "" {
 		return wgRoleSpoke

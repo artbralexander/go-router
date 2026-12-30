@@ -438,7 +438,9 @@ roles, new serial) and adds `next-identity key`, `next-certificate` and optional
 Removing the next key before the switch cancels the rotation. A next key that cannot be loaded, or whose certificate is refused, is
 never announced; the site goes on with its current key and does not switch. Anchors rotate the same
 way, but the `anchor ... key` line at every spoke must then be updated, because a configured
-anchor must present the configured key.
+anchor must present the configured key. A spoke has dropped the advertisement it refused, so a change
+of the anchors asks the discovery neighbors for theirs again (`takeConfig`). The order with the
+shortest interruption is in [wg-mesh.md](wg-mesh.md#rotating-a-sites-wireguard-key).
 
 ## Observability
 
@@ -550,8 +552,8 @@ peer without a verified advertisement is removed.
 
 BGP starts before the mesh, and a neighbor may send its advertisements in between. They are
 dropped, so the mesh asks every discovery neighbor for them again when it starts
-(`BGP.attachMesh`), and also when the trusted roots, the revoked serials or the shared secret
-change. It uses route refresh; a neighbor without it gets a new session.
+(`BGP.attachMesh`), and also when the trusted roots, the revoked serials, the shared secret or the
+anchors change. It uses route refresh; a neighbor without it gets a new session.
 
 ## 13. Security properties
 
