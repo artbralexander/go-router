@@ -228,9 +228,13 @@ func TestEVPNFabricVNIOthers(t *testing.T) {
 	r.want("ours, with a lower sequence number", "192.168.100.50", "10.255.0.2")
 	// nothing of it is bridged, and it is passed on to nobody
 	e := &EVPN{qsig: make(chan struct{}, 1)}
+	e.far = &EVPN{home: e, qsig: make(chan struct{}, 1)}
 	e.enqueue(n, r.global.dests[n].best)
 	if e.queue[0].best != nil {
 		t.Error("given to the bridges")
+	}
+	if e.far.queue[0].best == nil {
+		t.Error("the instance of the other fabrics does not get their route") // evpn_sites.go
 	}
 	ext2 := &session{peer: &Peer{addr: ip("10.9.9.8"), ibgp: true, cfg: ext.peer.cfg}, local4: ip("10.0.0.1"), families: ext.families, adjOut: map[nlri]struct{}{}}
 	r.pe.peer.cfg.RRClient, ext.peer.cfg.RRClient, ext2.peer.cfg.RRClient = true, true, true

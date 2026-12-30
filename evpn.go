@@ -269,8 +269,8 @@ func (e *EVPN) enqueue(n nlri, best *bgpPath) {
 	if e.far != nil {
 		e.far.enqueue(n, best) // with the routes of the other fabric, which are its own
 	}
-	if best.otherFabricPath() {
-		best = nil // for the VRFs only (evpn_fabricvni.go)
+	if e.home == nil && best.otherFabricPath() {
+		best = nil // for the VRFs and the instance of the other fabrics only (evpn_fabricvni.go)
 	}
 	e.qmu.Lock()
 	e.queue = append(e.queue, evpnEvent{n, best})
