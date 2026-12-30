@@ -48,6 +48,10 @@ only sees `no answer`; the reason is at the anchor.
 | `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
 | `idle` | The anchor's own mesh is not ready. |
 
+A spoke's line `Note: the "anchor" line has the old key` means that the anchor has
+[rotated its key](wg-mesh.md#rotating-a-sites-wireguard-key). The tunnel works; write the key shown there into the
+`anchor` line.
+
 The debug log has every refusal with its reason, except malformed ones. The state is in
 `wg-enroll.json` beside `wg-mesh-state.json`: public data and the time of the newest request of each site.
 

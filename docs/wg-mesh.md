@@ -430,9 +430,16 @@ loses no pings). This works when the anchors are down, if the announcement reach
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
 lines.
 
-An anchor rotates in the same way. Sites that are enrolled learn its next key and follow. They
-keep it across a restart, but a new site, or one that lost its files, uses the key of its
-`anchor ... key` line: update that line at every spoke before the old key is needed no more.
+An anchor rotates in the same way, and its sites follow by themselves: the root has certified the new
+key for the same anchor. Leave the old key in the anchor's key store. For 30 days the anchor answers sites that
+know only the old key and tells them the new one.
+
+`show wireguard mesh` on a spoke names the new key when its `anchor` line still has the old one. Write it
+into the line within those 30 days. You can do so before or after the switch. A spoke that was away for
+longer, or a new one with the old line, gets no answer and needs the new line.
+
+Rotate because of a **stolen** key by revoking its certificate as well (`trust revoke serial N` on every
+site), and delete the key from the anchor's key store.
 
 ## Losing every anchor
 

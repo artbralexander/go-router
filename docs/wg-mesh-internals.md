@@ -130,7 +130,7 @@ sizes tell nothing. The payload holds TLVs (type 1 octet, length 2):
 |---|---|---|
 | time | 1 | 8 octets, Unix milliseconds. 0 in an answer. |
 | AS | 2 | 4 octets |
-| flags | 3 | bit 0: `discovery-only` |
+| flags | 3 | bit 0: `discovery-only`; bit 1, only in an answer: the key asked is the anchor's next one |
 | certificate | 4 | [as above](#certificate) |
 | padding | 0 | from here to the end, zeros |
 
@@ -185,6 +185,28 @@ asked, for one of the last four requests, with an anchor's certificate for the k
 A site writes the time of its requests to `wg-enroll.json` ten minutes ahead of their use, so its times rise
 over restarts and also when its clock goes back. A file that cannot be written stops enrollment, and
 the reason is shown.
+
+### When an anchor rotates its key
+
+The key of the `anchor` line is the first proof. A successor that the root has certified for the same
+site ID and the anchor role continues it:
+
+- **The anchor** takes requests sealed with its key in use, with its next key from the announcement on,
+  and for 30 days with the key before, while that one is still in the key store. The answer always has the
+  certificate of the key **in use**.
+- **The site** learns the next key from the anchor's signed advertisement, or the key in use from an
+  answer. It uses a key only with a certificate of the root. If the answer names another key than the one
+  asked, the certificate must be for the site ID that the anchor had before.
+- After a handshake with the new key the site never asks with the old one again (`Left` in
+  `wg-enroll.json`, so also after a restart). A thief of the old key can then no longer answer. Before that
+  he can only name a key that he does not have.
+- Revoking the old certificate changes nothing for the new one.
+- An operator who writes the new key into the `anchor` line, before or after the switch, keeps the tunnel if
+  the site knew the key already. Otherwise the site enrolls again with it.
+
+`show wireguard mesh` says when the line has another key than the one in use. When the keys that an
+anchor may have change, the site asks its neighbors for their advertisements again, since one may have been
+refused for its key.
 
 ### What an attacker can and cannot do
 
@@ -603,9 +625,7 @@ roles, new serial) and adds `next-identity key`, `next-certificate` and optional
 
 Removing the next key before the switch cancels the rotation. A next key that cannot be loaded, or whose certificate is refused, is
 never announced; the site goes on with its current key and does not switch. Anchors rotate the same
-way: enrolled sites follow and remember the new key (`wgEnroll.follow`, `Pin` and `Key` in
-`wg-enroll.json`). A site that has only its `anchor ... key` line asks with the old key, which the anchor
-no longer answers, so update that line.
+way, and [sites follow it](#when-an-anchor-rotates-its-key).
 
 ## Observability
 
