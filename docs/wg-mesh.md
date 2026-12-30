@@ -448,8 +448,8 @@ wireguard mesh
 
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
-as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
-loses no pings). This works when the anchors are down, if the announcement reached the sites
+as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
+loses 2 to 7 of about 420 pings, at most one second in a row). This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
 lines.
 
