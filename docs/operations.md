@@ -1474,19 +1474,22 @@ lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
 
 [lab/wgmesh/verify.sh](../lab/wgmesh/verify.sh) runs an anchor and two or three spokes with the
 kernel's WireGuard; [wgmesh_lab_test.go](../wgmesh_lab_test.go) generates their keys, certificates
-and configurations. The scenarios and switches are listed in
+and configurations, and [wgmesh_labtool_test.go](../wgmesh_labtool_test.go) is the hostile host and
+the judge of the recorded packets. The scenarios and switches are listed in
 [wg-mesh.md](wg-mesh.md#try-the-lab-first).
 
 ```sh
 bash lab/test.sh wgmesh                 # the base mesh
 bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
-bash lab/test.sh wgmesh:all             # every scenario, about an hour
+bash lab/test.sh wgmesh:all             # every scenario, about two hours
 ```
 
 | Line in the output | Meaning |
 |---|---|
 | `NAME: longest silence: N s` | The longest time without a reply in a stream of five pings a second. It is a measurement; the check after it has the limit. |
-| `it healed only after clear ip bgp ...` | After the anchor's key change, a spoke accepted the anchor only once its discovery session was new. |
+| `NAME: whole again after: N s` | From the moment the anchor was stopped until it has every session and the spokes have every route. |
+| `underlay: ...` | What the recorder counted on the underlay. `BAD ...` names something that must not be there: a port that is not of the mesh, or a site ID, key or route target that can be read. |
+| `the underlay was recorded without a gap` fails | The machine was too slow for the recorder. The result of the capture is then incomplete; run it again. |
 | `INFRASTRUCTURE: ...` (exit 2) | The lab did not start; nothing was tested. |
 
 ## IPsec lab

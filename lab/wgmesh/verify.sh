@@ -7,21 +7,28 @@
 #                seconds (default 420) from the moment the configurations are generated
 #   DIRECT=1     a third spoke (site 4) and direct peering: sessions between spokes outlive the anchor
 #                DROP=1 with it: "stale-sites drop-after 5": only sessions that are down end
+#                ONLY=1 with it: the anchor is "discovery-only"
 #   ROTATE=1     (implies DIRECT=1) site 3 rotates its WireGuard key with the anchor stopped
-#   ANCHOR=1     the anchor rotates its WireGuard key; the "anchor ... key" lines of the spokes are
-#                changed after the switch. ANCHOR=before: before it. DIRECT=1 works with both.
+#   ANCHOR=1     the anchor rotates its WireGuard key; the spokes follow by themselves, and their
+#                "anchor ... key" lines are changed afterwards. ANCHOR=before: before the switch.
+#                DIRECT=1 works with both.
+#   RESTART=1    the anchor restarts, is killed, and loses its state. DIRECT=1 works with it.
 #   DUAL=1       IPv4 and IPv6 underlay; the preferred IPv6 path is blocked by a packet filter
-#   FRR=1        FRR is one more discovery neighbor of the anchor (verify-frr.sh), then the base tests
+#   NAT=1        site 3 is behind a NAT router whose public address changes
+#   HOSTILE=1    a host that sends garbage, floods, recorded requests and bad certificates
 # and changed by any of these:
-#   V6=1         IPv6 site IDs (fd00:255::N) and IPv6 unicast discovery
+#   V6=1         IPv6 site IDs (fd00:255::N)
 #   SHARED=1     shared-secret mode: no root, signing key or certificate is configured
 #   UNDERLAY=1   every router's underlay (eth0) is in VRF internet, with "vrf internet" in the mesh
 #                block (docs/wg-mesh.md#underlay-in-a-vrf)
-#   DEBUG=1      routers run with -debug: the logs then say why discovery routes were rejected
+#   DEBUG=1      routers run with -debug: the logs then say why enrollments and site routes were refused
 #   KEEP=1       leaves the containers up; remove them with
 #                "docker rm -f $(docker ps -aq -f name=bgp-wg-)"
+#
+# Every run records the underlay from before the first router starts to the end, and then looks
+# for BGP or any other port in clear and for site IDs, keys and route targets that can be read.
 suite=wgmesh
-for x in V6 SHARED UNDERLAY CACHE DIRECT DROP ROTATE ANCHOR DUAL FRR; do
+for x in V6 SHARED UNDERLAY CACHE DIRECT DROP ONLY ROTATE ANCHOR RESTART DUAL NAT HOSTILE; do
   case ${!x:-0} in 0) ;; 1) suite=$suite-$x ;; *) suite=$suite-$x-${!x} ;; esac
 done
 . "$(dirname "$0")/../lib.sh"
@@ -29,15 +36,18 @@ lab_begin "$suite" "$@"
 [ -n "$_lab_list" ] && exit 0
 root=$(pwd -W 2>/dev/null || pwd)
 ROTATE=${ROTATE:-0} DIRECT=${DIRECT:-0} CACHE=${CACHE:-0} ANCHOR=${ANCHOR:-0} DUAL=${DUAL:-0}
-V6=${V6:-0} SHARED=${SHARED:-0} UNDERLAY=${UNDERLAY:-0} FRR=${FRR:-0} DROP=${DROP:-0}
-[ "$ROTATE" = 1 ] && DIRECT=1
-n=0; [ "$CACHE" != 0 ] && n=$((n+1)); [ "$DIRECT" != 0 ] || [ "$ANCHOR" != 0 ] && n=$((n+1)); [ "$DUAL" != 0 ] && n=$((n+1))
-[ $n -le 1 ] && ! { [ "$ROTATE" != 0 ] && [ "$ANCHOR" != 0 ]; } ||
-  { echo "CACHE, DIRECT, ROTATE, ANCHOR and DUAL are different scenarios: run them one at a time" >&2; exit 2; }
+V6=${V6:-0} SHARED=${SHARED:-0} UNDERLAY=${UNDERLAY:-0} DROP=${DROP:-0} ONLY=${ONLY:-0} RESTART=${RESTART:-0} NAT=${NAT:-0} HOSTILE=${HOSTILE:-0}
+[ "$ROTATE" = 1 ] || [ "$ONLY" = 1 ] && DIRECT=1
+n=0; for x in $CACHE $DUAL $NAT $HOSTILE; do [ "$x" != 0 ] && n=$((n+1)); done
+[ "$DIRECT$ANCHOR$RESTART" != 000 ] && n=$((n+1))
+m=0; for x in $ROTATE $ANCHOR $RESTART; do [ "$x" != 0 ] && m=$((m+1)); done
+[ $n -le 1 ] && [ $m -le 1 ] || { echo "these are different scenarios: run them one at a time" >&2; exit 2; }
+[ "$HOSTILE$SHARED" != 11 ] || { echo "HOSTILE=1 needs certificates of a root: not with SHARED=1" >&2; exit 2; }
 N=3; [ "$DIRECT" = 1 ] && N=4
 tag=bgp-wg-$$-$RANDOM
 vol=$tag-files
 net=$tag-net
+br=wg$RANDOM # the bridge of the underlay, where everything is recorded
 nodes=()
 cleanup() {
   [ "${KEEP:-0}" = 1 ] && { echo "containers kept: $tag-*"; return; }
@@ -51,45 +61,62 @@ infra() { echo "INFRASTRUCTURE: $*" >&2; exit 2; }
 # ---- the routers ------------------------------------------------------------------
 docker volume create "$vol" >/dev/null || infra "docker does not answer"
 v6net=(); [ "$DUAL" = 1 ] && v6net=(--ipv6 --subnet 2001:db8:231::/64)
-docker network create --internal --subnet 172.29.231.0/24 "${v6net[@]}" "$net" >/dev/null || infra "no lab network"
+docker network create --internal -o com.docker.network.bridge.name="$br" --subnet 172.29.231.0/24 "${v6net[@]}" "$net" >/dev/null || infra "no lab network"
 short=0; [ "$CACHE" = 1 ] && short=${SHORT:-420}
 two=0; [ "$ROTATE" = 1 ] || [ "$ANCHOR" != 0 ] && two=1
 docker run --rm -v "$root:/src:ro" -v "$vol:/lab" -v bgprouter-gocache:/root/.cache/go-build -w /src \
-  -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="$FRR" -e BGPROUTER_WG_LAB_V6="$V6" -e BGPROUTER_WG_LAB_DIRECT="$DIRECT" \
+  -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_NAT="$NAT" -e BGPROUTER_WG_LAB_ONLY="$ONLY" -e BGPROUTER_WG_LAB_V6="$V6" -e BGPROUTER_WG_LAB_DIRECT="$DIRECT" \
   -e BGPROUTER_WG_LAB_ROTATE="$two" -e BGPROUTER_WG_LAB_DROP="$DROP" -e BGPROUTER_WG_LAB_SHARED="$SHARED" \
   -e BGPROUTER_WG_LAB_UNDERLAY="$UNDERLAY" -e BGPROUTER_WG_LAB_DUAL="$DUAL" -e BGPROUTER_WG_LAB_SHORT="$short" golang:1.24 sh -ec '
   CGO_ENABLED=0 go test -count=1 -run ^TestWGMeshLabConfigs$ .
+  CGO_ENABLED=0 go test -c -o /lab/tool .
   CGO_ENABLED=0 go build -o /lab/router .' || infra "the router or its configurations do not build"
+# the recorder: on the host's side of the bridge, so that it outlives the routers' restarts
+docker run -d --name "$tag-cap" --network host --pid host --privileged --tmpfs /cap:size=512m,mode=1777 -v "$vol:/lab:ro" \
+  --entrypoint sh bgplab-gorouter -c 'tcpdump -U -n -s 0 -B 16384 -i "$1" -w /cap/u.pcap not src net 172.29.231.64/26 2>/cap/u.err; sleep 36000' \
+  sh "$br" >/dev/null || infra "the recorder does not start"
+nodes+=("$tag-cap")
+quiet_wait 15 docker exec "$tag-cap" grep -q 'listening on' /cap/u.err || infra "the underlay is not recorded"
+if [ "$NAT" = 1 ]; then
+  docker run -d --name "$tag-nat" --network "$net" --ip 172.29.231.30 --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+    --sysctl net.ipv4.conf.all.promote_secondaries=1 --entrypoint sh bgplab-gorouter -ec '
+      nft add table ip nat
+      nft "add chain ip nat post { type nat hook postrouting priority 100; }"
+      nft add rule ip nat post oifname eth0 masquerade
+      exec sleep 36000' >/dev/null || infra "the NAT router does not start"
+  nodes+=("$tag-nat")
+fi
 for i in $(seq 1 $N); do
   name=$tag-$i
   ip6=(); [ "$DUAL" = 1 ] && ip6=(--ip6 "2001:db8:231::1$i")
-  docker run -d --name "$name" --network "$net" --ip "172.29.231.1$i" "${ip6[@]}" --cap-add NET_ADMIN -e SITEV6="$V6" -e RDEBUG="${DEBUG:+-debug}" \
+  at=(--network "$net" --ip "172.29.231.1$i" "${ip6[@]}"); [ "$NAT-$i" = 1-3 ] && at=(--network none)
+  # only site 3 has its site ID on a loopback; the mesh puts the others on wg-ctl
+  docker run -d --name "$name" "${at[@]}" --cap-add NET_ADMIN -e SITEV6="$V6" -e RDEBUG="${DEBUG:+-debug}" \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
     --sysctl net.ipv4.tcp_l3mdev_accept=1 --sysctl net.ipv4.udp_l3mdev_accept=1 \
     -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
       [ -d /run/site ] || cp -a "/lab/$1" /run/site
-      if [ "$SITEV6" = 1 ]; then ip -6 addr add "fd00:255::$1/128" dev lo nodad; else ip addr add "10.255.9.$1/32" dev lo; fi
+      [ -e /run/forget ] && rm -f /run/forget /run/site/wg-enroll.json
+      until ip link show eth0 >/dev/null 2>&1; do sleep 0.2; done
+      if [ "$1" != 3 ]; then :
+      elif [ "$SITEV6" = 1 ]; then ip -6 addr add "fd00:255::$1/128" dev lo nodad; else ip addr add "10.255.9.$1/32" dev lo; fi
       exec /lab/router -config /run/site/router.json $RDEBUG' sh "$i" >/dev/null || infra "router $i does not start"
   nodes+=("$name")
 done
+if [ "$NAT" = 1 ]; then # a cable between site 3 and the NAT router
+  docker exec "$tag-cap" sh -ec '
+    ip link add eth0 netns "$1" type veth peer name in0 netns "$2"
+    nsenter -t "$2" -n sh -c "ip addr add 172.29.232.30/24 dev in0; ip link set in0 up"
+    nsenter -t "$1" -n sh -c "ip addr add 172.29.232.13/24 dev eth0; ip link set eth0 up"' \
+    sh "$(docker inspect -f '{{.State.Pid}}' "$tag-3")" "$(docker inspect -f '{{.State.Pid}}' "$tag-nat")" || infra "no link to the NAT router"
+fi
 # the stall watcher needs an image with bash: FRR's, when it is here
 docker create --name "$tag-bash" --network none quay.io/frrouting/frr:10.2.1 >/dev/null 2>&1 && nodes+=("$tag-bash") && stall_start "$tag-bash"
 sid() { if [ "$V6" = 1 ]; then echo "fd00:255::$1"; else echo "10.255.9.$1"; fi; }
-frrconf=frr.conf fam=ipv4; [ "$V6" = 1 ] && frrconf=frr6.conf fam=ipv6
-if [ "$FRR" = 1 ]; then
-  docker run -d --name "$tag-frr" --network "$net" --ip 172.29.231.20 --privileged \
-    -v "$root/lab/daemons:/etc/frr/daemons" -v "$root/lab/vtysh.conf:/etc/frr/vtysh.conf" \
-    -v "$root/lab/wgmesh/$frrconf:/etc/frr/frr.conf" quay.io/frrouting/frr:10.2.1 >/dev/null || infra "FRR does not start"
-  nodes+=("$tag-frr")
-  # FRR will not carry IPv6 unicast over a session unless the interface has a global IPv6 address
-  docker exec "$tag-frr" sysctl -qw net.ipv6.conf.eth0.disable_ipv6=0
-  docker exec "$tag-frr" ip -6 addr add fd00:231::20/64 dev eth0 nodad
-fi
 
 # ---- helpers ----------------------------------------------------------------------
 run() { local i=$1; shift; docker exec "$tag-$i" "$@"; }
 cli() { local i=$1 a=() x; shift; for x in "$@"; do a+=(-c "$x"); done; run "$i" /lab/router cli "${a[@]}"; }
-frr() { docker exec "$tag-frr" vtysh "$@"; }
 hush() { local o; o=$("$@" 2>&1); local rc=$?; printf '%s\n' "$o"; return $rc; }
 not() { ! "$@"; }
 # has WHAT command...: the output has a line that matches; prints the output for a failure
@@ -141,21 +168,43 @@ flow_check() {
   measure "$1: longest silence" "$gap" s
   check "$1: traffic stands still for at most $5 s" awk -v g="$gap" -v m="$5" -v n="$got" 'BEGIN { print "replies " n ", longest silence " g " s"; exit !(n > 0 && g <= m) }'
 }
+downs() { docker logs "$tag-$1" 2>&1 | grep 'session down' | grep -c -- "$(sid "$2")\b"; } # site other: ended BGP sessions
+enrolled() { has 'Anchor 172\.29\.231\.11.*: enrolled, BGP session up' cli "$1" 'show wireguard mesh'; }
+tool() { # container command...: wgmesh_labtool_test.go
+  local c=$1; shift
+  docker exec -e BGPROUTER_WG_TOOL="$*" "$tag-$c" /lab/tool -test.run '^TestWGLabTool$' -test.count=1
+}
+# judge: what the recorder saw
+judge() {
+  local o hostile=0
+  docker exec "$tag-cap" sh -c 'pkill -INT tcpdump; sleep 1'
+  o=$(tool cap capture /cap/u.pcap 2>&1)
+  judged() { printf '%s\n' "$o"; grep -Eq -- "$1" <<<"$o"; }
+  printf '%s\n' "$o" | grep -E '^(BAD|frames|enrollment|WireGuard)' | sed 's/^/  ----  underlay: /'
+  check "the underlay was recorded without a gap" has '^0 packets dropped by kernel' docker exec "$tag-cap" cat /cap/u.err
+  check "it carried enrollments" judged '^enrollment answers: [1-9]'
+  check "and tunnels" judged '^WireGuard handshakes: [1-9]'
+  check "nothing else, and nothing readable" judged '^kinds of offence: 0$'
+  [ "$HOSTILE" = 1 ] && hostile=1
+  if [ $hostile = 1 ]; then check "the hostile host got the one answer to its good certificate" judged '^answers to the hostile host: 1$'
+  else check "nobody else was answered" not judged '^answers to the hostile host'; fi
+}
 diag() {
   local d=$1 i
   for i in $(seq 1 $N); do
     diag_gorouter "$d" "$tag-$i" wg nft vrf bgp kernel
     dump "$d/mesh-$i.txt" docker exec "$tag-$i" /lab/router cli -c 'show wireguard mesh' -c 'show wireguard mesh paths' -c 'show wireguard mesh sites'
   done
-  [ "$FRR" = 1 ] && diag_frr "$d" "$tag-frr"
 }
 finish() {
+  section capture "What crossed the underlay" && judge
   if [ "$fail" -gt 0 ]; then
     local i
     for i in $(seq 1 $N); do
       echo "---- router $i ----"
       docker logs "$tag-$i" 2>&1 | grep -E 'level=(WARN|ERROR)|mesh' | grep -vE 'route rejected|expires soon|MPLS|sysctl' | sed 's/^time=[^ ]*T\([^ .]*\)[^ ]* /\1 /' | tail -n 15
-      docker logs "$tag-$i" 2>&1 | grep 'discovery route rejected' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8
+      docker logs "$tag-$i" 2>&1 | grep -E 'discovery route rejected|enrollment refused' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8
+      cli "$i" 'show wireguard mesh'
       paths "$i"
       cli "$i" 'show bgp summary'
     done 2>&1 | redact
@@ -167,21 +216,16 @@ finish() {
 section mesh "The mesh forms"
 for i in $(seq 2 $N); do addrs "$i" red blue; done
 wait_for 60 "every spoke has the other's VPN routes in both VRFs" ready || finish
-if [ "$FRR" = 1 ]; then
-  # FRR is an ordinary neighbor of the anchor and receives the site routes with their Tunnel
-  # Encapsulation attribute. It must take all three without resetting the session or
-  # withdrawing a route (FRR 10.2.1 used to treat them as malformed).
-  wait_for 30 "FRR has the three site routes" has '"pfxRcd":3' frr -c "show bgp $fam unicast summary json"
-  check "FRR's session was never reset" has '"connectionsEstablished":1' frr -c "show bgp neighbors 172.29.231.11 json"
-  best3() { local o; o=$(frr -c "show bgp $fam unicast"); echo "$o"; [ "$(grep -c '^ *\*>' <<<"$o")" = 3 ]; }
-  check "FRR selects all three" best3
-  check "FRR logs no malformed attribute" hasnt '[Tt]unnel [Ee]ncap|treating as withdrawal|errors in attr' docker logs "$tag-frr"
-fi
+for i in $(seq 2 $N); do wait_for 20 "site $i is enrolled and has its session" enrolled "$i"; done
+check "no BGP neighbor on the underlay" hasnt '172\.29\.' cli 1 'show bgp summary'
+check "the site ID is on wg-ctl" has "$(sid 2)/" run 2 ip addr show dev wg-ctl
+check "but not when a loopback has it" hasnt "$(sid 3)/" run 3 ip addr show dev wg-ctl
 if [ "$UNDERLAY" = 1 ]; then
   # site 3 is reachable from site 2 only through VRF internet: the tunnel between them works
   # only if WireGuard sends through the VRF
-  noglobal() { ! run 2 ip route get 172.29.231.13 2>/dev/null | grep eth0; }
-  check "site 3 cannot be reached in the global table" noglobal
+  noglobal() { ! run 2 ip route get "172.29.231.$1" 2>/dev/null | grep eth0; }
+  check "site 3 cannot be reached in the global table" noglobal 13
+  check "nor the anchor" noglobal 11
   check "the rule for the underlay mark" has 'lookup 900' run 2 ip rule show pref 970
   check "show names the underlay VRF" has 'Underlay vrf internet \(fwmark 0x10000384\)' paths 2
 fi
@@ -271,7 +315,7 @@ fi
 
 # ---- ANCHOR: the anchor's key ---------------------------------------------------------------
 if [ "$ANCHOR" != 0 ]; then
-  section anchor "The anchor rotates its WireGuard key (anchor lines changed ${ANCHOR/#1/after} the switch)"
+  section anchor "The anchor rotates its WireGuard key (the spokes' lines are changed ${ANCHOR/#1/after} the switch)"
   delay=60
   old=$(run 1 /lab/router mesh key show -dir /run/site/keys wg)
   new=$(run 1 /lab/router mesh key show -dir /run/site/keys wg2)
@@ -288,7 +332,7 @@ if [ "$ANCHOR" != 0 ]; then
       sleep 3
     done
   }
-  wait_for 30 "every spoke has its VPN session with the anchor" sessions
+  wait_for 30 "every spoke has its session with the anchor" sessions
   flow_start 2 red 3; flow_start 3 blue 2
   cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
   check "the anchor announces its next key" conf 1 'wireguard mesh' 'next-identity key wg2' "${cert[@]}" "rotation-delay $delay" || finish
@@ -296,25 +340,21 @@ if [ "$ANCHOR" != 0 ]; then
   [ "$ANCHOR" = before ] && lines
   wait_for $((delay + 20)) "the anchor switches" logged 1 'switching to the next key'
   t0=$SECONDS
-  if [ "$ANCHOR" != before ]; then
-    sleep 20 # an operator who starts when the key has changed
-    lines
-  fi
-  healed=1
-  wait_for 90 "every spoke has the anchor at epoch 2, tunnel up" epoch2 || healed=0
-  wait_for 60 "every spoke has its VPN session with the anchor again" sessions || healed=0
-  wait_for 60 "every VPN route is there" ready || healed=0
+  wait_for 90 "every spoke has the anchor at epoch 2, tunnel up" epoch2
+  wait_for 60 "every spoke has its session with the anchor again" sessions
+  wait_for 60 "every VPN route is there" ready
   measure "from the switch until all is well" $((SECONDS-t0)) s
-  # Without direct sessions the routes hang on the session with the anchor. A spoke whose line
-  # is changed only after the switch has none until then: 20 s here, and the time for the lines.
-  limit=10; [ "$ANCHOR" != before ] && [ "$DIRECT" != 1 ] && limit=45
-  flow_check "anchor rotation, sites 2 to 3 in red" 2 red 3 $limit
-  flow_check "anchor rotation, sites 3 to 2 in blue" 3 blue 2 $limit
-  if [ $healed = 0 ]; then
-    # what an operator would try next: does a new discovery session help?
-    for i in $spokes; do cli "$i" 'clear ip bgp 172.29.231.11' >/dev/null 2>&1; done
-    quiet_wait 90 epoch2 && quiet_wait 60 ready && echo "  ----  it healed only after clear ip bgp of the discovery sessions"
+  flow_check "anchor rotation, sites 2 to 3 in red" 2 red 3 10
+  flow_check "anchor rotation, sites 3 to 2 in blue" 3 blue 2 10
+  oldline() { has 'Note: the "anchor" line has the old key' cli "$1" 'show wireguard mesh'; }
+  if [ "$ANCHOR" != before ]; then
+    for i in $spokes; do check "site $i says that its line has the old key" oldline "$i"; done
+    flow_start 2 red 3
+    lines
+    sleep 5
+    flow_check "changing the lines" 2 red 3 1
   fi
+  for i in $spokes; do check "site $i has nothing to say about its line" not oldline "$i"; done
   section settle "The configuration catches up, and a restart uses the new key"
   flow_start 2 red 3
   cert=('certificate site2' 'no next-certificate'); [ "$SHARED" = 1 ] && cert=()
@@ -333,6 +373,143 @@ if [ "$ANCHOR" != 0 ]; then
   finish
 fi
 
+# ---- RESTART: the anchor goes and comes ------------------------------------------------------
+if [ "$RESTART" = 1 ]; then
+  [ "$DIRECT" = 1 ] && wait_for 90 "direct sessions between every pair" alldirect
+  limit=30; [ "$DIRECT" = 1 ] && limit=1 # routes of direct sessions do not need the anchor
+  # the anchor's own view: its new process has sessions only when they are new
+  whole() { local i; for i in $(seq 2 $N); do est 1 "$i" || return 1; done; ready; }
+  again() { # name command...: ends when the anchor runs again
+    local name=$1 t0 d; shift
+    d=$(downs 2 3)
+    flow_start 2 red 3; flow_start 3 blue 2
+    sleep 2
+    t0=$SECONDS
+    "$@" >/dev/null
+    wait_for 90 "$name: every session and route is back" whole
+    measure "$name: whole again after" $((SECONDS-t0)) s
+    sleep 10
+    check "$name: and stays" whole
+    flow_check "$name, red" 2 red 3 $limit
+    flow_check "$name, blue" 3 blue 2 $limit
+    [ "$DIRECT" = 1 ] && same "$name: direct sessions that ended" "$d" "$(downs 2 3)"
+  }
+  crash() { docker kill -s KILL "$tag-1"; sleep 5; docker start "$tag-1"; }
+  amnesia() { run 1 touch /run/forget; docker restart -t 4 "$tag-1"; }
+  section restart "The anchor restarts"
+  again "restart" docker restart -t 4 "$tag-1"
+  section crash "The anchor is killed and starts after 5 seconds"
+  again "crash" crash
+  section amnesia "The anchor restarts without its list of sites"
+  again "lost list" amnesia
+  check "the sites have enrolled again" has "Requests: .*accepted [1-9]" cli 1 'show wireguard mesh'
+  finish
+fi
+
+# ---- NAT: a site without an address of its own ---------------------------------------------------
+if [ "$NAT" = 1 ]; then
+  section nat "Site 3 is behind NAT"
+  at() { has "wg-$2 site $(sid 3) via 172\.29\.231\.$3:[0-9]+ up" paths "$1"; } # site vrf public-address
+  everywhere() { at 1 ctl "$1" && at 2 ctl "$1" && at 2 red "$1" && at 2 blue "$1"; }
+  wait_for 30 "the others have it at the NAT router's address" everywhere 30
+  check "its inside address is not used" hasnt '172\.29\.232\.' paths 2
+  section renumber "The NAT router gets another public address"
+  d="$(downs 1 3) $(downs 3 1)"
+  flow_start 2 red 3; flow_start 3 blue 2
+  sleep 3
+  docker exec "$tag-nat" ip addr add 172.29.231.31/24 dev eth0
+  docker exec "$tag-nat" ip addr del 172.29.231.30/24 dev eth0
+  wait_for 30 "the others follow it to the new address" everywhere 31
+  sleep 12 # longer than the BGP hold time (9 s)
+  flow_check "new public address, towards site 3" 2 red 3 10
+  flow_check "new public address, from site 3" 3 blue 2 10
+  same "BGP sessions of site 3 that ended" "$d" "$(downs 1 3) $(downs 3 1)"
+  check "site 3 is still enrolled" enrolled 3
+  check "every route is there" ready
+  section natrestart "Both ends restart"
+  docker restart -t 4 "$tag-1" >/dev/null
+  back() { est 1 3 && ready; }
+  wait_for 90 "the anchor restarts, and site 3 finds it again" back
+  docker restart -t 4 "$tag-2" >/dev/null
+  addrs 2 red blue
+  wait_for 90 "site 2 restarts, and site 3 calls it" ready
+  wait_for 20 "with traffic" png 2 red 3
+  finish
+fi
+
+# ---- HOSTILE: what anybody on the Internet can send ------------------------------------------------
+if [ "$HOSTILE" = 1 ]; then
+  docker run -d --name "$tag-evil" --network "$net" --ip 172.29.231.66 --cap-add NET_ADMIN -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
+    for i in $(seq 67 85); do ip addr add "172.29.231.$i/32" dev eth0; done; exec sleep 36000' >/dev/null || infra "the hostile host does not start"
+  nodes+=("$tag-evil")
+  a=172.29.231.11:51819
+  requests() { cli 1 'show wireguard mesh' | sed -n "s/.*Requests: .*\b$1 \([0-9]*\).*/\1/p" | grep . || echo 0; }
+  # everything about the peers and sites that an attacker might change
+  state() {
+    paths 1 | grep ' site ' | sort
+    cli 1 'show wireguard mesh' | sed -n 's/^ *\(Site .*, key [^,]*\), enrolled.*, \(.*session.*\)/\1 \2/p' | sort
+    run 1 ip route show dev wg-ctl
+  }
+  refused() { # name counter command...: no answer, counted, and nothing changed
+    local name=$1 kind=$2 before n o; shift 2
+    before=$(state); n=$(requests "$kind")
+    o=$(tool evil "$@" 2>&1)
+    silent() { printf '%s\n' "$o"; grep -Eq '^sent [1-9][0-9]*, answers 0$' <<<"$o"; }
+    check "$name: no answer" silent
+    counted() { local now; now=$(requests "$kind"); echo "$kind: $n before, $now now"; [ "$now" -gt "$n" ]; }
+    check "$name: counted as $kind" counted
+    same "$name: peers, sites and routes" "$before" "$(state)"
+    sleep 8 # the rate limit of the address
+  }
+  record() { docker exec "$tag-cap" cat /cap/u.pcap | docker exec -i "$tag-evil" sh -c 'cat > /tmp/u.pcap'; }
+  section hostile "Garbage, bad certificates and recorded requests"
+  flow_start 2 red 3
+  refused "random datagrams" malformed random 200 $a
+  check "those with a good code were not decrypted" test "$(requests undecryptable)" -gt 0
+  refused "a certificate of an unknown root" certificate enroll stranger 3 $a
+  check "site 67's certificate is revoked" conf 1 'wireguard mesh' 'trust revoke serial 67'
+  refused "a revoked certificate" certificate enroll revoked 3 $a
+  refused "an expired certificate" certificate enroll expired 3 $a
+  record
+  refused "recorded requests of site 2" replayed replay /tmp/u.pcap 172.29.231.12 $a
+  flow_check "during all this" 2 red 3 1
+  docker stop -t 4 "$tag-3" >/dev/null
+  wait_for 30 "site 3 is away" noroute 2 red 3
+  refused "recorded requests of site 3 while it is away" replayed replay /tmp/u.pcap 172.29.231.13 $a
+  docker restart -t 4 "$tag-1" >/dev/null
+  wait_for 60 "the anchor has restarted" est 1 2
+  sleep 5
+  refused "and after a restart of the anchor" replayed replay /tmp/u.pcap 172.29.231.13 $a
+  docker start "$tag-3" >/dev/null
+  addrs 3 red blue
+  wait_for 60 "site 3 itself is let in" ready
+
+  section flood "A flood of requests that only the anchor can tell from good ones"
+  flow_start 2 red 3
+  d="$(downs 1 2) $(downs 1 3)"
+  tool evil flood 60 1000 $a $(seq -f '172.29.231.%g' 67 85) > "$_lab_cap.flood" 2>&1 &
+  flood=$!
+  sleep 15
+  same "BGP sessions that ended in the flood" "$d" "$(downs 1 2) $(downs 1 3)"
+  flow_check "in the flood" 2 red 3 1
+  docker restart -t 4 "$tag-3" >/dev/null
+  addrs 3 red blue
+  whole() { est 1 3 && ready; }
+  wait_for 30 "a site restarts and is back in the flood" whole
+  check "the flood was still running" kill -0 $flood
+  wait $flood
+  check "the flood got no answer" has '^sent [1-9][0-9]*, answers 0$' cat "$_lab_cap.flood"
+  rm -f "$_lab_cap.flood"
+  check "it was limited" test "$(requests rate-limited)" -gt 10000
+
+  section good "The same host with a good certificate" # or all the silence above proves nothing
+  check "is answered" has '^sent 1, answers 1$' tool evil enroll valid 1 $a
+  check "and listed" has "Site $(sid 69) " cli 1 'show wireguard mesh'
+  check "is removed again" cli 1 "clear wireguard mesh enrollment $(sid 69)"
+  wait_for 10 "and gone" hasnt "Site $(sid 69) " cli 1 'show wireguard mesh'
+  finish
+fi
+
 # ---- DIRECT: sessions between the spokes -------------------------------------------------
 if [ "$DIRECT" = 1 ]; then
   # Three spokes (2, 3, 4) offer direct peering. They learn each other from the anchor, open
@@ -340,6 +517,21 @@ if [ "$DIRECT" = 1 ]; then
   section direct "Direct sessions"
   wait_for 90 "direct sessions between every pair" alldirect
   wait_for 30 "routes to the third spoke" route 2 red 4
+  if [ "$ONLY" = 1 ]; then
+    section only "The anchor is for discovery only"
+    warns() { has 'no VPN routes are exchanged' cli 4 'show wireguard mesh'; }
+    check "the sites know that" has 'discovery only' cli 2 'show wireguard mesh'
+    check "the anchor has no customer route" hasnt '10\.44\.' cli 1 'show bgp vpnv4'
+    check "site 4 has nothing to complain about" not warns
+    check "site 4 loses direct-peering" conf 4 'wireguard mesh' 'no direct-peering'
+    wait_for 20 "it says that it gets no routes" warns
+    wait_for 30 "and has none" noroute 4 red 2
+    check "it is in the log" logged 4 'no VPN routes are exchanged'
+    check "the others keep theirs" route 2 red 3
+    check "site 4 gets direct-peering again" conf 4 'wireguard mesh' 'direct-peering'
+    wait_for 90 "the direct sessions return" alldirect
+    wait_for 10 "the complaint is gone" not warns
+  fi
   if [ "$ROTATE" = 1 ]; then
     # Site 3 announces a new key; every site learns it from the anchor, then the anchor is
     # stopped. Site 3 switches while pings run through its VRF, and the others follow it from
@@ -461,9 +653,16 @@ if section device "The device of one VRF fails"; then
   # Somebody else's interface takes the name: the router may neither use nor remove it.
   wait_for 30 "all routes are there" ready
   flow_start 2 blue 3
-  # the router makes its device again within milliseconds: try until the other one is first
+  # The router makes a deleted device again before anybody else can take the name. So the two
+  # change names, which is faster, and the router's is deleted after that.
   check "a foreign interface takes the place of wg-red" run 2 sh -c '
-    for n in $(seq 50); do printf "link del wg-red\nlink add wg-red type dummy\n" | ip -batch - && exit 0; done; exit 1'
+    ip link add foreign type dummy
+    for n in $(seq 20); do
+      printf "link set wg-red down\nlink set wg-red name wg-old\nlink set foreign name wg-red\n" | ip -batch - && break
+      sleep 1
+    done
+    ip link del wg-old
+    ip -d link show wg-red | tee /dev/stderr | grep -q dummy'
   sleep 5
   check "blue keeps its route" route 2 blue 3
   check "the mesh is not idle" hasnt 'Idle:' paths 2
