@@ -49,8 +49,9 @@ type wgPlan struct {
 	fwmark                       uint32 // the underlay VRF's mark (wg_underlay.go)
 	address                      netip.Prefix
 	peers                        map[netip.Addr]*wgPeerChange
-	// spare holds, per site, a second peer for the key it announced to rotate to. It has
-	// no AllowedIPs: it only lets that key's handshake complete.
+	// spare holds, per site, a second peer for the other key of a rotation: the one it will
+	// change to, or, after the change, the one before. It has no AllowedIPs: it only lets that
+	// key's handshake complete.
 	spare map[netip.Addr]*wgPeerChange
 	// renew has the peers that are removed first, so that they start with a new handshake
 	// (enrolledPeer.Renew).
@@ -100,28 +101,21 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned, enr
 			ctl.peers[id] = &wgPeerChange{PublicKey: e.Key, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
 		}
 	}
+	for t := range m.cut {
+		if sites[t.site] == nil {
+			delete(m.cut, t)
+		}
+	}
 	for id, r := range sites {
-		if keys[r.site.PublicKey] != 1 || id.Is4() != local.SiteID.Is4() {
-			continue
+		e, ok := enrolled[id]
+		if keys[r.site.PublicKey] != 1 || id.Is4() != local.SiteID.Is4() || ok && ctl.peers[id] == nil {
+			continue // its key is somebody else's too
 		}
-		primary := r.site.PublicKey
-		if m.cut[id] == r.site.PublicKey {
-			delete(m.cut, id) // the advertisement caught up with the switch
+		use, spare := m.tunnelKeys(ctl.name, id, r.site, e, keys)
+		if spare != nil {
+			ctl.spare[id] = &wgPeerChange{PublicKey: *spare, ReplaceIPs: true}
 		}
-		if e, ok := enrolled[id]; ok {
-			if ctl.peers[id] == nil {
-				continue // its key is somebody else's too
-			}
-			primary = e.Key
-		}
-		if nk := r.site.NextKey; nk != nil && keys[*nk] == 1 {
-			if m.cut[id] == *nk {
-				primary = *nk // its next key has completed a handshake: it is the key now
-			} else if primary != *nk {
-				ctl.spare[id] = &wgPeerChange{PublicKey: *nk, ReplaceIPs: true}
-			}
-		}
-		ctl.peers[id] = &wgPeerChange{PublicKey: primary, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
+		ctl.peers[id] = &wgPeerChange{PublicKey: use, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
 	}
 	if m.vrfs == nil {
 		return plans
@@ -144,7 +138,7 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned, enr
 				break
 			}
 		}
-		for id, peer := range ctl.peers {
+		for id := range ctl.peers {
 			if sites[id] == nil {
 				continue // enrolled, and has not told its VRFs yet
 			}
@@ -152,14 +146,15 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned, enr
 			if !ok {
 				continue
 			}
-			q := &wgPeerChange{PublicKey: peer.PublicKey, ReplaceIPs: true}
+			use, spare := m.tunnelKeys(p.name, id, sites[id].site, enrolled[id], keys)
+			q := &wgPeerChange{PublicKey: use, ReplaceIPs: true}
 			if remote.TunnelAddr.IsValid() {
 				a := remote.TunnelAddr.Addr()
 				q.AllowedIPs = []netip.Prefix{netip.PrefixFrom(a, a.BitLen())}
 			}
 			p.peers[id] = q
-			if sp := ctl.spare[id]; sp != nil {
-				p.spare[id] = &wgPeerChange{PublicKey: sp.PublicKey, ReplaceIPs: true}
+			if spare != nil {
+				p.spare[id] = &wgPeerChange{PublicKey: *spare, ReplaceIPs: true}
 			}
 		}
 		if v.mrib != nil {
@@ -251,9 +246,59 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 	return change, nil
 }
 
-// switched lists the sites whose next key has completed a handshake more recently than
-// the key the plan uses, which means the site switched. The next key is certified by the
-// site's root-signed certificate, so only the site can have completed that handshake.
+// wgTunnel is the tunnel to a site in one device.
+type wgTunnel struct {
+	device string
+	site   netip.Addr
+}
+
+// wgCut is a site's change of key as one device has seen it: by a handshake.
+type wgCut struct {
+	key [32]byte
+	at  time.Time
+}
+
+// tunnelKeys tells which key of a site a device uses, and the other one that the site may have
+// now (nil when there is none). While a rotation is announced, each device goes by its own
+// handshakes: that one tunnel works with the next key does not say that another does. Nor does
+// an enrollment with it. The site changes all its devices in one pass and calls over each
+// (callAll), and our spare peers call it, so the handshake is there at once where the
+// tunnel works; where it does not, taking the key early would only end the routes.
+func (m *wgMesh) tunnelKeys(device string, id netip.Addr, site *wgSiteAdvert, e enrolledPeer, keys map[[32]byte]int) (use [32]byte, spare *[32]byte) {
+	cur, next := site.PublicKey, site.NextKey
+	if keys[cur] != 1 {
+		return e.Key, nil // another site claims it: only the enrollment counts
+	}
+	if next != nil && keys[*next] != 1 {
+		next = nil // another site claims it too
+	}
+	t := wgTunnel{device, id}
+	cut, seen := m.cut[t]
+	if seen && (next == nil || cut.key != cur && cut.key != *next) {
+		delete(m.cut, t) // the advertisement caught up with the switch
+		seen = false
+	}
+	use = cur
+	if e.Key != [32]byte{} && (device == "wg-ctl" || e.Key != cur && (next == nil || e.Key != *next)) {
+		use = e.Key
+		seen = seen && cut.at.After(e.Since) // the site has said since which key it has
+	}
+	if seen {
+		use = cut.key
+	}
+	switch {
+	case next == nil:
+	case use != *next:
+		spare = next
+	default:
+		spare = &cur // it may come back with it, restored from a backup
+	}
+	return use, spare
+}
+
+// switched lists the sites whose spare key has completed a handshake more recently than
+// the key the plan uses, which means that the site has changed to it. Both keys have a
+// root-signed certificate of the site, so only the site can have completed that handshake.
 func (p *wgPlan) switched(state map[[32]byte]wgPeerState) map[netip.Addr][32]byte {
 	var out map[netip.Addr][32]byte
 	for id, sp := range p.spare {

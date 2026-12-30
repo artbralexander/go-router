@@ -39,6 +39,7 @@ type wgFakeDev struct {
 	mtu, master int
 	up          bool
 	addrs       []netip.Addr
+	calls       map[[32]byte]int // keepalives sent because the interval was set, by peer
 }
 
 func (k *wgFakeOS) try(op string) error {
@@ -215,6 +216,12 @@ func (k *wgFakeOS) Configure(c *wgDeviceChange) error {
 			q.Endpoint = p.Endpoint
 		}
 		if p.Keepalive != nil {
+			if q.Keepalive == 0 && *p.Keepalive != 0 {
+				if d.calls == nil {
+					d.calls = map[[32]byte]int{}
+				}
+				d.calls[p.PublicKey]++
+			}
 			q.Keepalive = *p.Keepalive
 		}
 		if p.ReplaceIPs {
@@ -346,7 +353,7 @@ func newWGFailRig(t *testing.T, opts ...func(r *wgFailRig, c *Config)) *wgFailRi
 }
 
 // learn receives the advertisement of a remote site from the discovery session.
-func (r *wgFailRig) learn(n byte, seq uint64) wgFailSite {
+func (r *wgFailRig) learn(n byte, seq uint64, change ...func(ad *wgSiteAdvert)) wgFailSite {
 	r.t.Helper()
 	sign := testKey(100 + n)
 	key, err := wgPublicKey(secretKey(testKey(150 + n).Seed()))
@@ -366,6 +373,9 @@ func (r *wgFailRig) learn(n byte, seq uint64) wgFailSite {
 		a := ip("2001:db8:1::").As16()
 		a[15] = n
 		ad.Endpoints = append(ad.Endpoints, wgEndpoint{Flags: wgEPStatic, Addr: netip.AddrFrom16(a), LocalPort: 51820, Port: 51820, Seq: seq})
+	}
+	for _, f := range change {
+		f(ad)
 	}
 	ad.sign(sign, conf.tunnelType())
 	raw, err := ad.attr(conf.tunnelType(), conf.containerCode())

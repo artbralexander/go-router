@@ -91,7 +91,8 @@ type wgMesh struct {
 	own      atomic.Pointer[wgCert] // our own certificate, for the expiry countdown
 	// highest and the per-session tables are protected by b.mu.
 	highest map[netip.Addr]wgVersion
-	cut     map[netip.Addr][32]byte  // sites whose next key has taken over before their advertisement says so; worker only
+	cut     map[wgTunnel]wgCut       // tunnels that follow a site's change of key before its advertisement says so; worker only
+	direct  map[netip.Addr]time.Time // when the direct session of a stale site was last up; worker only
 	cache   map[netip.Addr]*wgCached // verified sites outliving their anchors; see wgmesh_cache.go
 	settled map[*session]time.Time   // first exchange that saw each discovery session
 	cacheOK bool                     // the persisted cache has been read
@@ -119,7 +120,7 @@ func (m *WGMeshConfig) trust() meshTrust {
 
 func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	id, _ := netip.ParseAddr(c.WGMesh.SiteID)
-	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
+	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[wgTunnel]wgCut{}, direct: map[netip.Addr]time.Time{}}
 	m.wake = make(chan struct{}, 1)
 	m.enroll = newWGEnroll()
 	m.enroll.wake = m.signal

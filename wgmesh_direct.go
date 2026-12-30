@@ -182,9 +182,10 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 
 // keepSites removes the stale sites nothing keeps alive: only direct sessions keep a site
 // when no anchor vouches for it. A stale site with an established direct session stays; one
-// without goes once the grace period (from the last time an anchor vouched, or from the
-// start of this process, so a restart can dial from the cache) has passed. Nothing is
-// dropped when the grace is "keep".
+// without goes once the grace period has passed: from the last time an anchor vouched, from the
+// start of this process (so a restart can dial from the cache) or from the end of its last
+// direct session (so a short break costs no site), whichever was last. Nothing is dropped when
+// the grace is "keep".
 func (m *wgMesh) keepSites(sites map[netip.Addr]*wgLearned, began, now time.Time, up func(netip.Addr) bool) {
 	d := m.cfg.WGMesh.DirectPeering
 	grace := d.staleGrace()
@@ -194,15 +195,26 @@ func (m *wgMesh) keepSites(sites map[netip.Addr]*wgLearned, began, now time.Time
 	if d == nil {
 		grace = defaultStaleGrace * time.Second
 	}
+	for id := range m.direct {
+		if sites[id] == nil {
+			delete(m.direct, id)
+		}
+	}
 	for id, r := range sites {
+		if up != nil && up(id) {
+			m.direct[id] = now
+			continue
+		}
 		if !r.stale {
 			continue
 		}
 		since := r.staleSince
-		if began.After(since) {
-			since = began
+		for _, t := range []time.Time{began, m.direct[id]} {
+			if t.After(since) {
+				since = t
+			}
 		}
-		if now.Sub(since) >= grace && (up == nil || !up(id)) {
+		if now.Sub(since) >= grace {
 			delete(sites, id)
 		}
 	}
