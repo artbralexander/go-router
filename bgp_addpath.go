@@ -107,7 +107,7 @@ func (b *BGP) addPathPaths(d *bgpDest) []*bgpPath {
 
 // exportAdd synchronizes what an ADD-PATH peer holds for n with our paths.
 func (b *BGP) exportAdd(s *session, n nlri) {
-	if !s.families[n.Fam] {
+	if !s.families[n.Fam] || b.handing {
 		return
 	}
 	hold, drop := b.fibGate(n) // bgp_fibpending.go

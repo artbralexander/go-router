@@ -66,6 +66,11 @@ CLI and web sessions end and can log in again at once.
   in a way that only a new session applies, such as the hold time. With graceful restart on both
   ends the neighbor keeps the routes meanwhile.
 
+A BGP neighbor must also take the updates that wait for it within 3 seconds, so that no withdrawal
+is lost. The session of one that reads more slowly starts again. The log says so with
+`live upgrade: session not handed over`; `live upgrade: the session of the previous process does
+not go on` comes from the new version, when it negotiates the session differently.
+
 `reload live` is refused during a confirmed commit and while an earlier one is on trial. A
 version whose handover has another form is refused too: use `reload` for that upgrade.
 

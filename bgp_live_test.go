@@ -212,3 +212,110 @@ func TestLiveBGPListenRangeWait(t *testing.T) {
 		}
 	}
 }
+
+// Withdrawals that wait for the neighbor when the handover begins must reach it: the new
+// process knows nothing of those routes.
+func TestLiveBGPQueuedWithdrawals(t *testing.T) {
+	liveQuietFor(t, 500*time.Millisecond)
+	const n = 20000
+	p := newLiveHand(t, &BGPConfig{Networks: []string{"10.10.0.0/16"}, Neighbors: liveNeighbor()})
+	at := func(i int) nlri {
+		return prefixNLRI(netip.PrefixFrom(netip.AddrFrom4([4]byte{100, byte(i >> 16), byte(i >> 8), byte(i)}), 32))
+	}
+	b := p.cur
+	b.mu.Lock()
+	for i := range n {
+		b.setLocal(at(i), &pathAttrs{Origin: originIGP}, nil)
+	}
+	b.mu.Unlock()
+	has := func() (have int) {
+		p.nbr.mu.Lock()
+		defer p.nbr.mu.Unlock()
+		for i := range n {
+			if d := p.nbr.dests[at(i)]; d != nil && d.best != nil {
+				have++
+			}
+		}
+		return have
+	}
+	waitFor(t, 60*time.Second, "all routes at the neighbor", func() bool { return has() == n })
+	s := p.session()
+	s.writeMu.Lock() // nothing leaves until the handover has begun
+	b.mu.Lock()
+	for i := range n {
+		b.removePath(at(i), nil)
+	}
+	b.mu.Unlock()
+	if s.queued() < n/2 {
+		t.Fatalf("only %d messages wait", s.queued())
+	}
+	time.AfterFunc(100*time.Millisecond, s.writeMu.Unlock)
+	old := liveDrain
+	liveDrain = 30 * time.Second // the machine may be busy
+	defer func() { liveDrain = old }()
+	p.replace(&BGPConfig{Networks: []string{"10.10.0.0/16"}, Neighbors: liveNeighbor()}, nil)
+	waitFor(t, 30*time.Second, "the new process to settle", func() bool {
+		s := p.session()
+		if s == nil {
+			return false
+		}
+		p.cur.mu.Lock()
+		defer p.cur.mu.Unlock()
+		return s.liveOut == nil
+	})
+	left := -1
+	if !polls(10*time.Second, 50*time.Millisecond, func() bool { left = has(); return left == 0 }) {
+		t.Fatalf("%d withdrawn routes stay at the neighbor for ever", left)
+	}
+	p.same()
+}
+
+// What a session has queued decides whether it can be handed over, and nothing is
+// exported once the handover has begun.
+func TestLiveBGPDrain(t *testing.T) {
+	defer func(d time.Duration) { liveDrain = d }(liveDrain)
+	liveDrain = 50 * time.Millisecond
+	mk := func() *session { return &session{done: make(chan struct{})} }
+	empty, waits, lost, closed := mk(), mk(), mk(), mk()
+	waits.queue = [][]byte{{1}}
+	lost.qfull = true
+	closed.queue = [][]byte{{1}}
+	close(closed.done)
+	done := drained([]*session{empty, waits, lost, closed})
+	if !done[empty] || done[waits] || done[lost] || !done[closed] {
+		t.Errorf("empty %v, with a message %v, overflowed %v, closed %v", done[empty], done[waits], done[lost], done[closed])
+	}
+
+	b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	b.sessions[se] = struct{}{}
+	n := prefixNLRI(pfx("10.1.0.0/16"))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.setLocal(n, &pathAttrs{Origin: originIGP}, nil)
+	_, sent := se.adjOut[n]
+	if !sent {
+		t.Fatal("not announced")
+	}
+	q := len(se.queue)
+	b.handing = true
+	b.removePath(n, nil)
+	b.setLocal(prefixNLRI(pfx("10.2.0.0/16")), &pathAttrs{Origin: originIGP}, nil)
+	if _, sent := se.adjOut[n]; !sent || len(se.adjOut) != 1 || len(se.queue) != q {
+		t.Errorf("exported during the handover: %d routes announced, %d messages more", len(se.adjOut), len(se.queue)-q)
+	}
+}
+
+// What a process has not settled yet it hands on: the way back from a version that failed.
+func TestLiveBGPHandedOnTwice(t *testing.T) {
+	liveQuietFor(t, 500*time.Millisecond)
+	p := newLiveHand(t, &BGPConfig{Networks: []string{"10.10.0.0/16", "10.11.0.0/16"}, Neighbors: liveNeighbor()})
+	waitFor(t, 20*time.Second, "the first routes", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") != nil })
+	last := func() *BGPConfig {
+		return &BGPConfig{Networks: []string{"10.10.0.0/16"}, Neighbors: liveNeighbor()}
+	}
+	p.replace(last(), func(b *BGP) { b.grWait = true }) // never settles
+	waitFor(t, 20*time.Second, "the session in the second process", func() bool { return p.session() != nil })
+	p.replace(last(), nil)
+	waitFor(t, 20*time.Second, "the old route to go", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") == nil })
+	p.same()
+}

@@ -111,6 +111,9 @@ type BGP struct {
 	gr      *grRestart
 	grWait  bool
 	grDefer bool
+	// handing: the sessions are being handed over, nothing is exported any more
+	// (bgp_live.go). Guarded by mu.
+	handing bool
 
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.

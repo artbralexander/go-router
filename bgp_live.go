@@ -16,7 +16,8 @@ import (
 // ============================================================================
 // Live upgrade: BGP sessions that outlive the process (live_upgrade.go).
 //
-// The old process stops reading and writing an established session at the edge of a
+// The old process decides nothing new about what its neighbors get, waits until they have
+// taken what is queued, stops reading and writing each established session at the edge of a
 // message and hands its TCP connection over, with the two OPENs, the part of a message
 // that has arrived already, and what it has told the neighbor. The new process runs the
 // session on a connection that first plays the neighbor's OPEN and KEEPALIVE back and
@@ -111,10 +112,41 @@ func (b *BGP) withdrawals(s *session) [][]byte {
 	return out
 }
 
+// liveDrain bounds the wait for the neighbors to take what waits for them.
+var liveDrain = 3 * time.Second
+
+// drained waits until the sessions in list have written everything that was queued, and
+// returns those that have. A queued withdrawal must not get lost: its prefix has left
+// adjOut already, so nobody would ever withdraw it again. Nothing new may be queued.
+func drained(list []*session) map[*session]bool {
+	done := map[*session]bool{}
+	for end := time.Now().Add(liveDrain); ; time.Sleep(2 * time.Millisecond) {
+		for _, s := range list {
+			s.qmu.Lock()
+			// a queue that overflowed was thrown away
+			if len(s.queue)+s.qwriting == 0 && !s.qfull {
+				done[s] = true
+			}
+			s.qmu.Unlock()
+			select {
+			case <-s.done: // freeze says so
+				done[s] = true
+			default:
+			}
+		}
+		if len(done) == len(list) || time.Now().After(end) {
+			return done
+		}
+	}
+}
+
 // handOver stops every session of b and returns those that can go on in another process.
 // The others are ended. b does nothing with its neighbors any more.
 func (b *BGP) handOver() []liveSession {
 	b.stopping.Store(true)
+	b.mu.Lock()
+	b.handing = true // what the neighbors have been told changes no more
+	b.mu.Unlock()
 	var list []*session
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
@@ -129,9 +161,21 @@ func (b *BGP) handOver() []liveSession {
 		p.mu.Unlock()
 	}
 	var out []liveSession
+	reason := map[*session]string{}
+	var able []*session
 	for _, s := range list {
-		why := s.liveAble()
-		if why == "" && !s.freeze() {
+		if reason[s] = s.liveAble(); reason[s] == "" {
+			able = append(able, s)
+		}
+	}
+	done := drained(able)
+	for _, s := range list {
+		why := reason[s]
+		switch {
+		case why != "":
+		case !done[s]:
+			why = "the neighbor did not take its updates in time"
+		case !s.freeze():
 			why = "it did not come to a stop in time"
 		}
 		if why != "" {
@@ -157,6 +201,9 @@ func (b *BGP) handOver() []liveSession {
 		}
 		b.mu.Lock()
 		l.Out = b.withdrawals(s)
+		for m := range s.liveOut { // of the process before this one, not settled yet
+			l.Out = append(l.Out, []byte(m))
+		}
 		b.mu.Unlock()
 		out = append(out, l)
 	}
@@ -396,7 +443,7 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 // liveSettled withdraws what the previous process announced on s and this one does not.
 // Caller holds b.mu.
 func (b *BGP) liveSettled(s *session) {
-	if s.liveOut == nil {
+	if s.liveOut == nil || b.handing {
 		return
 	}
 	for _, m := range b.withdrawals(s) {

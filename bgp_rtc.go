@@ -160,7 +160,7 @@ func (b *BGP) rtcFlush(s *session) {
 }
 
 func (b *BGP) rtcDefault(s *session) {
-	if !s.families[famRTC] || !s.peer.cfg.RTCDefault {
+	if !s.families[famRTC] || !s.peer.cfg.RTCDefault || b.handing {
 		return
 	}
 	n := nlri{Fam: famRTC, Prefix: netip.PrefixFrom(netip.IPv6Unspecified(), 0)}
