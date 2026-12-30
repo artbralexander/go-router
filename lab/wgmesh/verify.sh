@@ -305,9 +305,11 @@ if [ "$ANCHOR" != 0 ]; then
   wait_for 60 "every spoke has its VPN session with the anchor again" sessions || healed=0
   wait_for 60 "every VPN route is there" ready || healed=0
   measure "from the switch until all is well" $((SECONDS-t0)) s
-  # without direct sessions the routes hang on the session with the anchor
-  flow_check "anchor rotation, sites 2 to 3 in red" 2 red 3 10
-  flow_check "anchor rotation, sites 3 to 2 in blue" 3 blue 2 10
+  # Without direct sessions the routes hang on the session with the anchor. A spoke whose line
+  # is changed only after the switch has none until then: 20 s here, and the time for the lines.
+  limit=10; [ "$ANCHOR" != before ] && [ "$DIRECT" != 1 ] && limit=45
+  flow_check "anchor rotation, sites 2 to 3 in red" 2 red 3 $limit
+  flow_check "anchor rotation, sites 3 to 2 in blue" 3 blue 2 $limit
   if [ $healed = 0 ]; then
     # what an operator would try next: does a new discovery session help?
     for i in $spokes; do cli "$i" 'clear ip bgp 172.29.231.11' >/dev/null 2>&1; done
