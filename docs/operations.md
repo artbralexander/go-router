@@ -1456,7 +1456,7 @@ bash lab/test.sh wgmesh:all             # every scenario, about an hour
 | Line in the output | Meaning |
 |---|---|
 | `NAME: longest silence: N s` | The longest time without a reply in a stream of five pings a second. It is a measurement; the check after it has the limit. |
-| `it healed only after clear bgp ...` | After the anchor's key change, a spoke accepted the anchor only once its discovery session was new. |
+| `it healed only after clear ip bgp ...` | After the anchor's key change, a spoke accepted the anchor only once its discovery session was new. |
 | `INFRASTRUCTURE: ...` (exit 2) | The lab did not start; nothing was tested. |
 
 ## IPsec lab

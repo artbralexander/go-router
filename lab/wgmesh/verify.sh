@@ -310,8 +310,8 @@ if [ "$ANCHOR" != 0 ]; then
   flow_check "anchor rotation, sites 3 to 2 in blue" 3 blue 2 10
   if [ $healed = 0 ]; then
     # what an operator would try next: does a new discovery session help?
-    for i in $spokes; do cli "$i" 'clear bgp 172.29.231.11' >/dev/null 2>&1; done
-    quiet_wait 90 epoch2 && quiet_wait 60 ready && echo "  ----  it healed only after clear bgp of the discovery sessions"
+    for i in $spokes; do cli "$i" 'clear ip bgp 172.29.231.11' >/dev/null 2>&1; done
+    quiet_wait 90 epoch2 && quiet_wait 60 ready && echo "  ----  it healed only after clear ip bgp of the discovery sessions"
   fi
   section settle "The configuration catches up, and a restart uses the new key"
   flow_start 2 red 3
