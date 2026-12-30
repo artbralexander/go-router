@@ -361,11 +361,14 @@ type slaTestNet struct {
 	addr netip.Addr
 }
 
-// lossyConn drops and delays what goes through a responder's measurement port.
+// lossyConn drops and reorders what goes through a responder's measurement port.
 type lossyConn struct {
 	net.PacketConn
-	in, out func(seq uint32) (drop bool, delay time.Duration)
-	mangle  func(b []byte)
+	in, out func(seq uint32) (drop bool)
+	// answer late waits until answer after has left (0: none)
+	late, after uint32
+	held        []byte
+	mangle      func(b []byte)
 }
 
 func (l *lossyConn) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -375,7 +378,7 @@ func (l *lossyConn) ReadFrom(b []byte) (int, net.Addr, error) {
 			return n, a, err
 		}
 		if m, ok := parseSLAMeasure(b[:n]); ok && l.in != nil {
-			if drop, _ := l.in(m.Seq); drop {
+			if l.in(m.Seq) {
 				continue
 			}
 		}
@@ -392,17 +395,19 @@ func (l *lossyConn) WriteTo(b []byte, to net.Addr) (int, error) {
 	if l.mangle != nil {
 		l.mangle(b)
 	}
-	if l.out != nil {
-		drop, delay := l.out(m.Seq)
-		if drop {
-			return len(b), nil
-		}
-		if delay > 0 {
-			time.AfterFunc(delay, func() { _, _ = l.PacketConn.WriteTo(b, to) })
-			return len(b), nil
-		}
+	if l.out != nil && l.out(m.Seq) {
+		return len(b), nil
 	}
-	return l.PacketConn.WriteTo(b, to)
+	if l.late != 0 && m.Seq == l.late {
+		l.held = b
+		return len(b), nil
+	}
+	n, err := l.PacketConn.WriteTo(b, to)
+	if l.held != nil && m.Seq == l.after {
+		_, _ = l.PacketConn.WriteTo(l.held, to)
+		l.held = nil
+	}
+	return n, err
 }
 
 var slaTestPort sync.Mutex
@@ -480,22 +485,22 @@ func TestSLALossPerDirection(t *testing.T) {
 		r.open = func(dev string, at netip.AddrPort) (net.PacketConn, error) {
 			pc, err := slaListenUDP(dev, at)
 			return &lossyConn{PacketConn: pc,
-				in: func(seq uint32) (bool, time.Duration) { return seq == 2 || seq == 3 || seq == 9, 0 },
-				out: func(seq uint32) (bool, time.Duration) {
-					if seq == 6 {
-						return false, 60 * time.Millisecond // overtaken
-					}
-					return seq == 5, 0
-				}}, err
+				in:   func(seq uint32) bool { return seq == 2 || seq == 3 || seq == 9 },
+				out:  func(seq uint32) bool { return seq == 5 },
+				late: 6, after: 8}, err // overtaken
 		}
 	})
 	c := n.op("udp-jitter")
 	c.Timeout = 300
-	res := slaRun(t, c)
-	j := res.jitter
-	if res.code != slaOK || j.Received != 6 || j.LossSD != 3 || j.LossDS != 1 || j.MIA != 0 || j.MaxBurst != 2 || j.SeqDS != 1 || j.SeqSD != 0 {
-		t.Errorf("%+v %+v", res, j)
-	}
+	// the responder must answer the request, and every packet, within the timeout
+	steady(t, 300*time.Millisecond, 100*time.Millisecond, func() error {
+		res := slaRun(t, c)
+		j := res.jitter
+		if res.code != slaOK || j.Received != 6 || j.LossSD != 3 || j.LossDS != 1 || j.MIA != 0 || j.MaxBurst != 2 || j.SeqDS != 1 || j.SeqSD != 0 {
+			return fmt.Errorf("%+v %+v", res, j)
+		}
+		return nil
+	})
 }
 
 // The responder gives another port than asked for, and the socket for it cannot be opened.
