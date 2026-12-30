@@ -352,8 +352,9 @@ func (c *labCapture) frame(frame []byte) {
 		c.seen["WireGuard handshakes"]++
 	case p.proto == 17:
 		c.seen["WireGuard packets"]++
-	case p.proto == 1 && p.icmp == 3, p.proto == 58 && (p.icmp <= 4 || p.icmp >= 130 && p.icmp <= 137 || p.icmp == 143), p.proto == 2:
-		// errors, neighbor discovery, group membership; searched for secrets like the rest
+	case p.proto == 1 && (p.icmp == 3 || p.icmp == 5 || p.icmp == 11), p.proto == 58 && (p.icmp <= 4 || p.icmp >= 130 && p.icmp <= 137 || p.icmp == 143), p.proto == 2:
+		// The kernel's own: errors and redirects (a site still sends to the address that another
+		// has given up), neighbor discovery, group membership. Searched for secrets like the rest.
 	default:
 		c.bad[fmt.Sprintf("IP protocol %d type %d, %s to %s", p.proto, p.icmp, p.src, p.dst)]++
 	}
@@ -410,6 +411,8 @@ func TestWGLabCapture(t *testing.T) {
 		{"tunnel", ip4(17, b, a, l4(51820, 51820, 4, 0, 0, 0)), ""},
 		{"tunnel behind NAT", ip4(17, b, a, l4(1024, 51901, 4, 0, 0, 0)), ""},
 		{"port unreachable", ip4(1, b, a, []byte{3, 3, 0, 0}), ""},
+		{"redirect", ip4(1, b, a, []byte{5, 1, 0, 0}), ""},
+		{"redirect that quotes a site ID", ip4(1, b, a, append([]byte{5, 1, 0, 0}, site.AsSlice()...)), "readable site"},
 		{"BGP", ip4(6, b, a, l4(40000, 179)), "BGP in clear"},
 		{"BGP answer", ip4(6, a, b, l4(179, 40000)), "BGP in clear"},
 		{"TCP", ip4(6, a, b, l4(1, 2)), "TCP"},
