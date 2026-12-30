@@ -1112,6 +1112,9 @@ func (c *cliCtx) showVRF(detail bool) error {
 			vni, label := "", ""
 			if v.VNI != 0 {
 				vni = strconv.FormatUint(uint64(v.VNI), 10)
+				if v.Fabric != nil {
+					vni += fmt.Sprintf(", %d", v.Fabric.VNI)
+				}
 			}
 			if v.Label != 0 {
 				label = strconv.FormatUint(uint64(v.Label), 10)
@@ -1134,6 +1137,7 @@ func (c *cliCtx) showVRF(detail bool) error {
 		if v.VNI != 0 {
 			fmt.Fprintf(c.out, "  L3VNI %d, EVPN RD %s, router MAC %s\n", v.VNI, v.EVPNRD, v.RouterMAC)
 		}
+		c.showVRFFabric(v.Fabric)
 		if len(v.ImportRT) > 0 {
 			fmt.Fprintf(c.out, "  Import route-targets: %s\n", strings.Join(v.ImportRT, " "))
 		}

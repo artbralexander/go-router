@@ -1145,7 +1145,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 
 // importPolicyFor is importPolicy for a route whose RPKI states are known (aspa.go).
 func (b *BGP) importPolicyFor(s *session, n nlri, a *pathAttrs, valid pathValidation) (*pathAttrs, uint32, bool) {
-	if n.Fam == famEVPN && !s.fabricTakes(n) { // evpn_border.go
+	if n.Fam == famEVPN && !s.fabricTakes(n, b.fabricHosts) && !b.siteTakes(n) { // evpn_border.go, evpn_sites.go
 		return nil, 0, false
 	}
 	cfg := s.peer.cfg.familyPolicy(n.Fam) // the filters of this address family (bgp_afpolicy.go)

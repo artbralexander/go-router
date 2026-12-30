@@ -53,6 +53,7 @@ type BGP struct {
 	redist    map[netip.Prefix]Route
 	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
 	onEVPN func(n nlri, best *bgpPath)
+	sites  bgpSites // layer 2 between fabrics (evpn_sites.go)
 	// onEVPNMPLS is the same for the instance over MPLS (evpn_mpls.go).
 	onEVPNMPLS func(n nlri, best *bgpPath)
 	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
@@ -126,6 +127,7 @@ type BGP struct {
 	// bgp_bestext.go)
 	vrfRIBs     atomic.Pointer[func() []*MainRIB]
 	ownRD       func(routeDist) bool
+	fabricHosts bool // guarded by mu (evpn_fabricvni.go)
 	onVPNBackup func(n nlri, backup *bgpPath)
 }
 
@@ -150,6 +152,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		}
 		b.peers[p.addr] = p
 	}
+	b.sites.external.Store(cfg.otherFabrics())
 	b.initAggregates()
 	if cfg.Dampening != nil {
 		if err := cfg.Dampening.validate(); err != nil {

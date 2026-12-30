@@ -23,6 +23,7 @@ type hostImport struct {
 	esi   esiID
 	label uint32 // over MPLS: the label field of the VRF at the PE
 	seq   uint32
+	ext   bool // from another fabric (evpn_fabricvni.go)
 }
 
 // hostCand is a MAC/IP route that may lead to an address.
@@ -70,17 +71,22 @@ func (m *VRFs) hostRoute(n nlri, best *bgpPath) {
 // importHost gives the VRFs the routes of one address again.
 func (m *VRFs) importHost(a netip.Addr) {
 	var cs []hostCand
-	top := map[uint32]uint32{} // L3VNI -> the latest move
+	type side struct { // two fabrics may use one L3VNI, and know nothing of each other's moves
+		vni uint32
+		ext bool
+	}
+	top := map[side]uint32{} // the latest move
 	for n, best := range m.hosts[a] {
 		r, err := evpnFromKey(n.EVPN, best.extra)
 		c := hostCand{n: n, best: best}
 		if err == nil && len(r.Labels) > 1 {
 			c.seq, _ = mobilityFromEC(best.Attrs.ExtCommunities)
-			c.h = hostImport{r.Labels[1], r.ESI, r.Labels[1], c.seq}
+			c.h = hostImport{r.Labels[1], r.ESI, r.Labels[1], c.seq, best.src.peer.externalFabric()}
 			if mplsEncap(best.Attrs.ExtCommunities) && routerMACOf(best.Attrs) == nil {
 				c.h.vni = 0 // a label, which says nothing about the VRF at another PE: movedSince
 			}
-			top[c.h.vni] = max(top[c.h.vni], c.seq)
+			at := side{c.h.vni, c.h.ext}
+			top[at] = max(top[at], c.seq)
 		}
 		cs = append(cs, c)
 	}
@@ -88,7 +94,7 @@ func (m *VRFs) importHost(a netip.Addr) {
 	slices.SortFunc(cs, func(a, b hostCand) int { return int(int64(b.seq) - int64(a.seq)) })
 	for _, c := range cs {
 		best := c.best
-		if c.h.label == 0 || c.h.vni != 0 && c.seq < top[c.h.vni] || m.demoted(c, cs) {
+		if c.h.label == 0 || c.h.vni != 0 && c.seq < top[side{c.h.vni, c.h.ext}] || m.demoted(c, cs) {
 			best = nil
 		}
 		m.importTo(c.n, best, &c.h, false)

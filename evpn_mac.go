@@ -127,7 +127,7 @@ func (e *EVPN) pollLocal() {
 	var hosts map[int][]hostNeigh
 	hostsRead := false
 	for _, v := range e.sortedVNIs() {
-		if v.gw != nil && v.gw.skips(v) {
+		if g := v.joins(); g != nil && g.skips(v) {
 			continue
 		}
 		macs, err := e.localTable(v)
@@ -152,9 +152,9 @@ func (e *EVPN) pollLocal() {
 		}
 		if hosts != nil {
 			e.learnHosts(v, hosts[v.brIdx], heard[v.vni])
-			if v.gw != nil && v.gw.joint() {
+			if g := v.joins(); g != nil && g.joint() {
 				for mac := range v.local {
-					v.gw.selectMAC(mac) // the VTEPs hear of the addresses
+					g.selectMAC(mac) // the VTEPs hear of the addresses
 				}
 			}
 		}
@@ -166,8 +166,8 @@ func (e *EVPN) pollLocal() {
 }
 
 func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
-	if v.gw != nil && v.gw.joint() {
-		v.gw.learn(macs) // evpn_multisite_mac.go
+	if g := v.joins(); g != nil && g.joint() {
+		g.learn(macs) // evpn_multisite_mac.go
 		return
 	}
 	if e.mpls != nil {
@@ -312,7 +312,7 @@ func (e *EVPN) macRoute(v *evpnVNI, n nlri, mac string, p *evpnProg) {
 func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
 	var best *evpnProg
 	for _, r := range v.routes[mac] {
-		if !e.mh.usable(v, r) || v.gw != nil && v.gw.echo(v, r) {
+		if !e.mh.usable(v, r) || v.echo(r) {
 			continue
 		}
 		if best == nil || r.sticky != best.sticky && r.sticky ||
@@ -325,7 +325,7 @@ func (e *EVPN) bestRoute(v *evpnVNI, mac string) *evpnProg {
 
 // selectMAC decides where a MAC is and makes the advertisement and the dataplane say so.
 func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
-	if v.gw != nil && v.gw.takes(v, mac) {
+	if g := v.joins(); g != nil && g.takes(v, mac) {
 		return
 	}
 	l, best := v.local[mac], e.bestRoute(v, mac)
@@ -432,8 +432,8 @@ func (e *EVPN) forgetFDB(v *evpnVNI, mac string) {
 // before this router looked at the table. there are the addresses the bridge has on any port.
 func lostFDB(v *evpnVNI, there map[string]bool) (out []localMAC) {
 	sides := []*evpnVNI{v}
-	if v.gw != nil && v.gw.joint() {
-		sides = []*evpnVNI{v.gw.xv, v.gw.mv}
+	if g := v.joins(); g != nil && g.joint() {
+		sides = []*evpnVNI{g.xv, g.mv}
 	}
 	for _, s := range sides {
 		for k, f := range s.fdb {
@@ -465,7 +465,7 @@ func (e *EVPN) takeGone(v *evpnVNI, macs []localMAC) (rest []localMAC, gone []st
 			v.rewrote[k] = now
 			gone = append(gone, k)
 			e.forgetFDB(v, k)
-			if g := v.gw; g != nil && g.joint() {
+			if g := v.joins(); g != nil && g.joint() {
 				g.x.forgetFDB(g.xv, k)
 				g.m.forgetFDB(g.mv, k)
 			}

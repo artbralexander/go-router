@@ -921,7 +921,7 @@ func (s *cfgSession) negate(line string) {
 			keep = append(keep, l)
 			continue
 		}
-		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
+		if tokensHavePrefix(l.text, canon) && !twampOwnLine(canon, l.text) && !fabricRTLine(s.mode(), canon, l.text) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name

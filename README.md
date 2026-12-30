@@ -65,7 +65,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn-multicast.md](docs/evpn-multicast.md) | Selective multicast in EVPN (RFC 9251): IGMP and MLD proxy, groups only to VTEPs with receivers |
 | [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/evpn-mpls.md](docs/evpn-mpls.md) | EVPN over MPLS: bridge domains over an LDP or BGP labelled core, segments, type 5 routes and symmetric IRB |
-| [docs/evpn-multisite.md](docs/evpn-multisite.md) | A bridge domain on VXLAN, EVPN over MPLS and VPLS at once: gateways between them, two gateways without a loop, moving a VPLS to EVPN |
+| [docs/evpn-multisite.md](docs/evpn-multisite.md) | A bridge domain on one or two VXLAN fabrics, EVPN over MPLS and VPLS at once: gateways between them, two gateways without a loop, moving a VPLS to EVPN |
 | [docs/mvpn.md](docs/mvpn.md) | Multicast VPN: IPv4 and IPv6 multicast of VRFs over an MPLS core, with BGP (RFC 6514) and ingress replication |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
@@ -220,7 +220,8 @@ Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
 - [Route leaking](docs/vrf-vpn.md#local-route-leaking) between VRFs, with route-maps
 - MPLS VPNs for IPv4 and IPv6 (VPNv4, VPNv6)
 - [Inter-AS VPNs](docs/interas.md), options A, B and C
-- [Border gateways](docs/vrf-vpn.md#border-gateways) between EVPN fabrics and MPLS VPNs
+- [Border gateways](docs/vrf-vpn.md#border-gateways) between EVPN fabrics and MPLS VPNs, also with
+  [another L3VNI in each fabric](docs/vrf-vpn.md#another-l3vni-in-the-other-fabric)
 - [Router services per VRF](docs/system.md#services-in-vrfs): SSH, DNS, NTP and others
 
 ### MPLS and segment routing
@@ -246,6 +247,8 @@ Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
 - **[Selective multicast](docs/evpn-multicast.md)** (RFC 9251)
 - **[EVPN over MPLS and SRv6](docs/evpn-mpls.md):** bridge domains, multihoming, routing, and
   [point-to-point services](docs/evpn-mpls.md#point-to-point-services-evpn-vpws) (EVPN-VPWS)
+- **[Two VXLAN fabrics](docs/evpn-multisite.md#two-vxlan-fabrics):** border gateways that join layer 2 VNIs (EVPN Multi-Site), also with
+  different VNI numbers, `route-target ... stitching`, one or two gateways per site.
 - **[Interworking](docs/evpn-multisite.md):** one bridge domain across VXLAN, EVPN over MPLS and VPLS, with
   redundant gateways
 

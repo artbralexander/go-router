@@ -465,12 +465,14 @@ re-originate`) and NX-OS (`peer-type fabric-external`).
 - **Between fabrics** `peer-type fabric-external` is all that is needed; it can be set on a peer group. EVPN
   routes are then not passed on between a neighbor of our fabric and an external one: they get the type 5
   routes of the VRFs from this router. Only layer 3 crosses. An external neighbor gets no MAC, multicast
-  or segment routes, and those it sends are ignored, so a VNI is not stretched over the gateway.
+  or segment routes, and those it sends are ignored, unless a VNI is
+  [joined to one of the other fabric at layer 2](evpn-multisite.md#two-vxlan-fabrics): then it gets the routes of that VNI.
 - **Host routes** of our fabric that the VRF has ([evpn-irb.md](evpn-irb.md)) are sent on as /32 and /128
   prefixes. To send only the subnets, filter them with the VRF's export map or an outbound route-map.
 - **Between EVPN and MPLS VPN** the VRF needs an `rd`, and kernel MPLS ([mpls-bgp.md](mpls-bgp.md)).
-- The two sides use the VRF's route targets and its one L3VNI. If the domains have different route
-  targets, import and export both. The other fabric must use the same L3VNI for the VRF.
+- The two sides use the VRF's route targets and its L3VNI. If the domains have different route
+  targets, import and export both. If the other fabric has another L3VNI, give the VRF
+  [a second one](#another-l3vni-in-the-other-fabric).
 - The VRF's import and export maps apply to what is sent on, in this order.
 
 **Two gateways need domain identifiers.** Each gateway hears the other's routes from the far side, and
@@ -492,8 +494,55 @@ D-PATH belongs to EVPN and VPN routes: it is never sent with others, and a malfo
 on a unicast route, makes the routes count as withdrawn. Routers that do not know the attribute, FRR 10.2.1 for example, pass
 it on unchanged.
 
-Not supported: stretching a VNI between fabrics (multi-site layer 2), `route-target ... stitching`, and a different
-L3VNI in each fabric. The lab is `bash lab/evpngw/verify.sh`.
+Not supported: `route-target ... stitching` in a VRF, whose place `route-target ... fabric-external` takes here.
+VNIs that reach into another fabric at layer 2 are in [evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics). The lab is `bash lab/evpngw/verify.sh`.
+
+#### Another L3VNI in the other fabric
+
+Two fabrics that were built apart seldom number a VRF alike. The gateway's VRF can have two L3VNIs: that of our
+fabric, and that of the fabrics behind the `fabric-external` neighbors.
+
+```
+vrf definition red
+ rd 65001:11
+ vni 5000                                       ! our fabric
+ route-target both 65001:5000
+ vni 6000 fabric-external                       ! the other fabric
+ route-target both 65002:6000 fabric-external   ! and its route targets; also import, export
+ evpn host-routes                               ! take the hosts' addresses in type 2 routes, too
+```
+
+The rest is as above: `peer-type fabric-external` says who is on the other side, and the domain identifiers
+stop loops.
+
+- **Routes** go to our fabric with the VNI, route distinguisher and route targets of the plain lines, and to
+  `fabric-external` neighbors with those of the `fabric-external` lines. That includes the VRF's own networks and what comes
+  from an MPLS VPN. The router MAC is the same on both sides. The second route distinguisher is
+  `ROUTER-ID:VNI` (the VNI modulo 65536): the two are different routes to BGP. A VRF of this router that has the same one
+  already is an error.
+- **Packets** that arrive with either VNI are routed in the VRF's one table. They leave with the VNI of the route
+  they follow, whichever neighbor it came from. A route with a VNI that the VRF does not have is not used.
+- **Route targets:** with any `route-target ... fabric-external` line, those lines alone count for
+  `fabric-external` neighbors. Without one, the VRF's route targets count for both sides, and when it has none at all,
+  `ASN:VNI` with this router's AS number and the second VNI.
+- **Host routes:** with `evpn host-routes` (or an interface in a VNI that learns addresses) the VRF also takes type 2 routes with an IP
+  address and the second VNI from `fabric-external` neighbors, for the case that they are the other fabric's leaves. They
+  become /32 and /128 routes of the VRF, and go to our fabric as prefix routes. Nothing of them is
+  bridged, and MAC addresses do not cross with it: that is what
+  [stitched VNIs](evpn-multisite.md#two-vxlan-fabrics) are for. Both can be used at once.
+- **Without a plain `vni`** the `fabric-external` lines wait, and `show vrf detail` says so. A VRF without the second VNI
+  works as before.
+
+All `fabric-external` neighbors have the same second VNI and route targets. A change of either restarts the VRF, as a change of
+its first VNI does; other VRFs are not touched. JSON: `vni_external`, `route_targets_external`, `import_rt_external`
+and `export_rt_external` of the VRF.
+
+In the kernel the second VNI has its own bridge and VXLAN device, `l3br6000` and `l3vx6000`, in the VRF. VPP
+has a second bridge domain whose BVI is in the VRF's table. `evpn host-routes` keeps EVPN in the kernel there, as always
+([vpp.md](vpp.md#evpn)); `show dataplane` gives the reason.
+
+The syntax is this router's own. NX-OS solves the same with downstream VNIs, where a VTEP sends with a VNI that it does not
+have itself, and IOS XE marks the route targets of the fabric with `stitching`, not those of the other side.
 
 ### MPLS VPN
 

@@ -1601,6 +1601,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("context", "SNMP context that shows this VRF",
 				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
 	)
+	addFabricVNIGrammar(g) // evpn_fabricvni.go
 
 	// ---- router ospf
 	areaID := func(next ...*cliNode) []*cliNode {
@@ -1858,17 +1859,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN].with(duplicationNodes()...)
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
-		kw("route-target", "Route target",
-			kw("both", "Import and export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error { b.evpnVNI().RouteTarget = t[2]; return nil })),
-			kw("import", "Import", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
-				b.evpnVNI().ImportRT = appendUnique(b.evpnVNI().ImportRT, t[2])
-				return nil
-			}).many()),
-			kw("export", "Export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
-				b.evpnVNI().ExportRT = appendUnique(b.evpnVNI().ExportRT, t[2])
-				return nil
-			}).many()),
-		),
+		evpnRouteTargetNode(), // evpn_sites_config.go
 		kw("bridge", "Linux bridge for this VNI",
 			param("WORD", "Bridge name").set(func(b *iosB, t []string) error { b.evpnVNI().Bridge = t[1]; return nil })),
 		kw("vxlan-interface", "VXLAN device for this VNI",
@@ -3559,6 +3550,10 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		if v.VNI != 0 {
 			w(1, "vni %d", v.VNI)
 		}
+		if v.VNIExternal != 0 {
+			w(1, "vni %d %s", v.VNIExternal, fabricWord)
+		}
+		renderFabricRTs(w, &v) // evpn_fabricvni.go
 		if v.HostRoutes {
 			w(1, "evpn host-routes")
 		}

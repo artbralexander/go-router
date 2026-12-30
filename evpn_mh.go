@@ -455,6 +455,9 @@ func (e *EVPN) resolveES(n nlri, best *bgpPath) (mhRoute, bool) {
 			return out, true
 		}
 	default:
+		if best.src != nil && e.otherSide(best) && !(e.home != nil && r.ESI == e.ms.esi) {
+			return mhRoute{}, false
+		}
 		if v := e.vniOfAD(r, a.ExtCommunities, imports); v != nil && imports(v) && (v.gw == nil || !mplsEncap(a.ExtCommunities)) {
 			out.vni = v.vni
 			return out, true
@@ -841,7 +844,7 @@ func (m *evpnMH) setGroup(v *evpnVNI, k mhKey, vteps []netip.Addr, single bool) 
 		if m.e.mpls != nil {
 			m.e.mpls.setGroup(g.id, v, vteps, labels)
 			g.set = true
-		} else if len(vteps) > 0 && m.dp != nil && !m.noGroups {
+		} else if len(vteps) > 0 && m.dp != nil && !m.noGroups && v.dev == 0 {
 			err := m.dp.SetGroup(g.id, vteps)
 			if err != nil && !g.set {
 				m.noGroups = true
@@ -1096,6 +1099,7 @@ type evpnBase struct {
 	ASN  uint32
 	ID   netip.Addr
 	VPP  bool
+	Devs []uint32 // evpn_sites_config.go
 }
 
 func evpnBaseOf(c *Config) evpnBase {
@@ -1106,7 +1110,7 @@ func evpnBaseOf(c *Config) evpnBase {
 		vnis[i].Multicast = nil  // evpn_mcast.go
 		vnis[i].LocalLearning, vnis[i].SuppressARP, vnis[i].AdvertiseSVI, vnis[i].DefaultGateway = "", false, false, false
 	}
-	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP}
+	return evpnBase{c.EVPN.VTEP, vnis, c.BGP.ASN, c.routerID, inVPP, stitchDevs(vnis)}
 }
 
 // ---------------------------------------------------------------- status

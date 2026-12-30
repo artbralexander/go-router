@@ -134,6 +134,8 @@ func (s *cfgSession) negateBundle(canon []string, list *[]*cfgLine) int {
 	switch text := strings.Join(canon, " "); {
 	case s.mode() == modeEVI && len(canon) == 3 && strings.HasPrefix(text, "route-target both "):
 		lines = []string{"route-target import " + canon[2], "route-target export " + canon[2]}
+	case s.mode() == modeVNI && len(canon) == 4 && strings.HasPrefix(text, "route-target both ") && canon[3] == "stitching":
+		lines = []string{"route-target import " + canon[2] + " stitching", "route-target export " + canon[2] + " stitching"}
 	case s.mode() == modeGlobal && text == "errdisable recovery cause all":
 		for _, c := range errDisCauses {
 			lines = append(lines, "errdisable recovery cause "+c.name)

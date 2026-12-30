@@ -714,6 +714,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			e.mcast.plan, e.mcast.toRouter = planMcast(c), r.mcToPIM
 			e.mh.watch = (&leaseWatch{r: r}).end
 			e.mh.speaks, e.mh.starting = r.speaksVXLAN(c), routerStarting.Load()
+			if e.far != nil { // it renews a lease of its own
+				e.far.mh.watch = (&leaseWatch{r: r}).end
+			}
 			if !inVPP {
 				// after a change from VPP the bridges are new
 				if made, err := r.ensureSVIs(c); err != nil {
@@ -731,7 +734,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.onStop("evpn", func() {
 				e.Withdraw(evpnKeep(inVPP, r.target))
 				if !inVPP && evpnChangesDP(inVPP, r.target) {
-					e.releaseBridges()
+					e.releaseBridges(c.EVPN.VNIs)
 				}
 				if next := r.target; next != nil && (!next.vxlanEVPN() || next.BGP == nil) {
 					e.mh.releaseLinks()

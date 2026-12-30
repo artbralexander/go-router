@@ -42,7 +42,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show parser view all` | Every view: superview or not, whether it has a secret, its users, its lines, and those that match no command of this release. Unrestricted sessions only |
 | `show parser macro`, `show parser macro brief`, `show parser macro name WORD` | The [CLI macros](macros.md): all with their lines, only the names, one |
 | `show parser macro description`, `show parser macro description interface WORD` | Which macros were applied to the router and to its interfaces |
-| `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
+| `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail`. With a [second L3VNI](vrf-vpn.md#another-l3vni-in-the-other-fabric) the list has both (`5000, 6000`), and `detail` the lines `Fabric-external L3VNI 6000, EVPN RD ...` with its route targets, or why it is not used |
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
@@ -905,14 +905,14 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 
 | Command | Shows |
 |---|---|
-| `show evpn vni` | VNI information |
+| `show evpn vni` | VNI information; `joined to N` is the VNI of another fabric behind a border gateway |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 | `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
 | `show evpn es detail` | Why a segment is down, whether it is all-active or single-active, each VTEP's algorithm, preference and election flags, who is the forwarder per VNI and why, whether the port is blocked, frames the filter dropped, how long the ports would stay open if the daemon stood still and why (`lease_ms`, `lease_reason` in `/api/evpn/es`) |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
-| `show evpn multisite` | Bridge domains that join a VNI to MPLS ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
-| `show evpn multisite mac` | Their MAC addresses, the side each is on, mobility number, sticky and duplicate addresses |
+| `show evpn multisite` | Bridge domains that join a VNI to MPLS or to a VNI of another fabric ([evpn-multisite.md](evpn-multisite.md)): role of this gateway and why, the other gateways, VTEPs of each fabric and PEs, MTU of both sides, warnings, how long it would forward if the daemon stood still and why (`lease_ms`, `lease_reason` in the API) |
+| `show evpn multisite mac` | Their MAC addresses, the side each is on (`vxlan`, `other-fabric`, `mpls`, `pseudowire` or `local`), mobility number, sticky and duplicate addresses |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
 | `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
 | `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
@@ -1460,7 +1460,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
-| `/api/vrfs` | VRFs and their routes |
+| `/api/vrfs` | VRFs and their routes; `fabric_external` is the L3VNI for other fabrics |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
@@ -1510,7 +1510,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
-| `/api/evpn/multisite` | Bridge domains that join a VNI to MPLS: role, sides, MAC addresses, warnings |
+| `/api/evpn/multisite` | Bridge domains that join a VNI to MPLS or to another fabric (`stitched_vni`, `stitched_vteps`): role, sides, MAC addresses, warnings |
 | `/api/evpn/mpls` | EVPN over MPLS: instances, labels, PEs, MACs, segments, dataplane errors |
 | `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
 | `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |

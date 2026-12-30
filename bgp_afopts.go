@@ -617,6 +617,7 @@ func afOptionsText(o BGPAFOptions) string { return strings.Join(renderBGPAFOptio
 // extrasChanged brings the routes in line with changed options of this file. Caller
 // holds mu.
 func (b *BGP) extrasChanged(old, cfg *BGPConfig) {
+	b.fabricsChanged(old, cfg) // evpn_sites.go
 	externals := func(c *BGPConfig) (out []string) {
 		for _, n := range c.Neighbors {
 			for f, o := range c.effective(n).AFOptions {

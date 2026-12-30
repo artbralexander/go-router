@@ -32,7 +32,7 @@ func (d *linuxEVPNDataplane) JoinBridge(v *evpnVNI, vtep netip.Addr) (fresh bool
 	if err != nil || !ownedDevice(v.bridge, l2vpnAlias) {
 		return false, fmt.Errorf("the bridge %s is not there", v.bridge)
 	}
-	if err := d.ensureVXLAN(v.vxlan, v.vni, vtep); err != nil {
+	if err := d.ensureVXLAN(v.vxlan, v.device(), vtep); err != nil {
 		return false, err
 	}
 	vx, err := ifIndex(v.vxlan)
@@ -121,9 +121,10 @@ func (d *linuxEVPNDataplane) probePorts(v *evpnVNI) gwPorts {
 		return p
 	}
 	p = gwPorts{at: time.Now()}
+	home := v.homeDevice() // with two fabrics
 	names, _ := os.ReadDir("/sys/class/net/" + v.bridge + "/brif")
 	for _, n := range names {
-		m := isPWPort(n.Name()) || strings.HasPrefix(n.Name(), "l2et")
+		m := isPWPort(n.Name()) || strings.HasPrefix(n.Name(), "l2et") || n.Name() == home
 		if !m && n.Name() != v.vxlan {
 			continue
 		}
@@ -200,6 +201,9 @@ func (d *linuxEVPNDataplane) SideMTU(v *evpnVNI) (vxlan, mpls int) {
 		return m
 	}
 	vxlan = mtu(v.vxlan)
+	if home := v.homeDevice(); home != "" {
+		return vxlan, mtu(home)
+	}
 	names, _ := os.ReadDir("/sys/class/net/" + v.bridge + "/brif")
 	for _, n := range names {
 		if !isPWPort(n.Name()) && !strings.HasPrefix(n.Name(), "l2ev") {

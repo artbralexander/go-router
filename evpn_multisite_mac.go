@@ -10,7 +10,7 @@ import (
 )
 
 // Where a MAC address is, in a bridge domain that joins a VNI (x) and an instance over MPLS
-// (m). There are four possible places, and the bridge has one table:
+// (m), or two VNIs, of another fabric (x) and of ours (m). There are four possible places, and the bridge has one table:
 //
 //	an attachment circuit here   m.local, as without a gateway
 //	a pseudowire (RFC 8560)      m.pw: the PEs of the instance have pseudowires of their own,
@@ -72,6 +72,7 @@ func (e *EVPN) setMirror(v *evpnVNI, mac string, esi esiID, seq uint32, sticky b
 	put := func(ip netip.Addr, router bool) {
 		n, extra := (&evpnRoute{Type: evpnMACIP, RD: v.rd, ESI: esi, MAC: hw, IP: ip, Labels: []uint32{v.labelField()}}).nlri()
 		a := e.attrs(v, false)
+		a.ExtCommunities = append(a.ExtCommunities, v.siteEC()...)
 		if seq > 0 || sticky {
 			a.ExtCommunities = append(a.ExtCommunities, macMobilityEC(seq, sticky))
 		}
@@ -99,6 +100,9 @@ func (e *EVPN) setMirror(v *evpnVNI, mac string, esi esiID, seq uint32, sticky b
 func (g *evpnGW) echo(v *evpnVNI, r *evpnProg) bool {
 	if !g.joint() {
 		return false
+	}
+	if v == g.mv && g.stitched() {
+		return r.site != 0 && r.site == g.x.ms.site
 	}
 	if v == g.mv {
 		return !g.esi.isZero() && r.esi == g.esi
@@ -235,7 +239,11 @@ func (g *evpnGW) selectMAC(mac string) {
 		g.mirror(x, xv, mac, esiID{}, bm.seq, bm.sticky, bx, g.hostsAt(mac, m, mv))
 	default:
 		x.unmirror(xv, mac)
-		g.mirror(m, mv, mac, g.esi, bx.seq, bx.sticky, bm, g.hostsAt(mac, x, xv))
+		esi := g.esi
+		if g.stitched() {
+			esi = esiID{} // it carries the site instead
+		}
+		g.mirror(m, mv, mac, esi, bx.seq, bx.sticky, bm, g.hostsAt(mac, x, xv))
 	}
 }
 
@@ -255,7 +263,7 @@ func (g *evpnGW) mirror(e *EVPN, v *evpnVNI, mac string, esi esiID, seq uint32, 
 	if e == g.m {
 		// another gateway, which had the role before, may have needed a higher one
 		for _, r := range v.routes[mac] {
-			if r.esi == g.esi && !esi.isZero() {
+			if r.esi == g.esi && !esi.isZero() || g.stitched() && r.site != 0 && r.site == g.x.ms.site {
 				seq = max(seq, r.seq)
 			}
 		}

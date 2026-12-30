@@ -3,6 +3,9 @@ hostname a
 vrf red
  vni 5000
 exit-vrf
+vrf blue
+ vni 5010
+exit-vrf
 router bgp 65001
  bgp router-id 10.0.0.1
  no bgp ebgp-requires-policy
@@ -39,4 +42,21 @@ router bgp 65001 vrf red
   advertise ipv6 unicast
   route-target import 65000:5000
   route-target export 65000:5000
+ exit-address-family
+router bgp 65001 vrf blue
+ bgp router-id 10.0.0.1
+ no bgp ebgp-requires-policy
+ bgp bestpath as-path multipath-relax
+ address-family ipv4 unicast
+  redistribute connected
+ exit-address-family
+ address-family ipv6 unicast
+  redistribute connected
+ exit-address-family
+ address-family l2vpn evpn
+  rd 65000:101
+  advertise ipv4 unicast
+  advertise ipv6 unicast
+  route-target import 65000:5010
+  route-target export 65000:5010
  exit-address-family

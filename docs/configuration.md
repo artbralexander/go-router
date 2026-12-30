@@ -2046,6 +2046,8 @@ vrf definition NAME
  rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
  route-target both|import|export ASN:NN
  vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ vni N fabric-external             ! the L3VNI of the fabrics of peer-type fabric-external neighbors (vrf-vpn.md)
+ route-target both|import|export ASN:NN fabric-external   ! their route targets (default: those above)
  evpn host-routes                  ! install the host routes of other VTEPs (evpn-irb.md)
  table N                           ! kernel table (default 1001, 1002, ...: vrf-vpn.md, Table numbers)
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
@@ -2063,6 +2065,20 @@ vrf definition NAME
 [vrf-vpn.md](vrf-vpn.md) explains how VRFs work, [mvpn.md](mvpn.md) multicast between the sites
 of a VPN. The three `mdt` lines, `ip multicast-routing vrf NAME` and `address-family ipv4 mvpn` in
 `router bgp` belong together; `show mvpn` says what is missing.
+
+A border gateway whose fabrics have different L3VNIs for the VRF
+([vrf-vpn.md](vrf-vpn.md#another-l3vni-in-the-other-fabric)):
+
+```
+vrf definition red
+ vni 5000
+ route-target both 65001:5000
+ vni 6000 fabric-external
+ route-target both 65002:6000 fabric-external
+```
+
+`no vni` without a number removes both VNIs, and `no vni 6000 fabric-external` only the second. JSON: `vni_external`,
+`route_targets_external`, `import_rt_external`, `export_rt_external`.
 
 Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
 `ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
@@ -4554,6 +4570,31 @@ JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`,
 `ethernet_segment` and `evpn_core_tracking` on the layer 2 port; in a segment `redundancy`,
 `df_algorithm`, `df_preference`, `df_wait`, `df_non_revertive` and `df_access_driven`. See
 [evpn-multihoming.md](evpn-multihoming.md).
+
+## Joining two VXLAN fabrics at layer 2
+
+```
+l2vpn evpn
+ vni 10100                              ! our fabric
+  route-target both 65000:10100
+  route-target import 65200:20100 stitching   ! the other fabric; both directions are needed
+  route-target export 65200:20100 stitching   ! "route-target both RT stitching" writes the two
+  stitching vni 20100                   ! its number there, 1-16777215; default: the same
+  stitching rd 10.0.0.11:20100          ! default: router ID and number
+!
+bridge-domain 10
+ member vni 10100
+!
+evpn multisite border-gateway 100       ! one of two or more gateways of this site
+!
+router bgp 65011
+ address-family l2vpn evpn
+  neighbor 198.51.100.1 peer-type fabric-external   ! a neighbor in the other fabric
+```
+
+Nothing of it is on by default. JSON: `stitching` of a VNI in `evpn.vnis`, with `vni`, `rd`, `import_rt` and
+`export_rt`. What is incomplete is idle and `show evpn multisite` says why. See
+[evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics).
 
 ## Joining VXLAN to MPLS at layer 2
 

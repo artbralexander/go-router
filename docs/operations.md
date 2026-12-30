@@ -740,9 +740,18 @@ traffic, and PIM on the VNI. Sections and what is measured:
 `bash lab/evpngw/verify.sh` (in your private Docker daemon after the lab image is built; suite
 `interop:evpngw`) runs two bgprouters between two VXLAN fabrics and an MPLS VPN, each with an FRR router:
 prefixes and traffic in every direction, routes that come back through the other gateway, a
-link and a gateway that fail, and the lines taken back. Sections: `fabrics`, `loop`, `vpn`, `failure`,
+link and a gateway that fail, and the lines taken back. A second VRF has another L3VNI in each fabric:
+both address families, host routes from type 2 routes in both directions, the packets counted per VNI,
+a lost link, and the second VNI removed and added. Sections: `fabrics`, `loop`, `vnis`, `vpn`, `failure`,
 `config`. Without kernel MPLS (WSL2) the traffic to the MPLS VPN is skipped. See
 [vrf-vpn.md](vrf-vpn.md#border-gateways).
+
+## EVPN lab with two fabrics at layer 2
+
+`bash lab/evpnsites/verify.sh` (about 12 minutes, in your private Docker daemon after the lab image is built; suite
+`interop:evpnsites`) runs two bgprouters as border gateways between two VXLAN fabrics of FRR routers. Frames are counted one by one:
+nothing may arrive twice or come back, also while a gateway fails. Sections: `reach`, `flood`, `move`, `failure`, `config`.
+`KEEP=1` and `BIN=` as above. See [evpn-multisite.md](evpn-multisite.md#two-vxlan-fabrics).
 
 ## IGP interoperability lab
 
@@ -1864,7 +1873,7 @@ kernel MPLS: three PEs and FRR as P router and route reflector. It is `vmkernel:
 `lab/test.sh`. `bash lab/evpnrtr/verify.sh` (`interop:evpnrtr`, no VM) has freeRtr as the other
 PE of a point-to-point service; the first run downloads and compiles it.
 
-## Gateways between VXLAN and MPLS
+## Gateways between VXLAN fabrics and to MPLS
 
 Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
 
@@ -1876,6 +1885,12 @@ Start with `show evpn multisite` ([evpn-multisite.md](evpn-multisite.md)).
 | `here no other VTEP` or `here no PE` | This gateway has no type 3 route of that side: route targets, sessions, or the labelled path to the PEs |
 | `blocked: frames of gateway X, which forwards too, arrived here` | The gateways do not see each other in BGP: `show bgp l2vpn evpn` must have the type 4 route of the other. It tries again after the time in the log |
 | `role of this gateway` changes, `this router stood still` in the log | The daemon did not run for longer than the BGP hold time or BFD allows: an overloaded or paused machine. The gateway left its bridge domains, and comes back like after a start. Longer timers (`neighbor X timers`) tolerate longer pauses |
+| `idle: stitching: ...` or `idle: no "route-target import ... stitching"` | A line of the [second fabric](evpn-multisite.md#two-vxlan-fabrics) is missing, or its number is used by something else on this router |
+| `both fabrics have vni N and route target X` | Mark the neighbors of the other fabric with `peer-type fabric-external`, or give the fabrics different route targets |
+| Leaves have the VTEPs of the other fabric in their flood lists | The neighbors are not marked `peer-type fabric-external`, and the leaves import by the VNI number |
+| No VTEP `in the other fabric`, but BGP has its type 3 route | `route-target import ... stitching` must be one that the leaves there export, and the route must come from a neighbor that is marked (if any is) |
+| `the frames of two fabrics with one VNI number cannot be told apart` | The nftables table `bgprouter_evpnfar` could not be loaded; the log line has the reason |
+| One VTEP of a fabric with equal numbers is not heard | `nft list table ip bgprouter_evpnfar`: it must be in `home` or `far`; it is when its type 3 route is here |
 | Warning `joins the same two sides, frames loop` | A second router joins them without the same `evpn multisite border-gateway` number |
 | Large packets do not cross | `MTU` of both sides: the hosts need the smaller one |
 | An address is `duplicate` in `show evpn multisite mac` | Two hosts with one MAC address, or a loop outside the gateways. It stays where it is, on both sides, as long as `mac duplication limit` says (180 seconds by default). `clear evpn dup-addr` ends that at once |
@@ -2390,6 +2405,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A static MAC is not advertised | Its interface must be a `member interface` of the VNI and up. On a single-active segment only the forwarder advertises it. |
 | A border gateway does not send a VRF's route on to the other domain | `show ip bgp vrf NAME PREFIX`: only the best path is sent on, and not when `Domain path` has one of this router's own `domain identifier`s: it has come back. Otherwise check `import ... re-originate` or `peer-type fabric-external`, the VRF's `rd` and route targets, and its export map ([vrf-vpn.md](vrf-vpn.md#border-gateways)). |
 | Behind a `fabric-external` neighbor hosts of the same subnet are not reached | Only layer 3 crosses a border gateway: MAC routes are not exchanged with it. |
+| A route of the other fabric is in `show bgp l2vpn evpn`, but not in the VRF of a gateway with `vni N fabric-external` | From a `fabric-external` neighbor only the `route-target ... fabric-external` lines count once there is one, and the route's VNI must be one of the VRF's two. `show vrf detail` lists both ([vrf-vpn.md](vrf-vpn.md#another-l3vni-in-the-other-fabric)). For addresses of hosts (type 2) the VRF also needs `evpn host-routes`. |
+| `show vrf detail` says `Fabric-external L3VNI N: not used` or `Nothing is announced with it` | The VRF has no plain `vni` line, or no neighbor has `peer-type fabric-external` in address family l2vpn evpn. |
+| `vni N fabric-external has the route distinguisher X, and so has vrf Y` | The second VNI's route distinguisher is `ROUTER-ID:N` (N modulo 65536), and a VRF has the same as its `rd` or by its own VNI. Change that `rd`, or one of the VNIs. |
+| Log line `the host routes of another fabric need a hard reset` | The neighbor supports no route refresh, so it cannot send its type 2 routes again: `clear ip bgp NEIGHBOR`. |
 | A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |

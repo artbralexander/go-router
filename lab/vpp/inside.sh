@@ -978,6 +978,48 @@ wait_for 60 "IPv4 again: host7 reaches host8 and host12" sh -c 'ip netns exec ho
 wait_for 90 "and the sham links are back" sh -c 'for f in ip ipv6; do bgprouter cli -c "show $f ospf vrf red sham-links" | grep -q FULL || exit 1; done'
 wait_for 60 "type-5: host3 reaches FRR's side" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
 
+echo "== a border gateway in VPP: another L3VNI in each fabric =="
+# VRF far has VNI 5500 at FRR (host13 behind it) and VNI 6500 at the other bgprouter, which is
+# now in another fabric. This router has no port in it: packets go from tunnel to tunnel in VPP.
+ip netns add host13 # not inside "ip netns exec": nobody else could use it
+ip link add h13 netns vtep type veth peer name eth0 netns host13
+ip netns exec vtep sh -c '
+  ip link add far type vrf table 1003 && ip link set far up; ethtool -K h13 tx off >/dev/null
+  ip link set h13 master far up; ip addr add 10.51.0.1/24 dev h13; ip -6 addr add 2001:db8:51::1/64 dev h13 nodad'
+ip netns exec host13 sh -c 'sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0; ip link set lo up; ip link set eth0 mtu 1400 up; ethtool -K eth0 tx off >/dev/null
+  ip addr add 10.51.0.10/24 dev eth0; ip -6 addr add 2001:db8:51::10/64 dev eth0 nodad; ip route add default via 10.51.0.1; ip -6 route add default via 2001:db8:51::1'
+$FV -c "configure terminal" -c "vrf far" -c "vni 5500" -c "exit-vrf" \
+  -c "router bgp 65004 vrf far" -c "bgp router-id 10.91.6.10" -c "no bgp ebgp-requires-policy" \
+  -c "address-family ipv4 unicast" -c "redistribute connected" -c "exit-address-family" \
+  -c "address-family ipv6 unicast" -c "redistribute connected" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "advertise ipv4 unicast" -c "advertise ipv6 unicast" \
+  -c "route-target import 65000:5500" -c "route-target export 65000:5500" >/dev/null
+ip netns exec vtep sh -c '
+  ip link add br5500 type bridge && ip link set br5500 master far addrgenmode none up
+  ip link add vxlan5500 type vxlan id 5500 local 10.91.6.10 dstport 4789 nolearning
+  ip link set vxlan5500 master br5500 addrgenmode none up'
+printf '%s\n' "configure terminal" "vrf definition far" "vni 6500" "route-target both 65000:6500" "interface Loopback5" "vrf forwarding far" \
+  "ip address 10.52.0.1 255.255.255.255" "ipv6 address 2001:db8:52::1/128" "router bgp 65001" "address-family ipv4 vrf far" "redistribute connected" "exit-address-family" \
+  "address-family ipv6 vrf far" "redistribute connected" "exit-address-family" "end" | ip netns exec pe2 bgprouter cli -a /run/pe2.sock | grep "%" | grep -v "write memory"
+printf '%s\n' "configure terminal" "vrf definition far" "vni 5500" "route-target both 65000:5500" "vni 6500 fabric-external" "route-target both 65000:6500 fabric-external" \
+  "router bgp 65001" "address-family l2vpn evpn" "neighbor 10.91.9.10 peer-type fabric-external" "end" | bgprouter cli | grep "%" | grep -v "write memory"
+check "EVPN is still in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
+wait_for 60 "both VNIs are ready, in one table" sh -c 'o=$(bgprouter cli -c "show dataplane"); a=$(echo "$o" | awk "/^5500 +L3/ && /ready/ {print \$3}"); b=$(echo "$o" | awk "/^6500 +L3/ && /ready/ {print \$3}"); [ -n "$a" ] && [ "$a" = "$b" ]'
+wait_for 60 "from fabric to fabric: host13 reaches the other side" ip netns exec host13 ping -c 2 -W 2 10.52.0.1
+wait_for 30 "and over IPv6" ip netns exec host13 ping -6 -c 2 -W 2 2001:db8:52::1
+vxto() { echo "vxlan_tunnel$($V show vxlan tunnel | sed -n "s/^\[\([0-9]*\)\].*dst $1 .* vni $2 .*/\1/p" | head -1)"; }
+t=$(vxto 10.91.6.10 5500); u=$(vxto 10.91.9.10 6500); r5=$(rxc "$t"); t5=$(txc "$t"); r6=$(rxc "$u"); t6=$(txc "$u")
+kern55() { cat /sys/class/net/l3vx5500/statistics/tx_packets /sys/class/net/l3vx6500/statistics/tx_packets | awk '{n += $1} END {print n+0}'; }
+kbefore=$(kern55)
+check "20 pings" ip netns exec host13 ping -c 20 -i 0.05 -W 2 10.52.0.1
+check "VPP took them with VNI 5500 ($t rx +$(( $(rxc "$t") - r5 )), tx +$(( $(txc "$t") - t5 )))" [ $(( $(rxc "$t") - r5 )) -ge 20 -a $(( $(txc "$t") - t5 )) -ge 20 ]
+check "and sent them with VNI 6500 ($u tx +$(( $(txc "$u") - t6 )), rx +$(( $(rxc "$u") - r6 )))" [ $(( $(txc "$u") - t6 )) -ge 20 -a $(( $(rxc "$u") - r6 )) -ge 20 ]
+check "the kernel sent none of them" [ $(( $(kern55) - kbefore )) -lt 5 ]
+printf '%s\n' "configure terminal" "vrf definition far" "no vni 6500 fabric-external" "end" | bgprouter cli >/dev/null
+wait_for 30 "without the second VNI its domain leaves VPP" sh -c "! $V show vxlan tunnel | grep -q 'vni 6500 ' && ! ip link show l3vx6500 2>/dev/null"
+printf '%s\n' "configure terminal" "router bgp 65001" "address-family l2vpn evpn" "no neighbor 10.91.9.10 peer-type fabric-external" "exit" "exit" "no vrf definition far" "end" | bgprouter cli >/dev/null
+wait_for 60 "the VRF is gone, the others go on" sh -c '! ip link show far 2>/dev/null && ip netns exec host3 ping -c 2 -W 2 10.98.0.10 && ip netns exec host7 ping -c 2 -W 2 10.150.0.12'
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP") # what came before may add or take a route meanwhile: a few more or less are no churn
 for round in 1 2; do
@@ -1249,6 +1291,18 @@ wait_for 30 "host7 reaches the gateway, which has the fabric's MAC" sh -c 'ip ne
 wait_for 30 "FRR has host7 with its address" sh -c "$FV -c 'show evpn arp-cache vni 10100' | grep '10.150.0.7 .*remote.*10.91.6.1'"
 printf 'configure terminal\ninterface br10100\nno fabric forwarding mode anycast-gateway\nend\n' | bgprouter cli >/dev/null
 wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8 && ip netns exec host7 ping -c 2 -W 2 10.150.0.1'
+
+echo "== A VNI joined to another VXLAN fabric moves EVPN to the kernel =="
+# the second fabric has no VTEP here (two fabrics with traffic: lab/evpnsites); this router's own
+# side of the bridge domain goes on
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nno member interface vpp7\nroute-target both 65200:20100 stitching\nstitching vni 20100\nexit\nexit\nbridge-domain 10\nmember vpp7\nmember vni 10100\nend\n' | bgprouter cli | grep '%'
+wait_for 60 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^EVPN: kernel" | grep -q "joined to another VXLAN fabric"'
+wait_for 90 "host7 reaches host8 through the kernel's VXLAN device" sh -c 'ip link show vxlan10100 && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
+wait_for 30 "the device of the other fabric is in the bridge" sh -c 'ip link show master l2bd10 | grep -q vxlan20100s'
+printf 'configure terminal\nno bridge-domain 10\nl2vpn evpn\nvni 10100\nno route-target both 65200:20100 stitching\nno stitching vni 20100\nmember interface vpp7\nend\n' | bgprouter cli | grep '%'
+wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
+wait_for 60 "and forwards there" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+check "the device of the other fabric is gone" no ip link show vxlan20100s
 
 echo "== A crypto map puts its port in kernel mode =="
 cmkeys="crypto ikev2 keyring CM|peer x|address 10.91.9.0 255.255.255.0|pre-shared-key lab-key-0123456789-abcdef|crypto ikev2 profile CM|match identity remote address 10.91.9.0 255.255.255.0|authentication local pre-share|authentication remote pre-share|keyring local CM"

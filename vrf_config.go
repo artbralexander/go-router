@@ -10,22 +10,28 @@ import (
 // redistribute), and how its routes are exchanged with other PEs:
 // BGP/MPLS VPN (VPNv4/VPNv6, needs rd) and/or EVPN type-5 (needs vni).
 type VRFConfig struct {
-	Name         string        `json:"name"`
-	num          int           // 1 + its number, which gives the default table and label (vrf_number.go)
-	Table        uint32        `json:"table,omitempty"` // kernel table (default: by number, vrf_number.go)
-	RD           string        `json:"rd,omitempty"`    // route distinguisher; enables VPNv4/VPNv6 export
-	RouteTargets []string      `json:"route_targets,omitempty"`
-	ImportRT     []string      `json:"import_rt,omitempty"`
-	ExportRT     []string      `json:"export_rt,omitempty"`
-	VNI          uint32        `json:"vni,omitempty"`              // L3VNI: EVPN type-5 routes, symmetric IRB
-	HostRoutes   bool          `json:"evpn_host_routes,omitempty"` // "evpn host-routes": install type-2 host routes (evpn_irb_config.go)
-	Label        uint32        `json:"label,omitempty"`            // MPLS VPN label (default: by number)
-	ImportMap    string        `json:"import_map,omitempty"`
-	ExportMap    string        `json:"export_map,omitempty"`
-	SNMPContext  string        `json:"snmp_context,omitempty"` // "snmp context NAME" (snmp_vacm.go)
-	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
-	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
-	WG           *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
+	Name         string   `json:"name"`
+	num          int      // 1 + its number, which gives the default table and label (vrf_number.go)
+	Table        uint32   `json:"table,omitempty"` // kernel table (default: by number, vrf_number.go)
+	RD           string   `json:"rd,omitempty"`    // route distinguisher; enables VPNv4/VPNv6 export
+	RouteTargets []string `json:"route_targets,omitempty"`
+	ImportRT     []string `json:"import_rt,omitempty"`
+	ExportRT     []string `json:"export_rt,omitempty"`
+	VNI          uint32   `json:"vni,omitempty"` // L3VNI: EVPN type-5 routes, symmetric IRB
+	// "vni N fabric-external" and its route targets: the other fabrics of a border gateway
+	// (evpn_fabricvni.go)
+	VNIExternal          uint32        `json:"vni_external,omitempty"`
+	RouteTargetsExternal []string      `json:"route_targets_external,omitempty"`
+	ImportRTExternal     []string      `json:"import_rt_external,omitempty"`
+	ExportRTExternal     []string      `json:"export_rt_external,omitempty"`
+	HostRoutes           bool          `json:"evpn_host_routes,omitempty"` // "evpn host-routes": install type-2 host routes (evpn_irb_config.go)
+	Label                uint32        `json:"label,omitempty"`            // MPLS VPN label (default: by number)
+	ImportMap            string        `json:"import_map,omitempty"`
+	ExportMap            string        `json:"export_map,omitempty"`
+	SNMPContext          string        `json:"snmp_context,omitempty"` // "snmp context NAME" (snmp_vacm.go)
+	StaticRoutes         []StaticRoute `json:"static_routes,omitempty"`
+	BGP                  *VRFBGPConfig `json:"bgp,omitempty"`
+	WG                   *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
 	// IGP instances whose interfaces and routes are this VRF's (igp_vrf.go)
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
@@ -68,6 +74,7 @@ type vrfParams struct {
 	evpnImportRT   map[uint64]bool
 	evpnExportRT   []uint64
 	evpnRTsDefault bool
+	fabric         *vrfFabric // toward other fabrics, nil without a second L3VNI (evpn_fabricvni.go)
 }
 
 // l3vniNames are the devices created for the L3VNI of a VRF.
@@ -130,7 +137,8 @@ func (v *VRFConfig) params(asn uint32, routerID netip.Addr) (*vrfParams, error) 
 			p.evpnImportRT, p.evpnExportRT, p.evpnRTsDefault = map[uint64]bool{rt: true}, []uint64{rt}, true
 		}
 	}
-	return p, nil
+	p.fabric, err = v.fabric(asn, routerID, p)
+	return p, err
 }
 
 // validateVRFs checks the VRF definitions and every reference to them.
@@ -139,6 +147,7 @@ func (c *Config) validateVRFs() error {
 	names := map[string]bool{}
 	tables := map[uint32]string{}
 	labels := map[uint32]string{}
+	params := map[string]*vrfParams{}
 	vnis := map[uint32]bool{}
 	if c.EVPN != nil {
 		for _, v := range c.EVPN.VNIs {
@@ -165,16 +174,18 @@ func (c *Config) validateVRFs() error {
 		if p.table >= 253 && p.table <= 255 || tables[p.table] != "" {
 			return fmt.Errorf("vrf %s: table %d is reserved or used by vrf %s", v.Name, p.table, tables[p.table])
 		}
-		tables[p.table] = v.Name
+		tables[p.table], params[v.Name] = v.Name, p
 		if p.label < 16 || p.label > 1048575 || labels[p.label] != "" {
 			return fmt.Errorf("vrf %s: label %d is reserved, out of range or used by vrf %s", v.Name, p.label, labels[p.label])
 		}
 		labels[p.label] = v.Name
 		if v.VNI != 0 {
-			if v.VNI > 16777215 || vnis[v.VNI] {
-				return fmt.Errorf("vrf %s: vni %d out of range or already used", v.Name, v.VNI)
+			for _, vni := range []uint32{v.VNI, v.externalVNI()} {
+				if vni > 16777215 || vnis[vni] {
+					return fmt.Errorf("vrf %s: vni %d out of range or already used", v.Name, vni)
+				}
+				vnis[vni] = vni != 0
 			}
-			vnis[v.VNI] = true
 			if c.EVPN == nil || c.EVPN.VTEP == "" {
 				return fmt.Errorf("vrf %s: vni (EVPN type-5) needs \"l2vpn evpn\" with a vtep source address", v.Name)
 			}
@@ -243,6 +254,9 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 		}
+	}
+	if err := checkFabricRDs(params); err != nil {
+		return err
 	}
 	for _, ic := range c.Interfaces {
 		if ic.GRE != nil && ic.GRE.VRF != "" && !names[ic.GRE.VRF] {
