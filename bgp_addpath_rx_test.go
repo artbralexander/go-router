@@ -182,7 +182,7 @@ func TestAddPathRXDuplicateIPv6(t *testing.T) {
 
 // attrsSame compares field by field: a new pathAttrs field must be added there.
 func TestAttrsSameCoversEveryField(t *testing.T) {
-	if n := reflect.TypeOf(pathAttrs{}).NumField(); n != 34 {
+	if n := reflect.TypeOf(pathAttrs{}).NumField(); n != 35 {
 		t.Fatalf("pathAttrs has %d fields: compare the new one in attrsSame (bgp_damp.go), then update this count", n)
 	}
 	base := func() *pathAttrs {
@@ -196,6 +196,7 @@ func TestAttrsSameCoversEveryField(t *testing.T) {
 		"d-path":      func(a *pathAttrs) { a.DPath = []byte{1, 0, 0, 0, 1, 0, 1, 70} },
 		"d-path flag": func(a *pathAttrs) { a.DPathPartial = true },
 		"fabric":      func(a *pathAttrs) { a.fabric = 1 },
+		"site":        func(a *pathAttrs) { a.site = siteFar },
 		"aigp metric": func(a *pathAttrs) { a.AIGP = 1 },
 		"community":   func(a *pathAttrs) { a.Communities = []uint32{2} },
 		"unknown":     func(a *pathAttrs) { a.Unknown = []rawAttr{{Flags: 0xc0, Type: 99}} },
