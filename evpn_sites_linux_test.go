@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,7 +39,10 @@ func TestEVPNSitesKernel(t *testing.T) {
 	defer run("ip link del gwshome")
 	defer run("ip link del vxlan79s")
 	defer run("ip link del gws0")
-	for _, c := range []string{"ip link set lo up", "ip link set gwsbr up alias " + l2vpnAlias, "ip link add gws0 type veth peer name gws1",
+	defer run("ip link del gwu0")
+	for _, c := range []string{"ip link add gwu0 type veth peer name gwu1", "ip addr add 192.0.2.1/24 dev gwu0", "ip link set gwu0 up", "ip link set gwu1 up",
+		"ip neigh add 192.0.2.2 lladdr 02:00:00:00:09:02 dev gwu0", "ip neigh add 192.0.2.3 lladdr 02:00:00:00:09:03 dev gwu0",
+		"ip link set gwsbr up alias " + l2vpnAlias, "ip link add gws0 type veth peer name gws1",
 		"ip link set gws0 master gwsbr", "ip link set gws0 up", "ip link set gws1 up"} {
 		if out := run(c); out != "" {
 			t.Fatalf("%s: %s", c, out)
@@ -56,7 +60,7 @@ func TestEVPNSitesKernel(t *testing.T) {
 	fdp, err := d.FarDataplane()
 	must(err)
 	f := fdp.(*linuxFarDataplane)
-	us, near, other, nobody := ip("127.0.0.1"), ip("127.0.0.2"), ip("127.0.0.3"), ip("127.0.0.4")
+	us, near, other, nobody := ip("192.0.2.1"), ip("192.0.2.2"), ip("192.0.2.3"), ip("192.0.2.4")
 	home := &evpnVNI{vni: 79, bridge: "gwsbr", vxlan: "gwshome"}
 	far := &evpnVNI{vni: 79, dev: 0xffffff, bridge: "gwsbr", vxlan: farDevice(79)}
 	_, err = d.JoinBridge(home, us)
@@ -79,8 +83,8 @@ func TestEVPNSitesKernel(t *testing.T) {
 		must(syscall.SetNonblock(fd, true))
 		return fd
 	}
-	host, hs, fs, lo := sock("gws1"), sock("gwshome"), sock(far.vxlan), sock("lo")
-	for _, fd := range []int{host, hs, fs, lo} {
+	host, hs, fs, wire := sock("gws1"), sock("gwshome"), sock(far.vxlan), sock("gwu1") // not on loopback: VXLAN does not encapsulate for local addresses
+	for _, fd := range []int{host, hs, fs, wire} {
 		defer syscall.Close(fd)
 	}
 	n := byte(0)
@@ -104,11 +108,32 @@ func TestEVPNSitesKernel(t *testing.T) {
 		return false
 	}
 	any := func([]byte) bool { return true }
+	uplink, err := net.InterfaceByName("gwu0")
+	must(err)
+	// from sends a frame of a VTEP, with a valid UDP checksum: rewriting the number breaks it
 	from := func(vtep netip.Addr) {
-		c, err := net.DialUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(vtep, 0)), net.UDPAddrFromAddrPort(netip.AddrPortFrom(us, vxlanPort)))
-		must(err)
-		defer c.Close()
-		_, err = c.Write(append([]byte{8, 0, 0, 0, 0, 0, 79, 0}, frame(byte(vtep.As4()[3]))...))
+		pay := append([]byte{8, 0, 0, 0, 0, 0, 79, 0}, frame(vtep.As4()[3])...)
+		sum := func(b []byte, c uint32) uint16 {
+			for i := 0; i < len(b); i += 2 {
+				c += uint32(b[i]) << 8
+				if i+1 < len(b) {
+					c += uint32(b[i+1])
+				}
+			}
+			for c > 0xffff {
+				c = c>>16 + c&0xffff
+			}
+			return ^uint16(c)
+		}
+		l := 8 + len(pay)
+		udp := append([]byte{0x30, 0x39, vxlanPort >> 8, vxlanPort & 0xff, byte(l >> 8), byte(l), 0, 0}, pay...)
+		addrs := append(vtep.AsSlice(), us.AsSlice()...)
+		ck := sum(append(slices.Clone(addrs), udp...), uint32(17+l))
+		udp[6], udp[7] = byte(ck>>8), byte(ck)
+		head := append([]byte{0x45, 0, byte((20 + l) >> 8), byte(20 + l), 0, 0, 0, 0, 64, 17, 0, 0}, addrs...)
+		ck = sum(head, 0)
+		head[10], head[11] = byte(ck>>8), byte(ck)
+		_, err := syscall.Write(wire, slices.Concat(uplink.HardwareAddr, []byte{2, 0, 0, 0, 9, vtep.As4()[3], 8, 0}, head, udp))
 		must(err)
 	}
 	for _, x := range []struct {
@@ -146,7 +171,7 @@ func TestEVPNSitesKernel(t *testing.T) {
 	for _, vtep := range []netip.Addr{near, other} {
 		_, err := syscall.Write(host, frame(9))
 		must(err)
-		if !hears(lo, 50, to(vtep)) {
+		if !hears(wire, 50, to(vtep)) {
 			t.Errorf("no broadcast with VNI 79 to %s\n%s", vtep, run("bridge -d fdb show dev "+far.vxlan))
 		}
 	}
@@ -157,7 +182,7 @@ func TestEVPNSitesKernel(t *testing.T) {
 	copy(b, mac)
 	_, err = syscall.Write(host, b)
 	must(err)
-	if !hears(lo, 50, to(other)) {
+	if !hears(wire, 50, to(other)) {
 		t.Error("no unicast with VNI 79 to the other fabric")
 	}
 	must(f.DelRemoteMAC(far, mac, other))

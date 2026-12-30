@@ -278,8 +278,8 @@ func TestSitesConfig(t *testing.T) {
 func TestSitesIdle(t *testing.T) {
 	for _, x := range []struct{ cut, put, want string }{
 		{" member vni 10100\n", "", "not a member of a bridge-domain"},
-		{" member vni 10100\n", " member vni 10100\n member vfi V\n", "has vfi V too"},
-		{" member vni 10100\n", " member vni 10100\n member evpn-instance 7\n", "has evpn-instance 7 too"},
+		{"bridge-domain 10\n member eth1\n member vni 10100\n", "l2vpn vfi context V\n vpn id 9\n!\nbridge-domain 10\n member eth1\n member vni 10100\n member vfi V\n", "has vfi V too"},
+		{" member vni 10100\n", " member vni 10100\n member evpn-instance 7\n!\nl2vpn evpn instance 7 vlan-based\n route-target both 65000:7\n", "has evpn-instance 7 too"},
 		{"  route-target import 65100:20100 stitching\n", "", "no \"route-target import ... stitching\""},
 		{"  route-target export 65100:20100 stitching\n", "", "no \"route-target export ... stitching\""},
 		{" vtep source 10.0.0.1\n", "", "no vtep source"},

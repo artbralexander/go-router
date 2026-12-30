@@ -12,7 +12,8 @@ for i in $(ls /sys/class/net); do [ $i = lo ] || ip link set $i mtu 1600 up; don
 host() { # NAMESPACE VID MAC ADDRESS
 	ip netns add $1; ip link add p-$1 type veth peer name eth0 netns $1
 	ip netns exec $1 sh -c "ip link set lo up; ip link set eth0 address $3; ip link set eth0 mtu 1500 up; [ -z '$4' ] || ip addr add $4 dev eth0"
-	ip link set p-$1 master br0; bridge vlan add dev p-$1 vid $2 pvid untagged; ip link set p-$1 up
+	ip link set p-$1 master br0; bridge vlan add dev p-$1 vid $2 pvid untagged
+	[ -z "$4" ] || ip link set p-$1 up
 }
 if [ "$ROLE" = leaf ]; then
 	ip addr add 10.0.0.$N/32 dev lo
@@ -27,7 +28,8 @@ if [ "$ROLE" = leaf ]; then
 	done
 	host h10 100 02:00:00:00:10:0$N 192.168.10.$N/24
 	host h20 200 02:00:00:00:20:0$N 192.168.20.$N/24
-	# a machine that can be at every leaf: the lab gives it its address where it is
+	# a machine that can be at every leaf: the lab gives it its address, and
+	# its port a link, where it is
 	host m10 100 02:00:00:00:10:99
 fi
 # FRR can lose interface blocks while it starts: load the file again when an address is missing
