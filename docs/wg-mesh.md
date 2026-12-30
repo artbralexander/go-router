@@ -256,6 +256,10 @@ unaffected: they are the inside of the tunnels.
   underlay range the same way. Such a route also turns on `tcp_l3mdev_accept`, so the
   answers arriving in the VRF reach the BGP socket. The tunnels themselves need no global
   route: only these sessions do. The VPN sessions run inside `wg-ctl`.
+- **Known limit: an anchor whose own underlay is in a VRF gets no discovery sessions.** The
+  sites' connections reach the VRF's BGP listener, which does not know the global
+  instance's neighbors and logs `rejecting connection` with `unconfigured peer`. Keep the
+  underlay of anchors in the global table.
 - Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
   router's underlay in a VRF, where sites reach each other only through it.
 
