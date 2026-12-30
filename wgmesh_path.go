@@ -72,6 +72,7 @@ func (c *wgChoice) schedule(now time.Time) {
 func (c *wgChoice) startProbe(p wgPeerState, had bool, now time.Time) {
 	c.move(c.first, "probe", now)
 	c.probing, c.had, c.result = true, had, "probing"
+	c.next = now
 	c.before, c.beforeRx = p.LastHandshake, p.RxBytes
 }
 
@@ -148,6 +149,9 @@ func (c *wgChoice) selectPath(m *WGMeshConfig, opts []netip.AddrPort, p wgPeerSt
 			return c.current, up()
 		}
 		c.poke = true
+		// The endpoint is set again now. Only what comes after that and leaves it as it is came
+		// over this path: a packet over the old one changes it, and counts as received too.
+		c.before, c.beforeRx = p.LastHandshake, p.RxBytes
 		// Keep the route during a bounded probe on an established path.
 		return c.current, works || c.had && fresh
 	}
