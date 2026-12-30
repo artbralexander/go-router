@@ -946,9 +946,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, result)
 	})
-	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
-		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
-	})
+	r.registerMeshAPI(mux, js) // wgmesh_enroll_mesh.go
 	r.registerMAP(mux, js)
 	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
 	// DNS area (dns_unit.go)

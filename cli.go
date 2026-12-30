@@ -629,6 +629,7 @@ func cliTree() *cliNode {
 			lispClearNode(),   // cli_lisp.go
 			dnsClearNode(),
 			nat66ClearNode(),
+			meshClearNode(), // wgmesh_enroll_mesh.go
 			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)

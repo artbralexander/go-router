@@ -378,6 +378,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /api/wireguard/keys":            {Sum: "Generate a key (empty body) or import one", Query: "name! kind", Body: "pem", Out: storedKey{}},
 	"DELETE /api/wireguard/keys":          {Sum: "Remove a key", Query: "name!", Out: json.RawMessage{}},
 	"GET /api/wgmesh/status":              {Sum: "WireGuard mesh: this site", Out: wgLocalStatus{}},
+	"POST /api/wgmesh/enrollment/clear":   {Sum: "WireGuard mesh: forget a site's enrollment", Query: "site", Out: apiCleared{}},
 	"GET /api/wgmesh/paths":               {Sum: "WireGuard mesh: paths", Out: wgPaths{}},
 	"GET /api/wgmesh/sites":               {Sum: "WireGuard mesh: sites", Out: wgSites{}},
 

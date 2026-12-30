@@ -470,6 +470,7 @@ type enrollAnchor struct {
 	rx        uint64
 	rxAt      time.Time
 	session   bool
+	since     time.Time // when Key and Cert were learned
 	renew     uint64
 	reason    string
 }
@@ -514,6 +515,7 @@ type wgEnroll struct {
 	known   enrollBucket // addresses of enrolled sites, which a flood must not crowd out
 	members map[netip.Addr]int
 	counts  map[string]uint64
+	refused string // the last request that was refused, for the operator
 
 	send    func(to enrollFrom, msg []byte) // answers
 	ask     func(to netip.AddrPort, msg []byte) error
@@ -691,6 +693,10 @@ func (e *wgEnroll) request(from enrollFrom, msg []byte, now time.Time) string {
 	res, why := e.requestLocked(from, msg, now)
 	e.counts[res]++
 	if res != "accepted" && res != "malformed" {
+		// rate-limited ones would hide the reason that matters
+		if res != "rate-limited" || e.refused == "" {
+			e.refused = fmt.Sprintf("%s from %s, %s: %s", now.UTC().Format(time.RFC3339), from.Addr, res, why)
+		}
 		slog.Debug("wireguard mesh: enrollment refused", "from", from.Addr, "result", res, "reason", why)
 	}
 	return res
@@ -843,7 +849,7 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, key [32]byte, info enrollIn
 		a.renew = e.renews // a new handshake at once, not when the old keys have run out
 	}
 	a.ID, a.ASN, a.Cert, a.cert, a.Only, a.Key = cert.SiteID, info.ASN, info.Cert, cert, info.DiscoveryOnly, key
-	a.addr, a.answered, a.reason, a.pending = at, now, "", nil
+	a.addr, a.answered, a.since, a.reason, a.pending = at, now, now, "", nil
 	a.next = now.Add(max(a.backoff, enrollCalm)) // the time a handshake may take
 	e.dirty = true
 	e.wake()
@@ -871,7 +877,7 @@ func (e *wgEnroll) tick(now time.Time) {
 	}
 	for _, a := range e.anchors {
 		if !a.needs(now) {
-			a.pending, a.backoff, a.tries, a.next = nil, enrollFirstRetry, 0, now
+			a.pending, a.backoff, a.tries, a.next, a.reason = nil, enrollFirstRetry, 0, now, ""
 			continue
 		}
 		if now.Before(a.next) || len(a.conf.Asks) == 0 {
@@ -953,6 +959,7 @@ type enrolledPeer struct {
 	Client   bool           // we enrolled with it: we call, and it is an anchor
 	Only     bool           // discovery-only
 	Renew    uint64
+	Since    time.Time // what the peer said before is older than this
 }
 
 // peers are the peers of now, for the worker: enrolled sites, and the anchors that we
@@ -965,11 +972,11 @@ func (e *wgEnroll) peers() map[netip.Addr]enrolledPeer {
 		return out
 	}
 	for id, r := range e.sites {
-		out[id] = enrolledPeer{Key: r.Key, Cert: r.cert, Raw: r.Cert, ASN: r.ASN, Role: r.cert.Role, Renew: r.renew}
+		out[id] = enrolledPeer{Key: r.Key, Cert: r.cert, Raw: r.Cert, ASN: r.ASN, Role: r.cert.Role, Renew: r.renew, Since: r.At}
 	}
 	for _, a := range e.anchors {
 		if a.cert != nil && a.addr < len(a.conf.Tunnel) {
-			p := enrolledPeer{Key: a.Key, Cert: a.cert, Raw: a.Cert, Asked: a.conf.Asks[a.addr], ASN: a.ASN, Role: a.cert.Role, Endpoint: a.conf.Tunnel[a.addr], Client: true, Only: a.Only, Renew: max(a.renew, out[a.ID].Renew)}
+			p := enrolledPeer{Key: a.Key, Cert: a.cert, Raw: a.Cert, Asked: a.conf.Asks[a.addr], ASN: a.ASN, Role: a.cert.Role, Endpoint: a.conf.Tunnel[a.addr], Client: true, Only: a.Only, Since: a.since, Renew: max(a.renew, out[a.ID].Renew)}
 			out[a.ID] = p
 		}
 	}
@@ -1013,7 +1020,7 @@ func (e *wgEnroll) follow(id netip.Addr, key [32]byte, raw []byte, now time.Time
 	}
 	if r := e.sites[id]; r != nil && (r.Key != key || !bytes.Equal(r.Cert, raw)) {
 		if cert, why := e.accept(raw, key, r.ASN, 0, now); why == "" && cert.SiteID == id {
-			r.Key, r.Cert, r.cert = key, bytes.Clone(raw), cert
+			r.Key, r.Cert, r.cert, r.At = key, bytes.Clone(raw), cert, now
 			e.dirty = true
 			e.wake()
 		}
@@ -1021,7 +1028,7 @@ func (e *wgEnroll) follow(id netip.Addr, key [32]byte, raw []byte, now time.Time
 	for _, a := range e.anchors {
 		if a.ID == id && (a.Key != key || !bytes.Equal(a.Cert, raw)) {
 			if cert, why := e.accept(raw, key, a.ASN, certRoleAnchor, now); why == "" && cert.SiteID == id {
-				a.Key, a.Cert, a.cert, a.Next = key, bytes.Clone(raw), cert, nil
+				a.Key, a.Cert, a.cert, a.Next, a.since = key, bytes.Clone(raw), cert, nil, now
 				e.dirty = true
 				e.wake()
 			}

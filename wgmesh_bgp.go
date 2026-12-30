@@ -63,6 +63,8 @@ type wgView struct {
 	links   map[string]map[netip.Addr]int
 	paths   []wgPathStatus
 	problem string
+	// noRoutes says why no customer routes are exchanged (noVPNRoutes)
+	noRoutes string
 }
 type wgMember struct {
 	ASN  uint32
@@ -90,6 +92,8 @@ type wgMesh struct {
 	settled map[*session]time.Time   // first exchange that saw each discovery session
 	cacheOK bool                     // the persisted cache has been read
 	wake    chan struct{}
+	enroll  *wgEnroll
+	runner  atomic.Pointer[enrollRunner]
 	// underlay is the firewall mark of the devices: the underlay VRF's (wg_underlay.go),
 	// 0 for the global table. Set by the unit before the worker reads it.
 	underlay atomic.Uint32
@@ -112,6 +116,8 @@ func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	id, _ := netip.ParseAddr(c.WGMesh.SiteID)
 	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
 	m.wake = make(chan struct{}, 1)
+	m.enroll = newWGEnroll()
+	m.enroll.wake = m.signal
 	if vs != nil {
 		for _, v := range vs.list() {
 			if v.cfg.WG != nil && v.mrib != nil {

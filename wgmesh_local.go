@@ -19,6 +19,8 @@ type wgLocalStatus struct {
 	Endpoints   []string
 	Reasons     []string
 	Overlays    []wgOverlayStatus
+	Enrollment  *wgEnrollStatus `json:",omitempty"` // of the running mesh (wgmesh_enroll_mesh.go)
+	Warnings    []string        `json:",omitempty"`
 }
 
 type wgOverlayStatus struct {
@@ -235,5 +237,6 @@ func (c *cliCtx) showWGMesh() error {
 		}
 		fmt.Fprintf(c.out, "  VRF %s, port %d: %s\n", row.Name, row.Port, msg)
 	}
+	c.showWGEnrollment(st.Enrollment, st.Warnings)
 	return nil
 }
