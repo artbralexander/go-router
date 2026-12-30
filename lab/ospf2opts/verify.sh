@@ -169,7 +169,8 @@ conf gb "interface eth2" "ip ospf multi-area 1 cost 7" >/dev/null
 wait_for 60 "two adjacencies with gb over one link" bash -c '[ $(nbrs 10.76.0.6) = 2 ]'
 wait_for 30 "gb has the routers of area 1" gbintra
 check "show ip ospf interface names it" bash -c 'go "show ip ospf interface eth2" | grep -qi "multi-area"'
-wait_for 20 "traffic gb to area 1" docker exec o2o-gb ping -c1 -W1 10.76.100.5
+# between loopbacks: Docker drops packets to an address of another of its networks
+wait_for 20 "traffic gb to area 1" docker exec o2o-gb ping -c1 -W1 -I 10.76.100.6 10.76.100.5
 wait_for 20 "FRR fd sees the link in area 1, with the neighbor's address" bash -c 'frr fd "show ip ospf database router 10.76.0.2" | grep -A1 "Neighboring Router ID: 10.76.0.6" | grep -q "10.76.3.6"'
 conf go "interface eth2" "no ip ospf multi-area 1" >/dev/null
 wait_for 20 "taken back at one end: one adjacency stays" bash -c '[ $(nbrs 10.76.0.6) = 1 ] && gb "show ip ospf neighbor" | grep -c FULL | grep -qx 1'
