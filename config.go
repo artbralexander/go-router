@@ -315,6 +315,7 @@ type NeighborConfig struct {
 	// WGDirect marks an automatic session between two sites (wgmesh_direct.go). It is never
 	// configured, so it has no JSON or IOS form.
 	WGDirect  bool     `json:"-"`
+	WGAuto    bool     `json:"-"` // likewise, the session between an anchor and an enrolled site
 	WGVPN     []string `json:"wireguard_next_hop,omitempty"`
 	BFDMode   string   `json:"bfd_mode,omitempty"`
 	BFDStrict bool     `json:"bfd_strict,omitempty"`

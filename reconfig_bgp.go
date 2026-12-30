@@ -347,10 +347,10 @@ func (b *BGP) addPeer(p *Peer) error {
 	ctx := b.runCtx
 	// A listen range may have made a dynamic neighbor of this address: before it was
 	// configured, or when it reconnected while a change was replacing its peer. The
-	// configured neighbor takes its place.
-	for o := b.peers[p.addr]; o != nil && o.dynamic != "" && p.dynamic == ""; o = b.peers[p.addr] {
+	// configured neighbor takes its place, and that of an automatic one of the mesh.
+	for o := b.peers[p.addr]; o != nil && (o.dynamic != "" || o.cfg.meshAuto()) && p.dynamic == "" && !p.cfg.meshAuto(); o = b.peers[p.addr] {
 		b.pmu.Unlock()
-		b.log.Info("dynamic neighbor replaced by the configured one", "peer", p.addr, "range", o.dynamic)
+		b.log.Info("automatic neighbor replaced by the configured one", "peer", p.addr, "range", o.dynamic)
 		b.removePeer(p.addr)
 		b.pmu.Lock()
 	}

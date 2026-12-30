@@ -126,7 +126,7 @@ func (m *wgMesh) publish(v *wgView) {
 		if !sitesChanged || !s.peer.cfg.overlay() {
 			continue
 		}
-		if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
+		if !m.member(s.peer.addr, s.peer.remoteAS()) {
 			if s.conn != nil {
 				go s.close()
 			}
@@ -371,7 +371,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		w.began = now
 	}
 	w.keepSites(v.sites, w.began, now, w.b.directUp)
-	w.b.syncDirect(w.directWanted(v.sites, local))
+	w.b.syncDirect(w.directWanted(v.sites, nil, local))
 	plans := w.plans(local, v.sites)
 	for route := range w.routes {
 		w.routes[route] = false

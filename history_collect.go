@@ -132,7 +132,7 @@ func (b *BGP) receivedCounts() map[string]int {
 	defer b.mu.Unlock()
 	out := map[string]int{}
 	for s := range b.sessions {
-		out[s.peer.name()] += s.nrecv
+		out[s.peer.name()] += s.nrecv + len(s.wgIn)
 	}
 	return out
 }

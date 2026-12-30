@@ -45,7 +45,7 @@ func TestWGDirectWanted(t *testing.T) {
 		ip("10.255.0.8"): directSite("10.255.0.8", 65000, certRoleSpoke, "65000:100", both),
 		ip("10.255.0.2"): directSite("10.255.0.2", 4200000002, certRoleSpoke, "65000:100", &wgDirect{}),
 	}
-	got := m.directWanted(sites, local)
+	got := m.directWanted(sites, nil, local)
 	if len(got) != 2 || got[0].Address != "10.255.0.3" || got[1].Address != "10.255.0.9" {
 		t.Fatalf("wanted %+v", got)
 	}
@@ -64,14 +64,14 @@ func TestWGDirectWanted(t *testing.T) {
 	// Our family list narrows the offer, and an offer of only the other family excludes the site.
 	m.cfg.WGMesh.DirectPeering.Families = []string{"ipv6-vpn"}
 	sites[ip("10.255.0.9")].site.Direct = &wgDirect{Families: wgDirectIPv4VPN}
-	got = m.directWanted(sites, local)
+	got = m.directWanted(sites, nil, local)
 	if len(got) != 1 || got[0].Address != "10.255.0.3" || len(got[0].Families) != 1 || got[0].Families[0] != "ipv6-vpn" {
 		t.Fatalf("families: %+v", got)
 	}
 	// max-sessions bounds the count, lowest site ID first.
 	m.cfg.WGMesh.DirectPeering = &WGDirectConf{MaxSessions: 1}
 	sites[ip("10.255.0.9")].site.Direct = both
-	if got = m.directWanted(sites, local); len(got) != 1 || got[0].Address != "10.255.0.3" {
+	if got = m.directWanted(sites, nil, local); len(got) != 1 || got[0].Address != "10.255.0.3" {
 		t.Fatalf("max-sessions: %+v", got)
 	}
 	// Only direct sessions keep a site no anchor vouches for. A stale site without an
@@ -119,7 +119,7 @@ func TestWGDirectWanted(t *testing.T) {
 	m.cfg.WGMesh.DirectPeering = &WGDirectConf{}
 	// Off by default.
 	m.cfg.WGMesh.DirectPeering = nil
-	if got = m.directWanted(sites, local); len(got) != 0 {
+	if got = m.directWanted(sites, nil, local); len(got) != 0 {
 		t.Fatal("direct peering wanted while off")
 	}
 }
@@ -133,7 +133,7 @@ func TestWGDirectSyncAndTeardown(t *testing.T) {
 		ip("10.255.0.3"): directSite("10.255.0.3", 4200000003, certRoleSpoke, "65000:100", both),
 		op:               directSite("10.255.0.77", 4200000077, certRoleSpoke, "65000:100", both),
 	}
-	b.syncDirect(m.directWanted(sites, local))
+	b.syncDirect(m.directWanted(sites, nil, local))
 	p := b.peerAt(ip("10.255.0.3"))
 	if p == nil || !p.cfg.WGDirect || p.cancel == nil {
 		t.Fatal("direct peer not created")
@@ -163,7 +163,7 @@ func TestWGDirectSyncAndTeardown(t *testing.T) {
 	// The certificate's AS changed (rotation): the peer is replaced, not kept.
 	sites[ip("10.255.0.3")].cert.ASN = 4200000333
 	sites[ip("10.255.0.3")].site.Direct = both
-	b.syncDirect(m.directWanted(sites, local))
+	b.syncDirect(m.directWanted(sites, nil, local))
 	if q := b.peerAt(ip("10.255.0.3")); q == nil || q == p || q.cfg.RemoteAS != 4200000333 {
 		t.Fatal("peer not replaced after the AS changed")
 	}
@@ -177,7 +177,7 @@ func TestWGDirectSyncAndTeardown(t *testing.T) {
 	}
 	// The site leaves (expired, revoked, withdrawn, cache hold over): the peer goes.
 	delete(sites, ip("10.255.0.3"))
-	b.syncDirect(m.directWanted(sites, local))
+	b.syncDirect(m.directWanted(sites, nil, local))
 	if b.peerAt(ip("10.255.0.3")) != nil {
 		t.Fatal("peer kept after its site left")
 	}

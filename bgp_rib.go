@@ -156,7 +156,7 @@ func (b *BGP) addPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 
 // addPathID handles a received route carrying ADD-PATH identifier id.
 func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovers(n.Fam) {
 		if b.mesh != nil {
 			b.mesh.receive(s, n, a, time.Now())
 		}
@@ -176,11 +176,10 @@ func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byt
 func (b *BGP) withdrawPath(s *session, n nlri) { b.withdrawPathID(s, n, 0) }
 
 func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovers(n.Fam) {
 		if n.Prefix.IsSingleIP() {
 			delete(s.wgIn, n.Prefix.Addr())
 			b.mesh.signal()
-			s.nrecv = len(s.wgIn)
 		}
 		return
 	}
@@ -468,13 +467,15 @@ func (b *BGP) sessionUp(s *session) {
 }
 
 func (b *BGP) sendFullTable(s *session) {
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovery() { // the sites follow from the mesh (exchange)
 		s.wgRefresh = true
 		b.mesh.signal()
-		return
 	}
 	ns := make([]nlri, 0, len(b.dests))
 	for n := range b.dests {
+		if s.peer.cfg.discovers(n.Fam) {
+			continue
+		}
 		ns = append(ns, n)
 	}
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
@@ -511,7 +512,6 @@ func (b *BGP) sessionDown(s *session) {
 	}
 	if s.peer.cfg.discovery() {
 		b.mesh.signal()
-		return
 	}
 	if s.orf.timer != nil {
 		s.orf.timer.Stop()
@@ -558,7 +558,7 @@ func (b *BGP) routeRefresh(s *session, body []byte) {
 		return
 	}
 	b.resendFamily(s, fam)
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovers(fam) {
 		return
 	}
 	if fam == famIPv4 {
@@ -574,7 +574,7 @@ func (b *BGP) resendFamily(s *session, fam afiSafi) {
 	if fam == famRTC {
 		b.rtcDefault(s)
 	}
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovers(fam) {
 		s.wgRefresh = true
 		b.mesh.signal()
 		return
@@ -1126,7 +1126,7 @@ func (s *session) linkLocalOnly() (nh, ll netip.Addr) {
 // Unicast routes with identical attributes share UPDATE messages, as every real
 // implementation does, which matters for Internet-sized tables. Caller holds mu.
 func (b *BGP) exportMany(s *session, ns []nlri) {
-	if s.peer.cfg.discovery() || b.handing {
+	if b.handing {
 		return
 	}
 	type group struct {
@@ -1136,6 +1136,9 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 	groups := map[string]*group{}
 	var order []string
 	for _, n := range ns {
+		if s.peer.cfg.discovers(n.Fam) {
+			continue
+		}
 		var best *bgpPath
 		if d := b.dests[n]; d != nil {
 			best = d.best
@@ -1192,7 +1195,7 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 
 // exportTo sends the current best for n to session s (or withdraws it).
 func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
-	if s.peer.cfg.discovery() || b.handing {
+	if s.peer.cfg.discovers(n.Fam) || b.handing {
 		return
 	}
 	wire := s.wireFamily(n.Fam)
@@ -1293,7 +1296,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best == nil || best.src == s && !(best.NLRI.Fam == famRTC && s.peer.cfg.RRClient && rtcOrigin(best.NLRI.Prefix) == b.cfg.ASN) {
 		return nil
 	}
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovers(best.NLRI.Fam) {
 		return nil
 	}
 	if best.NLRI.Fam == famEVPN && !b.evpnSends(s, best) { // evpn_border.go, evpn_sites.go
@@ -1684,7 +1687,9 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			m[s.wireFamily(n.Fam).String()]++
 		}
 		if s.peer.cfg.discovery() {
-			rcvd[s] = map[string]int{}
+			if rcvd[s] == nil {
+				rcvd[s] = map[string]int{}
+			}
 			for id := range s.wgIn {
 				rcvd[s][prefixNLRI(netip.PrefixFrom(id, id.BitLen())).Fam.String()]++
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -34,7 +35,8 @@ func directFamilies(ours []string, offer *wgDirect) []string {
 
 // directWanted lists the neighbors we want, at most the configured number, lowest site ID
 // first so that the same sites win after a restart. local carries our own VRF entries.
-func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert) []NeighborConfig {
+// A site with a session of the other kind (anchorWanted) needs none.
+func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, enrolled map[netip.Addr]enrolledPeer, local *wgSiteAdvert) []NeighborConfig {
 	d := m.cfg.WGMesh.DirectPeering
 	if d == nil || local == nil || !m.id.IsValid() {
 		return nil
@@ -50,7 +52,7 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 		if len(out) >= d.maxSessions() {
 			break
 		}
-		if id == m.id || r.site.Direct == nil || r.cert.Role != certRoleSpoke || r.cert.ASN == 0 || r.cert.ASN == m.b.cfg.ASN {
+		if id == m.id || enrolled[id].Key != [32]byte{} || r.site.Direct == nil || r.cert.Role != certRoleSpoke || r.cert.ASN == 0 || r.cert.ASN == m.b.cfg.ASN {
 			continue
 		}
 		fams := directFamilies(d.families(), r.site.Direct)
@@ -60,10 +62,43 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 		out = append(out, NeighborConfig{
 			Address: id.String(), RemoteAS: r.cert.ASN, Families: fams, WGOverlay: true, WGVPN: fams,
 			LocalAddress: m.id.String(), EBGPMultihop: 2, WGDirect: true,
+			MaxPrefix: m.cfg.WGMesh.maxPrefix(), MaxPrefixRestart: wgPrefixRestart,
 			Passive:     !m.id.Less(id), // the lower site ID dials
 			Description: "wireguard mesh direct session",
 		})
 	}
+	return out
+}
+
+// anchorWanted lists the sessions that follow from enrollments: an anchor's with every
+// enrolled site, and ours with every anchor that we enrolled with. One session carries the
+// sites (unicast routes to the site IDs, which only the mesh reads) and the VPN routes.
+func (m *wgMesh) anchorWanted(enrolled map[netip.Addr]enrolledPeer) []NeighborConfig {
+	c := m.cfg.WGMesh
+	fam := "ipv4"
+	if m.id.Is6() {
+		fam = "ipv6"
+	}
+	var out []NeighborConfig
+	for id, p := range enrolled {
+		n := NeighborConfig{
+			Address: id.String(), RemoteAS: p.ASN, Families: []string{fam}, WGDiscovery: []string{fam}, WGOverlay: true, WGAuto: true,
+			LocalAddress: m.id.String(), EBGPMultihop: 2, MaxPrefix: c.maxPrefix(), MaxPrefixRestart: wgPrefixRestart,
+			Passive:           !p.Client, // the one that has the "anchor" line dials
+			RouteServer:       p.Role == certRoleAnchor,
+			RouteServerClient: c.role() == wgRoleAnchor,
+			Description:       "wireguard mesh enrolled site",
+		}
+		if p.Client {
+			n.Description = "wireguard mesh anchor"
+		}
+		if !c.DiscoveryOnly && !p.Only {
+			n.WGVPN = []string{"ipv4-vpn", "ipv6-vpn"}
+			n.Families = append(n.Families, n.WGVPN...)
+		}
+		out = append(out, n)
+	}
+	slices.SortFunc(out, func(a, b NeighborConfig) int { return strings.Compare(a.Address, b.Address) })
 	return out
 }
 
@@ -85,7 +120,7 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 	var stop []*Peer
 	have := map[netip.Addr]*Peer{}
 	for a, p := range b.peers {
-		if p.cfg.WGDirect {
+		if p.cfg.meshAuto() {
 			have[a] = p
 		}
 	}
@@ -95,18 +130,21 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 		if err != nil || b.runCtx == nil {
 			continue
 		}
+		if cfg.Port == 0 {
+			cfg.Port = 179
+		}
+		if lr, ok := b.cfg.listenRangeFor(a); ok && cfg.WGAuto && cfg.Passive && b.cfg.effective(NeighborConfig{PeerGroup: lr.PeerGroup}).WGOverlay {
+			continue // the operator's peer group for enrolled sites has its say
+		}
 		wanted[a] = true
 		if p := have[a]; p != nil {
-			if p.cfg.RemoteAS == cfg.RemoteAS && slices.Equal(p.cfg.Families, cfg.Families) && p.cfg.Passive == cfg.Passive {
+			if reflect.DeepEqual(p.cfg, cfg) {
 				continue
 			}
 			stop = append(stop, p)
 			delete(b.peers, a)
 		} else if b.peers[a] != nil {
 			continue // an operator-configured neighbor owns this address
-		}
-		if cfg.Port == 0 {
-			cfg.Port = 179
 		}
 		p := &Peer{bgp: b, cfg: cfg, addr: a, state: "Idle", kick: make(chan struct{}, 1)}
 		for _, f := range cfg.Families {
@@ -117,7 +155,7 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 		var ctx context.Context
 		ctx, p.cancel = context.WithCancel(b.runCtx)
 		b.peers[a] = p
-		slog.Info("wireguard mesh: direct peer", "peer", a, "remote_as", cfg.RemoteAS, "dials", !cfg.Passive, "families", strings.Join(cfg.Families, ","))
+		slog.Info("wireguard mesh: automatic session", "kind", cfg.Description, "peer", a, "remote_as", cfg.RemoteAS, "dials", !cfg.Passive, "families", strings.Join(cfg.Families, ","))
 		go p.run(ctx)
 	}
 	for a, p := range have {
@@ -128,7 +166,7 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 	}
 	b.pmu.Unlock()
 	for _, p := range stop {
-		slog.Info("wireguard mesh: direct peer removed", "peer", p.addr)
+		slog.Info("wireguard mesh: automatic session removed", "peer", p.addr)
 		p.cancel()
 		p.mu.Lock()
 		ss := make([]*session, 0, len(p.sessions))
@@ -168,6 +206,17 @@ func (m *wgMesh) keepSites(sites map[netip.Addr]*wgLearned, began, now time.Time
 			delete(sites, id)
 		}
 	}
+}
+
+// meshUp reports whether a session with a site is established, whoever made it.
+func (b *BGP) meshUp(id netip.Addr) bool {
+	p := b.peerMap()[id]
+	if p == nil || !p.cfg.overlay() {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.est != nil
 }
 
 // directUp reports whether the automatic session to a site is established.

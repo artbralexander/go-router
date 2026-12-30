@@ -17,6 +17,12 @@ import (
 func (n *NeighborConfig) discovery() bool { return len(n.WGDiscovery) > 0 }
 func (n *NeighborConfig) overlay() bool   { return n.WGOverlay || len(n.WGVPN) > 0 }
 func (n *NeighborConfig) meshPeer() bool  { return n.discovery() || n.overlay() }
+func (n *NeighborConfig) meshAuto() bool  { return n.WGAuto || n.WGDirect }
+
+// discovers: routes of this family on the session are sites, which only the mesh reads and
+// writes (receive, exchange), never the RIB. Everything but VPN routes is, so that a family
+// that was not enabled is refused there and never becomes a route.
+func (n *NeighborConfig) discovers(f afiSafi) bool { return n.discovery() && !isVPN(f) }
 
 // idleDiscovery is a neighbor of the time when discovery had its own session outside of
 // WireGuard. No such session is made (wgMeshWarnings).
@@ -52,11 +58,17 @@ type wgLearned struct {
 // snapshots and never wait for the worker or call each other under a lock.
 type wgView struct {
 	sites   map[netip.Addr]*wgLearned
-	control map[netip.Addr]uint32
+	members map[netip.Addr]wgMember // who has a peer in wg-ctl: may have a session
+	control map[netip.Addr]uint32   // those whose tunnel is up: may be called
 	links   map[string]map[netip.Addr]int
 	paths   []wgPathStatus
 	problem string
 }
+type wgMember struct {
+	ASN  uint32
+	Role uint8 // certRoleSpoke, certRoleAnchor
+}
+
 type wgMesh struct {
 	next     atomic.Pointer[wgNext]
 	cfg      *Config
@@ -130,6 +142,19 @@ func (m *wgMesh) canDial(id netip.Addr, asn uint32) bool {
 	a := m.view.Load().control[id]
 	return a != 0 && (asn == 0 || a == asn)
 }
+
+// member reports whether a site has a peer in wg-ctl, which alone can send from its site ID.
+// Its session is accepted, also in the moment before the worker has seen the tunnel up.
+func (m *wgMesh) member(id netip.Addr, asn uint32) bool {
+	if m == nil {
+		return false
+	}
+	a := m.view.Load().members[id].ASN
+	return a != 0 && (asn == 0 || a == asn) || m.canDial(id, asn)
+}
+
+// is reports whether a member has a role; nobody has one who is no member.
+func (m *wgMesh) is(id netip.Addr, role uint8) bool { return m.view.Load().members[id].Role == role }
 
 func wgOrigin(a *pathAttrs) uint32 {
 	if a == nil || len(a.ASPath) == 0 {
@@ -212,9 +237,15 @@ func (b *BGP) askDiscovery() {
 		if !s.peer.cfg.discovery() {
 			continue
 		}
-		if err := b.softIn(s); err != nil {
-			b.log.Warn("wireguard mesh: new session with a discovery neighbor to get its sites again", "peer", s.peer.name(), "err", err)
+		if !s.refresh {
+			b.log.Warn("wireguard mesh: new session with a neighbor without route refresh to get its sites again", "peer", s.peer.name())
 			go s.abort(notif(6, 6)) // Cease / Other Configuration Change
+			continue
+		}
+		for _, f := range []afiSafi{famIPv4, famIPv6} {
+			if s.families[f] {
+				s.enqueue(encodeRouteRefresh(f))
+			}
 		}
 	}
 }
@@ -229,7 +260,6 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 			m.countReject(why)
 			slog.Debug("wireguard mesh: discovery route rejected", "peer", s.peer.addr, "prefix", n.Prefix, "reason", why)
 		}
-		s.nrecv = len(s.wgIn)
 		m.signal()
 	}()
 	if !n.Prefix.IsSingleIP() {
@@ -247,6 +277,9 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 		return
 	case id == m.id:
 		why = "our own site"
+		return
+	case m.is(s.peer.addr, certRoleSpoke) && id != s.peer.addr:
+		why = "a spoke speaks for itself only"
 		return
 	case a == nil || a.hasAS(m.b.cfg.ASN) || wgOrigin(a) == 0:
 		why = "AS path loop or empty"
@@ -292,7 +325,7 @@ func (m *wgMesh) vpnSourceAs(s *session, a *pathAttrs, keep bool) bool {
 		if sender == nil || (s.peer.remoteAS() != 0 && sender.asn != s.peer.remoteAS()) {
 			return false
 		}
-	} else if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
+	} else if !m.member(s.peer.addr, s.peer.remoteAS()) {
 		return false
 	}
 	if s.peer.addr != a.NextHop && (!s.peer.cfg.RouteServer || v.sites[s.peer.addr] == nil || v.sites[s.peer.addr].cert.Role != certRoleAnchor) {
@@ -311,10 +344,15 @@ func wgMatches(site *wgSiteAdvert, cs []uint64, imports map[uint64]bool) bool {
 }
 
 func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
-	if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
+	if !m.member(s.peer.addr, s.peer.remoteAS()) {
 		return false
 	}
 	if best.src != nil {
+		// between anchors only what comes from the site itself, as with iBGP: they are
+		// all connected, and a route could run in circles among them otherwise
+		if m.is(s.peer.addr, certRoleAnchor) && best.src.peer.addr != best.Attrs.NextHop {
+			return false
+		}
 		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnPath(best)
 	}
 	if m.vrfs != nil {
@@ -325,20 +363,6 @@ func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
 		}
 	}
 	return false
-}
-
-// discoveryNextHop is our underlay address on the session, in the address family of the
-// site ID. An IPv6 site ID over an IPv4-only session gets the IPv4-mapped form.
-func discoveryNextHop(s *session, id netip.Addr) netip.Addr {
-	switch {
-	case id.Is4():
-		return s.local4
-	case s.local6.IsValid():
-		return s.local6
-	case s.local4.IsValid():
-		return netip.AddrFrom16(s.local4.As16())
-	}
-	return netip.Addr{}
 }
 
 // exchange runs under the BGP lock. Announcements use their own Adj-RIB-Out
@@ -357,9 +381,6 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 				sites[id] = r
 			}
 		}
-		if s.peer.cfg.discovery() {
-			s.nrecv = len(s.wgIn)
-		}
 	}
 	conf := m.cfg.WGMesh
 	for s := range m.b.sessions {
@@ -367,10 +388,8 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 			continue
 		}
 		sent := map[netip.Addr][]byte{}
-		// self: we are the next hop. It is our underlay address on this session, never the
-		// site ID: a route whose next hop is its own prefix loops through itself and FRR
-		// refuses it. Discovery routes are never forwarded, so the next hop only has to be
-		// valid; receivers ignore it. A route-server relay keeps the originator's.
+		// self: we are the next hop, our site ID. Discovery routes are never forwarded, and
+		// receivers ignore it. A route-server relay keeps the originator's.
 		offer := func(id netip.Addr, a *pathAttrs, self bool) {
 			n := prefixNLRI(netip.PrefixFrom(id, id.BitLen()))
 			if !s.families[n.Fam] || !s.peer.cfg.discoveryFamily(n.Fam) {
@@ -378,13 +397,9 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 			}
 			if self {
 				a = a.clone()
-				if a.NextHop = discoveryNextHop(s, id); !a.NextHop.IsValid() {
-					return
-				}
+				a.NextHop = m.id
 			}
-			// Always MP_REACH_NLRI, even for IPv4: the Tunnel Encapsulation attribute
-			// must be the last thing in the UPDATE for FRR to parse it, and the
-			// legacy NLRI field would follow it.
+			// Always MP_REACH_NLRI, for both families alike.
 			msg := encodeMPUpdate(n.Fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil })
 			if len(msg) > bgpMaxLen {
 				return
@@ -402,7 +417,11 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 				offer(m.id, a, true)
 			}
 			if conf.role() == wgRoleAnchor {
+				relay := m.is(s.peer.addr, certRoleAnchor)
 				for id, r := range sites {
+					if relay && r.from != id { // see allowExport
+						continue
+					}
 					if r.stale || r.from == s.peer.addr || r.attrs.hasAS(s.peer.remoteAS()) || slices.Contains(r.attrs.Communities, commNoAdvertise) || slices.Contains(r.attrs.Communities, commNoExport) {
 						continue
 					}
@@ -429,6 +448,9 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 		if s.wgRefresh {
 			s.wgRefresh = false
 			for f := range s.families {
+				if !s.peer.cfg.discovers(f) {
+					continue
+				}
 				if f == famIPv4 {
 					s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))
 				} else if f == famIPv6 {

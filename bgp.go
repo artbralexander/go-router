@@ -1133,7 +1133,7 @@ func (s *session) run() error {
 		s.sentOpen = live.live.Sent
 	}
 	s.mdns = open.MDNS && string(o.Caps[mdnsCap]) == mdnsVersion
-	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
+	if s.peer.cfg.overlay() && (!b.mesh.member(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
 		return s.fail(notif(2, 2))
 	}
 	var meshFams []afiSafi

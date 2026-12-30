@@ -1,0 +1,708 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+// A published test vector of the Noise protocol framework (cacophony), so that what we call
+// Noise_IK_25519_AESGCM_SHA256 is that.
+func TestEnrollNoiseVector(t *testing.T) {
+	key := func(s string) *ecdh.PrivateKey {
+		k, err := ecdh.X25519().NewPrivateKey(unhex(t, s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	prologue := unhex(t, "4a6f686e2047616c74")
+	is, ie := key("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1"), key("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a")
+	rs, re := key("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893"), key("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b")
+	s, msg, err := noiseInit(prologue, is, ie, [32]byte(rs.PublicKey().Bytes()), unhex(t, "4c756477696720766f6e204d69736573"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79444e417bc55c7a8166c993356c1be41ef67818a292426f301556c7f26b21d25ddb097153891a9a956cff47b83e63ad8d701c1342c209cff1ca5ecd43402762ac249e3bd3a4c0a145fe07cb5dae28ea13a3"; hex.EncodeToString(msg) != want {
+		t.Fatalf("first message\n%x\n%s", msg, want)
+	}
+	msg, err = s.noiseRespond(re, ie.PublicKey().Bytes(), is.PublicKey().Bytes(), unhex(t, "4d757272617920526f746862617264"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f144808843af2ccf9972e22afc67aeafcd25162f7f98c363b7762e3e4cb7d272e39f27a5"; hex.EncodeToString(msg) != want {
+		t.Fatalf("second message\n%x\n%s", msg, want)
+	}
+}
+
+// ---------------------------------------------------------------- a simulated network
+
+// enNode is a router: the engine, the peers its worker would have installed, and its disk.
+type enNode struct {
+	w       *enWorld
+	name    string
+	e       *wgEnroll
+	conf    enrollConf
+	addr    netip.Addr // as the others see it
+	peers   map[netip.Addr]*enPeer
+	disk    []byte
+	offset  time.Duration // its clock is wrong by this
+	down    bool
+	replies int
+}
+
+type enPeer struct {
+	enrolledPeer
+	hs time.Time
+	rx uint64
+}
+
+type enPacket struct {
+	at       time.Time
+	from, to netip.AddrPort
+	msg      []byte
+}
+
+type enWorld struct {
+	t     *testing.T
+	now   time.Time
+	rnd   *rand.Rand
+	loss  float64
+	nodes []*enNode
+	queue []enPacket
+	log   []enPacket // everything ever sent to an enrollment port
+	root  ed25519.PrivateKey
+}
+
+func newEnWorld(t *testing.T) *enWorld {
+	return &enWorld{t: t, now: certNow, rnd: rand.New(rand.NewSource(7)), root: testKey(10)}
+}
+
+func enKey(n byte) (secretKey, [32]byte) {
+	k := secretKey(bytes.Repeat([]byte{n}, 32))
+	p, err := wgPublicKey(k)
+	if err != nil {
+		panic(err)
+	}
+	return k, p
+}
+
+// node adds a router with the site ID 10.255.0.N; anchors are those it enrolls with.
+func (w *enWorld) node(n byte, role uint8, anchors ...*enNode) *enNode {
+	priv, pub := enKey(n)
+	id := fmt.Sprintf("10.255.0.%d", n)
+	asn := 4200000000 + uint32(n)
+	c := testCert(id, pub, testKey(100+n), role, "65000:100")
+	c.Serial, c.ASN = uint64(n), asn
+	x := &enNode{w: w, name: id, addr: ip(fmt.Sprintf("192.0.2.%d", n))}
+	x.conf = enrollConf{ID: ip(id), ASN: asn, Cert: issueCert(c, w.root), Priv: priv, Pub: pub, Trust: *trustOf(w.root), Server: role == certRoleAnchor, MaxSites: 10}
+	for _, a := range anchors {
+		x.conf.Anchors = append(x.conf.Anchors, enrollAnchorConf{Key: a.conf.Pub, Asks: []netip.AddrPort{netip.AddrPortFrom(a.addr, 51819)}, Tunnel: []netip.AddrPort{netip.AddrPortFrom(a.addr, 51820)}})
+	}
+	w.nodes = append(w.nodes, x)
+	x.boot()
+	return x
+}
+
+func (x *enNode) clock() time.Time { return x.w.now.Add(x.offset) }
+
+// boot starts the process anew: only the disk stays.
+func (x *enNode) boot() {
+	x.e, x.peers, x.down = newWGEnroll(), map[netip.Addr]*enPeer{}, false
+	x.e.rnd = x.w.rnd.Float64
+	x.e.send = func(to enrollFrom, msg []byte) {
+		x.replies++
+		x.w.send(netip.AddrPortFrom(x.addr, 51819), to.Addr, msg)
+	}
+	x.e.ask = func(to netip.AddrPort, msg []byte) error {
+		x.w.send(netip.AddrPortFrom(x.addr, 40000), to, msg)
+		return nil
+	}
+	x.e.reserve = func(c uint64) error {
+		f := &enrollFile{}
+		if x.disk != nil {
+			if err := json.Unmarshal(x.disk, f); err != nil {
+				return err
+			}
+		}
+		f.Clock = c
+		x.disk, _ = json.Marshal(f)
+		return nil
+	}
+	if x.disk != nil {
+		f := &enrollFile{}
+		if err := json.Unmarshal(x.disk, f); err != nil {
+			x.w.t.Fatal(err)
+		}
+		x.e.load(f, x.clock())
+	}
+	c := x.conf
+	x.e.configure(&c, x.clock())
+}
+
+func (w *enWorld) send(from, to netip.AddrPort, msg []byte) {
+	if len(msg) > 1200 {
+		w.t.Fatalf("a datagram of %d octets", len(msg))
+	}
+	p := enPacket{w.now.Add(20 * time.Millisecond), from, to, bytes.Clone(msg)}
+	if to.Port() == 51819 {
+		w.log = append(w.log, p)
+	}
+	if w.rnd.Float64() >= w.loss {
+		w.queue = append(w.queue, p)
+	}
+}
+
+func (w *enWorld) at(a netip.Addr) *enNode {
+	for _, x := range w.nodes {
+		if x.addr == a && !x.down {
+			return x
+		}
+	}
+	return nil
+}
+
+// run lets time pass, in steps of 100 ms.
+func (w *enWorld) run(d time.Duration) {
+	for end := w.now.Add(d); w.now.Before(end); {
+		w.now = w.now.Add(100 * time.Millisecond)
+		q := w.queue
+		w.queue = nil
+		for _, p := range q {
+			x := w.at(p.to.Addr())
+			switch {
+			case x == nil:
+			case p.at.After(w.now):
+				w.queue = append(w.queue, p)
+			case p.to.Port() == 51819:
+				x.e.request(enrollFrom{Addr: p.from}, p.msg, x.clock())
+			default:
+				x.e.answer(p.from, p.msg, x.clock())
+			}
+		}
+		for _, x := range w.nodes {
+			if !x.down {
+				x.work()
+			}
+		}
+	}
+}
+
+// work is the part of the worker and of WireGuard.
+func (x *enNode) work() {
+	c := x.conf
+	x.e.configure(&c, x.clock())
+	want := x.e.peers()
+	for id, p := range want {
+		if o := x.peers[id]; o == nil || o.Renew != p.Renew || o.Key != p.Key {
+			x.peers[id] = &enPeer{enrolledPeer: p}
+		} else {
+			o.enrolledPeer = p
+		}
+		x.e.installed(id, p.Renew)
+	}
+	for id := range x.peers {
+		if _, ok := want[id]; !ok {
+			delete(x.peers, id)
+		}
+	}
+	for id, p := range x.peers {
+		if p.Client {
+			if a := x.w.at(p.Endpoint.Addr()); a != nil && a.conf.Pub == p.Key {
+				if q := a.peers[x.conf.ID]; q != nil && q.Key == x.conf.Pub {
+					// WireGuard: a peer made anew needs a handshake, which the other end takes
+					if x.w.now.Sub(p.hs) > 120*time.Second || q.hs.IsZero() {
+						p.hs, q.hs = x.clock(), a.clock()
+					}
+					p.rx++
+					q.rx++
+				}
+			}
+		}
+		x.e.tunnel(id, p.hs, p.rx, x.tunnelUp(id), x.clock())
+	}
+	x.e.tick(x.clock())
+	if f := x.e.file(false); f != nil {
+		x.disk, _ = json.Marshal(f)
+	}
+}
+
+// tunnelUp: both ends have each other and a handshake.
+func (x *enNode) tunnelUp(id netip.Addr) bool {
+	p := x.peers[id]
+	if p == nil || p.hs.IsZero() {
+		return false
+	}
+	for _, y := range x.w.nodes {
+		if y.conf.ID == id && !y.down {
+			q := y.peers[x.conf.ID]
+			return q != nil && !q.hs.IsZero() && q.Key == x.conf.Pub && p.Key == y.conf.Pub
+		}
+	}
+	return false
+}
+
+func (w *enWorld) wantUp(x *enNode, anchors ...*enNode) {
+	w.t.Helper()
+	for _, a := range anchors {
+		if !x.tunnelUp(a.conf.ID) {
+			w.t.Fatalf("%s: no tunnel to %s: %+v", x.name, a.name, x.e.anchors[0])
+		}
+	}
+}
+
+func TestEnrollSites(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s2, s3 := w.node(2, certRoleSpoke, a), w.node(3, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	w.wantUp(s2, a)
+	w.wantUp(s3, a)
+	p := s2.peers[a.conf.ID]
+	if !p.Client || p.ASN != a.conf.ASN || p.Role != certRoleAnchor || p.Endpoint != ap("192.0.2.1:51820") {
+		t.Fatalf("the anchor as the spoke knows it: %+v", p)
+	}
+	if q := a.peers[s2.conf.ID]; q.Client || q.Endpoint.IsValid() || q.ASN != s2.conf.ASN {
+		t.Fatalf("the spoke as the anchor knows it: %+v", q)
+	}
+	// a tunnel that works needs no more of it
+	n := len(w.log)
+	w.run(time.Hour)
+	if len(w.log) != n {
+		t.Fatalf("%d requests while the tunnels are up", len(w.log)-n)
+	}
+	for _, p := range w.log {
+		if len(p.msg) != enrollRequestLen {
+			t.Fatalf("request of %d octets", len(p.msg))
+		}
+	}
+	if enrollReplyLen > enrollRequestLen {
+		t.Fatal("an answer is larger than the question")
+	}
+}
+
+func TestEnrollLossyNetwork(t *testing.T) {
+	w := newEnWorld(t)
+	w.loss = 0.6
+	a, b := w.node(1, certRoleAnchor), w.node(4, certRoleAnchor)
+	// the anchors enroll with each other too
+	a.conf.Anchors = []enrollAnchorConf{{Key: b.conf.Pub, Asks: []netip.AddrPort{ap("192.0.2.4:51819")}, Tunnel: []netip.AddrPort{ap("192.0.2.4:51820")}}}
+	b.conf.Anchors = []enrollAnchorConf{{Key: a.conf.Pub, Asks: []netip.AddrPort{ap("192.0.2.1:51819")}, Tunnel: []netip.AddrPort{ap("192.0.2.1:51820")}}}
+	var spokes []*enNode
+	for n := byte(10); n < 15; n++ {
+		spokes = append(spokes, w.node(n, certRoleSpoke, a, b))
+	}
+	w.run(5 * time.Minute)
+	for _, s := range spokes {
+		w.wantUp(s, a, b)
+	}
+	w.wantUp(a, b)
+	w.wantUp(b, a)
+}
+
+// Whoever restarts, with or without its disk, the tunnels heal within seconds.
+func TestEnrollRestarts(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	for i := range 4 {
+		w.run(time.Minute)
+		if i%2 == 1 {
+			a.disk = nil
+		}
+		a.down = true
+		w.run(2 * time.Second)
+		a.boot()
+		w.run(20 * time.Second)
+		w.wantUp(s, a)
+	}
+	s.boot()
+	w.run(5 * time.Second)
+	w.wantUp(s, a)
+	// an anchor that is away for long is asked at a slow pace
+	a.down = true
+	w.run(5 * time.Minute)
+	n := len(w.log)
+	w.run(10 * time.Minute)
+	if got := len(w.log) - n; got < 10 || got > 40 {
+		t.Fatalf("%d requests in ten minutes", got)
+	}
+	a.boot()
+	w.run(45 * time.Second)
+	w.wantUp(s, a)
+}
+
+func TestEnrollReplaysChangeNothing(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	a.down = true
+	w.run(5 * time.Second)
+	a.boot() // more than one request on record
+	w.run(20 * time.Second)
+	if len(w.log) < 2 {
+		t.Fatal("only one request was sent")
+	}
+	check := func(when string) {
+		t.Helper()
+		before, _ := json.Marshal(a.e.file(true))
+		had, replies := a.e.peers(), a.replies
+		for _, p := range w.log {
+			if res := a.e.request(enrollFrom{Addr: ap("198.51.100.7:4000")}, p.msg, a.clock()); res != "replayed" {
+				t.Fatalf("%s: a recorded request: %s", when, res)
+			}
+			w.now = w.now.Add(time.Second)
+		}
+		for id := range a.e.peers() {
+			a.e.installed(id, a.e.peers()[id].Renew)
+		}
+		after, _ := json.Marshal(a.e.file(true))
+		if !bytes.Equal(before, after) || a.replies != replies || fmt.Sprint(had) != fmt.Sprint(a.e.peers()) {
+			t.Fatalf("%s: a recorded request changed something\n%s\n%s", when, before, after)
+		}
+	}
+	check("running")
+	a.boot()
+	check("after a restart")
+	// a site that lost its place does not come back by a recording
+	a.e.mu.Lock()
+	a.e.drop(s.conf.ID)
+	a.e.mu.Unlock()
+	check("after it was dropped")
+	if len(a.e.peers()) != 0 {
+		t.Fatal("a recording brought the site back")
+	}
+}
+
+// A clock that is wrong or goes back, also over a restart, does not lock a site out.
+func TestEnrollWrongClock(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	s.offset = 26 * time.Hour
+	w.run(3 * time.Second)
+	w.wantUp(s, a)
+	s.offset = 0
+	s.boot()
+	w.run(5 * time.Second)
+	w.wantUp(s, a)
+	// with its state lost, too, its requests are old ones for the anchor until the operator helps
+	s.offset, s.disk = -10*time.Minute, nil
+	s.boot()
+	w.run(time.Minute)
+	if s.tunnelUp(a.conf.ID) {
+		t.Fatal("an older request was accepted")
+	}
+	if a.e.counts["replayed"] == 0 {
+		t.Fatal("not counted")
+	}
+	if !a.e.forgetSite(s.conf.ID) {
+		t.Fatal("nothing to forget")
+	}
+	w.run(45 * time.Second)
+	w.wantUp(s, a)
+}
+
+func TestEnrollInvalidIsSilent(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	priv, pub := enKey(2)
+	cert := func(change func(*wgCert)) []byte {
+		c := testCert("10.255.0.2", pub, testKey(102), certRoleSpoke, "65000:100")
+		c.ASN = 4200000002
+		change(&c)
+		return issueCert(c, w.root)
+	}
+	info := func(c []byte) enrollInfo {
+		return enrollInfo{Time: uint64(w.now.UnixMilli()), ASN: 4200000002, Cert: c}
+	}
+	good := cert(func(*wgCert) {})
+	a.conf.Trust.Revoked = map[uint64]bool{77: true}
+	c := a.conf
+	a.e.configure(&c, w.now)
+	_, wrong := enKey(9)
+	for name, tc := range map[string]struct {
+		key  secretKey
+		to   [32]byte
+		info enrollInfo
+		want string
+	}{
+		"another anchor's key": {priv, wrong, info(good), "malformed"},
+		"stolen certificate":   {secretKey(bytes.Repeat([]byte{5}, 32)), a.conf.Pub, info(good), "certificate"},
+		"unknown root":         {priv, a.conf.Pub, info(issueCert(testCert("10.255.0.2", pub, testKey(102), certRoleSpoke), testKey(66))), "certificate"},
+		"expired":              {priv, a.conf.Pub, info(cert(func(c *wgCert) { c.NotAfter = w.now.Add(-time.Second) })), "certificate"},
+		"revoked":              {priv, a.conf.Pub, info(cert(func(c *wgCert) { c.Serial = 77 })), "certificate"},
+		"our site ID":          {priv, a.conf.Pub, info(cert(func(c *wgCert) { c.SiteID = a.conf.ID })), "certificate"},
+		"the other family":     {priv, a.conf.Pub, info(cert(func(c *wgCert) { c.SiteID = ip("2001:db8::2") })), "certificate"},
+		"wrong AS":             {priv, a.conf.Pub, enrollInfo{Time: 1 << 41, ASN: 65001, Cert: good}, "certificate"},
+		"our AS":               {priv, a.conf.Pub, enrollInfo{Time: 1 << 41, ASN: a.conf.ASN, Cert: cert(func(c *wgCert) { c.ASN = 0 })}, "certificate"},
+		"clock far ahead":      {priv, a.conf.Pub, enrollInfo{Time: 1 << 62, ASN: 4200000002, Cert: good}, "clock"},
+		"no certificate":       {priv, a.conf.Pub, info(nil), "certificate"},
+	} {
+		msg, _, err := sealEnrollRequest(tc.key, tc.to, tc.info, nil)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, msg, w.now); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+	msg, pending, err := sealEnrollRequest(priv, a.conf.Pub, info(good), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// every octet counts, and so does the length
+	for i := 0; i < len(msg); i += 7 {
+		w.now = w.now.Add(time.Second)
+		bad := bytes.Clone(msg)
+		bad[i] ^= 1
+		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, bad, w.now); got != "malformed" {
+			t.Fatalf("octet %d changed: %s", i, got)
+		}
+		copy(bad[len(bad)-16:], enrollMAC(a.conf.Pub, bad[:len(bad)-16]))
+		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, bad, w.now); i < len(bad)-16 && got == "accepted" {
+			t.Fatalf("octet %d changed, with a good code: %s", i, got)
+		}
+	}
+	a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, msg[:len(msg)-1], w.now)
+	a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, nil, w.now)
+	a.work()
+	if a.replies != 0 || len(a.peers) != 0 {
+		t.Fatalf("%d answers, %d peers", a.replies, len(a.peers))
+	}
+	// the good one is answered after its peer is there, and nobody else can use the answer
+	var reply []byte
+	a.e.send = func(_ enrollFrom, m []byte) { reply = m }
+	w.now = w.now.Add(time.Minute)
+	if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, msg, w.now); got != "accepted" || reply != nil {
+		t.Fatalf("%s, answered before the peer was installed: %v", got, reply != nil)
+	}
+	a.work()
+	got, err := pending.open(reply)
+	if err != nil || !bytes.Equal(got.Cert, a.conf.Cert) || got.ASN != a.conf.ASN {
+		t.Fatalf("%+v %v", got, err)
+	}
+	_, other, _ := sealEnrollRequest(priv, a.conf.Pub, info(good), nil)
+	if _, err := other.open(reply); err == nil {
+		t.Fatal("the answer fits another request")
+	}
+	reply[len(reply)-1] ^= 1
+	if _, err := pending.open(reply); err == nil {
+		t.Fatal("a changed answer was taken")
+	}
+}
+
+// What the spoke refuses from the holder of the anchor's key.
+func TestEnrollAnswerChecks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*wgCert)
+		want   string
+	}{
+		"not an anchor": {func(c *wgCert) { c.Role = certRoleSpoke }, "not an anchor's"},
+		"other key":     {func(c *wgCert) { c.WGKey = [32]byte{1} }, "another WireGuard key"},
+		"our site ID":   {func(c *wgCert) { c.SiteID = ip("10.255.0.2") }, "our own site ID"},
+		"wrong AS":      {func(c *wgCert) { c.ASN = 65009 }, "not the certificate's"},
+	} {
+		w := newEnWorld(t)
+		a := w.node(1, certRoleAnchor)
+		s := w.node(2, certRoleSpoke, a)
+		c := testCert("10.255.0.1", a.conf.Pub, testKey(101), certRoleAnchor)
+		c.ASN = a.conf.ASN
+		tc.change(&c)
+		a.conf.Cert = issueCert(c, w.root)
+		w.run(5 * time.Second)
+		if len(s.peers) != 0 || !strings.Contains(s.e.anchors[0].reason, tc.want) {
+			t.Errorf("%s: %d peers, reason %q", name, len(s.peers), s.e.anchors[0].reason)
+		}
+	}
+}
+
+func TestEnrollFlood(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	w.wantUp(s, a)
+	// valid codes from very many addresses: anybody who knows the anchor's public key can
+	priv, _ := enKey(200)
+	junk, _, err := sealEnrollRequest(priv, a.conf.Pub, enrollInfo{Time: 1, ASN: 1, Cert: []byte{1}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	for i := range 20000 {
+		w.now = w.now.Add(100 * time.Microsecond)
+		from := netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}), 1)
+		if a.e.request(enrollFrom{Addr: from}, junk, w.now) != "rate-limited" {
+			opened++
+		}
+	}
+	if opened > enrollBurst+3*enrollRate {
+		t.Fatalf("%d of 20000 cost a key exchange within two seconds", opened)
+	}
+	if len(a.e.sources) > enrollSources+1 {
+		t.Fatalf("%d addresses remembered", len(a.e.sources))
+	}
+	// an enrolled site is served all the same
+	msg, _, _ := sealEnrollRequest(s.conf.Priv, a.conf.Pub, enrollInfo{Time: uint64(w.now.UnixMilli()) + 1, ASN: s.conf.ASN, Cert: s.conf.Cert}, nil)
+	if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, msg, w.now); got != "accepted" {
+		t.Fatalf("enrolled site during a flood: %s", got)
+	}
+	// one address cannot use up what the others have
+	n := 0
+	for range 1000 {
+		if a.e.request(enrollFrom{Addr: ap("203.0.113.9:1")}, junk, w.now.Add(time.Minute)) != "rate-limited" {
+			n++
+		}
+	}
+	if n > enrollSourceBurst {
+		t.Fatalf("%d requests from one address", n)
+	}
+}
+
+func TestEnrollMaximumSites(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	a.conf.MaxSites = 2
+	s2, s3 := w.node(2, certRoleSpoke, a), w.node(3, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	s4 := w.node(4, certRoleSpoke, a)
+	w.run(time.Minute)
+	w.wantUp(s2, a)
+	w.wantUp(s3, a)
+	if s4.tunnelUp(a.conf.ID) || a.e.counts["full"] == 0 {
+		t.Fatal("more sites than the maximum")
+	}
+	// one that has been gone for a day gives way
+	s3.down = true
+	w.run(24*time.Hour + 5*time.Minute)
+	w.wantUp(s4, a)
+	w.wantUp(s2, a)
+}
+
+func TestEnrollRevocationAndRotation(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s2, s3 := w.node(2, certRoleSpoke, a), w.node(3, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	a.conf.Trust.Revoked = map[uint64]bool{3: true}
+	w.run(time.Second)
+	if a.peers[s3.conf.ID] != nil || a.peers[s2.conf.ID] == nil {
+		t.Fatal("revocation must remove one peer")
+	}
+	a.boot()
+	w.run(time.Second)
+	if a.peers[s3.conf.ID] != nil {
+		t.Fatal("the disk brought a revoked site back")
+	}
+	w.run(20 * time.Second)
+	// the anchor rotates while the spoke is away: the spoke has seen the announcement
+	priv, pub := enKey(61)
+	s2.e.announced(a.conf.ID, &pub)
+	w.run(time.Second)
+	s2.down = true
+	c := testCert("10.255.0.1", pub, testKey(101), certRoleAnchor)
+	c.ASN = a.conf.ASN
+	a.conf.Priv, a.conf.Pub, a.conf.Cert = priv, pub, issueCert(c, w.root)
+	w.run(5 * time.Second)
+	s2.boot()
+	w.run(20 * time.Second)
+	w.wantUp(s2, a)
+	if s2.e.anchors[0].Key != pub || s2.e.anchors[0].Pin == pub {
+		t.Fatal("the spoke does not use the new key")
+	}
+	// a site whose certificate ends goes at that time
+	w.now = certNow.Add(31 * 24 * time.Hour)
+	w.run(time.Second)
+	if len(a.peers) != 0 || len(s2.peers) != 0 {
+		t.Fatal("expired certificates keep their peers")
+	}
+}
+
+// An anchor with two addresses is one anchor; the one that answers is used.
+func TestEnrollTwoAddresses(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	c := &s.conf.Anchors[0]
+	c.Asks = slices.Insert(c.Asks, 0, ap("203.0.113.1:51819"))
+	c.Tunnel = slices.Insert(c.Tunnel, 0, ap("203.0.113.1:51820"))
+	s.disk = nil
+	s.boot()
+	w.run(10 * time.Second)
+	w.wantUp(s, a)
+	if len(s.peers) != 1 || s.peers[a.conf.ID].Endpoint != ap("192.0.2.1:51820") {
+		t.Fatalf("%+v", s.peers[a.conf.ID])
+	}
+}
+
+func TestEnrollLargeCertificate(t *testing.T) {
+	root := testKey(10)
+	priv, pub := enKey(2)
+	size := func(n int) []byte {
+		c := testCert("2001:db8::2", pub, testKey(102), certRoleSpoke)
+		c.ASN = 4200000002
+		for i := range n {
+			c.RTs = append(c.RTs, uint64(i))
+		}
+		return issueCert(c, root)
+	}
+	n := 0
+	for len(size(n+1)) <= enrollMaxCert {
+		n++
+	}
+	t.Logf("%d route targets fit, %d octets", n, len(size(n)))
+	if n < 64 {
+		t.Fatalf("only %d route targets fit", n)
+	}
+	if _, _, err := sealEnrollRequest(priv, pub, enrollInfo{Cert: size(n)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sealEnrollRequest(priv, pub, enrollInfo{Cert: size(n + 1)}, nil); err == nil || !strings.Contains(err.Error(), "route targets") {
+		t.Fatalf("too large: %v", err)
+	}
+}
+
+// Whoever calls again after a stop of the clock file on disk uses no time twice.
+func TestEnrollClockIsReserved(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	w.run(3 * time.Second)
+	last := s.e.clock
+	s.offset = -time.Hour
+	s.boot()
+	w.run(3 * time.Second)
+	if s.e.clock <= last {
+		t.Fatalf("time %d after %d", s.e.clock, last)
+	}
+	s.e.reserve = func(uint64) error { return fmt.Errorf("read-only file system") }
+	s.e.clock, s.e.ceiling = 5, 5
+	n := len(w.log)
+	s.e.anchors[0].doubted(s.clock().Add(time.Minute))
+	s.e.tick(s.clock().Add(time.Minute))
+	if len(w.log) != n || !strings.Contains(s.e.anchors[0].reason, "read-only") {
+		t.Fatalf("sent without a saved clock: %q", s.e.anchors[0].reason)
+	}
+}
+
+func enrollSeed(t testing.TB) []byte {
+	b, err := enrollInfo{Time: 5, ASN: 4200000002, DiscoveryOnly: true, Cert: []byte{1, 0, 1, 7}}.bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
