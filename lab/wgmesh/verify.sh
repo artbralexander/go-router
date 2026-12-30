@@ -578,7 +578,7 @@ if [ "$DIRECT" = 1 ]; then
     sleep 15
     check "an established session survives drop-after" est 2 4
     docker stop -t 4 "$tag-3" >/dev/null
-    wait_for 60 "a dead one is removed" logged 2 "direct peer removed\" peer=$(sid 3)"
+    wait_for 60 "a dead one is removed" logged 2 "automatic session removed\" peer=$(sid 3)"
     check "the other one stays" est 2 4
     finish
   fi
