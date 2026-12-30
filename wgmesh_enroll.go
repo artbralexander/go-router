@@ -54,6 +54,9 @@ const (
 
 	enFlagDiscoveryOnly = 1
 	enFlagNext          = 2 // in an answer: the key that was asked is the anchor's next one
+	// enFlagKeep in a request: our tunnel to you works, do not make it anew. In the answer:
+	// I still have it. Without it the site begins with a new handshake.
+	enFlagKeep = 4
 
 	enrollMaxCert = enrollPayload - (3 + 8) - (3 + 4) - (3 + 1) - 3
 )
@@ -70,6 +73,7 @@ type enrollInfo struct {
 	ASN           uint32
 	DiscoveryOnly bool
 	Next          bool
+	Keep          bool
 	Cert          []byte
 }
 
@@ -83,6 +87,9 @@ func (i enrollInfo) bytes() ([]byte, error) {
 	}
 	if i.Next {
 		flags |= enFlagNext
+	}
+	if i.Keep {
+		flags |= enFlagKeep
 	}
 	var b []byte
 	b = appendInner(b, enTime, binary.BigEndian.AppendUint64(nil, i.Time))
@@ -117,6 +124,7 @@ func parseEnrollInfo(b []byte) (i enrollInfo, err error) {
 			i.ASN = binary.BigEndian.Uint32(x)
 		case enFlags:
 			i.DiscoveryOnly, i.Next = x[0]&enFlagDiscoveryOnly != 0, x[0]&enFlagNext != 0
+			i.Keep = x[0]&enFlagKeep != 0
 		case enCert:
 			i.Cert = bytes.Clone(x)
 		default:
@@ -218,6 +226,8 @@ type enrollPending struct {
 	noise  *noiseState
 	e, s   *ecdh.PrivateKey
 	anchor [32]byte
+	keep   bool // it said that the tunnel works
+	at     time.Time
 }
 
 // sealEnrollRequest makes a request to an anchor. eph is nil but in tests.
@@ -241,7 +251,7 @@ func sealEnrollRequest(priv secretKey, anchor [32]byte, info enrollInfo, eph *ec
 		return nil, nil, err
 	}
 	msg = append(msg, body...)
-	return append(msg, enrollMAC(anchor, msg)...), &enrollPending{s, eph, static, anchor}, nil
+	return append(msg, enrollMAC(anchor, msg)...), &enrollPending{noise: s, e: eph, s: static, anchor: anchor, keep: info.Keep}, nil
 }
 
 // noiseInit writes the first message of the pattern IK: e, es, s, ss.
@@ -412,6 +422,9 @@ const (
 	enrollCalm        = 5 * time.Second   // a new doubt starts the retries over at most this often
 	enrollTunnelDead  = 180 * time.Second // WireGuard drops its keys then
 	enrollStall       = 90 * time.Second  // nothing received: the other end may have forgotten us
+	enrollSession     = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
+	enrollSessionMax  = 5 * time.Minute   // between requests when it does know us, and there is still no session
+	enrollStable      = 60 * time.Second  // a session that lasted: its end is news
 	enrollIdle        = 24 * time.Hour    // a site gone for longer gives way when the table is full
 	enrollReserve     = 10 * time.Minute  // clock written to disk ahead of its use
 	enrollOutstanding = 4
@@ -501,7 +514,10 @@ type enrollAnchor struct {
 	rx        uint64
 	rxAt      time.Time
 	session   bool
-	since     time.Time // when Key and Cert were learned
+	sessionAt time.Time     // when it came up
+	quiet     time.Time     // before that a missing session is no reason to ask
+	wait      time.Duration // how long quiet was at the last answer
+	since     time.Time     // when Key and Cert were learned
 	renew     uint64
 	reason    string
 	told      string // the last lineText in the log
@@ -647,6 +663,10 @@ func (a *enrollAnchor) forget(why string, now time.Time) {
 // doubted makes the client ask again soon. Doubts in a row do not make it ask faster.
 func (a *enrollAnchor) doubted(now time.Time) {
 	a.doubt = now
+	a.hurry(now)
+}
+
+func (a *enrollAnchor) hurry(now time.Time) {
 	if now.Sub(a.calm) >= enrollCalm {
 		a.calm, a.backoff, a.next = now, enrollFirstRetry, now
 	}
@@ -804,9 +824,17 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	if old == nil && len(e.sites) >= c.MaxSites && !e.makeRoom(now) {
 		return "full", fmt.Sprintf("site %s: %d sites are enrolled, the maximum", id, len(e.sites))
 	}
-	e.renews++
+	// A site whose tunnel works keeps it, whether we knew the site or have only its peer (from
+	// the site cache, after wg-enroll.json was lost). The answer says whether the kernel had one.
+	renew := uint64(0)
+	if !o.Info.Keep || old != nil && old.Key != o.Static {
+		e.renews++
+		renew = e.renews
+	} else if old != nil {
+		renew = old.renew
+	}
 	r := &enrollRecord{ID: id, Key: o.Static, ASN: o.Info.ASN, Cert: o.Info.Cert, Time: o.Info.Time, At: now, Alive: now,
-		cert: cert, Source: enrollSource(from.Addr.Addr()), renew: e.renews}
+		cert: cert, Source: enrollSource(from.Addr.Addr()), renew: renew}
 	if old != nil {
 		e.unlist(old)
 	}
@@ -839,16 +867,16 @@ func (e *wgEnroll) makeRoom(now time.Time) bool {
 }
 
 // installed tells the engine that the kernel has the peer as of renew: now the site may call,
-// and gets its answer.
-func (e *wgEnroll) installed(id netip.Addr, renew uint64) {
+// and gets its answer. kept: the peer was there, with a handshake that is still good.
+func (e *wgEnroll) installed(id netip.Addr, renew uint64, kept bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	a, ok := e.answers[id]
-	if !ok || a.renew != renew || e.conf == nil {
+	if !ok || renew < a.renew || e.conf == nil { // more when we enrolled with it, too
 		return
 	}
 	delete(e.answers, id)
-	msg, err := a.req.reply(enrollInfo{ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Next: a.req.next, Cert: e.conf.Cert})
+	msg, err := a.req.reply(enrollInfo{ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Next: a.req.next, Keep: kept && a.req.Info.Keep, Cert: e.conf.Cert})
 	if err != nil {
 		slog.Warn("wireguard mesh: cannot answer an enrollment", "site", id, "err", err)
 		return
@@ -875,7 +903,7 @@ func (e *wgEnroll) answer(from netip.AddrPort, msg []byte, now time.Time) bool {
 			if err != nil {
 				continue
 			}
-			e.enrolled(a, at, p.anchor, info, now)
+			e.enrolled(a, at, p, info, now)
 			return true
 		}
 	}
@@ -885,7 +913,8 @@ func (e *wgEnroll) answer(from netip.AddrPort, msg []byte, now time.Time) bool {
 // enrolled takes an answer that was sealed with the key asked. The certificate in it names the
 // key that the anchor uses now: the one asked, or, when the anchor has rotated or is about to,
 // another one that the root has certified for the same anchor.
-func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enrollInfo, now time.Time) {
+func (e *wgEnroll) enrolled(a *enrollAnchor, at int, p *enrollPending, info enrollInfo, now time.Time) {
+	asked := p.anchor
 	key := asked
 	if c, _, _, err := parseCert(info.Cert); err == nil {
 		key = c.WGKey
@@ -921,9 +950,19 @@ func (e *wgEnroll) enrolled(a *enrollAnchor, at int, asked [32]byte, info enroll
 	if a.ID != cert.SiteID || a.Key != key {
 		slog.Info("wireguard mesh: enrolled", "anchor", cert.SiteID, "address", a.conf.Asks[at], "remote_as", info.ASN, "discovery_only", info.DiscoveryOnly)
 	}
-	if a.handshake.Before(a.doubt) || a.Key != key {
+	if a.Key != key {
+		a.doubt = now // the handshake that we have was with another key
+	} else if p.keep && !info.Keep && a.doubt.Before(p.at) {
+		a.doubt = p.at // and of no use, unless WireGuard has made a new one meanwhile
+	}
+	if a.down(now) {
 		e.renews++
 		a.renew = e.renews // a new handshake at once, not when the old keys have run out
+	} else if p.keep && info.Keep {
+		// It knows us and our tunnel: what stops the session is something else, and asking does
+		// not help. It may still forget us later.
+		a.wait = min(enrollSessionMax, max(enrollSession, 2*a.wait))
+		a.quiet = now.Add(e.jitter(a.wait))
 	}
 	if a.Key != key {
 		if a.Prev == nil && !(info.Next && a.Key == asked) {
@@ -967,10 +1006,21 @@ func certSite(c *wgCert) netip.Addr {
 }
 
 // needs reports whether the client has to ask an anchor: it never answered, its tunnel is
-// dead, something says that it may have forgotten us and no handshake has come since, or what we
-// know about it is hearsay.
+// dead, something says that it may have forgotten us and no handshake has come since, what we
+// know about it is hearsay, or there is no BGP session in the tunnel.
 func (a *enrollAnchor) needs(now time.Time) bool {
-	return a.Heard || a.down(now)
+	return a.Heard || a.down(now) || a.lonely(now)
+}
+
+// lonely: the tunnel is up and has no session for longer than one needs to start. A handshake
+// does not prove that the anchor knows us: it makes peers from its site cache, too.
+func (a *enrollAnchor) lonely(now time.Time) bool {
+	return !a.session && !a.down(now) && !now.Before(a.quiet)
+}
+
+// jitter: many sites must not ask at the same time.
+func (e *wgEnroll) jitter(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (.75 + .5*e.rnd()))
 }
 
 // down: there is no tunnel, or none that we may rely on.
@@ -995,14 +1045,16 @@ func (e *wgEnroll) tick(now time.Time) {
 		}
 		if a.tries > 0 && a.reason == "" {
 			a.reason = enrollNoAnswer
-			if !a.answered.Before(a.doubt) {
+			if !a.down(now) {
+				a.reason = "the tunnel is up without a BGP session, and the anchor does not answer on its enrollment port"
+			} else if !a.answered.Before(a.doubt) {
 				a.reason = "it answered, but the tunnel does not come up: is its WireGuard port open?"
 			}
 		}
-		if a.tries > 0 {
+		if a.tries > 0 && a.down(now) { // the address of a tunnel that works stays
 			a.addr = (a.addr + 1) % len(a.conf.Asks)
 		}
-		a.next = now.Add(time.Duration(float64(a.backoff) * (.75 + .5*e.rnd())))
+		a.next = now.Add(e.jitter(a.backoff))
 		a.backoff = min(enrollMaxRetry, 2*a.backoff)
 		key := a.Key
 		// the key it rotated to, or went back from: tried in turn
@@ -1055,10 +1107,11 @@ func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error
 		e.ceiling = c
 	}
 	e.clock = t
-	msg, p, err := sealEnrollRequest(e.conf.Priv, key, enrollInfo{Time: t, ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Cert: e.conf.Cert}, nil)
+	msg, p, err := sealEnrollRequest(e.conf.Priv, key, enrollInfo{Time: t, ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Keep: key == a.Key && !a.down(now), Cert: e.conf.Cert}, nil)
 	if err != nil {
 		return err
 	}
+	p.at = now
 	a.pending = append(a.pending, p)
 	if len(a.pending) > enrollOutstanding {
 		a.pending = slices.Delete(a.pending, 0, len(a.pending)-enrollOutstanding)
@@ -1116,8 +1169,12 @@ func (e *wgEnroll) tunnel(id netip.Addr, key [32]byte, handshake time.Time, rx u
 		if a.ID != id || a.Key != key {
 			continue // of the key before: it proves nothing about this one
 		}
+		was := a.down(now)
 		if handshake.After(a.handshake) {
 			a.handshake = handshake
+			if !session {
+				a.hurry(now) // it is there
+			}
 			if a.Prev != nil && !handshake.Before(a.since) {
 				// it holds the key that it named: the one before has no say any more
 				a.Left, a.Prev, e.dirty = a.Left || *a.Prev == a.Pin, nil, true
@@ -1129,10 +1186,30 @@ func (e *wgEnroll) tunnel(id netip.Addr, key [32]byte, handshake time.Time, rx u
 			a.rxAt = now
 			a.doubted(now)
 		}
-		if a.session && !session {
-			a.doubted(now)
+		later := func(t time.Time) {
+			if t.After(a.quiet) {
+				a.quiet = t
+			}
+		}
+		switch {
+		case session && !a.session:
+			a.sessionAt = now
+		case a.session && !session:
+			if now.Sub(a.sessionAt) >= enrollStable {
+				a.wait = 0
+			}
+			if a.wait != 0 { // it flaps, and the anchor has said that it knows us
+				later(now.Add(enrollSession))
+				break
+			}
+			// Has it forgotten us? It says so, and whether the tunnel is of use.
+			a.quiet = now
+			a.hurry(now)
 		}
 		a.session = session
+		if was && !a.down(now) {
+			later(now.Add(enrollSession))
+		}
 	}
 }
 

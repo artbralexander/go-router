@@ -130,7 +130,7 @@ sizes tell nothing. The payload holds TLVs (type 1 octet, length 2):
 |---|---|---|
 | time | 1 | 8 octets, Unix milliseconds. 0 in an answer. |
 | AS | 2 | 4 octets |
-| flags | 3 | bit 0: `discovery-only`; bit 1, only in an answer: the key asked is the anchor's next one |
+| flags | 3 | bit 0: `discovery-only`; bit 1, only in an answer: the key asked is the anchor's next one; bit 2: in a request "my tunnel to you works, keep it", in the answer "I still have it" |
 | certificate | 4 | [as above](#certificate) |
 | padding | 0 | from here to the end, zeros |
 
@@ -162,7 +162,13 @@ the last refusal is kept for `show wireguard mesh`. A valid request makes the si
 `wg-ctl`, with its site ID as the only AllowedIP and no endpoint: the site calls, and WireGuard learns
 where it is. The answer is sent only after the kernel has the peer and the host route, so the site's first
 handshake meets an anchor that knows it. A second request removes the peer first and makes it anew:
-the anchor's old WireGuard session is of no use when the site has lost its own.
+the anchor's old WireGuard session is of no use when the site has lost its own. Only when the site says that
+its tunnel works (bit 2 of the flags) the peer stays as it is, and the answer says whether the kernel had
+one with a handshake younger than 180 seconds. If it had none, the site starts a new handshake at once.
+
+An anchor also has peers in `wg-ctl` for sites that are not enrolled with it: those it knows from other anchors
+or from its cache. They are needed. An anchor with overlay VRFs takes its tunnels to a site from them, and after a restart they keep the
+tunnels up until the sessions are back. They give no BGP session.
 
 The anchor keeps its sites in `wg-enroll.json` and has them again after a restart. A site is dropped
 when its certificate expires or is revoked or the roots change. The time of its last request stays, so that
@@ -172,11 +178,20 @@ no recording brings it back.
 
 It asks each anchor until it has an answer and a WireGuard handshake, and again when
 
-- the BGP session with the anchor ends,
+- the BGP session with the anchor ends, or none has come up 10 seconds after the tunnel,
 - nothing was received through the tunnel for 90 seconds, or
 - the last handshake is more than 180 seconds old
 
-and no handshake has happened since. It also asks while its knowledge of the anchor is hearsay. The time between requests grows from 1 to 30 seconds with 25%
+and, in the last two cases, no handshake has happened since. **A handshake alone does not prove that the anchor knows
+the site**: an anchor that has lost `wg-enroll.json` makes a peer of every site in its site cache, but no BGP
+neighbor. So a missing session is a reason to ask although the tunnel is up. Such a request asks to keep the tunnel. When
+the answer says that the anchor still had it, something else stops the session (maximum-prefix, damping, a neighbor that is
+shut down), and the site asks again only after 10 seconds, then 20, and so on up to 5 minutes, without a new
+handshake. A session that lasted a minute starts this over; one that flaps does not. So an anchor that loses its state
+while the session has been held down for long is asked after up to 6 minutes. After an answer the site
+dials at once.
+
+It also asks while its knowledge of the anchor is hearsay. The time between requests grows from 1 to 30 seconds with 25%
 jitter, and a new reason starts the short intervals over at most every 5 seconds. Every request is made
 anew. An anchor line with the same key and another address is the same anchor: the addresses are asked in
 turn, and the tunnel goes to the one that answered. The answer is accepted only from the address

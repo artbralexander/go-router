@@ -62,6 +62,7 @@ type wgWorker struct {
 
 	enrolled map[netip.Addr]enrolledPeer // in this pass
 	renewed  map[netip.Addr]uint64       // enrolledPeer.Renew as the kernel has it
+	called   map[netip.Addr]time.Time    // the answer of an anchor after which we called it
 	priv     *secretKey                  // of our devices, for when the key store cannot be read
 	told     *Config                     // its warnings were logged
 	warnings []string
@@ -107,7 +108,7 @@ func (r *wgRotation) clone() *wgRotation {
 
 func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
 	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
-		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}}
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}}
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -745,7 +746,8 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 				row.Problem, row.up = err.Error(), false
 			} else if enrolled {
 				w.renewed[row.id] = e.Renew
-				w.enroll.installed(row.id, e.Renew)
+				kept := !row.LastHandshake.IsZero() && now.Sub(row.LastHandshake) < wgFresh && !p.renew[q.PublicKey]
+				w.enroll.installed(row.id, e.Renew, kept)
 			}
 		}
 		if row.up {
