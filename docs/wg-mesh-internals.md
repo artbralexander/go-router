@@ -146,8 +146,8 @@ In this order, the cheap checks first:
 
 1. Size, header and code: one hash. Only somebody who knows the anchor's public key gets further.
 2. Rate: 2 a second and 20 at once for each address or IPv6 /64, 100 a second and 200 at once for all.
-   Addresses of enrolled sites have a total of their own, so a flood does not crowd them out. The table
-   of addresses is bounded (4096); beyond it all share one limit.
+   Addresses of enrolled sites have a total of their own, so a flood does not crowd them out, also
+   after a restart. The table of addresses is bounded (4096); beyond it all share one limit.
 3. Decryption (two X25519 operations). It proves that the sender has the private key of the static key.
 4. The certificate: root, validity, revocation; its key is the static key; a site ID of our family,
    not ours; the AS is the certificate's (if it names one) and not ours.
@@ -176,11 +176,12 @@ It asks each anchor until it has an answer and a WireGuard handshake, and again 
 - nothing was received through the tunnel for 90 seconds, or
 - the last handshake is more than 180 seconds old
 
-and no handshake has happened since. The time between requests grows from 1 to 30 seconds with 25%
+and no handshake has happened since. It also asks while its knowledge of the anchor is hearsay. The time between requests grows from 1 to 30 seconds with 25%
 jitter, and a new reason starts the short intervals over at most every 5 seconds. Every request is made
 anew. An anchor line with the same key and another address is the same anchor: the addresses are asked in
 turn, and the tunnel goes to the one that answered. The answer is accepted only from the address
-asked, for one of the last four requests, with an anchor's certificate for the key asked.
+asked, for one of the last four requests, with an anchor's certificate for the key asked or for its
+[successor](#when-an-anchor-rotates-its-key).
 
 A site writes the time of its requests to `wg-enroll.json` ten minutes ahead of their use, so its times rise
 over restarts and also when its clock goes back. A file that cannot be written stops enrollment, and
@@ -200,6 +201,10 @@ site ID and the anchor role continues it:
 - After a handshake with the new key the site never asks with the old one again (`Left` in
   `wg-enroll.json`, so also after a restart). A thief of the old key can then no longer answer. Before that
   he can only name a key that he does not have.
+- An answer sealed with another key than the one it names is hearsay (`Heard`): the AS and the
+  `discovery-only` flag in it are used, but the site goes on asking until the holder of the named key answers
+  himself. After that, no answer sealed with the old key changes them. The old key is kept until a handshake
+  with the new one, so a false answer costs time, not the anchor.
 - Revoking the old certificate changes nothing for the new one.
 - An operator who writes the new key into the `anchor` line, before or after the switch, keeps the tunnel if
   the site knew the key already. Otherwise the site enrolls again with it.
@@ -218,6 +223,8 @@ refused for its key.
 | Sends a recorded request again | `replayed`; no peer, endpoint or answer changes. |
 | Holds a request back and sends it later | It works once if no newer one has arrived: it is the site's own request. The tunnel starts with a new handshake. An endpoint is never taken from enrollment. |
 | Sends with a victim's source address | Can use up that address's rate, so that the victim's own requests wait. An existing tunnel does not depend on it. |
+| Has a recording from a site that lost its place long ago | An anchor remembers the last request of four times `maximum-sites` sites without a place. When more have gone, the oldest is forgotten, and its recording is accepted once. That gives a peer without an endpoint that cannot complete a handshake and holds a place for up to a day. |
+| Has the **old key of an anchor**, before a site has the new one | Can keep the site waiting with false answers while it answers in the anchor's place, and name a wrong AS (if the certificate has none) or `discovery-only` until the anchor answers. At a site's first contact it can name another certified anchor; the site finds the right one when that answers. |
 | Has a site's WireGuard key **and** certificate | Is that site, until its serial is revoked. |
 | Gets the **anchor's private key** later | Can decrypt recorded requests: which sites enrolled, with which certificates. Not the answers, and not the tunnels, which have keys of their own (forward secrecy). |
 | Has the anchor's private key now | Can pretend to be the anchor to its sites, and any site *to that anchor*, as with every protocol in which one key answers (key compromise impersonation). It can still sign neither certificates nor advertisements. |

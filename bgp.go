@@ -534,7 +534,7 @@ func (p *Peer) run(ctx context.Context) {
 				idle = false // nobody to call yet; discovery kicks
 			}
 		}
-		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
+		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.meshNow().canDial(p.addr, 0)) {
 			p.setState("Connect")
 			d := net.Dialer{Timeout: 5 * time.Second}
 			// resolved on every attempt: the interface's address may change
@@ -547,7 +547,8 @@ func (p *Peer) run(ctx context.Context) {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice(), Zone: la.Zone()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
-			if m := p.bgp.mesh; p.cfg.overlay() && m != nil {
+			mesh := p.bgp.meshNow() // its unit may stop at any time
+			if m := mesh; p.cfg.overlay() && m != nil {
 				device = "wg-ctl"
 				d.LocalAddr = &net.TCPAddr{IP: m.id.AsSlice()}
 			} else if p.cfg.overlay() {
@@ -558,7 +559,7 @@ func (p *Peer) run(ctx context.Context) {
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
 			if to := netip.AddrPortFrom(target, uint16(p.cfg.Port)); err == nil && p.cfg.overlay() {
-				conn, err = p.meshDial(ctx, &d, to)
+				conn, err = mesh.dialSite(ctx, &d, to)
 			} else if err == nil {
 				conn, err = d.DialContext(ctx, "tcp", to.String())
 			}
@@ -1095,8 +1096,8 @@ func (s *session) ourOpen() (*bgpOpenMsg, uint8) {
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	open.ExtNextHopVPN = s.peer.cfg.srv6VPN(famVPNv4) // srv6_bgp.go
 	meshCode := uint8(0)
-	if s.peer.cfg.WGDirect && b.mesh != nil {
-		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
+	if s.peer.cfg.WGDirect {
+		if meshCode = b.meshCapCode(); meshCode != 0 {
 			if meshCode == mdnsCap {
 				open.MDNS = false
 			}
@@ -1137,7 +1138,7 @@ func (s *session) run() error {
 		s.sentOpen = live.live.Sent
 	}
 	s.mdns = open.MDNS && string(o.Caps[mdnsCap]) == mdnsVersion
-	if s.peer.cfg.overlay() && (!b.mesh.member(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
+	if mesh := b.meshNow(); s.peer.cfg.overlay() && (!mesh.member(s.peer.addr, o.ASN) || s.localAddr != mesh.id) {
 		return s.fail(notif(2, 2))
 	}
 	var meshFams []afiSafi

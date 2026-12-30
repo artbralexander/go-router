@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -404,7 +405,7 @@ func (w *wgWorker) enrollHeard(p *wgPlan, have map[[32]byte]wgPeerState, now tim
 			continue
 		}
 		st, ok := have[q.PublicKey]
-		w.enroll.tunnel(id, st.LastHandshake, st.RxBytes, w.b.meshUp(id), now)
+		w.enroll.tunnel(id, q.PublicKey, st.LastHandshake, st.RxBytes, w.b.meshUp(id), now)
 		if ok && w.renewed[id] != e.Renew && now.Sub(st.LastHandshake) >= 10*time.Second {
 			p.renew[q.PublicKey] = true
 		}
@@ -507,20 +508,24 @@ func (m *wgMesh) callNew(old, v *wgView) {
 
 // ---------------------------------------------------------------- sessions
 
-// meshDial opens a session inside wg-ctl; the tests have a network of their own.
-func (p *Peer) meshDial(ctx context.Context, d *net.Dialer, to netip.AddrPort) (net.Conn, error) {
-	if m := p.bgp.mesh; m != nil && m.dial != nil {
+// dialSite opens a session inside wg-ctl; the tests have a network of their own.
+func (m *wgMesh) dialSite(ctx context.Context, d *net.Dialer, to netip.AddrPort) (net.Conn, error) {
+	if m.dial != nil {
 		return m.dial(ctx, to)
 	}
 	return d.DialContext(ctx, "tcp", to.String())
 }
 
-// intoTunnel ties an accepted session to wg-ctl, whatever the routes say later.
-func intoTunnel(conn net.Conn) error {
+// intoTunnel ties an accepted session to wg-ctl, whatever the routes say later. One that cannot
+// be tied to it is refused.
+func (m *wgMesh) intoTunnel(conn net.Conn) error {
+	if m == nil {
+		return errors.New("the WireGuard mesh is not running")
+	}
 	c, ok := conn.(syscall.Conn)
 	f := bindToDevice("wg-ctl")
 	if !ok || f == nil {
-		return nil
+		return errors.New("the connection cannot be bound to wg-ctl")
 	}
 	raw, err := c.SyscallConn()
 	if err != nil {

@@ -294,10 +294,7 @@ func (r *Router) meshUnit() *unit {
 		r.onStop("wireguard-mesh", func() {
 			cancel()
 			<-done
-			b.syncDirect(nil) // the sessions that the mesh made
-			b.mu.Lock()
-			b.mesh = nil
-			b.mu.Unlock()
+			b.detachMesh()
 		})
 		return nil
 	}
