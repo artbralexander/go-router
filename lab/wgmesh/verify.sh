@@ -461,9 +461,16 @@ if section device "The device of one VRF fails"; then
   # Somebody else's interface takes the name: the router may neither use nor remove it.
   wait_for 30 "all routes are there" ready
   flow_start 2 blue 3
-  # the router makes its device again within milliseconds: try until the other one is first
+  # The router makes a deleted device again before anybody else can take the name. So the two
+  # change names, which is faster, and the router's is deleted after that.
   check "a foreign interface takes the place of wg-red" run 2 sh -c '
-    for n in $(seq 50); do printf "link del wg-red\nlink add wg-red type dummy\n" | ip -batch - && exit 0; done; exit 1'
+    ip link add foreign type dummy
+    for n in $(seq 20); do
+      printf "link set wg-red down\nlink set wg-red name wg-old\nlink set foreign name wg-red\n" | ip -batch - && break
+      sleep 1
+    done
+    ip link del wg-old
+    ip -d link show wg-red | tee /dev/stderr | grep -q dummy'
   sleep 5
   check "blue keeps its route" route 2 blue 3
   check "the mesh is not idle" hasnt 'Idle:' paths 2
