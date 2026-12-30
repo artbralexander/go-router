@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -222,6 +223,34 @@ func (p *Peer) takeLive() *liveConn {
 	l := left[i]
 	in.ch <- slices.Delete(left, i, i+1)
 	return newLiveConn(l)
+}
+
+// takeLiveRanges takes the sessions of neighbors from listen ranges: nobody else makes those
+// neighbors before they connect, which they do not while the session is up. It must run
+// before any neighbor starts, or the wait for the neighbors' routes could end without them.
+func (b *BGP) takeLiveRanges(ctx context.Context) {
+	in := liveBGP.Load()
+	if in == nil || len(b.cfg.ListenRanges) == 0 {
+		return
+	}
+	left := <-in.ch
+	var addrs []netip.Addr
+	for _, l := range left {
+		if a, err := netip.ParseAddr(l.Peer); err == nil && l.VRF == b.vrf && b.peerAt(a) == nil {
+			addrs = append(addrs, a)
+		}
+	}
+	in.ch <- left
+	for _, a := range addrs {
+		p := b.dynamicPeer(ctx, a)
+		if p == nil {
+			continue // in no range any more: dropLiveBGP
+		}
+		if c := p.takeLive(); c != nil {
+			p.live.Store(true)
+			go p.handleConn(c, c.live.Outbound)
+		}
+	}
 }
 
 func newLiveConn(l liveSession) *liveConn {

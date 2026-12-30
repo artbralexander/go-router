@@ -260,6 +260,7 @@ func (b *BGP) Run(ctx context.Context) error {
 
 	if b.vrf != "" {
 		b.log.Info("vrf instance started", "vrf", b.vrf, "asn", b.cfg.ASN)
+		b.takeLiveRanges(ctx)
 		for _, p := range b.peerMap() {
 			b.startPeer(ctx, p)
 		}
@@ -288,6 +289,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		b.lis.close("")
 	}()
 	b.syncKeys() // neighbors added since wantKeys
+	b.takeLiveRanges(ctx)
 	for _, p := range b.peerMap() {
 		b.startPeer(ctx, p)
 	}
@@ -457,7 +459,8 @@ type Peer struct {
 	sessions   map[*session]struct{}
 	est        *session
 	upSince    time.Time
-	dynamic    string // listen range this neighbor was created from
+	dynamic    string      // listen range this neighbor was created from
+	live       atomic.Bool // of a listen range, with a session of the process before (bgp_live.go)
 	quietUntil time.Time
 	flaps      int // consecutive short-lived sessions, for oscillation damping
 	lastError  string
@@ -742,6 +745,11 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	p.mu.Lock()
 	s.gone = true
 	p.mu.Unlock()
+	if raw != conn && p.live.Swap(false) { // it may not come back: do not wait for its routes
+		p.bgp.mu.Lock()
+		p.bgp.grCheckLocked()
+		p.bgp.mu.Unlock()
+	}
 	if s.replaced.Load() {
 		return // no flap: its successor is waiting
 	}

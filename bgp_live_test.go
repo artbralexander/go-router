@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,4 +157,58 @@ func TestLiveBGPSettingsChanged(t *testing.T) {
 	waitFor(t, 20*time.Second, "a warning", func() bool {
 		return strings.Contains(p.log.String(), "level=WARN msg=\"live upgrade: the session of the previous process does not go on")
 	})
+}
+
+// The neighbor comes from a listen range: its session goes on too, and the routes of
+// before stay in the kernel until its routes are here.
+func TestLiveBGPListenRange(t *testing.T) {
+	liveQuietFor(t, 500*time.Millisecond)
+	conf := func(nets ...string) *BGPConfig {
+		return &BGPConfig{Networks: nets, PeerGroups: map[string]NeighborConfig{"G": {RemoteAS: 65002}},
+			ListenRanges: []ListenRange{{Prefix: "127.0.0.0/8", PeerGroup: "G"}}}
+	}
+	p := newLiveHand(t, conf("10.10.0.0/16", "10.11.0.0/16"))
+	waitFor(t, 20*time.Second, "the first routes", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") != nil })
+	k := &recordDeletes{}
+	c := conf("10.10.0.0/16")
+	var g *grRestart
+	routed := false // when the wait was over
+	p.replace(c, func(b *BGP) {
+		g = newGRRestart(&Config{BGP: c}, true, []grKey{{254, pfx("10.20.0.0/16")}}, func(x grKey) error {
+			routed = selected(b.mrib, "10.20.0.0/16") != nil
+			return k.fn(x)
+		})
+		t.Cleanup(g.stop)
+		g.join(b)
+		g.seal()
+	})
+	waitFor(t, 20*time.Second, "the session in the new process", func() bool { return p.session() != nil })
+	waitFor(t, 20*time.Second, "the end of the wait", func() bool { return g.status().Converged })
+	if len(k.list()) != 1 || !routed { // no FIB here, so that the route counts as not written again
+		t.Errorf("deleted %v from the kernel, neighbor's route known then: %v", k.list(), routed)
+	}
+	waitFor(t, 20*time.Second, "the old route to go", func() bool { return selected(p.nbrRIB, "10.11.0.0/16") == nil })
+	if selected(p.nbrRIB, "10.10.0.0/16") == nil {
+		t.Error("the route that stays went")
+	}
+	p.same()
+}
+
+// A dynamic neighbor is waited for only while the session of the previous process is there.
+func TestLiveBGPListenRangeWait(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+		b.cfg.ListenRanges = []ListenRange{{Prefix: "127.0.0.0/8", PeerGroup: "G"}}
+		b.peers = map[netip.Addr]*Peer{se.peer.addr: se.peer}
+		se.peer.dynamic = "127.0.0.0/8"
+		se.peer.live.Store(live)
+		b.mu.Lock()
+		b.grWait = true
+		b.grCheckLocked()
+		wait := b.grWait
+		b.mu.Unlock()
+		if wait != live {
+			t.Errorf("session handed over %v: waits %v", live, wait)
+		}
+	}
 }

@@ -46,7 +46,7 @@ CLI and web sessions end and can log in again at once.
 |---|---|
 | Static and connected routes, VRFs, switching, VLANs, firewall, NAT, QoS | untouched |
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
-| BGP sessions | handed over; the neighbor sees no reset |
+| BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
 | BFD sessions | handed over; the neighbor sees no reset |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
