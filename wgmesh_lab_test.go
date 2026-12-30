@@ -45,6 +45,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	var anchorKey string
 	// BGPROUTER_WG_LAB_DIRECT=1 adds a third spoke and turns direct peering on in every spoke.
 	direct := os.Getenv("BGPROUTER_WG_LAB_DIRECT") == "1"
+	// BGPROUTER_WG_LAB_DUAL=1 gives every site an IPv6 endpoint besides the IPv4 one, and a
+	// short probe interval, for the scenario in which the preferred path is blocked.
+	dual := os.Getenv("BGPROUTER_WG_LAB_DUAL") == "1"
 	sites := 3
 	if direct {
 		sites = 4
@@ -56,6 +59,7 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			id = fmt.Sprintf("fd00:255::%d", i)
 		}
 		endpoint := fmt.Sprintf("172.29.231.%d", 10+i)
+		endpoint6 := fmt.Sprintf("2001:db8:231::%d", 10+i)
 		path := filepath.Join(dir, fmt.Sprint(i), "router.json")
 		ks := keyStoreFor(path)
 		if _, err := ks.generate("wg", keyKindWireGuard); err != nil {
@@ -81,7 +85,7 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		c := Config{RouterID: rid, BGP: bg, WGMesh: m}
 		disc := NeighborConfig{RemoteASType: "external", Families: []string{fam}, WGDiscovery: []string{fam}}
 		vpn := NeighborConfig{RemoteASType: "external", Families: []string{"ipv4-vpn", "ipv6-vpn"}, WGOverlay: true, WGVPN: []string{"ipv4-vpn", "ipv6-vpn"}, LocalAddress: "Loopback0", EBGPMultihop: 2}
-		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200")
+		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200", "65000:300") // the last one for a VRF that the lab adds later
 		cert.Serial = uint64(i)
 		cert.NotBefore, cert.NotAfter, cert.ASN = time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour), bg.ASN
 		// BGPROUTER_WG_LAB_SHORT=N makes site 3's certificate expire N seconds from now, for the
@@ -93,6 +97,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			m.Role = wgRoleAnchor
 			cert.Role = certRoleAnchor
 			m.Endpoints = []WGEndpointConf{{Family: "ipv4", Mode: "static", Address: endpoint}}
+			if dual {
+				m.Endpoints = append(m.Endpoints, WGEndpointConf{Family: "ipv6", Mode: "static", Address: endpoint6})
+			}
 			anchorKey = base64.StdEncoding.EncodeToString(pub[:])
 			disc.RouteServerClient, vpn.RouteServerClient = true, true
 			bg.PeerGroups = map[string]NeighborConfig{"DISC": disc, "VPN": vpn}
@@ -101,6 +108,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				bg.Neighbors = []NeighborConfig{{Address: frrRelay, RemoteAS: frrASN, Families: []string{fam}, WGDiscovery: []string{fam}}}
 			}
 		} else {
+			if dual {
+				m.Endpoints = append(m.Endpoints, WGEndpointConf{Family: "ipv6", Mode: "dynamic"})
+			}
 			if direct {
 				m.DirectPeering = &WGDirectConf{}
 				m.MetricsListen = "127.0.0.1:9179"
@@ -120,6 +130,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", rid, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
 			}
 		}
+		if dual {
+			m.ProbeInterval, m.ProbeMax = 10, 20
+		}
 		// BGPROUTER_WG_LAB_UNDERLAY=1 moves the underlay (eth0) into VRF internet: the
 		// mesh sends its tunnels there ("vrf internet", wg_underlay.go), and the global
 		// table only reaches the anchor (the sites) for the discovery sessions, through a
@@ -127,7 +140,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		if os.Getenv("BGPROUTER_WG_LAB_UNDERLAY") == "1" {
 			m.VRF = "internet"
 			c.VRFs = append([]VRFConfig{{Name: "internet", Table: 900}}, c.VRFs...)
-			c.Interfaces = append(c.Interfaces, InterfaceConf{Name: "eth0", VRF: "internet", Addresses: []string{endpoint + "/24"}})
+			eth0 := InterfaceConf{Name: "eth0", VRF: "internet", Addresses: []string{endpoint + "/24"}}
+			if dual {
+				eth0.Addresses = append(eth0.Addresses, endpoint6+"/64")
+			}
+			c.Interfaces = append(c.Interfaces, eth0)
 			reach := "172.29.231.11/32"
 			if i == 1 {
 				reach = "172.29.231.0/24"
@@ -145,8 +162,8 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		} else if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
 			t.Fatal(err)
 		}
-		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" && i > 1 {
-			// a second key and certificate, for the key rotation scenario
+		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" {
+			// a second key and certificate, for the key rotation scenarios
 			if _, err := ks.generate("wg2", keyKindWireGuard); err != nil {
 				t.Fatal(err)
 			}

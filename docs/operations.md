@@ -1440,6 +1440,25 @@ give the container `--sysctl net.ipv4.udp_l3mdev_accept=1` as well, because its
 `/proc/sys` is read-only (the command is in the script's header). `UNDERLAY=1 bash
 lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
 
+## WireGuard mesh lab
+
+[lab/wgmesh/verify.sh](../lab/wgmesh/verify.sh) runs an anchor and two or three spokes with the
+kernel's WireGuard; [wgmesh_lab_test.go](../wgmesh_lab_test.go) generates their keys, certificates
+and configurations. The scenarios and switches are listed in
+[wg-mesh.md](wg-mesh.md#try-the-lab-first).
+
+```sh
+bash lab/test.sh wgmesh                 # the base mesh
+bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
+bash lab/test.sh wgmesh:all             # every scenario, about an hour
+```
+
+| Line in the output | Meaning |
+|---|---|
+| `NAME: longest silence: N s` | The longest time without a reply in a stream of five pings a second. It is a measurement; the check after it has the limit. |
+| `it healed only after clear bgp ...` | After the anchor's key change, a spoke accepted the anchor only once its discovery session was new. |
+| `INFRASTRUCTURE: ...` (exit 2) | The lab did not start; nothing was tested. |
+
 ## IPsec lab
 
 See [ipsec.md](ipsec.md); start with `show crypto session`. The WSL2 kernel has no XFRM
