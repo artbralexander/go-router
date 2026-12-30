@@ -713,15 +713,19 @@ func (w *wgWorker) poke(p *wgPlan, keys [][32]byte) {
 	if len(keys) == 0 {
 		return
 	}
-	off := 0
-	c := &wgDeviceChange{Name: p.name}
-	for _, key := range keys {
-		c.Peers = append(c.Peers, wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &off},
-			wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &p.keepalive})
-	}
-	if err := w.dp.Configure(c); err != nil {
+	if err := w.dp.Configure(wgPoke(p.name, p.keepalive, keys)); err != nil {
 		w.noteDP(p.name+" keepalive", err)
 	}
+}
+
+func wgPoke(device string, keepalive int, keys [][32]byte) *wgDeviceChange {
+	off := 0
+	c := &wgDeviceChange{Name: device}
+	for _, key := range keys {
+		c.Peers = append(c.Peers, wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &off},
+			wgPeerChange{PublicKey: key, UpdateOnly: true, Keepalive: &keepalive})
+	}
+	return c
 }
 
 // A selected VPN route cannot reach the FIB until the kernel has accepted
