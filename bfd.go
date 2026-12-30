@@ -428,10 +428,19 @@ func (b *BFD) addConfigured() {
 }
 
 // Watch asks BFD to monitor a peer for a client. cb is called (without locks
-// held) whenever the session enters or leaves Up. cancel stops the watch. iface is the
+// held) whenever the session enters or leaves Up, but not of a session that is up already
+// (watch). cancel stops the watch. iface is the
 // interface toward a single-hop peer; a session in a VRF without one names the VRF
 // device instead (bfd_vrf.go).
 func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func()) {
+	cancel, _ = b.watch(peer, local, iface, multi, profile, cb)
+	return cancel
+}
+
+// watch is Watch for a client that must also know the state it begins with: cb tells only
+// of changes, and the session may be up already, for another client or since before a live
+// upgrade. up is from before the first call of cb, which may come before watch returns.
+func (b *BFD) watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func(), up bool) {
 	if !local.IsValid() && multi && b.srcFor != nil {
 		// Name the session by the address the route would use, so a client that
 		// gives the address and one that does not share one session.
@@ -452,6 +461,7 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 	b.nextCli++
 	id := b.nextCli
 	s.clients[id] = cb
+	up = s.state == bfdUp
 	b.mu.Unlock()
 	return func() {
 		b.mu.Lock()
@@ -460,7 +470,7 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 		if len(s.clients) == 0 && !s.configured && b.sessions[k] == s {
 			b.drop(s)
 		}
-	}
+	}, up
 }
 
 // IsUp reports whether the session to peer is Up.
