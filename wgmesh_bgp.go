@@ -51,6 +51,8 @@ type wgView struct {
 	links   map[string]map[netip.Addr]int
 	paths   []wgPathStatus
 	problem string
+	// problems are what fails while the rest works
+	problems []string
 }
 type wgMesh struct {
 	next     atomic.Pointer[wgNext]
@@ -344,7 +346,7 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 	sites := map[netip.Addr]*wgLearned{}
 	for s := range m.b.sessions {
 		for id, r := range s.wgIn {
-			if !now.Before(r.cert.NotAfter) || now.Before(r.cert.NotBefore) || m.highest[id] != r.version {
+			if !m.trust.holds(r.cert, now) || m.highest[id] != r.version {
 				delete(s.wgIn, id)
 				continue
 			}
