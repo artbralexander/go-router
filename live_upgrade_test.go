@@ -103,6 +103,19 @@ func TestLiveBGPOtherOpen(t *testing.T) {
 	if !sameOpen(base, open(func(o *bgpOpenMsg) { o.GRRestarted, o.GRFams = true, map[afiSafi]bool{famIPv4: true} })) {
 		t.Error("the restart bits make a difference")
 	}
+	// long-lived graceful restart: a router without kernel routes has not kept forwarding
+	llgr := func(fwd bool, stale uint32) []byte {
+		return open(func(o *bgpOpenMsg) {
+			o.GRFams = map[afiSafi]bool{famIPv4: fwd}
+			o.LLGR = map[afiSafi]llgrFam{famIPv4: {Fwd: fwd, Time: stale}}
+		})
+	}
+	if !sameOpen(llgr(true, 3600), llgr(false, 3600)) {
+		t.Error("the forwarding bit of long-lived graceful restart makes a difference")
+	}
+	if sameOpen(llgr(true, 3600), llgr(true, 60)) || sameOpen(llgr(true, 3600), base) {
+		t.Error("another stale time makes no difference")
+	}
 	for name, f := range map[string]func(*bgpOpenMsg){
 		"family":    func(o *bgpOpenMsg) { o.Families = append(o.Families, famIPv6) },
 		"hold time": func(o *bgpOpenMsg) { o.HoldTime = 30 },

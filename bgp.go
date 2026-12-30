@@ -734,6 +734,8 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 			}
 		}
 		p.bgp.sessionDown(s)
+	} else if raw != conn && err != nil {
+		p.bgp.log.Warn("live upgrade: the session of the previous process does not go on, a new one is made", "peer", p.name(), "reason", err)
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.name(), "err", err)
 	}
@@ -1067,9 +1069,9 @@ func (s *session) fail(err error) error {
 	return err
 }
 
-func (s *session) run() error {
+// ourOpen is the OPEN that the settings of now give, and the code of its mesh capability.
+func (s *session) ourOpen() (*bgpOpenMsg, uint8) {
 	b := s.peer.bgp
-	s.setState("OpenSent")
 	open := &bgpOpenMsg{BFDStrict: s.peer.bfdSettings().strict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
@@ -1089,6 +1091,13 @@ func (s *session) run() error {
 	}
 	open.Roles = roleCapability(s.peer.role()) // bgp_role.go
 	open.ORF = s.peer.orfCaps()                // bgp_orf.go
+	return open, meshCode
+}
+
+func (s *session) run() error {
+	b := s.peer.bgp
+	s.setState("OpenSent")
+	open, meshCode := s.ourOpen()
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
 		return err

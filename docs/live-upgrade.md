@@ -46,7 +46,8 @@ CLI and web sessions end and can log in again at once.
 |---|---|
 | Static and connected routes, VRFs, switching, VLANs, firewall, NAT, QoS | untouched |
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
-| BGP and BFD sessions | handed over; the neighbor sees no reset |
+| BGP sessions | handed over; the neighbor sees no reset |
+| BFD sessions | handed over; the neighbor sees no reset |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | PPPoE client and server sessions | go on |
@@ -61,8 +62,9 @@ CLI and web sessions end and can log in again at once.
   over IPv6, spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,
-  or of the WireGuard mesh and the mDNS relay. With graceful restart on both ends the neighbor
-  keeps the routes meanwhile.
+  or of the WireGuard mesh and the mDNS relay, and those whose settings changed since they came up
+  in a way that only a new session applies, such as the hold time. With graceful restart on both
+  ends the neighbor keeps the routes meanwhile.
 
 `reload live` is refused during a confirmed commit and while an earlier one is on trial. A
 version whose handover has another form is refused too: use `reload` for that upgrade.

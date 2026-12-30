@@ -73,6 +73,9 @@ func (s *session) liveAble() string {
 	case len(s.orf.tx) > 0 || len(s.orf.rx) > 0:
 		return "outbound route filters are in use"
 	}
+	if o, _ := s.ourOpen(); !sameOpen(encodeOpen(o), s.sentOpen) {
+		return "its settings changed since it came up"
+	}
 	if _, ok := s.conn.(*net.TCPConn); !ok {
 		if _, ok := s.conn.(*liveConn); !ok {
 			return "not a TCP connection"
@@ -282,7 +285,8 @@ func (c *liveConn) Write(b []byte) (int, error) {
 }
 
 // sameOpen compares two OPENs of ours, except for what a restart changes in the graceful
-// restart capability: the session goes on, so the neighbor never uses it.
+// restart capabilities (64, and 71 for the long-lived one): the session goes on, so the
+// neighbor never uses it.
 func sameOpen(a, b []byte) bool {
 	x, y := liveOpen(a), liveOpen(b)
 	return x != nil && y != nil && reflect.DeepEqual(x, y)
@@ -297,7 +301,12 @@ func liveOpen(m []byte) *bgpOpenMsg {
 		return nil
 	}
 	o.GRRestarted, o.GRFams = false, nil
+	for f, l := range o.LLGR {
+		l.Fwd = false
+		o.LLGR[f] = l
+	}
 	delete(o.Caps, 64)
+	delete(o.Caps, capLLGR) // compared as o.LLGR
 	return o
 }
 
