@@ -1072,7 +1072,8 @@ See [lisp.md](lisp.md).
 | `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
 | `show crypto pki crls` | Revocation lists and OCSP answers in the cache: CA or certificate, dates, number of revoked certificates, last error ([pki.md](pki.md#revocation)) |
 | `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
-| `show wireguard mesh` | Check local site advertisement |
+| `show wireguard mesh` | The local site advertisement; [enrollment](operations.md#wireguard-mesh): each anchor and its state, an anchor's enrolled sites and its requests by result; configuration lines that have no effect |
+| `clear wireguard mesh enrollment WORD` | Forget the enrollment of a site (its site ID) on an anchor, with the time of its last request, so that a site whose clock went back can enroll again |
 | `show wireguard mesh paths` | Show WireGuard path health, AllowedIPs and what fails at the moment (`Problem:`) |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |

@@ -4,10 +4,10 @@ This is the operator guide. For how the mesh works inside (advertisement format,
 checks, route admission, the worker, path selection, security properties) see
 [wg-mesh-internals.md](wg-mesh-internals.md).
 
-Use one ASN and one loopback site ID per site. An anchor distributes signed
-site advertisements over unicast eBGP. Each spoke opens a separate VPN BGP
-session to the anchor inside `wg-ctl`. Customer packets travel directly between
-spokes on one WireGuard device per participating VRF. The anchor can have
+Use one ASN and one site ID (an address) per site. A site enrolls with an anchor in one
+encrypted datagram, and then has one BGP session with it inside the WireGuard tunnel `wg-ctl`.
+That session carries the signed advertisements of the sites and the VPN routes. Customer packets
+travel directly between spokes on one WireGuard device per participating VRF. The anchor can have
 no VRFs.
 
 ## Try the lab first
@@ -37,7 +37,7 @@ The same script takes switches through environment variables:
 
 | Variable | Effect |
 |---|---|
-| `V6=1` | IPv6 site IDs (`fd00:255::N`), discovered over IPv6 unicast across the IPv4 underlay. |
+| `V6=1` | IPv6 site IDs (`fd00:255::N`) over the IPv4 underlay. |
 | `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | Adds an FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor, and checks that it accepts the site routes and keeps the session stable. `V6=1` works with it. |
 | `DEBUG=1` | Runs the routers with `-debug`; the failure dump then shows why each discovery route was rejected. |
 | `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
@@ -197,6 +197,20 @@ address then stays while the mesh is off.
 | `anchor ADDR port P key K enrollment-port N` | The same port, as the spoke sees it. |
 | `endpoint advertise ipv4 nat` (or `ipv6`) | The site is behind NAT: see below. |
 | `discovery-only` | The sessions between this router and its anchors, or its sites, carry only sites, no VPN routes. |
+| `enrollment maximum-sites N` | How many sites an anchor accepts (default 1000). |
+| `automatic-sessions maximum-prefix N` | Routes accepted on each automatic session (default 20000). Beyond that the session is closed for five minutes. |
+
+An anchor accepts each site whose certificate is valid: the root key decides who takes part. Keep a
+certificate below about 70 route targets, or it does not fit the enrollment datagram;
+`mesh cert issue` refuses a larger one.
+
+An anchor that restarts knows its enrolled sites from `wg-enroll.json`. If that file is lost, the
+sites notice that their session is gone and enroll again within seconds.
+
+**Clocks.** The anchor takes only requests that are newer than the last one of the same site. A site
+remembers the last time it used in its own `wg-enroll.json`, so a clock that goes back does no harm.
+A site that lost that file *and* has a clock behind its earlier one is refused as `replayed`. Correct the
+clock, or run `clear wireguard mesh enrollment SITE-ID` on the anchor.
 
 ### An anchor for discovery only
 
@@ -214,6 +228,9 @@ wireguard mesh
 wireguard mesh
  direct-peering
 ```
+
+A spoke whose anchor passes no routes on and that has no `direct-peering` gets no routes at all. It
+says so once in the log and in `show wireguard mesh`.
 
 An anchor needs no VRF, no interface configuration and no other protocol.
 [What it changes on its host](wg-mesh-internals.md#what-an-anchor-changes-on-its-host) is listed in
@@ -294,20 +311,18 @@ unaffected: they are the inside of the tunnels.
 - The VRF needs a route to the anchors and the other sites' endpoints, usually a
   default route out of the uplink. Its table id must be at most 65535.
 - `show wireguard mesh paths` prints `Underlay vrf internet (fwmark 0x100003e9)`.
-- The discovery sessions to the anchors (the `neighbor ... wireguard-discovery` lines)
-  run over the underlay from the global BGP instance. Give the global table a host route
-  to each anchor through the uplink, for example `ip route 192.0.2.1 255.255.255.255
-  pppoe0 nexthop-vrf internet`; an anchor gives the global table a route to the sites'
-  underlay range the same way. Such a route also turns on `tcp_l3mdev_accept`, so the
-  answers arriving in the VRF reach the BGP socket. The tunnels themselves need no global
-  route: only these sessions do. The VPN sessions run inside `wg-ctl`.
+- Enrollment uses the same VRF: the anchor listens in it, and a site asks from it. The BGP
+  sessions run inside `wg-ctl`. So the global table needs no route to anchors or sites.
 - Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
   router's underlay in a VRF, where sites reach each other only through it.
 
 ## Verify operation
 
-1. Run `show wireguard mesh` to check the local certificate, keys and endpoints.
-2. Run `show bgp summary` for the discovery session, then the VPN families.
+1. Run `show wireguard mesh` to check the local certificate, keys and endpoints. A spoke must
+   show each anchor as `enrolled`, an anchor each of its sites. If not, see
+   [the reasons](operations.md#wireguard-mesh).
+2. Run `show bgp summary`: one session with each anchor, at its site ID. Then check the VPN
+   families.
 3. Run `show wireguard mesh paths` for peer health and AllowedIPs. Each
    control peer should have just its site host prefix. Check the device,
    endpoint and last handshake for each VRF peer.
@@ -409,7 +424,11 @@ site switches and advertises the new key as the current one; the others move the
 as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
 loses no pings). This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
-lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+lines.
+
+An anchor rotates in the same way. Sites that are enrolled learn its next key and follow. They
+keep it across a restart, but a new site, or one that lost its files, uses the key of its
+`anchor ... key` line: update that line at every spoke before the old key is needed no more.
 
 ## Losing every anchor
 
@@ -418,7 +437,7 @@ them. **A route never outlives its BGP session**: when a session drops, the VPN 
 withdrawn at once.
 
 Each site keeps the verified advertisements it has seen (`wg-site-cache.json`, public data,
-re-verified on every load). When the last discovery session drops, those sites become **stale**. A
+re-verified on every load). When the last session with an anchor drops, those sites become **stale**. A
 stale site is kept only while a direct eBGP session to it is established (see Direct peering). With no
 direct session it is dropped, with its tunnels, after `direct-peering stale-sites drop-after` seconds
 (default 60; a restart gets the same time from its start, so it can dial from the cache). It is also
@@ -441,14 +460,11 @@ A site whose key changed while you were away cannot be learned until an anchor r
 
 ## Scope
 
-This version uses explicit discovery and VPN neighbors or listen ranges,
-public direct paths and transparent route servers. Each anchor line supplies
-a bootstrap address and public key. Configure the matching BGP sessions
-separately. Pick a common site-ID family. The tested topology uses IPv4
-site IDs for both VPN families. Anchors must be bgprouter: FRR accepts the site routes but drops the
-Tunnel Encapsulation attribute when it passes them on, so it cannot relay
-discovery ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
-NAT traversal, anchor packet relaying,
-RTT-based probe timing, coordinated next-key cutover, TCP-AO and MPLS
-Option B are outside this deployment. The [design history](wg-mesh-design.md)
-includes future and superseded proposals.
+- All anchors must be bgprouter. Another BGP router cannot take part in discovery, which runs
+  inside WireGuard ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
+- All site IDs of a mesh are of one family. Both families of VPN routes run over either.
+- Every anchor needs a public address. Two sites behind NAT have no path between them: there is
+  no hole punching, and anchors relay no packets.
+- RTT-based probe timing, TCP-AO on the mesh's sessions and MPLS option B are not supported.
+
+The [design history](wg-mesh-design.md) includes future and superseded proposals.

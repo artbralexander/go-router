@@ -166,7 +166,8 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   Overlapping dynamic listen ranges use the longest matching prefix. A full
   range rejects new sessions without falling back to a less specific group.
   [WireGuard discovery](wg-mesh.md) uses a separate table for signed host
-  routes. Only overlay neighbors participate in mesh VPN route exchange.
+  routes. Only sessions inside the mesh's tunnel take part in it and in the exchange of its
+  VPN routes.
 - **First-AS check** (FRR's and Cisco's `enforce-first-as`, always on): a path from an
   eBGP neighbor whose AS_PATH does not start with that neighbor's AS is treated as a
   withdrawal. Confederation neighbors and neighbors marked `route-server` are exempt.
