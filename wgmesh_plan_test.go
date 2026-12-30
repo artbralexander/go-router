@@ -82,30 +82,30 @@ func TestWGPathProbe(t *testing.T) {
 		a, b := netip.MustParseAddrPort("[2001:db8::2]:51820"), netip.MustParseAddrPort("192.0.2.2:51820")
 		opts := []netip.AddrPort{a, b}
 		var c wgChoice
-		if e, up := c.selectPath(m, opts, wgPeerState{}, now); e != a || up {
+		if e, up := c.selectPath(m, opts, wgPeerState{}, wgSense{}, now); e != a || up {
 			t.Fatal("initial endpoint")
 		}
-		if e, _ := c.selectPath(m, opts, wgPeerState{}, now.Add(11*time.Second)); e != b {
+		if e, _ := c.selectPath(m, opts, wgPeerState{}, wgSense{}, now.Add(11*time.Second)); e != b {
 			t.Fatal("no fallback")
 		}
 		if delay := c.next.Sub(now.Add(11 * time.Second)); delay < 48*time.Second || delay > 72*time.Second {
 			t.Fatalf("probe jitter %v", delay)
 		}
 		peer := wgPeerState{Endpoint: b, LastHandshake: now.Add(12 * time.Second)}
-		if e, up := c.selectPath(m, opts, peer, c.next); e != a || !up || !c.probing {
+		if e, up := c.selectPath(m, opts, peer, wgSense{}, c.next); e != a || !up || !c.probing {
 			t.Fatal("no preferred-family probe")
 		}
-		if e, up := c.selectPath(m, opts, peer, c.next.Add(2*time.Second)); e != b || !up || c.result != "timeout" {
+		if e, up := c.selectPath(m, opts, peer, wgSense{}, c.next.Add(2*time.Second)); e != b || !up || c.result != "timeout" {
 			t.Fatal("failed revert")
 		}
 		if fixed && c.backoff != 60 || !fixed && c.backoff != 120 {
 			t.Fatal(c.backoff)
 		}
 		peer.LastHandshake = c.next.Add(-time.Second)
-		c.selectPath(m, opts, peer, c.next)
+		c.selectPath(m, opts, peer, wgSense{}, c.next)
 		peer.Endpoint = a
 		peer.LastHandshake = c.next.Add(time.Second)
-		if e, up := c.selectPath(m, opts, peer, peer.LastHandshake); e != a || !up || c.probing || c.backoff != 60 {
+		if e, up := c.selectPath(m, opts, peer, wgSense{}, peer.LastHandshake); e != a || !up || c.probing || c.backoff != 60 {
 			t.Fatal("failed return to preferred family")
 		}
 	}
@@ -126,7 +126,7 @@ func TestWGPathSelection(t *testing.T) {
 		t.Fatal("no common family")
 	}
 	var c wgChoice
-	if _, up := c.selectPath(cfg, opts[:1], wgPeerState{Endpoint: opts[0], LastHandshake: certNow.Add(-180 * time.Second)}, certNow); up {
+	if _, up := c.selectPath(cfg, opts[:1], wgPeerState{Endpoint: opts[0], LastHandshake: certNow.Add(-180 * time.Second)}, wgSense{}, certNow); up {
 		t.Fatal("stale handshake")
 	}
 }

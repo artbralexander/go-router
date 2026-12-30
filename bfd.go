@@ -487,6 +487,17 @@ func (b *BFD) IsUp(peer, local netip.Addr, iface string, multi bool) bool {
 	return s != nil && s.state == bfdUp
 }
 
+// pathState is IsUp with the time the session takes to notice that its peer is gone.
+func (b *BFD) pathState(k bfdKey) (up bool, detect time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[k]
+	if s == nil {
+		return false, 0
+	}
+	return s.state == bfdUp, s.detectTime()
+}
+
 func (b *BFD) drop(s *bfdSession) {
 	delete(b.sessions, s.key)
 	delete(b.byDisc, s.myDisc)
