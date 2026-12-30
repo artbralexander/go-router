@@ -243,3 +243,69 @@ func TestWGRotationReceiveChecks(t *testing.T) {
 		t.Fatal("a next key without a certificate was accepted")
 	}
 }
+
+// TestWGAnchorLineDuringRotation: what an anchor may present while it rotates its key, whether
+// the "anchor" line of a spoke gets the new key before the switch, after it, or never. The keys
+// allowed are those that the enrollment client knows (TestEnrollAnchorRotates: how it learns them).
+func TestWGAnchorLineDuringRotation(t *testing.T) {
+	root, sign := testKey(10), testKey(20)
+	k1, k2 := [32]byte{1, 1}, [32]byte{2, 2}
+	const asn = 4200000001
+	// advert is what a site says: key in use, and the next one with the certificate for it.
+	advert := func(id string, role uint8, key [32]byte, epoch uint32, next *[32]byte, nextCert []byte) (*wgSiteAdvert, *pathAttrs) {
+		s := testSite()
+		s.SiteID, s.PublicKey, s.Epoch, s.VRFs = ip(id), key, epoch, nil
+		s.Endpoints = []wgEndpoint{{Addr: ip("192.0.2.1"), Port: s.Port, LocalPort: s.Port, Flags: wgEPStatic, Seq: 1}}
+		s.NextKey, s.NextKeyEpoch, s.NextCert = nil, 0, nil
+		if next != nil {
+			s.NextKey, s.NextKeyEpoch, s.NextCert = next, epoch+1, nextCert
+		}
+		s.Cert = issueCert(testCert(id, key, sign, role), root)
+		s.sign(sign, defaultWGTunnelType)
+		conf := &WGMeshConfig{}
+		raw, err := s.attr(conf.tunnelType(), conf.containerCode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &pathAttrs{TunnelEncap: raw}
+		a.prepend(asn)
+		return s, a
+	}
+	const anchor, other = "10.255.0.1", "10.255.0.9"
+	id := ip(anchor)
+	certified := issueCert(testCert(anchor, k2, sign, certRoleAnchor), root)
+	stranger := issueCert(testCert(anchor, k2, sign, certRoleAnchor), testKey(99))
+	for _, tc := range []struct {
+		name string
+		line enrollAnchor // what the spoke's client knows of the line's anchor; Pin is the line's key
+		id   string
+		role uint8
+		key  [32]byte
+		next *[32]byte
+		cert []byte // for next
+		ok   bool
+	}{
+		{"announced, old line", enrollAnchor{Pin: k1, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"announced, new line", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"not announced, new line", enrollAnchor{Pin: k2, Key: k2, ID: id}, anchor, certRoleAnchor, k1, nil, nil, false},
+		{"new line that nobody has answered yet pins no site", enrollAnchor{Pin: k2, Key: k2}, anchor, certRoleAnchor, k1, nil, nil, true},
+		{"switched, new line", enrollAnchor{Pin: k2, Key: k2, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, announcement known", enrollAnchor{Pin: k1, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, followed", enrollAnchor{Pin: k1, Key: k2, Left: true, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, announcement missed", enrollAnchor{Pin: k1, Key: k1, ID: id}, anchor, certRoleAnchor, k2, nil, nil, false},
+		{"the key that the anchor gave up", enrollAnchor{Pin: k1, Key: k2, Left: true, ID: id}, anchor, certRoleAnchor, k1, nil, nil, false},
+		{"another anchor claims the key as its next", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, other, certRoleAnchor, [32]byte{9}, &k2, certified, false},
+		{"a next key certified by nobody we trust", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, stranger, false},
+		{"a spoke with the key", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleSpoke, k1, &k2, certified, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a := advert(tc.id, tc.role, tc.key, 3, tc.next, tc.cert)
+			m := &wgMesh{cfg: &Config{WGMesh: &WGMeshConfig{}}, trust: *trustOf(root), highest: map[netip.Addr]wgVersion{}}
+			e := &wgEnroll{anchors: []*enrollAnchor{&tc.line}}
+			m.view.Store(&wgView{pins: e.pins()})
+			if _, _, _, why := m.verifyAdvert(s.SiteID, a, certNow); (why == "") != tc.ok {
+				t.Errorf("accepted %v, want %v (%s)", why == "", tc.ok, why)
+			}
+		})
+	}
+}

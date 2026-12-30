@@ -505,7 +505,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	}
 	d, err := w.dp.Device(p.name)
 	if err != nil {
-		w.noteDP(p.name, err)
+		if made == nil { // otherwise that says why: another interface has the name
+			w.noteDP(p.name, err)
+		}
 		w.carry(p, v, now, active)
 		return
 	}

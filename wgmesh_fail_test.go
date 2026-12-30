@@ -557,6 +557,42 @@ func wgCountWarnings(t *testing.T) func() int {
 	return func() int { return strings.Count(buf.String(), "a part does not work") }
 }
 
+// TestWGForeignInterface: when an interface of another kind has the name of a device, the
+// problem says so, and not that the kernel cannot read it as a WireGuard device.
+func TestWGForeignInterface(t *testing.T) {
+	r := newWGFailRig(t)
+	delete(r.k.devs, "wg-BLUE")
+	r.k.fail = func(op string) error {
+		switch op {
+		case "create wg-BLUE":
+			return errors.New("an interface of that name exists and is not managed by the router")
+		case "device wg-BLUE":
+			return errors.New("operation not supported")
+		}
+		return nil
+	}
+	r.pass(3)
+	r.healthy("beside a foreign interface", "wg-BLUE")
+	if p := strings.Join(r.m.view.Load().problems, "\n"); !strings.Contains(p, "not managed by the router") || strings.Contains(p, "not supported") {
+		t.Errorf("problems: %s", p)
+	}
+	if slices.Contains(r.k.deleted, "wg-BLUE") {
+		t.Error("the foreign interface was deleted")
+	}
+	r.k.fail = nil
+	r.pass(2)
+	r.k.shake() // the device is new: it has no handshake yet
+	r.pass(1)
+	for _, x := range r.sites {
+		if r.m.view.Load().links["BLUE"][x.id] != r.k.devs["wg-BLUE"].Index {
+			t.Errorf("the VRF is not told the new device to %v", x.id)
+		}
+		r.route("BLUE", x.lan(1), x.id) // which makes the leaker write the route again
+	}
+	r.pass(1)
+	r.healthy("after it is gone", "")
+}
+
 // TestWGOwnerConflict: two sites that claim one address do not stop the others, and the one
 // that uses it keeps it.
 func TestWGOwnerConflict(t *testing.T) {
