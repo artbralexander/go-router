@@ -105,10 +105,12 @@ for i in $(seq 1 $N); do
 done
 if [ "$NAT" = 1 ]; then # a cable between site 3 and the NAT router
   docker exec "$tag-cap" sh -ec '
-    ip link add eth0 netns "$1" type veth peer name in0 netns "$2"
+    ip link add "$3a" type veth peer name "$3b" # names that are free here, where eth0 is not
+    ip link set "$3b" netns "$2" name in0
+    ip link set "$3a" netns "$1" name eth0
     nsenter -t "$2" -n sh -c "ip addr add 172.29.232.30/24 dev in0; ip link set in0 up"
     nsenter -t "$1" -n sh -c "ip addr add 172.29.232.13/24 dev eth0; ip link set eth0 up"' \
-    sh "$(docker inspect -f '{{.State.Pid}}' "$tag-3")" "$(docker inspect -f '{{.State.Pid}}' "$tag-nat")" || infra "no link to the NAT router"
+    sh "$(docker inspect -f '{{.State.Pid}}' "$tag-3")" "$(docker inspect -f '{{.State.Pid}}' "$tag-nat")" "$br" || infra "no link to the NAT router"
 fi
 # the stall watcher needs an image with bash: FRR's, when it is here
 docker create --name "$tag-bash" --network none quay.io/frrouting/frr:10.2.1 >/dev/null 2>&1 && nodes+=("$tag-bash") && stall_start "$tag-bash"
@@ -400,6 +402,13 @@ if [ "$RESTART" = 1 ]; then
   again "restart" docker restart -t 4 "$tag-1"
   section crash "The anchor is killed and starts after 5 seconds"
   again "crash" crash
+  section clear "The operator clears the enrollment of a live site"
+  accepted() { cli 1 'show wireguard mesh' | sed -n 's/.*Requests:.* accepted \([0-9]*\).*/\1/p' | grep . || echo 0; }
+  n=$(accepted)
+  forget() { cli 1 "clear wireguard mesh enrollment $(sid 2)"; sleep 3; } # the old session may take a moment to end
+  again "clear" forget
+  check "site 2 has enrolled again" test "$(accepted)" -gt "$n"
+  check "it was cleared" logged 1 'enrollment cleared' "site=$(sid 2)"
   section amnesia "The anchor restarts without its list of sites"
   again "lost list" amnesia
   check "the sites have enrolled again" has "Requests: .*accepted [1-9]" cli 1 'show wireguard mesh'
