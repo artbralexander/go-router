@@ -28,6 +28,9 @@ const wgCacheSave = 5 * time.Minute
 type wgCached struct {
 	l    *wgLearned
 	seen time.Time // last time a discovery session vouched for the site
+	// stale is l as the view shows it while nobody vouches for it. It is the same one until
+	// something in it changes: publish takes another pointer for a change of the site.
+	stale *wgLearned
 }
 
 // wgCacheFile is the on-disk form: the raw attribute and who sent it. Everything else is
@@ -96,9 +99,12 @@ func (m *wgMesh) mergeCache(live map[netip.Addr]*wgLearned, now time.Time) map[n
 				out[k] = v
 			}
 		}
-		st := *c
-		st.stale, st.staleSince = true, e.seen
-		out[id] = &st
+		if e.stale == nil || !e.stale.staleSince.Equal(e.seen) {
+			st := *c
+			st.stale, st.staleSince = true, e.seen
+			e.stale = &st
+		}
+		out[id] = e.stale
 	}
 	return out
 }

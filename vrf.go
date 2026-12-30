@@ -446,13 +446,14 @@ func (m *VRFs) importTo(n nlri, best *bgpPath, host *hostImport, backup bool) {
 		}
 		wgIndex := 0
 		if want && best.src.peer.cfg.overlay() {
-			if v.cfg.WG == nil || m.global.mesh == nil {
+			mesh := m.global.meshNow() // its unit may stop at any time
+			if v.cfg.WG == nil || mesh == nil {
 				want = false
 			} else {
-				view := m.global.mesh.view.Load()
+				view := mesh.view.Load()
 				site := view.sites[best.Attrs.NextHop]
 				wgIndex = view.links[v.name][best.Attrs.NextHop]
-				want = wgIndex > 0 && site != nil && wgMatches(site.site, best.Attrs.ExtCommunities, v.p.importRT) && m.global.mesh.vpnPath(best)
+				want = wgIndex > 0 && site != nil && wgMatches(site.site, best.Attrs.ExtCommunities, v.p.importRT) && mesh.vpnPath(best)
 			}
 		}
 		var attrs *pathAttrs

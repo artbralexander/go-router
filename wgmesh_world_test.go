@@ -572,6 +572,39 @@ func TestWGMeshAnchorRestart(t *testing.T) {
 	}
 }
 
+// Without an anchor, a direct session between two sites is quiet: the worker runs a hundred
+// times a second here, and nothing changes.
+func TestWGMeshQuietWithoutAnchor(t *testing.T) {
+	t.Parallel()
+	w := newMeshWorld(t)
+	a := w.node(1, meshAnchorText).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine(), "direct-peering").boot()
+	c := w.node(3, meshSpokeText, a.anchorLine(), "direct-peering").boot()
+	b.lan("10.44.2.0/24")
+	w.wait("the direct session", func() bool { return slices.Contains(b.sessions(), c.name) && c.forwards("10.44.2.0/24", b) })
+	a.halt(true)
+	w.wait("the sites to be stale", func() bool {
+		for _, x := range []*meshNode{b, c} {
+			for _, r := range x.m.view.Load().sites {
+				if !r.stale {
+					return false
+				}
+			}
+		}
+		return !slices.Contains(b.sessions(), a.name) && !slices.Contains(c.sessions(), a.name)
+	})
+	time.Sleep(time.Second)
+	sent := func() uint64 { return uint64(b.b.peerMap()[c.id].msgOut.Load() + c.b.peerMap()[b.id].msgOut.Load()) }
+	was := sent()
+	time.Sleep(3 * time.Second)
+	if n := sent() - was; n > 4 {
+		t.Errorf("%d messages in 3 seconds on a session at rest", n)
+	}
+	if !c.forwards("10.44.2.0/24", b) {
+		t.Error("the route is gone")
+	}
+}
+
 // "clear wireguard mesh enrollment" on a site that works: its session ends and comes back.
 func TestWGMeshClearEnrollment(t *testing.T) {
 	t.Parallel()

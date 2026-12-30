@@ -565,6 +565,8 @@ of sites changes, and at most every five minutes to refresh last-seen times.
 - When no such session exists, each cached site is served as `stale` until its certificate
   expires, it is revoked, a newer version than the cached one has been seen, or `site-cache hold`
   (default 24 h) has passed since a session last vouched for it.
+- A stale site is one change of the view, not one at every pass: the entry stays the same object until something in
+  it changes. `publish` compares by that, and each change makes every overlay session send its VPN routes and ask for a refresh.
 - A fresh advertisement replaces the stale entry. Anchors do not relay stale sites.
 
 A route never outlives its BGP session: `sessionDown` withdraws every VPN route the session taught,
