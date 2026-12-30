@@ -70,6 +70,10 @@ CLI and web sessions end and can log in again at once.
 `reload live` is refused during a confirmed commit and while an earlier one is on trial. A
 version whose handover has another form is refused too: use `reload` for that upgrade.
 
+When the new version cannot read the handover, it starts as after a crash: it closes the BGP
+sessions it inherited, uses the saved configuration and is not on trial. The log says `the handover
+is not readable`, and the next start of the router runs the installed version.
+
 ## Kernel fixes: live patches
 
 A live patch replaces functions of the running kernel, using the kernel's own livepatch

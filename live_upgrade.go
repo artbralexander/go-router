@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +101,7 @@ func takeLiveHandover() *liveHandover {
 		return nil
 	}
 	_ = os.Unsetenv(liveEnv) // not for programs that the router starts
+	fds := takeLiveFDs()
 	b, err := os.ReadFile(path)
 	_ = os.Remove(path)
 	h := &liveHandover{}
@@ -110,6 +113,10 @@ func takeLiveHandover() *liveHandover {
 	}
 	if err != nil {
 		slog.Error("live upgrade: the handover is not readable, starting as after a crash", "err", err)
+		for _, fd := range fds {
+			liveCloseFD(fd)
+		}
+		liveAdoptChildren(nil)
 		return nil
 	}
 	var bgp []liveSession
@@ -137,6 +144,34 @@ func takeLiveHandover() *liveHandover {
 	live.Unlock()
 	slog.Info("live upgrade: taking over", "from", h.From, "to", version, "bgp_sessions", len(bgp), "bfd_sessions", len(h.BFD))
 	return h
+}
+
+// liveFDEnv lists the descriptors that the next process inherits, so that it can close them
+// when it cannot read the handover: a neighbor would see a session that nobody serves.
+const liveFDEnv = "BGPROUTER_LIVE_FDS"
+
+func liveEnviron(path string, keep map[int]bool) []string {
+	var fds []string
+	for _, fd := range slices.Sorted(maps.Keys(keep)) {
+		if fd > 2 {
+			fds = append(fds, strconv.Itoa(fd))
+		}
+	}
+	return append(os.Environ(), liveEnv+"="+path, liveFDEnv+"="+strings.Join(fds, ","))
+}
+
+// takeLiveFDs reads them. They must not reach the programs that the router starts.
+func takeLiveFDs() []int {
+	s := os.Getenv(liveFDEnv)
+	_ = os.Unsetenv(liveFDEnv)
+	var out []int
+	for _, f := range strings.Split(s, ",") {
+		if fd, err := strconv.Atoi(f); err == nil && fd > 2 {
+			liveCloseOnExec(fd)
+			out = append(out, fd)
+		}
+	}
+	return out
 }
 
 // liveConfig is the configuration that the previous process ran without having saved it.
@@ -206,7 +241,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 		_ = os.Remove(path)
 	}
 	logs.flush(100 * time.Millisecond)
-	env := append(os.Environ(), liveEnv+"="+path)
+	env := liveEnviron(path, keep)
 	err = liveExec(req.program, os.Args, env, keep)
 	// nothing runs any more: this program is known to start
 	slog.Error("live upgrade: the new version did not start, starting this one again", "err", err)
