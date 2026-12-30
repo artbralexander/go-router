@@ -57,7 +57,8 @@ flows() {
   r=$(grep flows= /tmp/sink); gap=$(echo "$r" | sed -n 's/.*longest_gap_ms=\([0-9]*\).*/\1/p')
   echo "    $1: $r"
   if echo "$r" | grep -q 'flows=8 .*dup=0 ' && [ "${gap:-99999}" -le $2 ]; then ok "$1: no flow silent for more than $2 ms, none twice"
-  else bad "$1: no flow silent for more than $2 ms, none twice"; fi
+  else bad "$1: no flow silent for more than $2 ms, none twice"
+    for n in gw1 gw2; do echo "---- $n, until $(date +%T)"; grep -E 'evpn multisite|session (up|down)' /var/log/$n.log | tail -16 | cut -c1-330; done; fi
 }
 # storm NAME LIMIT-MS SECONDS A B B-IP COMMAND: flows from A to B, and broadcasts of both hosts
 # without a pause while COMMAND runs. None arrives twice, none comes back, and no more are lost
