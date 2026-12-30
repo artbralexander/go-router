@@ -33,14 +33,31 @@ while blue stays up, a WAN address change and a site shutdown. See
 [the configuration generator](../wgmesh_lab_test.go) and
 [the checks](../lab/wgmesh/verify.sh).
 
-The same script takes switches through environment variables:
+One run is one scenario. Pick it with an environment variable, or run the tests above without:
+
+| Variable | Scenario |
+|---|---|
+| none | The checks above, plus: an overlay VRF and `tcp adjust-mss` changed on the running router must reach the nftables table `bgprouter_wg`; a foreign interface in the place of `wg-red` must not disturb blue. |
+| `DUAL=1` | An underlay with IPv4 and IPv6. A packet filter blocks the preferred IPv6 path between two sites, then all IPv6 of one site, then one direction only: traffic must be back over IPv4 within 15 seconds, and return to IPv6 afterwards. |
+| `CACHE=1` | Every anchor is lost without direct peering, and returns. `SHORT=N` sets the lifetime of site 3's certificate (420 s). |
+| `DIRECT=1` | A third spoke and [direct sessions](#direct-sessions-between-sites): no anchor, a restart without one, a revoked site. With `DROP=1` it checks `stale-sites drop-after` instead. |
+| `ROTATE=1` | Site 3 [rotates its key](#rotating-a-sites-wireguard-key) with the anchor stopped, with direct sessions. |
+| `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The `anchor ... key` lines of the spokes are changed after the switch, or before it. Both work with `DIRECT=1`. |
+| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | An FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor must accept the site routes and keep the session. The other checks follow. |
+
+These change the mesh of any scenario:
 
 | Variable | Effect |
 |---|---|
 | `V6=1` | IPv6 site IDs (`fd00:255::N`) over the IPv4 underlay. |
-| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | Adds an FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor, and checks that it accepts the site routes and keeps the session stable. `V6=1` works with it. |
-| `DEBUG=1` | Runs the routers with `-debug`; the failure dump then shows why each discovery route was rejected. |
+| `SHARED=1` | [Shared-secret mode](#less-secure-a-shared-secret-instead-of-an-offline-root) in place of root, signing keys and certificates. |
+| `UNDERLAY=1` | Every router's underlay is in a [VRF](#underlay-in-a-vrf). |
+| `DEBUG=1` | Runs the routers with `-debug`; the output after a failure then says why enrollments and site routes were refused. |
 | `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
+
+The script prints `PASS` or `FAIL` per check and `passed: N  failed: M` at the end. Scenarios with
+interrupted traffic also print the lost pings and the longest silence. Through the test runner:
+`bash lab/test.sh wgmesh:SHARED+DIRECT`; `wgmesh:all` runs every scenario.
 
 ## Provision each site
 
@@ -107,12 +124,13 @@ wireguard mesh
  shared-secret key SECRET
 ```
 
-`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
-it). The router derives the mesh root from the secret, generates its own signing key on first use
+`shared-secret` replaces `trust root-key`, `signing key`, `certificate` and `next-certificate` (they are refused
+alongside it). The router derives the mesh root from the secret, generates its own signing key on first use
 (`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
 site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
 renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
-`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+For a [key rotation](#rotating-a-sites-wireguard-key) give only `next-identity key`: the certificate
+of the next key is issued automatically. The serial is
 derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
 serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
 need the spokes' `anchor ... key` to bootstrap.
