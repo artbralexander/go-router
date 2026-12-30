@@ -83,21 +83,23 @@ type mnRemote struct {
 
 // punchLeg is a pair's registration at one anchor.
 type punchLeg struct {
-	anchor   *mnAnchor
-	remote   *mnRemote
-	port     uint16 // the relay's port that means the peer; 0: not known, or none
-	refused  byte
-	cookie   [16]byte
-	seenR    netip.AddrPort // our mapping toward the rendezvous
-	seenP    netip.AddrPort // and toward port
-	bound    bool           // the other site is there, the relay forwards
-	flags    byte           // of the other site
-	answered time.Time
-	next     time.Time
-	missed   int
-	txns     [4]uint64
-	askedR   time.Time
-	bounced  int // challenges in a row
+	toldAttempt uint64 // what the last Bind said
+	toldVaries  bool
+	anchor      *mnAnchor
+	remote      *mnRemote
+	port        uint16 // the relay's port that means the peer; 0: not known, or none
+	refused     byte
+	cookie      [16]byte
+	seenR       netip.AddrPort // our mapping toward the rendezvous
+	seenP       netip.AddrPort // and toward port
+	bound       bool           // the other site is there, the relay forwards
+	flags       byte           // of the other site
+	answered    time.Time
+	next        time.Time
+	missed      int
+	txns        [4]uint64
+	askedR      time.Time
+	bounced     int // challenges in a row
 }
 
 func (l *punchLeg) up() bool { return !l.answered.IsZero() && l.missed < legMissed }
@@ -340,6 +342,7 @@ func (e *mnPunch) bind(p *punchPair, l *punchLeg, now time.Time) {
 			m.Local = append(m.Local, netip.AddrPortFrom(a, p.Port))
 		}
 	}
+	l.toldAttempt, l.toldVaries = m.Attempt, m.Flags&mnVaries != 0
 	copy(l.txns[1:], l.txns[:])
 	l.txns[0] = m.Txn
 	l.missed++
@@ -498,6 +501,11 @@ func (e *mnPunch) status(p *punchPair, l *punchLeg, asked uint16, m mnState, now
 	}
 	if m.Attempt != 0 && m.Attempt != p.taken && time.Duration(m.Age)*time.Millisecond < relayAttempt && now.Sub(p.took) >= 2*time.Second && l == p.first() {
 		e.begin(p, l, m, now)
+	}
+	// The anchor waits for the number of the attempt, and says it again until it has it. The other
+	// site wants to know what our NAT does.
+	if p.running(now) && l == p.first() && (l.toldAttempt != p.taken || l.toldVaries != p.varies() || m.Txn == 0 && m.Attempt == p.taken && now.Sub(p.took) >= 200*time.Millisecond) {
+		l.next = now
 	}
 	if p.state == pathDirect && l == p.first() && m.Flags&mnDirect == 0 && now.Sub(p.since) >= punchSettle && l.usable() {
 		e.back(p, "the other site went back to the relay", now)
