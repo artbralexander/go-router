@@ -300,7 +300,7 @@ func newWGFailRig(t *testing.T, opts ...func(r *wgFailRig, c *Config)) *wgFailRi
 	t.Helper()
 	e, keys, now := localSiteRig(t)
 	c := e.r.config()
-	b, s, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{WGDiscovery: []string{"ipv4"}, RouteServer: true})
+	b, s, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{WGOverlay: true, WGDiscovery: []string{"ipv4"}, RouteServer: true})
 	b.cfg.ASN = c.BGP.ASN
 	b.sessions[s] = struct{}{}
 	s.as4, s.refresh = true, true

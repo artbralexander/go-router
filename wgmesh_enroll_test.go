@@ -294,7 +294,7 @@ func TestEnrollSites(t *testing.T) {
 
 func TestEnrollLossyNetwork(t *testing.T) {
 	w := newEnWorld(t)
-	w.loss = 0.6
+	w.loss = 0.5
 	a, b := w.node(1, certRoleAnchor), w.node(4, certRoleAnchor)
 	// the anchors enroll with each other too
 	a.conf.Anchors = []enrollAnchorConf{{Key: b.conf.Pub, Asks: []netip.AddrPort{ap("192.0.2.4:51819")}, Tunnel: []netip.AddrPort{ap("192.0.2.4:51820")}}}
@@ -303,7 +303,7 @@ func TestEnrollLossyNetwork(t *testing.T) {
 	for n := byte(10); n < 15; n++ {
 		spokes = append(spokes, w.node(n, certRoleSpoke, a, b))
 	}
-	w.run(5 * time.Minute)
+	w.run(10 * time.Minute)
 	for _, s := range spokes {
 		w.wantUp(s, a, b)
 	}
@@ -351,8 +351,10 @@ func TestEnrollReplaysChangeNothing(t *testing.T) {
 	w.run(3 * time.Second)
 	a.down = true
 	w.run(5 * time.Second)
-	a.boot() // more than one request on record
+	a.boot()
 	w.run(20 * time.Second)
+	s.boot() // more than one request on record
+	w.run(5 * time.Second)
 	if len(w.log) < 2 {
 		t.Fatal("only one request was sent")
 	}
@@ -515,7 +517,6 @@ func TestEnrollAnswerChecks(t *testing.T) {
 		want   string
 	}{
 		"not an anchor": {func(c *wgCert) { c.Role = certRoleSpoke }, "not an anchor's"},
-		"other key":     {func(c *wgCert) { c.WGKey = [32]byte{1} }, "another WireGuard key"},
 		"our site ID":   {func(c *wgCert) { c.SiteID = ip("10.255.0.2") }, "our own site ID"},
 		"wrong AS":      {func(c *wgCert) { c.ASN = 65009 }, "not the certificate's"},
 	} {

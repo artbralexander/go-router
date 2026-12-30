@@ -1093,7 +1093,7 @@ func (e *wgEnroll) tunnel(id netip.Addr, handshake time.Time, rx uint64, session
 		}
 		if rx != a.rx || a.rxAt.IsZero() {
 			a.rx, a.rxAt = rx, now
-		} else if now.Sub(a.rxAt) > enrollStall && !handshake.IsZero() {
+		} else if now.Sub(a.rxAt) > enrollStall && !a.needs(now) {
 			a.rxAt = now
 			a.doubted(now)
 		}
