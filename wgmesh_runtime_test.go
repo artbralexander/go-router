@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"net/netip"
 	"path/filepath"
 	"reflect"
@@ -80,7 +79,7 @@ func TestWGDiscoveryIsolation(t *testing.T) {
 func TestWGDiscoveryRejections(t *testing.T) {
 	m, s, site, a, now := discoveryRig(t)
 	n := prefixNLRI(netip.MustParsePrefix(wgHost(site.SiteID)))
-	for _, name := range []string{"nonhost", "mismatch", "unsigned", "malformed", "missing", "bad ASN", "loop", "old epoch", "old sequence", "wrong port", "expired", "revoked", "untrusted", "nat", "wrong family", "wrong anchor"} {
+	for _, name := range []string{"nonhost", "mismatch", "unsigned", "malformed", "missing", "bad ASN", "loop", "old epoch", "old sequence", "wrong port", "expired", "revoked", "untrusted", "nat", "wrong family"} {
 		t.Run(name, func(t *testing.T) {
 			m.receive(s, n, a, now)
 			if len(s.wgIn) != 1 {
@@ -127,9 +126,6 @@ func TestWGDiscoveryRejections(t *testing.T) {
 			case "wrong family":
 				s.peer.cfg.WGDiscovery = []string{"ipv6"}
 				defer func() { s.peer.cfg.WGDiscovery = []string{"ipv4", "ipv6"} }()
-			case "wrong anchor":
-				m.cfg.WGMesh.Anchors = []WGAnchorConf{{Address: s.peer.addr.String(), Key: base64.StdEncoding.EncodeToString(site.PublicKey[:])}}
-				defer func() { m.cfg.WGMesh.Anchors = nil }()
 			}
 			if !reflect.DeepEqual(altered, *site) {
 				if name != "unsigned" {

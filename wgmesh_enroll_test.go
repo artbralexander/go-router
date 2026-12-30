@@ -81,7 +81,8 @@ type enWorld struct {
 	loss  float64
 	nodes []*enNode
 	queue []enPacket
-	log   []enPacket // everything ever sent to an enrollment port
+	log   []enPacket // every request that reached somebody
+	sent  int
 	root  ed25519.PrivateKey
 }
 
@@ -150,7 +151,7 @@ func (w *enWorld) send(from, to netip.AddrPort, msg []byte) {
 	}
 	p := enPacket{w.now.Add(20 * time.Millisecond), from, to, bytes.Clone(msg)}
 	if to.Port() == 51819 {
-		w.log = append(w.log, p)
+		w.sent++
 	}
 	if w.rnd.Float64() >= w.loss {
 		w.queue = append(w.queue, p)
@@ -183,6 +184,7 @@ func (w *enWorld) run(d time.Duration) {
 			case p.at.After(w.now):
 				w.queue = append(w.queue, p)
 			case p.to.Port() == 51819:
+				w.log = append(w.log, p)
 				x.e.request(enrollFrom{Addr: p.from}, p.msg, x.clock())
 			default:
 				x.e.answer(p.from, p.msg, x.clock())
@@ -274,10 +276,10 @@ func TestEnrollSites(t *testing.T) {
 		t.Fatalf("the spoke as the anchor knows it: %+v", q)
 	}
 	// a tunnel that works needs no more of it
-	n := len(w.log)
+	n := w.sent
 	w.run(time.Hour)
-	if len(w.log) != n {
-		t.Fatalf("%d requests while the tunnels are up", len(w.log)-n)
+	if w.sent != n {
+		t.Fatalf("%d requests while the tunnels are up", w.sent-n)
 	}
 	for _, p := range w.log {
 		if len(p.msg) != enrollRequestLen {
@@ -331,9 +333,9 @@ func TestEnrollRestarts(t *testing.T) {
 	// an anchor that is away for long is asked at a slow pace
 	a.down = true
 	w.run(5 * time.Minute)
-	n := len(w.log)
+	n := w.sent
 	w.run(10 * time.Minute)
-	if got := len(w.log) - n; got < 10 || got > 40 {
+	if got := w.sent - n; got < 10 || got > 40 {
 		t.Fatalf("%d requests in ten minutes", got)
 	}
 	a.boot()
@@ -469,8 +471,11 @@ func TestEnrollInvalidIsSilent(t *testing.T) {
 		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, bad, w.now); got != "malformed" {
 			t.Fatalf("octet %d changed: %s", i, got)
 		}
+		if i >= len(bad)-16 {
+			continue // the code itself: made anew, it is the good message
+		}
 		copy(bad[len(bad)-16:], enrollMAC(a.conf.Pub, bad[:len(bad)-16]))
-		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, bad, w.now); i < len(bad)-16 && got == "accepted" {
+		if got := a.e.request(enrollFrom{Addr: ap("192.0.2.2:40000")}, bad, w.now); got == "accepted" {
 			t.Fatalf("octet %d changed, with a good code: %s", i, got)
 		}
 	}
@@ -688,10 +693,10 @@ func TestEnrollClockIsReserved(t *testing.T) {
 	}
 	s.e.reserve = func(*enrollFile) error { return fmt.Errorf("read-only file system") }
 	s.e.clock, s.e.ceiling = 5, 5
-	n := len(w.log)
+	n := w.sent
 	s.e.anchors[0].doubted(s.clock().Add(time.Minute))
 	s.e.tick(s.clock().Add(time.Minute))
-	if len(w.log) != n || !strings.Contains(s.e.anchors[0].reason, "read-only") {
+	if w.sent != n || !strings.Contains(s.e.anchors[0].reason, "read-only") {
 		t.Fatalf("sent without a saved clock: %q", s.e.anchors[0].reason)
 	}
 }
