@@ -146,6 +146,8 @@ func (n *lsISISNode) read(l *isisLSP) {
 			n.sr.capability(v)
 		case tlvSRBinding:
 			n.sr.binding(v)
+		case tlvSRv6Locator:
+			n.sr.locators(v)
 		case tlvExtISReach, tlvMTISReach:
 			for len(v) >= 11 && len(v) >= 11+int(v[10]) {
 				end := 11 + int(v[10])
@@ -253,7 +255,7 @@ func (d *lsISISDB) objects(o lsOrigin) map[nlri][]byte {
 			continue
 		}
 		local := isisDesc(id, o.AS)
-		c.node(local, isisNodeTLVs(n))
+		c.node(local, append(isisNodeTLVs(n), n.sr.flex.tlvs(o.Proto)...))
 		var links lsISISLinks
 		for _, l := range n.links {
 			peer := nodes[l.nbr]
@@ -269,6 +271,7 @@ func (d *lsISISDB) objects(o lsOrigin) map[nlri][]byte {
 				continue
 			}
 			desc, attr := isisLinkTLVs(l)
+			attr = append(attr, n.sr.endX(l.subs)...)
 			for _, a := range n.id4 {
 				attr = append(attr, lsAddrTLV(lsTLVLocalID4, a))
 			}
@@ -305,6 +308,7 @@ func (d *lsISISDB) objects(o lsOrigin) map[nlri][]byte {
 				c.prefix(local, p, nil, 0, t)
 			}
 		}
+		n.sr.srv6Objects(c, local)
 	}
 	return c.m
 }
@@ -333,7 +337,7 @@ func (ls *lsISISLinks) add(nbr isisNode, desc []lsTLV, metric uint32, attr []lsT
 		o.metric, o.attr = metric, attr
 	case metric == o.metric:
 		for _, t := range attr {
-			if (t.T == lsTLVAdjSID || t.T == lsTLVLANAdjSID) && !slices.ContainsFunc(o.attr, func(x lsTLV) bool { return same(x, t) }) {
+			if slices.Contains([]uint16{lsTLVAdjSID, lsTLVLANAdjSID, lsTLVEndX, lsTLVLANEndXISIS}, t.T) && !slices.ContainsFunc(o.attr, func(x lsTLV) bool { return same(x, t) }) {
 				o.attr = append(o.attr, t)
 			}
 		}

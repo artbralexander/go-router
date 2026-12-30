@@ -99,6 +99,15 @@ wait_for 60 "added back: ce Full in vrf red" sh -c 'docker exec ivrf-go bgproute
 wait_for 30 "added back: 10.89.9.3 in vrf red again" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.9.3 | grep -q eth1'
 check "added back: still not in the default table" sh -c '! docker exec ivrf-go ip route show 10.89.9.3 | grep -q via'
 
+echo "== a virtual link in the vrf =="
+docker exec ivrf-ce vtysh -c "configure terminal" -c "interface eth0" -c "ip ospf area 0.0.0.1" -c "router ospf" -c "area 0.0.0.1 virtual-link 10.88.0.11" -c "area 0.0.0.1 virtual-link 10.88.0.11 hello-interval 2 dead-interval 8" >/dev/null 2>&1
+docker exec ivrf-go bgprouter cli -c "configure terminal" -c "interface eth1" -c "ip ospf 2 area 0.0.0.1" -c "router ospf 2 vrf red" \
+	-c "area 1 virtual-link 10.88.0.3" -c "area 1 virtual-link 10.88.0.3 hello-interval 2 dead-interval 8" -c "end" >/dev/null 2>&1
+wait_for 90 "show ip ospf vrf red virtual-links: Full" sh -c 'docker exec ivrf-go bgprouter cli -c "show ip ospf vrf red virtual-links" | grep -qi full'
+wait_for 30 "FRR ce: the virtual link is Full" sh -c 'docker exec ivrf-ce vtysh -c "show ip ospf neighbor" | grep -q "10.88.0.11 .*Full.*VLINK"'
+wait_for 30 "ce's network of area 0 in vrf red" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.9.3 | grep -q "dev eth1"'
+check "and in no other table" sh -c '! docker exec ivrf-go ip route show 10.89.9.3 | grep -q via'
+
 check "go-router log: no route the kernel refused, no error" sh -c '! docker logs ivrf-go 2>&1 | grep -iE "fib install failed|invalid gateway|level=ERROR"'
 check "FRR logs: no crash" sh -c '! docker logs ivrf-core 2>&1 | grep -iE "crashed|assert|SIGSEGV" && ! docker logs ivrf-ce 2>&1 | grep -iE "crashed|assert|SIGSEGV"'
 echo; echo "passed: $pass  failed: $fail"

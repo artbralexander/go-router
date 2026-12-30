@@ -55,10 +55,11 @@ type OSPF2Options struct {
 
 // OSPF2IfaceOpts are the interface settings of this file.
 type OSPF2IfaceOpts struct {
-	PrefixSuppression *bool `json:"prefix_suppression,omitempty"` // nil: as the router says
-	DatabaseFilter    bool  `json:"database_filter_all_out,omitempty"`
-	TTLHops           *int  `json:"ttl_security_hops,omitempty"` // nil: as the router says; 0: disabled
-	Shutdown          bool  `json:"shutdown,omitempty"`
+	PrefixSuppression *bool           `json:"prefix_suppression,omitempty"` // nil: as the router says
+	DatabaseFilter    bool            `json:"database_filter_all_out,omitempty"`
+	TTLHops           *int            `json:"ttl_security_hops,omitempty"` // nil: as the router says; 0: disabled
+	Shutdown          bool            `json:"shutdown,omitempty"`
+	MultiAreas        []OSPFMultiArea `json:"multi_areas,omitempty"` // ospf_multiarea.go
 }
 
 // OSPFMaxLSA protects the router from a database that grows without bound. 0 is the
@@ -124,7 +125,7 @@ func (o *OSPF2IfaceOpts) validate(where string) error {
 	if h := o.TTLHops; h != nil && (*h < 0 || *h > 254) {
 		return fmt.Errorf("%s: ttl-security hops must be 1-254", where)
 	}
-	return nil
+	return o.validateMulti(where)
 }
 
 func (m *OSPFMaxMetric) validate() error {
@@ -157,6 +158,9 @@ func (o *OSPF) goodbye(i *ospfIface) {
 		off = off || ic.Shutdown && ic.Name == i.cfg.Name && (ic.Address == "" || ic.Address == i.cfg.Address)
 	}
 	if off {
+		for _, x := range i.multis {
+			o.sayGoodbye(x)
+		}
 		o.sayGoodbye(i) // igp_goodbye.go
 	}
 }
@@ -485,6 +489,7 @@ func maxMetricGrammar() *cliNode {
 // ---- grammar and rendering
 
 func (o *OSPF2IfaceOpts) lines() (out []string) {
+	out = o.multiLines()
 	if v := o.PrefixSuppression; v != nil && *v {
 		out = append(out, "prefix-suppression")
 	} else if v != nil {
@@ -660,7 +665,7 @@ func addOSPF2OptsGrammar(g map[string]*cliNode) {
 		o.TTLHops = &h
 	})
 	i := childNamed(childNamed(g[modeIf], "ip"), "ospf")
-	i.children = append(i.children,
+	i.children = append(i.children, multiAreaNode(),
 		kw("prefix-suppression", "Leave the prefixes of this interface out of the LSAs",
 			kw("disable", "Announce them, whatever the router configuration says").set(ifo(func(o *OSPF2IfaceOpts, _ []string) { o.PrefixSuppression = &no })).key(3)).
 			set(ifo(func(o *OSPF2IfaceOpts, _ []string) { o.PrefixSuppression = &yes })).key(3),

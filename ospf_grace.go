@@ -58,7 +58,22 @@ func graceReason(body []byte) uint8 {
 }
 
 // graceReceived handles a link-local opaque LSA from neighbor n. Caller holds mu.
+// The LSA is about the link, so about its adjacencies in all areas (ospf_multiarea.go):
+// the copy that comes over the second one is a duplicate, which nobody looks at.
 func (o *OSPF) graceReceived(n *ospfNbr, l *ospfLSA) {
+	o.graceFor(n, l)
+	p := n.ifc
+	if p.parent != nil {
+		p = p.parent
+	}
+	for _, i := range append([]*ospfIface{p}, p.multis...) {
+		if x := i.nbrs[n.addr]; x != nil && x != n && x.rid == n.rid {
+			o.graceFor(x, l)
+		}
+	}
+}
+
+func (o *OSPF) graceFor(n *ospfNbr, l *ospfLSA) {
 	if l.ID != graceOpaqueID || l.Adv != n.rid {
 		return
 	}

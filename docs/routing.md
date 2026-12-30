@@ -2173,7 +2173,7 @@ to what was advertised is sent.
   such routers have the same description and appear as one link, with the lowest metric.
 
 **Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
-router does not know are sent on unchanged, those for SRv6 among them. Between iBGP
+router does not know are sent on unchanged. Between iBGP
 neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
 the view of every producer). A next hop that this router sets is its address on the session.
 Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
@@ -2207,16 +2207,51 @@ attribute of the object it belongs to, with the flags of that protocol:
   `metric`: it says which SID the prefix has, not that it can be reached.
 - An OSPF LAN's prefix belongs to its pseudonode, so a SID that a router gives to such a prefix is not
   reported. Give SIDs to loopbacks.
-- Not reported: SIDs of OSPFv3 and SRv6, members of layer 2 bundles.
+- OSPFv3 says the same in its router information LSA and in extended LSAs (RFC 8666, RFC 8362), whether an
+  instance sends them beside the ordinary LSAs or `extended-lsa only`. `prefix_attributes` are its prefix options.
+- Not reported: members of layer 2 bundles.
 - FRR 10.7.1 reads and makes the global block (the first range) and one prefix SID per prefix, and ignores the
   rest.
+
+**SRv6** (RFC 9514), from IS-IS and OSPFv3:
+
+| Object or attribute | TLV | Contents |
+|---|---|---|
+| A SID that belongs to the router (End, End with micro-SIDs), an object of its own: `[S]`, type `srv6-sid` | NLRI type 6 | `srv6_endpoint_behavior` with the algorithm, `srv6_sid_structure`. In IS-IS with the topology of its locator |
+| Node: `srv6_capabilities`, `node_msd` | 1038, 266 | The O flag; how many segments the router handles |
+| Link: `srv6_endx_sid`, `srv6_lan_endx_sid` | 1106 to 1108 | The SIDs of the adjacency, with behavior, algorithm, weight, flags and structure |
+| Prefix: `srv6_locator` | 1162 | Algorithm, metric and flags of the locator |
+
+- A locator that the IGP also announces as an ordinary prefix is one object with a `metric` and
+  `srv6_locator`. Without `metric` it is only a locator, such as one of a flexible algorithm: packets reach it
+  only along that algorithm's paths.
+- What the IGPs themselves ignore is left out: a SID outside its locator, an adjacency's SID whose algorithm
+  has no locator, a locator with an unreachable metric.
+- SIDs of services (VRFs, EVPN) are in BGP's own routes and not here.
+- SIDs of BGP peers (`srv6_bgp_peer_node_sid`) are shown and passed on, but not made.
+
+**Flexible algorithms** (RFC 9351), from IS-IS, OSPFv2 and OSPFv3:
+
+| Attribute | TLV | Contents |
+|---|---|---|
+| Node: `flex_algorithm`, one per algorithm that the router defines | 1039 | Metric type, calculation type, priority, affinities as bit numbers, shared risk groups, the M flag |
+| Prefix: `flex_algorithm_metric` | 1044 | The prefix's metric in an algorithm |
+
+- Which algorithms a router takes part in is in `sr_algorithms`. Several routers may define one algorithm; the
+  controller picks the definition as the routers do (highest priority, then highest router or system ID).
+- A definition is reported as it was sent, also when this router does not support it. Parts that RFC 9351 has no
+  code for are listed as `parts that the producer does not know`: whoever computes paths must then not use the
+  definition.
+- The affinities and delays that a link has for flexible algorithms only (application-specific link attributes, RFC 9294)
+  are not reported yet. Those for traffic engineering are.
 
 **Not there:** link state in VPNs (SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
 extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
 egress peer engineering (RFC 9086).
 
 **In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
-interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing, and [bgp_ls.go](../bgp_ls.go) the
+interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing with MPLS, [bgp_ls_sr6.go](../bgp_ls_sr6.go) what OSPFv3 says about
+either kind, [bgp_ls_srv6.go](../bgp_ls_srv6.go) SRv6, [bgp_ls_flex.go](../bgp_ls_flex.go) flexible algorithms, and [bgp_ls.go](../bgp_ls.go) the
 producer. An IGP's lock is held only while its database is copied, never while BGP is called.
 
 ### BGP Monitoring Protocol

@@ -134,7 +134,8 @@ strongSwan, FreeRADIUS and Wireshark's decoders.
 Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet table (more than 1M routes).
 
 - **Address families:** IPv4 and IPv6 unicast, multicast and labeled unicast (RFC 8277),
-  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552), route
+  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552) with
+  segment routing, SRv6 and flexible algorithms (RFC 9085, 9514, 9351), route
   target constraints (RFC 4684), segment routing policies (RFC 9830)
 - **Sessions:** 4-byte AS numbers, peer groups, peer templates, dynamic neighbors
   (`bgp listen range`), [unnumbered sessions](docs/routing.md#bgp-unnumbered) by interface,
@@ -160,8 +161,8 @@ Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet tab
 Compared with FRR feature by feature in [docs/igp-parity.md](docs/igp-parity.md). OSPFv2, OSPFv3
 and IS-IS run in the default table and [in VRFs](docs/vrf-vpn.md#igp-instances-in-a-vrf).
 
-- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, summaries,
-  unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
+- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, [multi-area
+  adjacencies](docs/configuration.md#ospf-multi-area-adjacency) (RFC 5185), summaries, unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
   HMAC-SHA authentication with key chains, fast hellos, prefix suppression, `max-metric`,
   graceful restart (RFC 3623)
 - **[OSPFv3](docs/routing.md#ospfv3):** the same areas, virtual links and network types;

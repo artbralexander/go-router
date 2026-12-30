@@ -538,7 +538,7 @@ func writeShamLinks(w io.Writer, links []OSPFShamStatus, rs *OSPFShamRoutes) {
 // ---- OSPFv2
 
 // virtual reports an interface that is not a device of the kernel.
-func (i *ospfIface) virtual() bool { return i.virt != nil || i.sham != nil }
+func (i *ospfIface) virtual() bool { return i.virt != nil || i.sham != nil || i.parent != nil }
 
 // applyPE takes over the PE and sham link settings of the configuration. Caller holds o.mu.
 func (o *OSPF) applyPE() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sync"
@@ -1037,4 +1038,30 @@ func TestOSPFLinkDownBetweenAreas(t *testing.T) {
 	links.set(11, true)
 	r1.linkEvent(11, "r1-b", true)
 	settled()
+}
+
+// A restarting router waits for a lost multi-area adjacency until its neighbor is back, and no
+// longer: the link has the neighbor's address in the router LSA, not one of the interface.
+func TestLinkLostWithMultiArea(t *testing.T) {
+	o := &OSPF{log: slog.New(slog.DiscardHandler)}
+	n := &ospfNbr{rid: 2, addr: netip.MustParseAddr("10.0.1.2")}
+	i := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Index: 3, Addr: netip.MustParseAddr("10.0.1.1")}, nbrs: map[netip.Addr]*ospfNbr{}}
+	x := &ospfIface{ifc: i.ifc, parent: i, nbrs: map[netip.Addr]*ospfNbr{n.addr: n}}
+	i.multis = []*ospfIface{x}
+	o.linkLost(i) // both links of the old router LSA are lost
+	now := time.Now()
+	if !o.grLinkWaits(now) || o.grLinkWaits(now.Add(grLinkWait)) {
+		t.Fatal("the lost links are not waited for, or for too long")
+	}
+	o.ifaces = []*ospfIface{i} // the interface is back, the multi-area neighbor is not
+	if lost, wait := o.grLinkGone(addrToU32(i.ifc.Addr), now); lost || wait {
+		t.Error("the interface is back and still counts as lost")
+	}
+	if !o.grLinkWaits(now) {
+		t.Error("the multi-area adjacency is not waited for")
+	}
+	o.ifaces = []*ospfIface{i, x}
+	if o.grLinkWaits(now) {
+		t.Error("everything is back, and the restart still waits")
+	}
 }

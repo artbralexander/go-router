@@ -50,15 +50,21 @@ func (o *OSPF) vlPeerAddr(transit, peer uint32) netip.Addr {
 		return netip.Addr{}
 	}
 	_, links := decodeRouterLSA(l.body())
+	var other netip.Addr // with prefix suppression an address has no stub link
 	for _, lk := range links {
 		if lk.Type != linkP2P && lk.Type != linkTransit {
 			continue
 		}
-		if a := u32ToAddr(lk.Data); o.lookupTable(o.table, a) != nil {
+		a := u32ToAddr(lk.Data)
+		if o.lookupTable(o.table, a) == nil {
+			continue
+		}
+		if lk.Type == linkTransit || lineAddr(links, lk.Data) {
 			return a
 		}
+		other = a
 	}
-	return netip.Addr{}
+	return other
 }
 
 // refreshVLinks brings the virtual links in line with the transit-area trees.

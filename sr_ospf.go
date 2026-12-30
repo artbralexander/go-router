@@ -96,7 +96,7 @@ type ospfOwnSID struct {
 func (i *ospfIface) srPrefixes(o *OSPF) []netip.Prefix {
 	var out []netip.Prefix
 	switch {
-	case i.virt != nil || i.sham != nil:
+	case i.virtual():
 		return nil
 	case i.p2mp:
 		out = append(out, netip.PrefixFrom(i.ifc.Addr, 32))
@@ -214,7 +214,7 @@ func (o *OSPF) srPrefixLSAs(ps *srParams, add func(sc ospfSRScope, x ospfExtPref
 // links; on a LAN also the neighbors that stay in 2-Way.
 func (o *OSPF) srNbrs(f func(i *ospfIface, n *ospfNbr)) {
 	for _, i := range o.ifaces {
-		if i.passive || i.virt != nil || i.sham != nil {
+		if i.passive || i.virtual() {
 			continue
 		}
 		for _, a := range slices.SortedFunc(maps.Keys(i.nbrs), netip.Addr.Compare) {
@@ -766,7 +766,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 		own(x.p, x.sid, x.ok)
 	}
 	for _, i := range o.ifaces {
-		if i.passive || i.virt != nil || i.sham != nil {
+		if i.passive || i.virtual() {
 			continue
 		}
 		v.Ifaces = append(v.Ifaces, i.ifc.Name)

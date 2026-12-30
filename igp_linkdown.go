@@ -218,6 +218,12 @@ func (o *OSPF) linkLost(i *ospfIface) {
 	if !i.passive {
 		o.carrier.lose(i.linkData())
 	}
+	for _, x := range i.multis { // ospf_multiarea.go
+		for _, n := range x.nbrs {
+			o.carrier.lose(x.p2pData(n))
+			o.exitHelper(n, "interface down")
+		}
+	}
 	delete(o.ldps.since, i.ifc.Name) // the LDP holddown starts again with the link
 	for _, n := range i.nbrs {
 		o.exitHelper(n, "interface down")
@@ -383,7 +389,17 @@ func (i *ospfIface) linkData() uint32 {
 // grLinkGone tells a restarting router about a link of its old router LSA whose interface
 // was lost during the restart: gone means that there is nothing to wait for any more.
 func (o *OSPF) grLinkGone(data uint32, now time.Time) (lost, wait bool) {
-	if slices.ContainsFunc(o.ifaces, func(i *ospfIface) bool { return !i.virtual() && i.linkData() == data }) {
+	if slices.ContainsFunc(o.ifaces, func(i *ospfIface) bool {
+		if i.parent != nil { // a multi-area adjacency is back with its neighbor
+			for _, n := range i.nbrs {
+				if i.p2pData(n) == data {
+					return true
+				}
+			}
+			return false
+		}
+		return !i.virtual() && i.linkData() == data
+	}) {
 		return false, false
 	}
 	return o.carrier.gone(data, now)

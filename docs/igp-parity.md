@@ -71,7 +71,7 @@ have unit tests only.
 | Prefix suppression | `ip ospf prefix-suppression` | the same, `disable`, and for the whole router | yes (more than FRR) |
 | Neighbor filter | `ip ospf neighbor-filter` | - | no: use an access list or keys |
 | TTL security, LSAs kept from a neighbor, `max-lsa`, `redistribute maximum-prefix`, `shutdown` | - | as on IOS | more than FRR |
-| Multi-area adjacency (RFC 5185) | - | - | no: IOS has `ip ospf multi-area` |
+| Multi-area adjacency (RFC 5185) | - | `ip ospf multi-area A [cost N]`, as on IOS | more than FRR |
 | Authentication per interface | simple, MD5, `key-chain` | the same, `authentication null`, several MD5 keys with the IOS key change | yes |
 | Authentication per area | `area A authentication [message-digest]` | the same | yes |
 | Stub, totally stubby, NSSA, totally NSSA | `area A stub\|nssa [no-summary]` | the same | yes |
@@ -80,7 +80,7 @@ have unit tests only.
 | Area ranges | `area A range P [cost\|not-advertise\|substitute]` | the same; the discard route is opt-in | yes |
 | Summarising externals | `summary-address P [tag\|no-advertise]`, `aggregation timer` | `summary-address P [tag\|not-advertise]` | partial: no `aggregation timer` |
 | Inter-area filters | `filter-list prefix`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
-| Virtual links | `area A virtual-link R` with timers and authentication | the same, with key chains | partial: default instance only |
+| Virtual links | `area A virtual-link R` with timers and authentication | the same, with key chains, in VRFs too | yes |
 | ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | the same without `shortcut` | partial |
 | RFC 1583 preference | `ospf rfc1583compatibility` | `compatible rfc1583`, on by default as on IOS; `no` gives the RFC 2328 rules (FRR's default). Range costs stay the highest in both | yes |
 | Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`; `default-metric N` and `distribute-list prefix NAME in\|out` as on IOS |

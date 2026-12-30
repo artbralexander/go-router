@@ -18,8 +18,9 @@ FRR = {"nodeName": "name", "isisAreaId": "isis_area", "routerIdLocal": "local_ro
        "srCapabilities": "sr_capabilities", "prefixSid": "prefix_sid"}
 
 
-def table(path):
-    """{NLRI text without the length: {attribute: value}} of the best paths"""
+def table(path, every=False):
+    """{NLRI text without the length: {attribute: value}} of the best paths. An attribute that is
+    there several times has its first value, as in FRR, or with every all of them."""
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     out = {}
@@ -27,7 +28,9 @@ def table(path):
         for r in d["routes"]:
             if r.get("best"):
                 attr = out[re.sub(r"/\d+$", "", r["prefix"])] = {}
-                for a in r.get("attributes") or []:  # of several SIDs FRR keeps the first one
+                for a in r.get("attributes") or []:
+                    if every and a["name"] in attr:
+                        attr[a["name"]] += " %s=%s" % (a["name"], a["value"])
                     attr.setdefault(a["name"], a["value"])
         return out
     for key, paths in d.get("routes", {}).items():
@@ -53,6 +56,7 @@ def frr_nlri(text, nlri):
     text = re.sub(r"\[N(\[[^\[\]]*\])+\]", lambda m: node(m, "local"), text)
     text = re.sub(r"\[R(\[[^\[\]]*\])+\]", lambda m: node(m, "remote"), text)
     text = re.sub(r"\[l(\d+)/(\d+)\]", r"[l\1.\2]", text)
+    text = text.replace("[S[sd", "[S[s")  # FRR's letters for a SID
     typ = nlri.get("prefixDescriptors", {}).get("ospfRouteType")
     if typ is not None:
         text = text.replace("[P[", "[P[o0x%02x][" % (ROUTE_TYPE.index(typ) + 1))
@@ -106,7 +110,7 @@ def main(cmd, *a):
     if cmd == "same":
         return compare(instance(table(a[0]), a[2]), instance(table(a[1]), a[2]))
     if cmd == "list":
-        for k, v in sorted(instance(table(a[0]), a[1]).items()):
+        for k, v in sorted(instance(table(a[0], True), a[1]).items()):
             print(k, " ".join("%s=%s" % x for x in v.items()))
         return True
     if cmd == "own":

@@ -42,12 +42,12 @@ type LSField struct {
 // LSRoute is one path of the link-state table.
 type LSRoute struct {
 	BGPRouteStatus
-	NLRIType    string        `json:"nlri_type"` // node, link, ipv4-prefix, ipv6-prefix or a number
+	NLRIType    string        `json:"nlri_type"` // node, link, ipv4-prefix, ipv6-prefix, srv6-sid or a number
 	Protocol    string        `json:"protocol,omitempty"`
 	InstanceID  uint64        `json:"instance_id,string"`
 	Local       *LSNodeStatus `json:"local,omitempty"`
 	Remote      *LSNodeStatus `json:"remote,omitempty"`
-	Descriptors []LSField     `json:"descriptors,omitempty"` // of the link or the prefix
+	Descriptors []LSField     `json:"descriptors,omitempty"` // of the link, the prefix or the SID
 	Attributes  []LSField     `json:"attributes,omitempty"`  // the BGP-LS attribute
 }
 
@@ -57,7 +57,7 @@ type LSStatus struct {
 	Routes  []LSRoute  `json:"routes"`
 }
 
-var lsTypeNames = map[uint16]string{lsNode: "node", lsLink: "link", lsPrefix4: "ipv4-prefix", lsPrefix6: "ipv6-prefix"}
+var lsTypeNames = map[uint16]string{lsNode: "node", lsLink: "link", lsPrefix4: "ipv4-prefix", lsPrefix6: "ipv6-prefix", lsSID: "srv6-sid"}
 
 var lsProtos = map[uint8]struct{ name, short string }{
 	lsProtoISIS1: {"isis-level-1", "L1"}, lsProtoISIS2: {"isis-level-2", "L2"}, lsProtoOSPF: {"ospf", "O"},
@@ -162,8 +162,8 @@ func (n *LSNodeStatus) key(letter string) string {
 	return b.String()
 }
 
-// lsKeyString is the NLRI as text: [V] node, [E] link, [T] prefix; [u] what this router
-// does not know. It is unique, so that it can stand for the route.
+// lsKeyString is the NLRI as text: [V] node, [E] link, [T] prefix, [S] SRv6 SID; [u] what
+// this router does not know. It is unique, so that it can stand for the route.
 func lsKeyString(n nlri) string {
 	p := parseLSKey(n)
 	bits := len(n.EVPN) * 8
@@ -171,7 +171,7 @@ func lsKeyString(n nlri) string {
 		return fmt.Sprintf("[u%d][0x%x]/%d", p.typ, p.raw, bits)
 	}
 	var b strings.Builder
-	b.WriteString("[" + map[uint16]string{lsNode: "V", lsLink: "E", lsPrefix4: "T", lsPrefix6: "T"}[p.typ] + "]")
+	b.WriteString("[" + map[uint16]string{lsNode: "V", lsLink: "E", lsPrefix4: "T", lsPrefix6: "T", lsSID: "S"}[p.typ] + "]")
 	if x, ok := lsProtos[p.proto]; ok {
 		b.WriteString("[" + x.short + "]")
 	} else {
@@ -181,10 +181,10 @@ func lsKeyString(n nlri) string {
 	b.WriteString(p.local.key("N"))
 	b.WriteString(p.remote.key("R"))
 	if p.typ != lsNode {
-		b.WriteString("[" + map[uint16]string{lsLink: "L", lsPrefix4: "P", lsPrefix6: "P"}[p.typ])
+		b.WriteString("[" + map[uint16]string{lsLink: "L", lsPrefix4: "P", lsPrefix6: "P", lsSID: "S"}[p.typ])
 	}
 	for _, t := range p.desc {
-		letter := map[uint16]string{lsTLVLinkIDs: "l", lsTLVIf4: "i", lsTLVIf6: "i", lsTLVNbr4: "n", lsTLVNbr6: "n", lsTLVMTID: "t", lsTLVRouteType: "o", lsTLVReach: "p"}[t.T]
+		letter := map[uint16]string{lsTLVLinkIDs: "l", lsTLVIf4: "i", lsTLVIf6: "i", lsTLVNbr4: "n", lsTLVNbr6: "n", lsTLVMTID: "t", lsTLVRouteType: "o", lsTLVReach: "p", lsTLVSID: "s"}[t.T]
 		v, ok := lsValue(t.T, t.V, p.typ == lsPrefix6)
 		switch {
 		case letter == "" || !ok:
@@ -258,7 +258,7 @@ func lsValue(t uint16, v []byte, v6 bool) (string, bool) {
 		return size(8, func(b []byte) string { return u32(b[:4]) + "." + u32(b[4:]) })
 	case lsTLVIf4, lsTLVNbr4, lsTLVLocalID4, lsTLVRemoteID4:
 		return size(4, addr)
-	case lsTLVIf6, lsTLVNbr6, lsTLVLocalID6, lsTLVRemoteID6:
+	case lsTLVIf6, lsTLVNbr6, lsTLVLocalID6, lsTLVRemoteID6, lsTLVSID:
 		return size(16, addr)
 	case lsTLVMTID:
 		return list(2, func(b []byte) string { return strconv.Itoa(int(binary.BigEndian.Uint16(b) & 0x0fff)) })
@@ -370,10 +370,10 @@ func lsRoute(n nlri, st BGPRouteStatus, attr []byte) LSRoute {
 // are not empty.
 func (b *BGP) LinkState(q url.Values) ([]LSRoute, error) {
 	typ, proto := q.Get("type"), q.Get("protocol")
-	types := map[string][]uint16{"": nil, "node": {lsNode}, "link": {lsLink}, "prefix": {lsPrefix4, lsPrefix6}, "ipv4-prefix": {lsPrefix4}, "ipv6-prefix": {lsPrefix6}}
+	types := map[string][]uint16{"": nil, "node": {lsNode}, "link": {lsLink}, "prefix": {lsPrefix4, lsPrefix6}, "ipv4-prefix": {lsPrefix4}, "ipv6-prefix": {lsPrefix6}, "srv6-sid": {lsSID}}
 	want, ok := types[typ]
 	if !ok {
-		return nil, fmt.Errorf("type must be node, link, prefix, ipv4-prefix or ipv6-prefix")
+		return nil, fmt.Errorf("type must be node, link, prefix, ipv4-prefix, ipv6-prefix or srv6-sid")
 	}
 	type path struct {
 		n    nlri

@@ -130,7 +130,9 @@ type ospfIface struct {
 	ar      *ospfArea
 	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
 	sham    *shamLink   // set on a sham link (ospf_sham.go)
-	virt    *ospfVLink  // set on a virtual link: a backbone interface that runs over the transit area
+	parent  *ospfIface  // set on a multi-area adjacency: the interface it uses (ospf_multiarea.go)
+	multis  []*ospfIface
+	virt    *ospfVLink // set on a virtual link: a backbone interface that runs over the transit area
 	// point-to-multipoint and non-broadcast networks (ospf_p2mp.go)
 	p2mp, nbma     bool
 	polls, replied map[netip.Addr]time.Time
@@ -278,6 +280,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 // detach removes an interface that went away or changed under us.
 func (o *OSPF) detach(i *ospfIface) {
 	i.stopped.Store(true)
+	o.dropMultis(i)
 	if i.conn != nil {
 		lateClose(i.conn)
 	}
@@ -347,6 +350,7 @@ func (o *OSPF) watchIfaces() {
 			continue
 		}
 		o.attach(i, i.area)
+		o.syncMulti(i)
 		o.dirty = true
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
@@ -370,6 +374,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 			continue
 		}
 		o.attach(i, i.area)
+		o.syncMulti(i)
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.dirty = true
@@ -452,6 +457,9 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 			return
 		}
 		conn, dst = v.out.conn, v.peerAddr
+	}
+	if i.parent != nil {
+		conn, dst = i.parent.conn, i.multiDst(dst)
 	}
 	if conn == nil {
 		return
@@ -631,6 +639,11 @@ func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 
 func (o *OSPF) receive(p ospfRx) {
 	i := p.ifc
+	if len(p.data) >= 12 && len(i.multis) > 0 {
+		if x := i.multiFor(binary.BigEndian.Uint32(p.data[8:12]), p.src); x != nil {
+			p.ifc, i = x, x
+		}
+	}
 	if len(p.data) >= 12 && i.virt == nil && binary.BigEndian.Uint32(p.data[8:12]) == 0 && i.area != 0 {
 		// a backbone packet that arrived through a transit area: it belongs to a virtual link
 		vi := o.vlinkFrom(p.src, binary.BigEndian.Uint32(p.data[4:8]))
@@ -1475,16 +1488,12 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				}
 			}
 		case i.p2p:
-			data := addrToU32(i.ifc.Addr)
-			if i.unnum {
-				data = uint32(i.ifc.Index) // RFC 2328 12.4.1.1: an unnumbered link's MIB-II ifIndex
-			}
 			for _, n := range i.nbrs {
 				if n.full() {
-					links = append(links, routerLink{ID: n.rid, Data: data, Type: linkP2P, Metric: i.cost})
+					links = append(links, routerLink{ID: n.rid, Data: i.p2pData(n), Type: linkP2P, Metric: i.cost})
 				}
 			}
-			if !i.unnum && !o.suppressed(i) { // an unnumbered link has no subnet to advertise
+			if !i.unnum && i.parent == nil && !o.suppressed(i) { // an unnumbered link has no subnet to advertise
 				links = append(links, stub)
 			}
 		default:
@@ -1598,7 +1607,7 @@ func (o *OSPF) originateAll() {
 func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	var fwd uint32
 	for _, i := range a.ifaces {
-		if (!i.passive || i.ifc.Loop) && i.sham == nil && !o.suppressed(i) { // the others need a route to it
+		if (!i.passive || i.ifc.Loop) && i.sham == nil && i.parent == nil && !o.suppressed(i) { // the others need a route to it
 			fwd = addrToU32(i.ifc.Addr)
 			break
 		}
