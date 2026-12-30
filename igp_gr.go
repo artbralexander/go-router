@@ -437,6 +437,13 @@ func igpGRDefer(f func()) bool {
 	return true
 }
 
+// igpRestarting reports whether an IGP is restarting.
+func igpRestarting() bool {
+	igpRestartsMu.Lock()
+	defer igpRestartsMu.Unlock()
+	return igpRestarts > 0
+}
+
 // ---- grace LSA bodies (RFC 3623 appendix A; RFC 5187 uses the same TLVs)
 
 const (
@@ -625,12 +632,12 @@ func (g *igpGR) status(cfg *OSPFGRConfig, helperDisabled bool, helping int) *IGP
 
 // igpGracefulStop floods the grace LSAs of each IGP that restarts gracefully and
 // writes its marker, before the router is taken down (main.go).
-func (r *Router) igpGracefulStop(c *Config, api string, reload bool) {
+func (r *Router) igpGracefulStop(c *Config, api string, liveStop bool) {
 	reason := uint8(graceReasonRestart)
 	now := time.Now()
 	var wg sync.WaitGroup
 	stop := func(proto string, gr *OSPFGRConfig, send func(time.Duration, uint8, time.Duration) int) {
-		if !gr.restart() || send == nil {
+		if !gr.restart() && !liveStop || send == nil {
 			return
 		}
 		wg.Add(1)
@@ -654,7 +661,6 @@ func (r *Router) igpGracefulStop(c *Config, api string, reload bool) {
 		stop("isis", c.ISIS.GR, r.isis.graceStop)
 	}
 	wg.Wait()
-	_ = reload
 	slog.Info("graceful stop: IGP routes stay in the kernel", "ospf", c.OSPF != nil && c.OSPF.GR.restart(),
 		"ospf6", c.OSPF6 != nil && c.OSPF6.GR.restart(), "isis", c.ISIS != nil && c.ISIS.GR.restart())
 }

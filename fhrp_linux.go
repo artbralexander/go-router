@@ -43,6 +43,9 @@ type fhrpLink struct {
 	vmac       uint32 // tc filter handle: the parent takes frames for mac too (fhrp_vmac.go)
 	taken      bool   // the vmac filter is attached
 	quieted    bool
+
+	key  string // in live_hold.go
+	live bool   // the addresses were held before a live upgrade
 }
 
 // fhrpSocket opens a packet socket on dev with a filter and multicast memberships.
@@ -123,6 +126,7 @@ func (l *fhrpLink) quiet(on bool) {
 
 // release removes the addresses (and the macvlan).
 func (l *fhrpLink) release() error {
+	liveDropGateway(l.key)
 	fhrpNoteMAC(l.parent.Name, l.mac, l.v6, nil, false)
 	if l.macvlan {
 		if l.index == 0 {
@@ -166,6 +170,17 @@ func (l *fhrpLink) release() error {
 	return nil
 }
 
+// adopt finds the macvlan that the process before a live upgrade made.
+func (l *fhrpLink) adopt() bool {
+	dev, err := net.InterfaceByName(l.name)
+	if !l.live || err != nil || dev.HardwareAddr.String() != l.mac.String() || ifaceMaster(l.name) != l.vrf ||
+		readTrimmed("/sys/class/net/"+l.name+"/ifalias") != vrrpAlias {
+		return false
+	}
+	l.index = dev.Index
+	return true
+}
+
 func (l *fhrpLink) removeAddr(a netip.Addr) error {
 	if addrPresent(l.name, a) {
 		if err := vrrpIP("addr", "del", prefixOf(a), "dev", l.name); err != nil {
@@ -196,7 +211,9 @@ func (l *fhrpLink) moved(old []netip.Addr) error {
 
 // claim installs the addresses and announces them.
 func (l *fhrpLink) claim() error {
-	if l.macvlan {
+	if l.macvlan && l.adopt() {
+		l.quiet(true)
+	} else if l.macvlan {
 		l.quiet(true)
 		if err := vrrpIP("link", "add", "link", l.parent.Name, "name", l.name, "address", l.mac.String(), "type", "macvlan", "mode", "private"); err != nil {
 			return err
@@ -254,6 +271,11 @@ func (l *fhrpLink) claim() error {
 		}
 	}
 	l.held = true
+	kept := liveGateway{Key: l.key, Dev: l.name, FD: -1}
+	if l.taken {
+		kept.FD = l.tx
+	}
+	liveHoldGateway(kept)
 	fhrpNoteMAC(l.parent.Name, l.mac, l.v6, slices.Concat(l.ips, l.answer), true)
 	l.garps = 3
 	return l.announce()

@@ -149,7 +149,7 @@ func decodeOSPF6EndX(t uint16, v []byte) (s isisSID, ok bool) {
 	if t != e6SubEndX && t != e6SubLANEndX || len(v) < n {
 		return s, false
 	}
-	s.Behavior, s.Algo, s.Weight = binary.BigEndian.Uint16(v), v[4], v[5]
+	s.Behavior, s.flags, s.Algo, s.Weight = binary.BigEndian.Uint16(v), v[2], v[4], v[5]
 	if n == 12 {
 		s.Neighbor = u32ToAddr(binary.BigEndian.Uint32(v[8:])).String()
 	}
@@ -178,7 +178,7 @@ func decodeOSPF6LocatorTLV(v []byte) (l ospf6Locator, ok bool) {
 			if len(x.v) < 4 {
 				continue
 			}
-			s := isisSID{Behavior: binary.BigEndian.Uint16(x.v[2:])}
+			s := isisSID{Behavior: binary.BigEndian.Uint16(x.v[2:]), flags: x.v[0]}
 			// a SID outside its locator is ignored, and the second of two that are equal
 			if parseSID6(x.v[4:], locTLVStruct, &s) && l.Prefix.Contains(s.SID) &&
 				!slices.ContainsFunc(l.SIDs, func(o isisSID) bool { return o.SID == s.SID }) {

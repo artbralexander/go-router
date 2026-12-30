@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -101,9 +102,15 @@ func msdpPeers(addrs ...string) *MSDPConfig {
 // Two domains with an RP each: the source registers with R1, the receiver asks R2.
 func TestMSDPTwoDomains(t *testing.T) {
 	t.Parallel()
+	// A source lives for 2.5 seconds and is announced every second, and a session ends after
+	// 3 seconds without a message.
+	steady(t, msdpHold, time.Second, func() error { return msdpTwoDomains(t) })
+}
+
+func msdpTwoDomains(t *testing.T) error {
 	l := newPIMLab(t)
 	a, b := PIMConfig{RPs: []PIMRPConf{{Address: "10.12.0.1"}}}, PIMConfig{RPs: []PIMRPConf{{Address: "10.12.0.2"}}}
-	r0 := l.router("R0", "10.0.0.1", a, []pimRoute{pfxRoute("0.0.0.0/0", "10.1.0.1", "R0-b")},
+	l.router("R0", "10.0.0.1", a, []pimRoute{pfxRoute("0.0.0.0/0", "10.1.0.1", "R0-b")},
 		pimLabIf{seg: "src", addr: "10.0.0.1/24"}, pimLabIf{seg: "l01", addr: "10.1.0.9/24"})
 	r1 := l.router("R1", "1.1.1.1", a, []pimRoute{pfxRoute("10.0.0.0/24", "10.1.0.9", "R1-a"), pfxRoute("10.23.0.0/24", "10.12.0.2", "R1-b"), pfxRoute("10.3.0.0/24", "10.12.0.2", "R1-b")},
 		pimLabIf{seg: "l01", addr: "10.1.0.1/24"}, pimLabIf{seg: "l12", addr: "10.12.0.1/24"})
@@ -112,55 +119,65 @@ func TestMSDPTwoDomains(t *testing.T) {
 	l.router("R3", "3.3.3.3", b, []pimRoute{pfxRoute("0.0.0.0/0", "10.23.0.2", "R3-a")},
 		pimLabIf{seg: "l23", addr: "10.23.0.3/24"}, pimLabIf{seg: "rcv", addr: "10.3.0.3/24"})
 	w := &msdpWire{ln: map[netip.Addr]*wireListener{}}
-	conf := func(r *pimLabRouter, m *MSDPConfig) {
+	conf := func(r *pimLabRouter, m *MSDPConfig) error {
 		r.pim.mu.Lock()
 		r.pim.msdp.net = wireEnd{w, r.ifs[map[string]string{"R1": "R1-b", "R2": "R2-a"}[r.name]].Addr}
 		c := *r.pim.cfg
 		r.pim.mu.Unlock()
 		c.MSDP = m
-		if err := r.pim.Reconfigure(&c, r.pim.rid); err != nil {
-			t.Fatal(err)
-		}
+		return r.pim.Reconfigure(&c, r.pim.rid)
 	}
 	h := l.host("rcv", "10.3.0.100")
 	h.join("239.1.1.1", false)
 	l.stream("src", "10.0.0.100", "239.1.1.1")
-	waitFor(t, 10*time.Second, "the source at R1", func() bool { return r1.status().RegisterRx > 0 })
-	if h.got("10.0.0.100", "239.1.1.1") > 0 {
-		t.Fatal("traffic without MSDP: the domains are not apart")
+	if err := within(10*time.Second, "the source at R1", func() bool { return r1.status().RegisterRx > 0 }); err != nil {
+		return err
 	}
-	conf(r1, msdpPeers("10.12.0.2"))
-	conf(r2, msdpPeers("10.12.0.1"))
-	waitFor(t, 15*time.Second, "traffic from the other domain", func() bool { return h.got("10.0.0.100", "239.1.1.1") > 5 })
+	if h.got("10.0.0.100", "239.1.1.1") > 0 {
+		return errors.New("traffic without MSDP: the domains are not apart")
+	}
+	if err := errors.Join(conf(r1, msdpPeers("10.12.0.2")), conf(r2, msdpPeers("10.12.0.1"))); err != nil {
+		return err
+	}
+	if err := within(15*time.Second, "traffic from the other domain", func() bool { return h.got("10.0.0.100", "239.1.1.1") > 5 }); err != nil {
+		return err
+	}
 	st := r2.pim.msdpStatus()
 	if len(st.Sources) != 1 || st.Sources[0].RP != "10.12.0.1" || !st.Sources[0].Joined || st.Peers[0].State != "Up" || st.Peers[0].Sources != 1 {
-		t.Errorf("status of R2: %+v", st)
+		return fmt.Errorf("status of R2: %+v", st)
 	}
 	if st := r1.pim.msdpStatus(); len(st.Sources) != 1 || !st.Sources[0].Local {
-		t.Errorf("status of R1: %+v", st)
+		return fmt.Errorf("status of R1: %+v", st)
 	}
 	// longer than an announcement lives without refresh
 	time.Sleep(msdpSAState + time.Second)
 	if st := r2.pim.msdpStatus(); len(st.Sources) != 1 {
-		t.Errorf("the source ran out although it still sends: %+v", st)
+		return fmt.Errorf("the source ran out although it still sends: %+v", st)
 	}
 	// a session that ends comes back
 	if _, err := r2.pim.msdpClear(ip("10.12.0.1"), false); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	waitFor(t, 10*time.Second, "the session again", func() bool {
+	if err := within(10*time.Second, "the session again", func() bool {
 		p := r2.pim.msdpStatus().Peers[0]
 		return p.State == "Up" && p.Resets == 1
-	})
-	conf(r1, nil)
-	waitFor(t, 10*time.Second, "the source to run out at R2", func() bool { return len(r2.pim.msdpStatus().Sources) == 0 })
-	conf(r2, nil)
-	waitFor(t, 5*time.Second, "no listener without peers", func() bool {
+	}); err != nil {
+		return err
+	}
+	if err := conf(r1, nil); err != nil {
+		return err
+	}
+	if err := within(10*time.Second, "the source to run out at R2", func() bool { return len(r2.pim.msdpStatus().Sources) == 0 }); err != nil {
+		return err
+	}
+	if err := conf(r2, nil); err != nil {
+		return err
+	}
+	return within(5*time.Second, "no listener without peers", func() bool {
 		r2.pim.mu.Lock()
 		defer r2.pim.mu.Unlock()
 		return r2.pim.msdp.ln == nil
 	})
-	_ = r0
 }
 
 // The rules that keep SA messages from looping, filters and limits, without sessions.

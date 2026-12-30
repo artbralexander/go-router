@@ -128,11 +128,6 @@ func (c *Config) validateVRFIGPs() error {
 			if o.GR.restart() {
 				return check(fmt.Errorf("ospf: graceful restart (restarting side) runs in the default instance only; the helper side works in a vrf"))
 			}
-			for _, a := range o.Areas {
-				if len(a.VirtualLinks) > 0 {
-					return check(fmt.Errorf("ospf: virtual links run in the default instance only"))
-				}
-			}
 			for _, ic := range o.Interfaces {
 				if err := c.checkIGPIface("ospf", in.VRF, ic.Name, ic.Address); err != nil {
 					return check(err)

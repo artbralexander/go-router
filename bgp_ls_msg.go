@@ -15,6 +15,8 @@ package main
 // more. What the TLVs mean is only of interest to the show commands and the API
 // (bgp_ls_show.go) and to the producer (bgp_ls_ospf.go, bgp_ls_ospf6.go, bgp_ls_isis.go).
 //
+// SRv6 SIDs, NLRI type 6 (RFC 9514), are in bgp_ls_srv6.go.
+//
 // SAFI 72, link state in VPNs, is not supported.
 
 import (
@@ -170,7 +172,7 @@ func compareLSTLV(a, b lsTLV) int {
 // checkLSNLRI validates the value of an NLRI of type typ as section 8.2.2 asks. An
 // error means that this NLRI is discarded; the rest of the message is still good.
 func checkLSNLRI(typ uint16, b []byte) error {
-	if typ < lsNode || typ > lsPrefix6 {
+	if (typ < lsNode || typ > lsPrefix6) && typ != lsSID {
 		return nil // an opaque object: kept and passed on (section 5.2)
 	}
 	if len(b) < 9 {

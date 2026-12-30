@@ -1,7 +1,7 @@
 #!/bin/bash
 # The options of ospf2_opts.go against FRR in real kernels: prefix suppression, max-metric
 # options, the cost of a range, RFC 1583 path preference, a key chain on a virtual link, limits, TTL security (with a
-# second bgprouter: FRR has none for OSPF), database filter and shutdown.
+# second bgprouter: FRR has none for OSPF), database filter, shutdown and multi-area adjacencies.
 #
 #   fa (FRR) --area 0, broadcast-- go --area 1, broadcast-- fd (FRR, DR, area 3 behind it)
 #                                  |
@@ -156,6 +156,33 @@ frrconf fa "router ospf" "no ospf rfc1583compatibility" >/dev/null
 wait_for 30 "FRR fa without: the same" favia 10.76.9.2
 conf go "router ospf 1" "compatible rfc1583" >/dev/null
 wait_for 30 "go: and back" govia 10.76.1.3
+
+echo "== multi-area adjacency =="
+# gb is in area 0 only: without an adjacency in area 1 it has the networks of area 1 from go's
+# summaries, with one from the routers of the area.
+gbintra() { gb "show ip ospf database router" | grep -A200 "(Area 0.0.0.1)" | grep "10.76.0.5"; }
+nbrs() { go "show ip ospf neighbor" | grep -c "$1 .*FULL"; }
+export -f gbintra nbrs
+check "gb has no LSA of area 1 yet" bash -c '! gbintra'
+conf go "interface eth2" "ip ospf multi-area 1 cost 7" >/dev/null
+conf gb "interface eth2" "ip ospf multi-area 1 cost 7" >/dev/null
+wait_for 60 "two adjacencies with gb over one link" bash -c '[ $(nbrs 10.76.0.6) = 2 ]'
+wait_for 30 "gb has the routers of area 1" gbintra
+check "show ip ospf interface names it" bash -c 'go "show ip ospf interface eth2" | grep -qi "multi-area"'
+# between loopbacks: Docker drops packets to an address of another of its networks
+wait_for 20 "traffic gb to area 1" docker exec o2o-gb ping -c1 -W1 -I 10.76.100.6 10.76.100.5
+wait_for 20 "FRR fd sees the link in area 1, with the neighbor's address" bash -c 'frr fd "show ip ospf database router 10.76.0.2" | grep -A1 "Neighboring Router ID: 10.76.0.6" | grep -q "10.76.3.6"'
+conf go "interface eth2" "no ip ospf multi-area 1" >/dev/null
+wait_for 20 "taken back at one end: one adjacency stays" bash -c '[ $(nbrs 10.76.0.6) = 1 ] && gb "show ip ospf neighbor" | grep -c FULL | grep -qx 1'
+conf gb "interface eth2" "no ip ospf multi-area 1" >/dev/null
+# the other end may be an ordinary point-to-point interface of the area: FRR
+frrconf fa "interface eth0.9" "ip ospf network point-to-point" >/dev/null
+conf go "interface eth0.9" "ip ospf network point-to-point" "ip ospf 1 area 0" "ip ospf multi-area 1" >/dev/null
+wait_for 60 "FRR fa, in area 1 on that link: Full" bash -c 'go "show ip ospf neighbor detail" | grep -A6 "10.76.0.3" | grep -q "0.0.0.1" && [ $(nbrs 10.76.0.3) = 2 ]'
+conf go "router ospf 1" "no compatible rfc1583" >/dev/null
+wait_for 30 "FRR fa routes through it" favia 10.76.9.2
+wait_for 30 "and go too" govia 10.76.9.3
+conf go "router ospf 1" "compatible rfc1583" >/dev/null
 
 check "logs: no error of the kernel, no panic" bash -c '! { docker logs o2o-go; docker logs o2o-gb; } 2>&1 | grep -iE "fib install failed|panic"'
 check "FRR logs: no crash" bash -c 'for c in fa fd; do docker logs o2o-$c 2>&1 | grep -iE "crashed|assert|SIGSEGV|received signal" && exit 1; done; exit 0'

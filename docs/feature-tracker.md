@@ -5,8 +5,8 @@ allows it, with IOS commands. This page lists what is missing next to IOS XE, an
 works is in the [README](../README.md#features); feature by feature comparisons with other
 routers are in [igp-parity.md](igp-parity.md) (FRR) and [vyos-parity.md](vyos-parity.md) (VyOS).
 
-Last reviewed on 2026-12-29, against the code. **No new features are started for now, and none is
-being built:** since 2026-12-27 only bugs are fixed.
+Last reviewed on 2026-12-29, against the code. **Features below are not started without a decision:**
+since 2026-12-27 bugs are fixed first.
 
 - [Features not started](#features-not-started)
 - [Missing parts of finished features](#missing-parts-of-finished-features)
@@ -38,11 +38,8 @@ like multi-WAN with its labs.
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
 | SR policies with SRv6 segment lists; with MPLS [they are done](segment-routing.md#policies) | `segment-routing traffic-eng` | M | - |
 | BGP prefix SIDs for SR-MPLS (RFC 8669) | `segment-routing mpls` | M | - |
-| BGP link state for SRv6 (RFC 9514), for segment routing in OSPFv3 and for flexible algorithms (RFC 9351) | `distribute link-state` | S | - |
 | Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
-| OSPFv2 multi-area adjacency (RFC 5185) | `ip ospf multi-area` | S | - |
-| OSPFv2 virtual links in a VRF | `area N virtual-link` | S | - |
 
 ### Intrusion detection
 
@@ -94,6 +91,8 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [Babel](babel.md) | source-specific routing (RFC 9079): the routing table and VPP's are keyed by destination alone |
 | [Flexible algorithms](segment-routing.md#flexible-algorithms) | fast reroute per algorithm, measured delay, ASBR metric (FAAM) |
 | [SR policies](segment-routing.md#policies) | originating them in BGP, null end point, `steering invalid drop`, segment types other than labels |
+| [OSPF multi-area adjacencies](configuration.md#ospf-multi-area-adjacency) | adjacency SIDs, traffic engineering attributes and fast reroute on these links; OSPFv3 |
+| [BGP link state](routing.md#bgp-link-state) | application-specific link attributes (RFC 9294), such as a link's colours and delay for flexible algorithms; egress peer engineering (RFC 9086) |
 | [SRv6](srv6.md#what-is-missing) | see its list |
 | [TI-LFA](routing.md#ti-lfa) | a proof on `dataplane vpp`: no lab has shown it with traffic there |
 | [MPLS traffic engineering](mpls-te.md) | inter-area tunnels, node protection, RSVP authentication, tunnels in VRFs, graceful restart |
@@ -125,6 +124,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [Carrier-grade NAT](cgnat.md#what-linux-cannot-do) | not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | [IPv4 over IPv6](ipv4-over-ipv6.md) | `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | [6rd](tunnels.md#6rd) | not possible with Linux: `suffix-len` |
+| [Live upgrade](live-upgrade.md) | handing over what [starts again](live-upgrade.md#new-router-software-reload-live): VPP, IPsec, L2TP, LDP, RSVP-TE, RIP, EIGRP, Babel, IGPs in VRFs, pseudowires, MACsec, vPC and others; a new kernel version without an outage on one router, which Linux cannot do |
 | [PTP](ptp.md#what-is-left-out) | G.8275.2 and unicast negotiation, 802.1AS, transparent clocks, authentication |
 | [RESTCONF](restconf.md#what-is-not-there) | `openconfig-bgp`: with what the router can fill in, most of it would be deviations |
 | [NETCONF](netconf.md#what-it-supports) | XPath filters, NACM |

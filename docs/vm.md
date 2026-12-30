@@ -74,7 +74,7 @@ EVERYTHING on this disk will be erased:
 Type sda to continue: sda
 Checking the system image...
 ...
-Installed version 1.0-abc1234 on sda (240.1 GB).
+Installed version 0.4.0 on sda (240.1 GB).
 Remove the USB stick or CD/DVD, then type "reboot".
 ```
 

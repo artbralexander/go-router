@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The parts of .github/workflows/release.yml that are more than one command.
-#   release.sh version   prints version=... for this commit; refuses a tag that does not
-#                        name the version in main.go
+#   release.sh version   prints version=X.Y.Z from main.go; refuses a tag that does not
+#                        name it, and warns when main was not given a new version
 #   release.sh notes     prints the release text
 #   release.sh publish   creates the release (needs gh and GH_TOKEN)
 set -euo pipefail
@@ -10,30 +10,62 @@ src=$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)
 ref=${GITHUB_REF:-refs/heads/main}
 tag=main-latest; case $ref in refs/tags/*) tag=${ref#refs/tags/} ;; esac
 url=https://github.com/${GITHUB_REPOSITORY:-OWNER/REPO}
+docs=$tag; [ $tag != main-latest ] || docs=main
+
+# tag_commit TAG: the commit it names, nothing when there is no such tag. An annotated tag has
+# a second line for the commit.
+tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '{c = $1} END {if (c) print c}'; }
+published() { [ "$(gh release view "$1" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; }
+
+# permanent TAG GH-OPTIONS...: the release TAG of this commit. Another run may make the same
+# one at the same time, when main and the tag are pushed together: that is no error.
+permanent() {
+  local t=$1 at i; shift
+  at=$(tag_commit "$t") || return 1
+  if [ -n "$at" ] && [ "$at" != "$GITHUB_SHA" ]; then
+    echo "::error::tag $t names commit $at, not $GITHUB_SHA" >&2; return 1
+  fi
+  if published "$t"; then echo "release $t of this commit exists already"; return 0; fi
+  if [ -n "$at" ]; then set -- "$@" --verify-tag; else set -- "$@" --target "$GITHUB_SHA"; fi
+  gh release create "$t" "${files[@]}" "$@" && return 0
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if published "$t" && [ "$(tag_commit "$t")" = "$GITHUB_SHA" ]; then
+      echo "another run made release $t of this commit"; return 0
+    fi
+    sleep "${RELEASE_WAIT:-15}" # it may still upload
+  done
+  return 1
+}
+
 case ${1:-} in
   version)
     if [ $tag != main-latest ] && [ "$tag" != "v$src" ] && [[ "$tag" != "v$src-"* ]]; then
       echo "::error::tag $tag does not match version $src in main.go: change main.go first" >&2; exit 1
     fi
-    echo "version=$src-$(git rev-parse --short=7 HEAD)-$(date -u +%Y%m%d%H%M)" ;;
+    v=$src; [ $tag = main-latest ] || v=${tag#v}
+    at=; [ $tag != main-latest ] || at=$(tag_commit "v$src" || true)
+    if [ -n "$at" ] && [ "$at" != "${GITHUB_SHA:-}" ]; then
+      echo "::warning::version $src is released already: raise it in main.go to release this change" >&2
+    fi
+    echo "version=$v" ;;
   notes)
     if [ $tag = main-latest ]; then
-      echo "Automatic build of the newest \`main\`, replaced at every change. For a version that stays, use a numbered release."
+      echo "The newest \`main\`, replaced at every change. For a version that stays, use a numbered release."
     else
       echo "bgprouter ${tag#v}."
     fi
     cat <<T
 
-Version \`$VERSION\`, commit ${GITHUB_SHA:-HEAD}. Before publishing, it was installed from the ISO on BIOS and UEFI virtual machines, booted and upgraded.
+Version \`$VERSION\`. Before publishing, it was installed from the ISO on BIOS and UEFI virtual machines, booted and upgraded.
 
-**Upgrade a router** (read [what changes for existing configurations]($url/blob/${GITHUB_SHA:-main}/docs/upgrades.md#configuration-behaviour-changes) first):
+**Upgrade a router** (read [what changes for existing configurations]($url/blob/$docs/docs/upgrades.md#configuration-behaviour-changes) first):
 
 \`\`\`
 install $url/releases/download/$tag/bgprouter.upg
 reload
 \`\`\`
 
-**New installation:** write \`bgprouter.iso\` to a USB stick or attach it as a DVD ([guide]($url/blob/${GITHUB_SHA:-main}/docs/vm.md#install-on-hardware)). Change the default passwords.
+**New installation:** write \`bgprouter.iso\` to a USB stick or attach it as a DVD ([guide]($url/blob/$docs/docs/vm.md#install-on-hardware)). Change the default passwords.
 
 SHA-256:
 
@@ -48,13 +80,23 @@ T
     files=(vm/out/bgprouter.iso vm/out/bgprouter.iso.sha256 vm/out/bgprouter.upg vm/out/bgprouter.upg.sha256)
     opts=(--notes-file "$notes")
     if [ $tag = main-latest ]; then
+      # a version not released before gets its permanent release; the tag is made with it. A
+      # tag on another commit is that commit's: these files are not what it names.
+      at=$(tag_commit "v$src")
+      if [ -z "$at" ] || [ "$at" = "$GITHUB_SHA" ]; then
+        n2=$(mktemp); GITHUB_REF=refs/tags/v$src bash "$0" notes > "$n2"
+        permanent "v$src" --notes-file "$n2" --title "bgprouter $src"
+      else
+        echo "::warning::tag v$src names commit $at: this commit gets no release of its own, raise the version in main.go" >&2
+      fi
       opts+=(--prerelease --latest=false --title "main ($VERSION)" --target "$GITHUB_SHA")
       if gh release view $tag >/dev/null 2>&1; then gh release delete $tag --yes --cleanup-tag; fi
+      # gh keeps the release a draft until every file is up
+      gh release create "$tag" "${files[@]}" "${opts[@]}"
     else
-      opts+=(--verify-tag --title "bgprouter ${tag#v}")
+      opts+=(--title "bgprouter ${tag#v}")
       case $tag in *-*) opts+=(--prerelease) ;; esac # v0.4.0-rc1
-    fi
-    # gh keeps the release a draft until every file is up
-    gh release create "$tag" "${files[@]}" "${opts[@]}" ;;
+      permanent "$tag" "${opts[@]}"
+    fi ;;
   *) echo "usage: release.sh version|notes|publish" >&2; exit 2 ;;
 esac

@@ -96,7 +96,7 @@ func TestBootConfigs(t *testing.T) {
 		t.Error("upgrades cannot change the default:", cfg)
 	}
 	img := syslinuxConfig(bootRoots{A: "/dev/sda2", B: "/dev/sda3"}, imageModules, imageConsoles)
-	if !strings.Contains(img, "APPEND root=/dev/sda3 bgpslot=b rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod panic=10 console=tty0 console=ttyS0,115200 quiet\n") {
+	if !strings.Contains(img, "APPEND root=/dev/sda3 bgpslot=b rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod panic=10 kexec_load_disabled=0 console=tty0 console=ttyS0,115200 quiet\n") {
 		t.Error("the VM images' command line changed:", img)
 	}
 	g := grubConfig(r, installedModules, installedConsoles)

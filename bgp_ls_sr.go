@@ -2,7 +2,7 @@ package main
 
 // Segment routing with MPLS in BGP link state (RFC 9085): what the IGPs say about SIDs as
 // TLVs of the BGP-LS attribute, and those TLVs as text. The places where they go in are
-// marked "SR:" in bgp_ls_isis.go and bgp_ls_ospf.go.
+// marked "SR:" in bgp_ls_isis.go and bgp_ls_ospf.go. OSPFv3 is in bgp_ls_sr6.go.
 //
 // Flags are the ones of the protocol the object comes from (sections 2.2.1, 2.3.1), so they
 // are copied, and their names depend on the protocol of the NLRI. What an IGP itself has to
@@ -91,6 +91,8 @@ func lsSortSIDs(ts []lsTLV) []lsTLV {
 type lsISISNodeSR struct {
 	attrs  []lsTLV
 	ranges map[netip.Prefix][]lsTLV
+	flex   lsFlexDefs    // bgp_ls_flex.go
+	locs   []isisLocator // bgp_ls_srv6.go
 }
 
 func (n *lsISISNodeSR) add(t lsTLV) {
@@ -127,6 +129,14 @@ func (n *lsISISNodeSR) capability(v []byte) {
 		case 23: // RFC 8491
 			if t, ok := lsMSD(lsTLVNodeMSD, s.v); ok {
 				n.add(t)
+			}
+		case capSubSRv6:
+			if len(s.v) >= 2 {
+				n.add(lsSRv6Cap(s.v))
+			}
+		case isisSubFAD:
+			if v[4]&1 == 0 && len(s.v) >= 4 { // a definition does not leave the level (RFC 9350 section 5.1)
+				n.flex.add(s.v, isisSubs(s.v[4:]), true)
 			}
 		}
 	}
@@ -184,6 +194,8 @@ func isisLSPrefixSR(subs []tlv) []lsTLV {
 			out = append(out, lsTLV{lsTLVPfxAttr, s.v})
 		case s.t == 11 && len(s.v) == 4, s.t == 12 && len(s.v) == 16: // RFC 7794
 			out = append(out, lsTLV{lsTLVSourceID, s.v})
+		case s.t == isisSubFAPM && len(s.v) == 5:
+			out = lsFlexMetric(out, s.v[0], 0, s.v[1:])
 		}
 	}
 	return lsSortSIDs(out)
@@ -201,13 +213,14 @@ type lsOSPFSRLink struct {
 // sr_ospf.go.
 type lsOSPFSR struct {
 	nodes  map[ospfSRScope][]lsTLV
+	flex   map[ospfSRScope]*lsFlexDefs
 	links  map[ospfSRScope][]lsOSPFSRLink
 	pfx    map[ospfSRKey][]lsTLV
 	ranges map[ospfSRKey]lsTLV
 }
 
 func (d *lsOSPFDB) segmentRouting() *lsOSPFSR {
-	s := &lsOSPFSR{nodes: map[ospfSRScope][]lsTLV{}, links: map[ospfSRScope][]lsOSPFSRLink{},
+	s := &lsOSPFSR{nodes: map[ospfSRScope][]lsTLV{}, flex: map[ospfSRScope]*lsFlexDefs{}, links: map[ospfSRScope][]lsOSPFSRLink{},
 		pfx: map[ospfSRKey][]lsTLV{}, ranges: map[ospfSRKey]lsTLV{}}
 	var ls []*ospfLSA
 	for i := range d.lsas {
@@ -219,6 +232,9 @@ func (d *lsOSPFDB) segmentRouting() *lsOSPFSR {
 	slices.SortFunc(ls, func(a, b *ospfLSA) int { return cmp.Compare(a.ID, b.ID) })
 	for _, l := range ls {
 		s.read(l)
+	}
+	for sc, f := range s.flex {
+		s.nodes[sc] = append(s.nodes[sc], f.tlvs(lsProtoOSPF)...)
 	}
 	return s
 }
@@ -232,7 +248,10 @@ func (s *lsOSPFSR) read(l *ospfLSA) {
 	}
 	switch uint8(l.ID >> 24) {
 	case ospfOpaqueRI:
-		s.node(sc, l.body(), ts)
+		if s.flex[sc] == nil {
+			s.flex[sc] = &lsFlexDefs{}
+		}
+		s.nodes[sc] = lsOSPFNode(s.nodes[sc], s.flex[sc], l.body(), false)
 	case ospfOpaqueLink:
 		for _, t := range ts {
 			if t.t == ospfTLVLink && len(t.v) >= 12 {
@@ -249,38 +268,46 @@ func (s *lsOSPFSR) read(l *ospfLSA) {
 	}
 }
 
-func (s *lsOSPFSR) node(sc ospfSRScope, body []byte, ts []otlv) {
-	if s.nodes[sc] != nil {
-		return
-	}
+// lsOSPFNode adds what a router information LSA says to have: of things said twice the first
+// counts. v6 is for OSPFv3, whose LSA can have SRv6 capabilities as well.
+func lsOSPFNode(have []lsTLV, flex *lsFlexDefs, body []byte, v6 bool) []lsTLV {
 	i, err := decodeOSPFRI(body)
 	if err != nil {
-		return
+		return have
 	}
-	var out []lsTLV
+	add := func(t lsTLV) {
+		if !slices.ContainsFunc(have, func(o lsTLV) bool { return o.T == t.T }) {
+			have = append(have, t)
+		}
+	}
 	if len(i.SRGB) > 0 {
-		out = append(out, lsSRBlocks(lsTLVSRCap, 0, i.SRGB))
+		add(lsSRBlocks(lsTLVSRCap, 0, i.SRGB))
 	}
 	if len(i.Algos) > 0 {
-		out = append(out, lsTLV{lsTLVSRAlgo, i.Algos})
+		add(lsTLV{lsTLVSRAlgo, i.Algos})
 	}
 	if len(i.SRLB) > 0 {
-		out = append(out, lsSRBlocks(lsTLVSRLB, 0, i.SRLB))
+		add(lsSRBlocks(lsTLVSRLB, 0, i.SRLB))
 	}
 	if i.Pref != nil {
-		out = append(out, lsTLV{lsTLVSRMSPref, []byte{*i.Pref}})
+		add(lsTLV{lsTLVSRMSPref, []byte{*i.Pref}})
 	}
+	ts, _ := parseOTLVs(body)
 	for _, t := range ts {
-		if t.t == 12 { // RFC 8476
+		switch {
+		case t.t == riNodeMSD: // RFC 8476
 			if m, ok := lsMSD(lsTLVNodeMSD, t.v); ok {
-				out = append(out, m)
-				break
+				add(m)
+			}
+		case t.t == riSRv6Caps && v6 && len(t.v) >= 2:
+			add(lsSRv6Cap(t.v))
+		case t.t == ospfTLVFAD && len(t.v) >= 4:
+			if subs, ok := parseOTLVs(t.v[4:]); ok {
+				flex.add(t.v, subs, false)
 			}
 		}
 	}
-	if len(out) > 0 {
-		s.nodes[sc] = out
-	}
+	return have
 }
 
 func ospfLSLink(v []byte) (lsOSPFSRLink, bool) {
@@ -335,6 +362,8 @@ func (s *lsOSPFSR) prefixTLV(sc ospfSRScope, t otlv) {
 			out = append(out, lsTLV{lsTLVSourceRID, x.v})
 		case x.t == 5 && (len(x.v) == 4 || len(x.v) == 16):
 			out = append(out, lsTLV{lsTLVSourceID, x.v})
+		case x.t == ospfSubFAPM && len(x.v) == 8:
+			out = lsFlexMetric(out, x.v[0], x.v[1], x.v[4:])
 		}
 	}
 	if t.t == ospfTLVPrefix {
@@ -524,11 +553,16 @@ func lsSRValue(proto uint8, t uint16, v []byte) (string, bool) {
 			return lsFlagLetters(v[0], "X R N E A"), true
 		case proto == lsProtoOSPF:
 			return lsFlagLetters(v[0], "A N"), true
+		case proto == lsProtoOSPF6:
+			return lsFlagLetters(v[0], ospf6PfxNames), true
 		}
 	case lsTLVSourceID, lsTLVSourceRID:
 		if a, ok := netip.AddrFromSlice(v); ok && (t == lsTLVSourceID || len(v) == 4) {
 			return a.String(), true
 		}
 	}
-	return "", false
+	if s, ok := lsFlexValue(proto, t, v); ok {
+		return s, true
+	}
+	return lsSRv6Value(proto, t, v)
 }

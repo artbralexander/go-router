@@ -143,7 +143,7 @@ func expandNetworkStatements(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 // those that a network statement of the same area covers when a network statement
 // enabled it. An unnumbered link advertises no network at all. Caller holds o.mu.
 func (o *OSPF) secondaries(i *ospfIface) []netip.Prefix {
-	if i.virt != nil || i.unnum || len(i.ifc.Secondary) == 0 {
+	if i.virt != nil || i.parent != nil || i.unnum || len(i.ifc.Secondary) == 0 {
 		return nil
 	}
 	nets, areas := o.networkStatements()

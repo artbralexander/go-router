@@ -67,6 +67,7 @@ vmkernel|4|vm|10800|labs that need the kernel of the VM image: QoS with cake, po
 vpp|4|lab|5400|the VPP dataplane lab, router services, home router services, Ethernet over MPLS, MAP, fast reroute, traffic engineering and segment routing on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 upgrade|4|vm|5400|upgrades of the VM image (lab/upgrade): signed, refused and broken packages, going back; OLD_RAW=FILE starts from the image of an older release
+liveupgrade|4|vm|5400|updates of the VM image while hosts ping through it (lab/liveupgrade): kernel live patch, reload live, reload fast, reload, and versions and kernels that crash
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
 scale|5|go|3600|a full BGP table in process (BGPSCALE routes, default 1000000)
 bench|5|go|1800|Go benchmarks with allocations; bench:save stores a baseline, bench:compare compares with it
@@ -589,6 +590,11 @@ s_vmimage() {
   run_each "bash lab/wgmesh/vm-boot.sh" "EXPECT=${commit%+dirty} bash lab/install/vm.sh vm/out/bgprouter.iso ${2:-}"
 }
 
+s_liveupgrade() {
+  kvm_note; ensure_image "$1" || return 2
+  bash vm/build.sh > "$1/vm-build.log" 2>&1 || { infra "vm/build.sh failed; see vm-build.log"; tail -n 30 "$1/vm-build.log"; return 2; }
+  bash vm/livepatch.sh version lab/liveupgrade/patch "a test" && bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/version.klp
+}
 s_upgrade() {
   kvm_note; ensure_image "$1" || return 2
   local old=${OLD_RAW:-vm/stage/old.raw} v

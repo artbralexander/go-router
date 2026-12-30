@@ -376,6 +376,7 @@ func (r *Router) haAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 		js(w, r.haState().hsrp.status(req.URL.Query().Get("vrf")))
 	})
 	r.ctSyncAPI(mux, js) // /api/redundancy, /api/conntrack/sync (ctsync_unit.go)
+	r.modeAPI(mux, js)   // /api/system/mode (maintenance.go)
 	r.vpcAPI(mux, js)    // /api/vpc (mlag_run.go)
 	mux.HandleFunc("/api/wan/uplinks", func(w http.ResponseWriter, _ *http.Request) {
 		// the DHCP clients of further uplinks

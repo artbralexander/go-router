@@ -328,6 +328,7 @@ func cliTree() *cliNode {
 	return languardCLI(aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
+			kw("install", "What is installed beside the system image", kw("patch", "Fixes of the running kernel").do(func(c *cliCtx, _ []string) error { return c.showPatches() })),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
 			kw("software", "System software",
 				kw("authenticity", "Keys that sign system images").do(func(c *cliCtx, _ []string) error { return c.showAuthenticity() })),

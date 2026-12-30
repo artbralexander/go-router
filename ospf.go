@@ -130,7 +130,9 @@ type ospfIface struct {
 	ar      *ospfArea
 	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
 	sham    *shamLink   // set on a sham link (ospf_sham.go)
-	virt    *ospfVLink  // set on a virtual link: a backbone interface that runs over the transit area
+	parent  *ospfIface  // set on a multi-area adjacency: the interface it uses (ospf_multiarea.go)
+	multis  []*ospfIface
+	virt    *ospfVLink // set on a virtual link: a backbone interface that runs over the transit area
 	// point-to-multipoint and non-broadcast networks (ospf_p2mp.go)
 	p2mp, nbma     bool
 	polls, replied map[netip.Addr]time.Time
@@ -169,6 +171,7 @@ type ospfNbr struct {
 	rxmt     map[lsaKey]*ospfLSA
 	rxmtAt   time.Time
 	bfdStop  func()
+	bfdAddr  netip.Addr // the address bfdStop is about
 
 	// graceful restart helper mode (RFC 3623): while set, the neighbor's adjacency is
 	// kept in our router LSA although it has gone silent
@@ -278,6 +281,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 // detach removes an interface that went away or changed under us.
 func (o *OSPF) detach(i *ospfIface) {
 	i.stopped.Store(true)
+	o.dropMultis(i)
 	if i.conn != nil {
 		lateClose(i.conn)
 	}
@@ -328,6 +332,9 @@ func (o *OSPF) watchIfaces() {
 			continue
 		}
 		o.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", i.ifc.Name, "err", err)
+		if err != nil {
+			o.linkLost(i) // igp_linkdown.go
+		}
 		o.detach(i)
 		o.pending = append(o.pending, i.cfg)
 	}
@@ -344,6 +351,7 @@ func (o *OSPF) watchIfaces() {
 			continue
 		}
 		o.attach(i, i.area)
+		o.syncMulti(i)
 		o.dirty = true
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
@@ -367,6 +375,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 			continue
 		}
 		o.attach(i, i.area)
+		o.syncMulti(i)
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.dirty = true
@@ -445,10 +454,13 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 	conn := i.conn
 	if v := i.virt; v != nil {
 		// everything on a virtual link is unicast to the far end, out of the transit area
-		if v.out == nil || v.out.conn == nil {
+		if v.out == nil || v.out.wire() == nil {
 			return
 		}
-		conn, dst = v.out.conn, v.peerAddr
+		conn, dst = v.out.wire(), v.peerAddr
+	}
+	if i.parent != nil {
+		conn, dst = i.parent.conn, i.multiDst(dst)
 	}
 	if conn == nil {
 		return
@@ -628,13 +640,18 @@ func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 
 func (o *OSPF) receive(p ospfRx) {
 	i := p.ifc
-	if len(p.data) >= 12 && i.virt == nil && binary.BigEndian.Uint32(p.data[8:12]) == 0 && i.area != 0 {
-		// a backbone packet that arrived through a transit area: it belongs to a virtual link
-		vi := o.vlinkFrom(p.src, binary.BigEndian.Uint32(p.data[4:8]))
-		if vi == nil || p.dst.IsMulticast() {
-			return
+	if vi := o.vlinkRx(p); vi != nil {
+		p.ifc, p.src, i = vi, vi.virt.peerAddr, vi // one neighbor, whichever address it sends from
+	} else if len(i.multis) > 0 && p.fromAfar() {
+		return // of a virtual link that is not up here yet, and not of a neighbor
+	}
+	if i.virt == nil && len(p.data) >= 12 && len(i.multis) > 0 {
+		if x := i.multiFor(binary.BigEndian.Uint32(p.data[8:12]), p.src); x != nil {
+			p.ifc, i = x, x
 		}
-		p.ifc, i = vi, vi
+	}
+	if len(p.data) >= 12 && i.virt == nil && binary.BigEndian.Uint32(p.data[8:12]) == 0 && i.area != 0 {
+		return // of the backbone, and of no virtual link that is up
 	}
 	if p.src == i.ifc.Addr || i.sham != nil && (p.src != i.sham.dst || p.dst != i.sham.src) {
 		return
@@ -786,6 +803,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	}
 	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) || old == nbrFull || st == nbrFull // sr_ospf.go
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if st < nbrExStart {
+		o.bfdSync(n) // also of a neighbor that did not get to Full again
+	}
 	if old == nbrFull || st == nbrFull {
 		// SPF takes the next hop of a point-to-point link from the neighbor, and the router
 		// LSA stays the same when it returns at once or with another address
@@ -793,7 +813,8 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 		o.bfdSync(n)
 		// nothing has failed when we help it restart (full), or in 2-Way when another router is
 		// the designated one now (farEnds)
-		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) && (st != nbrTwoWay || o.shouldAdj(n)) {
+		if old == nbrFull && !n.full() && (o.ctx == nil || o.ctx.Err() == nil) && (st != nbrTwoWay || o.shouldAdj(n)) && !n.ifc.virtual() {
+			// (a multi-area adjacency has the next hop of the interface's own one, which is well)
 			o.hold.lost(PathKey{n.addr, n.ifc.ifc.Index}, o.cfg.FastReroute.hold(), o.mrib, time.Now()) // igp_microloop.go
 		}
 	}
@@ -801,13 +822,15 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 
 func (i *ospfIface) Name() string { return i.ifc.Name }
 
-// bfdSync starts or stops the BFD watch as the neighbor enters or leaves Full.
+// bfdSync starts the BFD watch when the neighbor becomes Full, and stops it when the
+// adjacency ends. Databases exchanged again, as with a neighbor that restarts, do not end it:
+// a session that is dropped and made again takes down the neighbor's.
 func (o *OSPF) bfdSync(n *ospfNbr) {
+	if n.bfdStop != nil && (n.state < nbrExStart || n.state == nbrFull && n.bfdAddr != n.addr) {
+		n.bfdStop()
+		n.bfdStop = nil
+	}
 	if n.state != nbrFull {
-		if n.bfdStop != nil {
-			n.bfdStop()
-			n.bfdStop = nil
-		}
 		return
 	}
 	if n.bfdStop == nil {
@@ -821,6 +844,7 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 		dev, multi = o.vrf, true
 	}
 	index, addr := n.ifc.ifc.Index, n.addr
+	n.bfdAddr = n.addr
 	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
 		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
 		if up {
@@ -1472,16 +1496,12 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				}
 			}
 		case i.p2p:
-			data := addrToU32(i.ifc.Addr)
-			if i.unnum {
-				data = uint32(i.ifc.Index) // RFC 2328 12.4.1.1: an unnumbered link's MIB-II ifIndex
-			}
 			for _, n := range i.nbrs {
 				if n.full() {
-					links = append(links, routerLink{ID: n.rid, Data: data, Type: linkP2P, Metric: i.cost})
+					links = append(links, routerLink{ID: n.rid, Data: i.p2pData(n), Type: linkP2P, Metric: i.cost})
 				}
 			}
-			if !i.unnum && !o.suppressed(i) { // an unnumbered link has no subnet to advertise
+			if !i.unnum && i.parent == nil && !o.suppressed(i) { // an unnumbered link has no subnet to advertise
 				links = append(links, stub)
 			}
 		default:
@@ -1595,7 +1615,7 @@ func (o *OSPF) originateAll() {
 func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	var fwd uint32
 	for _, i := range a.ifaces {
-		if (!i.passive || i.ifc.Loop) && i.sham == nil && !o.suppressed(i) { // the others need a route to it
+		if (!i.passive || i.ifc.Loop) && i.sham == nil && i.parent == nil && !o.suppressed(i) { // the others need a route to it
 			fwd = addrToU32(i.ifc.Addr)
 			break
 		}
@@ -1739,6 +1759,8 @@ type OSPFNeighborStatus struct {
 	Opaque  bool   `json:"opaque,omitempty"`
 	Changes int    `json:"state_changes,omitempty"`
 	Uptime  string `json:"state_uptime,omitempty"`
+	// MultiArea: a further adjacency of the interface, in another area (ospf_multiarea.go)
+	MultiArea bool `json:"multi_area,omitempty"`
 }
 
 type OSPFIfaceStatus struct {
@@ -1845,7 +1867,7 @@ func (o *OSPF) Status() OSPFStatus {
 				State: nbrStateNames[n.state], Role: role, DeadIn: (dead - time.Since(n.last)).Round(time.Second).String(),
 				Rxmt: len(n.rxmt), Req: len(n.lsReq), Helper: n.helper,
 				Area: u32ToAddr(i.area).String(), DR: is.DR, BDR: is.BDR, Options: n.options, Opaque: n.opaque, Changes: n.changes,
-				Uptime: time.Since(n.since).Round(time.Second).String(),
+				Uptime: time.Since(n.since).Round(time.Second).String(), MultiArea: i.parent != nil,
 			})
 		}
 		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go

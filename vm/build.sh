@@ -3,7 +3,8 @@
 # image with bgprouter installed as a service, and vm/out/bgprouter.upg, which
 # upgrades a running router ("install" in the CLI), and vm/out/bgprouter.iso, which
 # installs one onto hardware from a USB stick or DVD. Needs Docker; run in Git Bash.
-# VERSION names the build; it defaults to the source version, commit and date.
+# VERSION names the build. It defaults to the version in main.go, with "-dev" after it when
+# this is not a clean main branch: only main makes a numbered version.
 # The build never sees a private key: it writes an unsigned package, and vm/sign.sh signs it
 # afterwards. The public keys in vm/upgrade-keys go into the image (docs/upgrades.md).
 set -eu
@@ -19,9 +20,7 @@ rm -rf vm/stage/upgrade-keys && cp -r vm/upgrade-keys vm/stage/upgrade-keys
 mkdir -p vm/stage/iso && cp vm/iso/* vm/stage/iso/
 if [ -z "${VERSION:-}" ]; then
   VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)"
-  rev=$(git rev-parse --short HEAD 2>/dev/null || true)
-  [ -z "$rev" ] || VERSION="$VERSION-$rev"
-  VERSION="$VERSION-$(date +%Y%m%d%H%M)"
+  [ "$(git branch --show-current 2>/dev/null)" = main ] && [ -z "$(git status --porcelain -uno)" ] || VERSION="$VERSION-dev"
 fi
 docker run --rm --privileged -e "VERSION=$VERSION" -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
   alpine:3.25 sh /mkimage.sh

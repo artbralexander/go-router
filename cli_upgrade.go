@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // systemPost runs a system command and prints its progress.
@@ -124,7 +125,7 @@ func (c *cliCtx) ask(prompt string) (string, bool) {
 
 var errReloadCancelled = errors.New("reload cancelled")
 
-func (c *cliCtx) reload() error {
+func (c *cliCtx) reload(q url.Values) error {
 	run, e1 := c.getText("/api/config/ios")
 	saved, e2 := c.getText("/api/config/startup")
 	if e1 == nil && e2 == nil && configuredText(run) != configuredText(saved) {
@@ -143,7 +144,48 @@ func (c *cliCtx) reload() error {
 	if !ok || (a != "" && !strings.HasPrefix(a, "y")) {
 		return errReloadCancelled
 	}
-	return c.systemPost("/api/system/reload", nil)
+	return c.systemPost("/api/system/reload", q)
+}
+
+// reloadLive starts the takeover and waits for the new version.
+func (c *cliCtx) reloadLive() error {
+	var before, now LiveStatus
+	if err := c.get("/api/system/live", &before); err != nil {
+		return err
+	}
+	if err := c.systemPost("/api/system/live", nil); err != nil {
+		return err
+	}
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if c.get("/api/system/live", &now) == nil && now.TookMs > 0 && !now.At.Equal(before.At) {
+			return c.showLive()
+		}
+	}
+	return errors.New("the new version does not answer: see show logging")
+}
+
+// showLive is "show reload live".
+func (c *cliCtx) showLive() error {
+	var st LiveStatus
+	if err := c.get("/api/system/live", &st); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Running version: %s\n", printable(st.Version))
+	if st.At.IsZero() {
+		fmt.Fprintln(c.out, "No live upgrade since the router started")
+		return nil
+	}
+	fmt.Fprintf(c.out, "Took over from:  %s\nAt:              %s, in %d ms\nBGP sessions:    %d handed over\n",
+		printable(st.From), st.At.Local().Format(time.DateTime), st.TookMs, st.Sessions)
+	switch st.State {
+	case "on trial":
+		fmt.Fprintln(c.out, "State:           on trial; the previous version returns if this one is not healthy")
+	case "accepted":
+		fmt.Fprintln(c.out, "State:           accepted")
+	case "returned":
+		fmt.Fprintf(c.out, "State:           returned from a version that failed: %s\n", printable(st.Reason))
+	}
+	return nil
 }
 
 // copyFile is "copy SOURCE flash:[NAME]".
@@ -184,6 +226,15 @@ func systemCommands() []*cliNode {
 			return c.systemPost("/api/system/authenticity", url.Values{"action": {action}, arg: {a[0]}})
 		}
 	}
+	patch := func(unverified bool) func(*cliCtx, []string) error {
+		return func(c *cliCtx, a []string) error {
+			q := url.Values{"source": {a[0]}}
+			if unverified {
+				q.Set("unverified", "1")
+			}
+			return c.systemPost("/api/system/livepatch", q)
+		}
+	}
 	const unverified, older = "Install even without a signature by a trusted key", "Install even if it is older than the running image"
 	return []*cliNode{
 		kw("dir", "List files", dir("flash:"), dir("usb:"), dir("cdrom:")).
@@ -194,6 +245,13 @@ func systemCommands() []*cliNode {
 			kw("previous", "Go back to the version that ran before").do(func(c *cliCtx, _ []string) error {
 				return c.systemPost("/api/system/boot-previous", nil)
 			}),
+			kw("patch", "Fix the running kernel without a restart",
+				kw("remove", "Take a patch out of the kernel and forget it",
+					param("WORD", "Name of the patch").do(func(c *cliCtx, a []string) error {
+						return c.systemPost("/api/system/livepatch", url.Values{"remove": {a[0]}})
+					})),
+				param("WORD", "flash:NAME, usb:NAME, cdrom:NAME, http(s)://... or a path",
+					kw("unverified", "Install even without a signature by a trusted key").do(patch(true))).do(patch(false))),
 			// under "install", not "software" as "show" has it: that would make "s" ambiguous
 			kw("key", "Keys that sign system images",
 				kw("add", "Trust a public key", param("WORD", "Base64 line of the public key's PEM file").do(key("add", "key"))),
@@ -207,6 +265,10 @@ func systemCommands() []*cliNode {
 			param("WORD", "flash:NAME").do(func(c *cliCtx, a []string) error {
 				return c.systemPost("/api/system/delete", url.Values{"name": {a[0]}})
 			})),
-		kw("reload", "Restart the router", reloadNodes()...).do(func(c *cliCtx, _ []string) error { return c.reload() }),
+		kw("reload", "Restart the router", append(reloadNodes(),
+			kw("live", "Start the installed version of the router without interrupting forwarding; the kernel stays").
+				do(func(c *cliCtx, _ []string) error { return c.reloadLive() }),
+			kw("fast", "Restart into the installed version, its kernel included, without the firmware and the boot loader").
+				do(func(c *cliCtx, _ []string) error { return c.reload(url.Values{"fast": {"1"}}) }))...).do(func(c *cliCtx, _ []string) error { return c.reload(nil) }),
 	}
 }

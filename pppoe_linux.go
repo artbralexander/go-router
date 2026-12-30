@@ -154,11 +154,20 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 	var wg sync.WaitGroup
 	var workers []*pppoeWorker
 	for _, p := range entries {
-		w := &pppoeWorker{config: p, sessDir: sessDirs[p.Interface]}
+		w := &pppoeWorker{config: p, sessDir: sessDirs[p.Interface], dir: dir, spec: p.liveSpec(pppd, dir, options[p.Interface])}
+		old, adopted := takeLivePPP(w.liveName())
+		if adopted && old.Spec != w.spec {
+			endPPP(old)
+			adopted = false
+		}
+		if adopted {
+			w.keptSess = old.SessDir
+			w.kept.Store(true)
+		}
 		workers = append(workers, w)
 		dual := p.Role == "server" && p.IPv6Pool != ""
 		wg.Add(1)
-		go func() { defer wg.Done(); w.run(ctx, pppd, options[p.Interface]) }()
+		go func() { defer wg.Done(); w.run(ctx, pppd, options[p.Interface], old, adopted) }()
 		if p.IPv6 || dual {
 			wg.Add(1)
 			go func() { defer wg.Done(); w.watchIPv6(ctx) }()
@@ -171,8 +180,83 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 	}, nil
 }
 
-func (w *pppoeWorker) run(ctx context.Context, pppd, options string) {
+func (w *pppoeWorker) liveName() string {
+	return w.config.Interface + " " + w.config.Role + " " + w.config.Device
+}
+
+// liveSpec is a hash of the command and the files in dir, whose name does not count.
+func (p PPPoEConfig) liveSpec(pppd, dir, options string) string {
+	h := sha256.New()
+	add := func(s string) { fmt.Fprintf(h, "%q\n", strings.ReplaceAll(s, dir, "DIR")) }
+	for _, a := range p.command(pppd, options) {
+		add(a)
+	}
+	es, _ := os.ReadDir(dir) // sorted
+	for _, e := range es {
+		if b, err := os.ReadFile(dir + "/" + e.Name()); err == nil {
+			add(e.Name())
+			add(string(b))
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// endPPP ends a program of the previous process that does not fit any more.
+func endPPP(p livePPP) {
+	slog.Warn("PPPoE: the session starts again", "for", p.Name)
+	_ = syscall.Kill(p.PID, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() { _ = waitPID(p.PID); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(p.PID, syscall.SIGKILL)
+		<-done
+	}
+	_ = os.RemoveAll(p.Dir)
+}
+
+func waitPID(pid int) error {
+	var st syscall.WaitStatus
+	for {
+		if _, err := syscall.Wait4(pid, &st, 0, nil); err != syscall.EINTR {
+			if err == nil && st.ExitStatus() != 0 {
+				err = fmt.Errorf("exit status %d", st.ExitStatus())
+			}
+			return err
+		}
+	}
+}
+
+// follow waits for a program that a live upgrade handed over.
+func (w *pppoeWorker) follow(ctx context.Context, p livePPP) {
+	liveHoldPPP(p)
+	w.running.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- waitPID(p.PID) }()
+	select {
+	case err := <-done:
+		slog.Warn("PPPoE helper exited, retrying", "interface", w.config.Interface, "role", w.config.Role, "err", err)
+	case <-ctx.Done():
+		_ = syscall.Kill(p.PID, syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = syscall.Kill(p.PID, syscall.SIGKILL)
+			<-done
+		}
+	}
+	w.running.Store(false)
+	w.kept.Store(false)
+	liveDropPPP(p.Name)
+	_ = os.RemoveAll(p.Dir)
+}
+
+func (w *pppoeWorker) run(ctx context.Context, pppd, options string, old livePPP, adopted bool) {
 	args := w.config.command(pppd, options)
+	if adopted {
+		w.follow(ctx, old)
+	}
 	for ctx.Err() == nil {
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		cmd.Stderr = os.Stderr
@@ -182,7 +266,9 @@ func (w *pppoeWorker) run(ctx context.Context, pppd, options string) {
 		err := cmd.Start()
 		if err == nil {
 			w.running.Store(true)
+			liveHoldPPP(livePPP{Name: w.liveName(), PID: cmd.Process.Pid, Spec: w.spec, Dir: w.dir, SessDir: w.sessDir})
 			err = cmd.Wait()
+			liveDropPPP(w.liveName())
 			w.running.Store(false)
 		}
 		if ctx.Err() != nil {

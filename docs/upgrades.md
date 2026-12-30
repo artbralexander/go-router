@@ -3,6 +3,8 @@
 The VM image can be upgraded from the CLI, from a web server or from a file on a USB stick
 or virtual DVD. The configuration, keys, leases and console passwords come along.
 
+To upgrade without an outage, or to fix the running kernel, see [live-upgrade.md](live-upgrade.md).
+
 It works on the VM images and on machines
 [installed from the ISO](vm.md#install-on-hardware).
 
@@ -85,6 +87,8 @@ router# reload
 | `install previous` | Go back to the version in the other slot, the same way. |
 | `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
 | `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
+| `reload live`, `reload fast` | Start only the new router software while traffic goes on; start the new kernel without firmware and boot loader ([live-upgrade.md](live-upgrade.md)). |
+| `install patch SOURCE` | Fix the running kernel without a restart ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)). |
 
 `flash:` is 512 MB and holds about two images. Delete old ones when a copy fails for lack
 of space.
@@ -237,7 +241,7 @@ features and files sorted and a line feed after every line:
 bgprouter upgrade package
 format 1
 product bgprouter
-version 0.4.0-abc1234-202612201405
+version 0.4.0
 built 1766239500
 feature uuid-root
 file initramfs SIZE SHA256
@@ -894,3 +898,10 @@ tunnel, crypto map, remote access session and GETVPN membership.
 - Type 1 routes per VNI or instance carry the Layer 2 Attributes community, which says who the designated
   forwarder is. A new forwarder waits for it. An older release ignores the community and does not send it:
   until all VTEPs of a segment are upgraded, a change of the forwarder is as it was.
+
+### OSPF through the firewall
+
+**Fixed in 0.4.0.** Under `input-policy drop` or a WAN zone, the router accepts what its own configuration
+needs. It did so for OSPF only on interfaces with an `ip ospf N area` line. Interfaces that a `network` statement
+selects are included now, so an adjacency that the firewall kept down can come up after the upgrade. Use
+`passive-interface` where you do not want one.

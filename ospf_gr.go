@@ -107,9 +107,9 @@ func (o *OSPF) grTick(now time.Time) {
 	}
 }
 
-// grNbr finds a neighbour by router ID.
-func (o *OSPF) grNbr(rid uint32) *ospfNbr {
-	for _, i := range o.ifaces {
+// grNbr finds a neighbour in an area by router ID.
+func (a *ospfArea) grNbr(rid uint32) *ospfNbr {
+	for _, i := range a.ifaces {
 		for _, n := range i.nbrs {
 			if n.rid == rid {
 				return n
@@ -122,7 +122,7 @@ func (o *OSPF) grNbr(rid uint32) *ospfNbr {
 // grReformed reports whether every adjacency of the pre-restart router LSAs is full
 // again. Caller holds mu.
 func (o *OSPF) grReformed(now time.Time) bool {
-	if o.anyExchanging() {
+	if o.anyExchanging() || o.grLinkWaits(now) {
 		return false
 	}
 	for _, a := range o.areas {
@@ -161,14 +161,12 @@ func (o *OSPF) grReformed(now time.Time) bool {
 		}
 		_, links := decodeRouterLSA(pre.body())
 		for _, ln := range links {
-			if lost, wait := o.grLinkGone(ln.Data, now); wait {
-				return false
-			} else if lost && ln.Type != linkStub {
+			if lost, _ := o.grLinkGone(ln.Data, now); lost && ln.Type != linkStub {
 				continue // its link went away during the restart (igp_linkdown.go)
 			}
 			switch ln.Type {
 			case linkP2P:
-				if n := o.grNbr(ln.ID); n == nil || n.state != nbrFull {
+				if n := a.grNbr(ln.ID); n == nil || n.state != nbrFull {
 					return false
 				}
 			case linkTransit:
@@ -241,7 +239,7 @@ func (o *OSPF) grInconsistent() string {
 		for _, ln := range links {
 			switch ln.Type {
 			case linkP2P:
-				n := o.grNbr(ln.ID)
+				n := a.grNbr(ln.ID)
 				if n == nil || n.state != nbrFull {
 					continue
 				}

@@ -19,6 +19,9 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 |---|---|
 | `show version` | System hardware and software status |
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show reload live` | The last `reload live`: versions, duration, BGP sessions handed over, whether the new version was accepted ([live-upgrade.md](live-upgrade.md)) |
+| `show install patch` | Kernel live patches: kernel, state, whether they are loaded ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)) |
+| `show system mode` | Normal or maintenance mode, which protocols ask for other paths, and what still brings traffic here ([live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers)) |
 | `show software authenticity` | The keys whose signatures `install` accepts, where they come from, revoked ones, and when the running image was built ([upgrades.md](upgrades.md#signed-images)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
@@ -71,6 +74,8 @@ Exec commands of the AAA area ([aaa.md](aaa.md)), privilege 15: `clear line vty|
 With command authorization, a refused line prints `% Command authorization failed.`
 
 Exec commands of the system area ([system.md](system.md)): `clock set hh:mm:ss DAY MONTH YEAR`,
+`reload live`, `reload fast` and `install patch SOURCE [unverified]` or `install patch remove NAME`
+([live-upgrade.md](live-upgrade.md)),
 `reload in MMM|HHH:MM [REASON]`, `reload at HH:MM [DAY MONTH] [REASON]`, `reload cancel`,
 `clear logging`. They need privilege 15; at a lower privilege the prompt ends in `>`
 and `configure` is refused.
@@ -699,7 +704,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
 | `show bgp l2vpn evpn summary slow` | Neighbors that read their updates too slowly |
-| `show bgp link-state link-state` | Link-state routes (RFC 9552) in the notation of IOS XE, with next hop, metric, local preference and AS path. `[V]` is a node, `[E]` a link, `[T]` a prefix; the header explains the other letters |
+| `show bgp link-state link-state` | Link-state routes (RFC 9552) in the notation of IOS XE, with next hop, metric, local preference and AS path. `[V]` is a node, `[E]` a link, `[T]` a prefix, `[S]` an SRv6 SID; the header explains the other letters |
 | `show bgp link-state link-state detail` | The same with every descriptor and attribute explained, and the paths. TLVs this router does not know are shown by number, in hex |
 | `show bgp link-state link-state node` | Routers and LAN pseudonodes only |
 | `show bgp link-state link-state node detail` | Routers and LAN pseudonodes only, with every descriptor and attribute |
@@ -707,6 +712,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp link-state link-state link detail` | Links only, with every descriptor and attribute |
 | `show bgp link-state link-state prefix` | IPv4 and IPv6 prefixes only |
 | `show bgp link-state link-state prefix detail` | IPv4 and IPv6 prefixes only, with every descriptor and attribute |
+| `show bgp link-state link-state srv6-sid` | SRv6 SIDs only (RFC 9514) |
+| `show bgp link-state link-state srv6-sid detail` | SRv6 SIDs only, with endpoint behavior and structure |
 | `show bgp link-state link-state sources` | What `distribute link-state` adds: per database its size, the routes made of it, how many were advertised and withdrawn, and whether a change waits for the throttle timer |
 | `show bgp link-state link-state summary` | Neighbors with the family |
 | `show bgp link-state` | The same as `show bgp link-state link-state` |
@@ -1458,7 +1465,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
 | `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |
-| `/api/bgp/link-state` | Link state (RFC 9552): `sources` (what `distribute link-state` adds) and `routes`: the fields of `/api/bgp/rib` plus `nlri_type`, `protocol`, `instance_id` (a string), `local` and `remote` node, `descriptors` and `attributes` (`type`, `name`, `value`). `?type=node\|link\|prefix\|ipv4-prefix\|ipv6-prefix`, `?protocol=ospf\|ospfv3\|isis-level-1\|isis-level-2` and `?neighbor=ADDRESS` narrow it down |
+| `/api/bgp/link-state` | Link state (RFC 9552): `sources` (what `distribute link-state` adds) and `routes`: the fields of `/api/bgp/rib` plus `nlri_type`, `protocol`, `instance_id` (a string), `local` and `remote` node, `descriptors` and `attributes` (`type`, `name`, `value`). `?type=node\|link\|prefix\|ipv4-prefix\|ipv6-prefix\|srv6-sid`, `?protocol=ospf\|ospfv3\|isis-level-1\|isis-level-2` and `?neighbor=ADDRESS` narrow it down |
 | `/api/bgp/leaks` | `show ip bgp leaks`: the leaked routes, in the form of `routes` above |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
@@ -1601,8 +1608,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
-| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1` |
+| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1`; `reload` takes `fast=1` (`reload fast`) |
 | `/api/system/authenticity` | Local socket. `GET`: `required`, `built`, `keys[]` (`id`, `source`, `state`, `key`), `problem`. `POST ?action=add&key=BASE64`, `?action=revoke&id=ID`, `?action=delete&id=ID`: the `install key` commands |
+| `/api/system/live` | Local socket. `GET`: `version`, `from`, `at`, `took_ms`, `state` (`on trial`, `accepted`, `returned`), `reason`, `bgp_sessions`. `POST`: `reload live` |
+| `/api/system/livepatch` | Local socket. `GET`: `show install patch`. `POST ?source=SOURCE[&unverified=1]`: `install patch`; `?remove=NAME`: `install patch remove` |
+| `/api/system/mode` | `show system mode`: `mode` (`normal`, `maintenance`), `drained[]`, `holds[]` |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |

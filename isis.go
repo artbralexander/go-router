@@ -495,6 +495,9 @@ func (s *ISIS) watchIfaces() {
 			continue
 		}
 		s.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", c.ifc.Name, "err", err)
+		if err != nil {
+			s.linkLost(c) // igp_linkdown.go
+		}
 		c.stopped.Store(true)
 		if c.conn != nil {
 			lateClose(c.conn)

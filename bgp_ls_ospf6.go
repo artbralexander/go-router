@@ -12,6 +12,10 @@ type lsOSPF6DB struct {
 	rid  uint32
 	v4   bool // the IPv4 address family (RFC 5838)
 	lsas []lsa6
+	// extra are the LSAs with segment routing (bgp_ls_sr6.go): when a router runs the full
+	// extended mode, lsas has them in the form of RFC 5340, without their SIDs.
+	extra []lsa6
+	sr    *lsOSPF6SR
 }
 
 // linkState copies the database. The lock is held for the copy only.
@@ -24,6 +28,11 @@ func (o *OSPF6) linkState() lsDB {
 			d.lsas = append(d.lsas, *l) // an installed LSA never changes its bytes
 		}
 	}
+	for k, l := range o.lsdb {
+		if lsOSPF6Extra(k.Type) && l.Age() < ospf6MaxLSAAge && len(l.raw) >= 20 {
+			d.extra = append(d.extra, *l)
+		}
+	}
 	return d
 }
 
@@ -31,9 +40,11 @@ func (d *lsOSPF6DB) size() int { return len(d.lsas) }
 
 func (d *lsOSPF6DB) mark() uint64 {
 	h := lsMix(uint64(d.rid))
-	for i := range d.lsas {
-		l := &d.lsas[i]
-		h += lsMix(uint64(l.Type)<<32|uint64(l.Scope), uint64(l.ID)<<32|uint64(l.Adv), uint64(uint32(l.Seq))<<16|uint64(l.Checksum))
+	for _, ls := range [][]lsa6{d.lsas, d.extra} {
+		for i := range ls {
+			l := &ls[i]
+			h += lsMix(uint64(l.Type)<<32|uint64(l.Scope), uint64(l.ID)<<32|uint64(l.Adv), uint64(uint32(l.Seq))<<16|uint64(l.Checksum))
+		}
 	}
 	return h
 }
@@ -132,6 +143,7 @@ func (d *lsOSPF6DB) areas() map[uint32]*lsOSPF6Area {
 func (d *lsOSPF6DB) objects(o lsOrigin) map[nlri][]byte {
 	c := newLSObjects(o)
 	areas := d.areas()
+	d.sr = d.segmentRouting()
 	reachable := map[uint32]bool{}
 	for _, a := range areas {
 		for v := range a.reach {
@@ -153,7 +165,7 @@ func (d *lsOSPF6DB) objects(o lsOrigin) map[nlri][]byte {
 			}
 			reachable[v.rid] = true
 			r := a.routers[v.rid]
-			c.node(local, ospf6NodeTLVs(r))
+			c.node(local, append(ospf6NodeTLVs(r), d.sr.nodes[ospfSRScope{area: a.id, adv: v.rid}]...))
 			for _, l := range r.links {
 				peer := lsOSPF6Vertex{rid: l.NbrRouterID}
 				switch l.Type {
@@ -170,12 +182,14 @@ func (d *lsOSPF6DB) objects(o lsOrigin) map[nlri][]byte {
 					continue
 				}
 				if a.reach[peer] {
-					c.link(local, a.desc(peer, o.AS), []lsTLV{lsIDs(l.IfaceID, l.NbrIfaceID)}, uint32(l.Metric), []lsTLV{lsMetric16(uint32(l.Metric))})
+					c.link(local, a.desc(peer, o.AS), []lsTLV{lsIDs(l.IfaceID, l.NbrIfaceID)}, uint32(l.Metric),
+						append([]lsTLV{lsMetric16(uint32(l.Metric))}, d.sr.linkTLVs(a.id, v.rid, l)...))
 				}
 			}
 		}
 	}
 	d.prefixes(c, areas, reachable)
+	d.sr.objects(c, areas, reachable)
 	return c.m
 }
 
@@ -200,7 +214,7 @@ func ospf6NodeTLVs(r *lsOSPF6Router) []lsTLV {
 }
 
 func (d *lsOSPF6DB) prefixes(c *lsObjects, areas map[uint32]*lsOSPF6Area, reachable map[uint32]bool) {
-	fam := &OSPF6{v4: d.v4} // for the decoders that depend on the address family
+	fam := d.sr.fam
 	for i := range d.lsas {
 		l := &d.lsas[i]
 		if l.Type != lsa6InterRtr {
@@ -229,7 +243,8 @@ func (d *lsOSPF6DB) prefixes(c *lsObjects, areas map[uint32]*lsOSPF6Area, reacha
 				continue
 			}
 			for _, p := range fam.familyPfxs(ps) {
-				c.prefix(a.desc(v, c.o.AS), p.Prefix, ospfRouteType(lsRouteIntra), uint32(p.Metric), ospf6PrefixTLVs(uint32(p.Metric), p.Opts, 0))
+				k := lsOSPF6Pfx{ospfSRScope{area: l.Scope, adv: l.Adv}, lsa6IntraPfx, v.net, v.ifc, p.Prefix}
+				c.prefix(a.desc(v, c.o.AS), p.Prefix, ospfRouteType(lsRouteIntra), uint32(p.Metric), append(ospf6PrefixTLVs(uint32(p.Metric), p.Opts, 0), d.sr.pfx[k]...))
 			}
 		case lsa6InterPfx:
 			a := areas[l.Scope]
@@ -240,7 +255,8 @@ func (d *lsOSPF6DB) prefixes(c *lsObjects, areas map[uint32]*lsOSPF6Area, reacha
 			if a == nil || !a.reach[lsOSPF6Vertex{rid: l.Adv}] || !ok || m >= lsInfinity {
 				continue
 			}
-			c.prefix(a.desc(lsOSPF6Vertex{rid: l.Adv}, c.o.AS), p, ospfRouteType(lsRouteInter), m, ospf6PrefixTLVs(m, b[5], 0))
+			c.prefix(a.desc(lsOSPF6Vertex{rid: l.Adv}, c.o.AS), p, ospfRouteType(lsRouteInter), m,
+				append(ospf6PrefixTLVs(m, b[5], 0), d.sr.pfx[lsOSPF6Pfx{ospfSRScope: ospfSRScope{area: l.Scope, adv: l.Adv}, t: lsa6InterPfx, p: p}]...))
 		case lsa6External, lsa6NSSA:
 			e, ok := fam.decodeExt(b)
 			if !ok || e.Metric >= lsInfinity {
@@ -259,7 +275,8 @@ func (d *lsOSPF6DB) prefixes(c *lsObjects, areas map[uint32]*lsOSPF6Area, reacha
 			if e.E2 {
 				typ++
 			}
-			attr := ospf6PrefixTLVs(e.Metric, b[5], e.Tag)
+			attr := append(ospf6PrefixTLVs(e.Metric, b[5], e.Tag),
+				d.sr.pfx[lsOSPF6Pfx{ospfSRScope: ospfSRScope{area: l.Scope, as: l.Type == lsa6External, adv: l.Adv}, t: l.Type, p: e.Prefix}]...)
 			if e.Fwd.IsValid() && !e.Fwd.IsUnspecified() {
 				attr = append(attr, lsAddrTLV(lsTLVForwardAddr, e.Fwd))
 			}

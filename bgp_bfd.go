@@ -231,10 +231,14 @@ func (b *BFD) retire(keys []bfdKey) {
 		if s == nil || s.configured || len(s.clients) > 1 || s.state != bfdUp {
 			continue
 		}
-		s.state, s.diag, s.polling, s.final = bfdAdminDown, bfdDiagAdminDown, false, false
-		for range 3 { // a packet can get lost
-			b.transmit(s, now)
-		}
+		b.sayAdminDown(s, now)
+	}
+}
+
+func (b *BFD) sayAdminDown(s *bfdSession, now time.Time) {
+	s.state, s.diag, s.polling, s.final = bfdAdminDown, bfdDiagAdminDown, false, false
+	for range 3 { // a packet can get lost
+		b.transmit(s, now)
 	}
 }
 

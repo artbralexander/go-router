@@ -933,6 +933,8 @@ no command for it. When an interface loses its carrier, is shut down or is delet
   a flap does not end the restart, and a link that stays away does not hold it up.
   That limit also holds when the kernel is slow to answer about the interface. An interface
   that is only not open yet, whose link is not known to be lost, is waited for without it.
+  All this holds for the only link of an area as well, and also when the instance's own look
+  at its interfaces, every two seconds, finds the loss before the kernel's report.
 - **Order:** backup paths ([PIC](#backup-paths-pic), fast reroute) switch first, then the IGPs
   act and end the BFD sessions of the neighbors they drop. With `mpls ldp sync` (OSPFv2 and
   IS-IS), the first router LSA or LSP with the returned link already has the metric that LDP's
@@ -1384,7 +1386,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Prefix suppression, TTL security, `max-lsa` and the other
   [options](configuration.md#ospfv2-options) are in the same file. OSPF packets are always sent with DSCP CS6.
 - Loop-free alternates: [fast reroute](#fast-reroute).
-- Not implemented: demand circuits, multi-area adjacencies.
+- Several areas on one link: [multi-area adjacencies](configuration.md#ospf-multi-area-adjacency) (RFC 5185).
+- Not implemented: demand circuits.
   [igp-parity.md](igp-parity.md) compares every feature with FRR.
 
 ## OSPFv3
@@ -1624,11 +1627,19 @@ VRF is noticed about a second later.
   BFD session in AdminDown, BGP stays up (RFC 5882 section 4.2). Adding, changing and
   removing it [does not reset the session](reconfiguration.md#bfd-of-a-running-neighbor). `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
   interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
-  link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
+  link-local IPv6 address) and drop them when BFD goes down. The session stays while OSPF
+  exchanges its databases again, as with a neighbor that restarts gracefully, and ends with
+  the adjacency. Clients create their BFD
   session on demand; a configured `peer` entry with the same address only sets timers.
+- **Two sessions with one peer:** BGP and static routes name no interface and OSPF and IS-IS
+  do, so between two bgprouters each has a session of its own. When the peer begins one of
+  them again, its first packets do not say which. They are given to the session that has
+  become silent; while both are heard, they are ignored, for at most one and a half intervals.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
   next hop is up and withdraws it when the session goes down.
+- **Live upgrade:** `reload live` hands the sessions over and asks the neighbors for a longer
+  detection time meanwhile, see [live-upgrade.md](live-upgrade.md#bfd).
 - **VRFs:** a session belongs to one table. A BGP neighbor under `address-family ipv4|ipv6
   vrf NAME`, a static route in a VRF (`ip route vrf NAME ...`) and `peer ADDRESS vrf NAME`
   send from sockets bound to the VRF device; a session with an interface (OSPF, OSPFv3,
@@ -2171,7 +2182,7 @@ to what was advertised is sent.
   such routers have the same description and appear as one link, with the lowest metric.
 
 **Passing on.** Routes from neighbors are kept as they are. NLRI types, TLVs and values this
-router does not know are sent on unchanged, those for SRv6 among them. Between iBGP
+router does not know are sent on unchanged. Between iBGP
 neighbors the usual rules hold (route reflection, ADD-PATH when negotiated: useful for a consumer that wants
 the view of every producer). A next hop that this router sets is its address on the session.
 Route refresh, soft reconfiguration, graceful restart and long-lived graceful restart work as for
@@ -2205,16 +2216,51 @@ attribute of the object it belongs to, with the flags of that protocol:
   `metric`: it says which SID the prefix has, not that it can be reached.
 - An OSPF LAN's prefix belongs to its pseudonode, so a SID that a router gives to such a prefix is not
   reported. Give SIDs to loopbacks.
-- Not reported: SIDs of OSPFv3 and SRv6, members of layer 2 bundles.
+- OSPFv3 says the same in its router information LSA and in extended LSAs (RFC 8666, RFC 8362), whether an
+  instance sends them beside the ordinary LSAs or `extended-lsa only`. `prefix_attributes` are its prefix options.
+- Not reported: members of layer 2 bundles.
 - FRR 10.7.1 reads and makes the global block (the first range) and one prefix SID per prefix, and ignores the
   rest.
+
+**SRv6** (RFC 9514), from IS-IS and OSPFv3:
+
+| Object or attribute | TLV | Contents |
+|---|---|---|
+| A SID that belongs to the router (End, End with micro-SIDs), an object of its own: `[S]`, type `srv6-sid` | NLRI type 6 | `srv6_endpoint_behavior` with the algorithm, `srv6_sid_structure`. In IS-IS with the topology of its locator |
+| Node: `srv6_capabilities`, `node_msd` | 1038, 266 | The O flag; how many segments the router handles |
+| Link: `srv6_endx_sid`, `srv6_lan_endx_sid` | 1106 to 1108 | The SIDs of the adjacency, with behavior, algorithm, weight, flags and structure |
+| Prefix: `srv6_locator` | 1162 | Algorithm, metric and flags of the locator |
+
+- A locator that the IGP also announces as an ordinary prefix is one object with a `metric` and
+  `srv6_locator`. Without `metric` it is only a locator, such as one of a flexible algorithm: packets reach it
+  only along that algorithm's paths.
+- What the IGPs themselves ignore is left out: a SID outside its locator, an adjacency's SID whose algorithm
+  has no locator, a locator with an unreachable metric.
+- SIDs of services (VRFs, EVPN) are in BGP's own routes and not here.
+- SIDs of BGP peers (`srv6_bgp_peer_node_sid`) are shown and passed on, but not made.
+
+**Flexible algorithms** (RFC 9351), from IS-IS, OSPFv2 and OSPFv3:
+
+| Attribute | TLV | Contents |
+|---|---|---|
+| Node: `flex_algorithm`, one per algorithm that the router defines | 1039 | Metric type, calculation type, priority, affinities as bit numbers, shared risk groups, the M flag |
+| Prefix: `flex_algorithm_metric` | 1044 | The prefix's metric in an algorithm |
+
+- Which algorithms a router takes part in is in `sr_algorithms`. Several routers may define one algorithm; the
+  controller picks the definition as the routers do (highest priority, then highest router or system ID).
+- A definition is reported as it was sent, also when this router does not support it. Parts that RFC 9351 has no
+  code for are listed as `parts that the producer does not know`: whoever computes paths must then not use the
+  definition.
+- The affinities and delays that a link has for flexible algorithms only (application-specific link attributes, RFC 9294)
+  are not reported yet. Those for traffic engineering are.
 
 **Not there:** link state in VPNs (SAFI 72) and of IGPs in VRFs, direct and static routes as a source, SRLGs from IS-IS,
 extended messages (RFC 8654), the BGP-LS identifier (deprecated, shown when others send it) and
 egress peer engineering (RFC 9086).
 
 **In the code:** [bgp_ls_msg.go](../bgp_ls_msg.go) has the wire format, [bgp_ls_db.go](../bgp_ls_db.go) the
-interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing, and [bgp_ls.go](../bgp_ls.go) the
+interface to the databases, [bgp_ls_sr.go](../bgp_ls_sr.go) segment routing with MPLS, [bgp_ls_sr6.go](../bgp_ls_sr6.go) what OSPFv3 says about
+either kind, [bgp_ls_srv6.go](../bgp_ls_srv6.go) SRv6, [bgp_ls_flex.go](../bgp_ls_flex.go) flexible algorithms, and [bgp_ls.go](../bgp_ls.go) the
 producer. An IGP's lock is held only while its database is copied, never while BGP is called.
 
 ### BGP Monitoring Protocol

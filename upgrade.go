@@ -9,6 +9,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +42,8 @@ type upgradeManifest struct {
 	// it, because a version name says nothing about age. See upgrade_sign.go.
 	Built      int64              `json:"built,omitempty"`
 	Signatures []packageSignature `json:"signatures,omitempty"`
+	// Patch is set when the package holds a kernel live patch (livepatch.go).
+	Patch *patchInfo `json:"patch,omitempty"`
 }
 
 // maxManifest bounds manifest.json; releases since the first package format read no more.
@@ -74,6 +77,7 @@ type upgrader struct {
 	sys     string // /sys/block
 	mounts  string // /proc/self/mountinfo
 	efi     string // /sys/firmware/efi, present when booted by UEFI
+	kexec   string // /proc/sys/kernel/kexec_load_disabled
 	run     func(stdin io.Reader, name string, args ...string) error
 
 	mu sync.Mutex // one change at a time
@@ -83,6 +87,7 @@ var system = &upgrader{
 	boot: "/boot", root: "/", work: "/run/bgprouter-slot", cmdline: "/proc/cmdline",
 	bootID: "/proc/sys/kernel/random/boot_id", sys: "/sys/block", run: runSystem,
 	mounts: "/proc/self/mountinfo", efi: "/sys/firmware/efi",
+	kexec: "/proc/sys/kernel/kexec_load_disabled",
 }
 
 func runSystem(stdin io.Reader, name string, args ...string) error {
@@ -90,7 +95,7 @@ func runSystem(stdin io.Reader, name string, args ...string) error {
 	cmd.Stdin = stdin
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -223,6 +228,40 @@ func (u *upgrader) setDefault(slot string) error {
 	return writeFileSync(p, bootOnErrorRE.ReplaceAll(b, []byte("ONERROR "+slot)))
 }
 
+// writePackage makes a package of a manifest, whose Files it fills in, and its members.
+func writePackage(file string, m upgradeManifest, members map[string][]byte) error {
+	m.Files = map[string]packageFile{}
+	for _, n := range m.members() {
+		sum := sha256.Sum256(members[n])
+		m.Files[n] = packageFile{int64(len(members[n])), hex.EncodeToString(sum[:])}
+	}
+	mj, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	add := func(name string, b []byte) {
+		if err == nil {
+			err = w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(b))})
+		}
+		if err == nil {
+			_, err = w.Write(b)
+		}
+	}
+	add("manifest.json", mj)
+	for _, n := range m.members() {
+		add(n, members[n])
+	}
+	if e := w.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return writeFileSync(file, buf.Bytes())
+}
+
 func writeFileSync(p string, b []byte) error {
 	f, err := os.OpenFile(p+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -292,7 +331,7 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 		return m, errors.New("not a bgprouter upgrade package: its manifest is too large")
 	}
 	b, err := io.ReadAll(tr)
-	if err != nil || json.Unmarshal(b, &m) != nil || m.Product != "bgprouter" || m.Version == "" {
+	if err != nil || json.Unmarshal(b, &m) != nil || m.Product != imageProduct && m.Product != patchProduct || m.Version == "" {
 		return m, errors.New("not a bgprouter upgrade package")
 	}
 	if m.Format != 1 {
@@ -308,7 +347,7 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 			return m, fmt.Errorf("package is damaged: %w", err)
 		}
 		want, ok := m.Files[h.Name]
-		if !ok || seen[h.Name] || !slices.Contains(packageMembers, h.Name) {
+		if !ok || seen[h.Name] || !slices.Contains(m.members(), h.Name) {
 			return m, fmt.Errorf("unexpected file %q in the package", h.Name)
 		}
 		seen[h.Name] = true
@@ -330,7 +369,7 @@ func readPackage(r io.Reader, use func(name string, r io.Reader) error) (upgrade
 			return m, fmt.Errorf("%s does not match its checksum: the package is damaged", h.Name)
 		}
 	}
-	for _, name := range packageMembers {
+	for _, name := range m.members() {
 		if !seen[name] {
 			return m, fmt.Errorf("package is incomplete: %s is missing", name)
 		}
@@ -654,6 +693,9 @@ func (u *upgrader) install(ctx context.Context, src string, opt installOptions, 
 	m, _, err := checkPackageFrom(pkg)
 	if err != nil {
 		return err
+	}
+	if m.isPatch() {
+		return errors.New("this is a kernel live patch, not a system image: use \"install patch SOURCE\"")
 	}
 	if err := u.admit(m, opt, out); err != nil {
 		return err

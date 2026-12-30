@@ -123,7 +123,7 @@ func (g *grRestart) join(b *BGP) {
 		return
 	}
 	g.waiting[b] = true
-	b.gr, b.grWait, b.grDefer = g, true, g.restarted && b.cfg.GracefulRestart
+	b.gr, b.grWait, b.grDefer = g, true, g.restarted && (b.cfg.GracefulRestart || liveBGP.Load() != nil)
 }
 
 // seal says every instance of the startup has joined.
@@ -166,6 +166,16 @@ func (g *grRestart) leave(b *BGP) {
 	if ready {
 		g.finish(reason)
 	}
+}
+
+// waits reports whether an instance still waits for its neighbors' routes.
+func (g *grRestart) waits() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.waiting) > 0
 }
 
 // expire ends the deferral: select-defer-time has passed.
@@ -362,7 +372,7 @@ func (b *BGP) grNobodyLocked() bool {
 	if b.mesh != nil || len(b.cfg.ListenRanges) > 0 {
 		return false
 	}
-	for _, p := range b.peers {
+	for _, p := range b.peerMap() {
 		if !p.cfg.Shutdown && !p.removed.Load() {
 			return false
 		}
@@ -372,7 +382,8 @@ func (b *BGP) grNobodyLocked() bool {
 
 // grCheckLocked ends b's wait once every neighbor it waits for has sent End-of-RIB
 // for each family. Neighbors that are shut down, dynamic or mesh neighbors are not
-// waited for; one that is down is, until select-defer-time. Caller holds b.mu.
+// waited for; one that is down is, until select-defer-time. A dynamic neighbor whose session
+// a live upgrade handed over is there, so it is waited for. Caller holds b.mu.
 func (b *BGP) grCheckLocked() {
 	if !b.grWait {
 		return
@@ -381,15 +392,15 @@ func (b *BGP) grCheckLocked() {
 	for s := range b.sessions {
 		est[s.peer] = s
 	}
-	for _, p := range b.peers {
-		if p.cfg.Shutdown || p.dynamic != "" || p.cfg.overlay() || p.cfg.discovery() || p.removed.Load() {
+	for _, p := range b.peerMap() {
+		if p.cfg.Shutdown || p.dynamic != "" && !p.live.Load() || p.cfg.overlay() || p.cfg.discovery() || p.removed.Load() {
 			continue
 		}
 		s := est[p]
 		if s == nil {
 			return
 		}
-		if !s.grPeer {
+		if !s.grPeer && s.liveOut == nil {
 			continue // no graceful restart: nothing to wait for (RFC 4724 4.1)
 		}
 		for f := range s.families {

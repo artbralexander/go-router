@@ -412,7 +412,7 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 |---|---|
 | BGP neighbor or listen range (default instance and VRFs) | TCP to the BGP port from that address or prefix only |
 | BGP interface neighbor (`neighbor eth1 interface`) | TCP to the BGP port, and UDP 3784 and 3785 with `bfd`, between link-local addresses on that interface only (in a VRF: on the VRF) |
-| OSPF, OSPFv3 | IP protocol 89 on their interfaces |
+| OSPF, OSPFv3 | IP protocol 89 on their interfaces, also those selected by a `network ... area` statement through a configured address. An address from DHCP does not open the interface: use `ip ospf N area` there |
 | PIM | IGMP and PIM on its interfaces |
 | LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |
 | BFD | UDP 3784, 3785 and 4784 from configured peers; for BFD under an IGP, from any interface except the WAN. With `echo-mode` in a profile or peer, also UDP 3785 with TTL 254 or 255 from anywhere: returned echo packets have the router's own source address |

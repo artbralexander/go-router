@@ -6,7 +6,7 @@
 #   bash vm/build.sh && bash lab/install/vm.sh [vm/out/bgprouter.iso [RUN...]]
 # A RUN is MEDIUM-FIRMWARE-DISK (cd|usb, bios|uefi, sata|nvme) or "refusals";
 # without one, all of them. The router must show the version of the image; set
-# EXPECT to also require a string in it, such as the commit.
+# EXPECT to also require a string in it, such as the version.
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)

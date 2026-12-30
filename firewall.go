@@ -788,6 +788,7 @@ func loadFirewall(c *Config) error {
 func canonicalConfig(c *Config) *Config {
 	if d, err := parseIOS(renderIOS(c)); err == nil {
 		d.copyVRFNumbers(c)
+		maintain(d) // "system mode maintenance"
 		return d
 	}
 	return c

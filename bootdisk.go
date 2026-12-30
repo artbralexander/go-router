@@ -132,8 +132,16 @@ const (
 	installedConsoles = "console=ttyS0,115200 console=tty0"
 )
 
+const (
+	bootPanic = "panic=10"
+	// bootKexec: Alpine's kernel refuses kexec without it, and that cannot be changed once
+	// it runs. "reload fast" needs it. It gives root nothing new: root may load kernel
+	// modules without a signature.
+	bootKexec = "kexec_load_disabled=0"
+)
+
 func kernelArgs(root, slot, modules, consoles string) string {
-	return fmt.Sprintf("root=%s bgpslot=%s rootfstype=ext4 modules=%s panic=10 %s quiet", root, slot, modules, consoles)
+	return fmt.Sprintf("root=%s bgpslot=%s rootfstype=ext4 modules=%s "+bootPanic+" "+bootKexec+" %s quiet", root, slot, modules, consoles)
 }
 
 // syslinuxConfig is syslinux.cfg, the BIOS boot menu.

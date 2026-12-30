@@ -157,7 +157,7 @@ var csRules = map[string]string{
 	"evpn":       "routing", // EVPN multi-site
 	"redundancy": "redundancy", "fhrp": "redundancy", "vpc": "redundancy",
 	"crypto": "keys", "key": "keys", "wireguard": "keys",
-	"dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",
+	"system": "system", "dataplane": "system", "sysctl": "system", "archive": "system", "wan": "system", "watchdog": "system",
 	"ip http": "system", "ip ddns": "system", "tftp-server": "system",
 }
 

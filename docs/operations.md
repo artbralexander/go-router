@@ -995,7 +995,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, restart, mwan-pbr, pd-chain, fw-replace, dnssec-fwd, vrf-leak-bgp, vrf-tables, vlan-vxlan, mgmt-aaa, equiv-home, equiv-vrf, equiv-branch, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, restart, mwan-pbr, pd-chain, fw-replace, dnssec-fwd, vrf-leak-bgp, vrf-tables, vlan-vxlan, live-upgrade, mgmt-aaa, equiv-home, equiv-vrf, equiv-branch, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -1014,6 +1014,7 @@ bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, li
 | VRF table numbers | `vrf-tables.sh` (`run.sh vrf-tables`) | VRFs with the same subnet, each with NAT, one with policy routing (`set vrf`) into it, two that leak to each other. The first VRF is removed, one is removed and another added in one change, the order changes, the daemon crashes and restarts (also without the file of the numbers, as after an upgrade), and an operator types a table that another VRF has. After each step the VRF devices, the routes and the NAT rules must use the same tables, every VRF must reach the internet, policy routing and leaking must work, and a TCP connection through NAT must go on. | ~2 min |
 | VRF leaking with BGP policy to FRR | `vrf-leak-bgp.sh` (`run.sh vrf-leak-bgp`, image `bgplab-gr`) | VRF `svc` originates two prefixes with a community; VRF `cust` imports them through an `import map` (one prefix, adds a community) and advertises them to FRR over eBGP; the reverse leak carries FRR's prefix back. FRR gets only the permitted prefix with both communities and AS path `65000`, pings the server across the leak, cannot reach the denied prefix. Live: a new map entry, a changed set clause and a changed origin route-map reach FRR (communities checked), removing the entry withdraws the prefix, the session is never reset. | ~1 min |
 | VLAN-aware bridge over VXLAN | `vlan-vxlan.sh` (`run.sh vlan-vxlan`) | Two routers with switch `sw0`, access ports in VLANs 10 and 20, a trunk, and one VXLAN interface per VLAN (VNI 10010/10020, static flood lists) as an access port. All hosts share one subnet, so only the VLANs separate them: same-VLAN pings across the overlay (access and trunk, 1422-byte frames at MTU 1450), no cross-VLAN reachability locally or remotely, MACs learned behind the right VTEP and VLAN, VLAN 20 carried in VNI 10020 only (tcpdump), a port moved to another VLAN live moves its host. | ~1 min |
+| Live upgrade | `live-upgrade.sh` (`run.sh live-upgrade`) | The daemon is replaced with `SIGTERM`, `kill -9` and `reload live` while hosts send a ping every 10 ms over static routes, OSPF and BGP (all three with BFD and its default timers), GRE, WireGuard, a VRF, a switch and its SVI, VXLAN, EVPN, NAT, VRRP and HSRP addresses and PPPoE. Prints what each lost; `reload live` must lose nothing, and the other router must lose no neighbor (`lost-neighbors.awk` says which log lines count: a new database exchange while it helps a graceful restart does not). `MODES="live live"` runs only that, twice. | ~4 min |
 | Management VRF with AAA | `mgmt-aaa.sh` (`run.sh mgmt-aaa`, image `bgplab-qa-aaa`) | Web UI only in VRF `mgmt` (`ip http vrf`), FreeRADIUS reachable only through VRF `mgmt`, `aaa authentication login default group RADS local`. RADIUS users log in from the management network with their privilege, the default VRF reaches neither the web UI nor the server, a reject does not fall back, accounting arrives; with the server killed, and with the group's `ip vrf forwarding` removed live, the local user logs in and RADIUS users do not; back to RADIUS afterwards. | ~1 min |
 | Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`, `equiv-branch`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
@@ -1030,6 +1031,19 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
 | An equivalence run's `running configuration equals the final one` fails with lines only reordered | The rendering of that section depends on the order in which its parts were configured: `parseIOS(renderIOS(c))` is not stable for it. |
 | An equivalence take-down leaves sysctls (`forwarding`, `accept_ra`) changed | The removed feature set them and nothing restores them, or an implicit default was rendered as an explicit command (`ip routing`) and survives the removal. |
+
+## Live upgrade lab
+
+`lab/liveupgrade/vm.sh` boots the VM image under QEMU between two hosts that ping through it every
+10 ms, and counts the loss during a kernel live patch, a broken version (the old one must come back),
+`reload live`, `reload fast`, `reload`, and a kernel that crashes. It needs the images and a patch:
+
+```sh
+bash vm/livepatch.sh version lab/liveupgrade/patch "a test"
+bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/version.klp
+```
+
+It takes about 6 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
 
 ## Lifecycle soak
 
@@ -2214,6 +2228,15 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | WireGuard or the mesh over `wireguard vrf` / mesh `vrf` does not handshake | `show wireguard` (or `show wireguard mesh paths`) must show the underlay's fwmark, not `0x0`. `ip rule show pref 970` and `ip -6 rule show pref 970` must list `lookup TABLE` for the VRF; the log says `wireguard: underlay rule not installed` when the kernel refused it. `ip route get ENDPOINT mark 0x1000XXXX` must leave through the uplink, so the VRF needs a route to the endpoint. `sysctl net.ipv4.udp_l3mdev_accept` must be 1 for the answers to arrive. |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
+| `reload live` says `the version cannot take over from a running one` or `has another form of the handover` | One of the two versions is from before live upgrades, or they hand over differently. Use `reload`. |
+| `show reload live` says `returned from a version that failed` | The new version crashed, hung (`it hangs while it starts`), could not start (`it did not start`), or a component that worked before did not work within two minutes; the old one runs again, and the reason follows. |
+| `reload live` warns that a BFD neighbor `does not confirm a longer detection time` | It did not answer a Poll Sequence, so it may see the router as down for a moment and drop what depends on BFD. Use longer timers there, or no BFD, during the upgrade ([live-upgrade.md](live-upgrade.md#bfd)). |
+| `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
+| `reload live` cost traffic | The command's warnings name what starts again. Check also that OSPF and IS-IS have `nsf ietf` and that their neighbors help (`show ip ospf neighbor`). |
+| `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |
+| A live patch is not loaded after a restart | `show install patch` has the reason: another kernel, a restart during its trial, or three starts that did not last. Install it again to try once more. |
+| `system mode maintenance` is set and traffic still arrives | `show system mode` lists what brings it: static routes, protocols without such a signal, or an HSRP group whose other router lacks `standby N preempt`. |
+| A router takes no traffic after an upgrade | `system mode maintenance` was saved: `no system mode maintenance`, then `write memory`. |
 | `show boot` says the last upgrade failed | The new version did not come up healthy and the router returned to the old one. `/var/log/bgprouter.log` of the failed boot is in that slot: `mount /dev/sda2` or `sda3` from the Linux shell. Often the new version rejects the configuration. |
 | `install` says `the image is not signed`, or `signed with key ..., which this router does not trust` | The router has an upgrade key, and the image was not signed (`vm/sign.sh`) or was signed with another key. `show software authenticity` lists the trusted ones. Add the key with `install key add`, or use `install SOURCE unverified` if you know the image. See [upgrades.md](upgrades.md#signed-images). |
 | `install` says the image was built before the running one | It is an older image. Use `install SOURCE older` if you mean it; `install previous` goes back to the other slot. |
@@ -2631,9 +2654,11 @@ directions when the session goes down. See
 | Another area is missing | | A router reports only areas and levels it is in. Distribute in each area, with the same `instance-id`. |
 | The session to an FRR neighbor resets again and again with `UPDATE Message Error/Optional Attribute Error`; FRR logs `Link NLRI has no Link Descriptor TLVs` | FRR's log | FRR 10.7 refuses links without descriptors, which IS-IS makes for LANs and which RFC 9552 allows. Do not distribute IS-IS toward it, or use another collector. |
 | The controller shows two networks as one, or one as two | `[I0x..]` in `show bgp link-state` | The `instance-id` must be the same within one IGP domain and differ between domains. |
+| A prefix has `srv6_locator` and no `metric` | `show isis segment-routing srv6 locators`, `show ipv6 ospf segment-routing srv6 locators` | It is a locator only: the IGP does not announce it as an ordinary prefix, which is right for one of a flexible algorithm. |
 | Changes arrive late | `sources`: `A change is waiting for the throttle timer` | Lower `throttle`. |
 | `No link-state attribute` in the details | Logs on the way: `malformed attribute discarded`, `link-state attribute not advertised` | A router on the way dropped it: malformed, or too large for a message. |
 | Log `link-state nlri cannot be parsed: the address family is ignored until the session is reset` | The neighbor's version | It sent link state that cannot be split into routes. The other families go on. After the neighbor is fixed: `clear ip bgp ADDRESS`. |
+| SRv6 SIDs from GoBGP are missing; `malformed link-state nlri ignored` says `its tlvs are not in ascending order` | GoBGP's version | Upgrade GoBGP to 4.12. Up to 4.11 it writes a SID before its topology, which RFC 9552 calls malformed. |
 | Log `malformed link-state nlri ignored` | `reason` in the line; `show ip bgp neighbors` counts them | The neighbor violates RFC 9552; the named routes are missing here. |
 
 The lab [lab/bgpls](../lab/bgpls/verify.sh) checks the family against FRR 10.7.1, which reads link state

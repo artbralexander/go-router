@@ -179,7 +179,7 @@ def install_run(medium, fw, disk):
     vm.wait(run + ": show version names the image", "bgprouter cli -c 'show version'",
             "System image %s, running from slot a" % VERSION)
     out = vm.cli("show version")
-    check(run + ": the expected commit", os.environ.get("EXPECT", "") in out, out)
+    check(run + ": the expected version", os.environ.get("EXPECT", "") in out, out)
     out = vm.cli("show running-config")
     check(run + ": the configuration came over", "hostname installed" in out, out)
     out = vm.sh("cat /proc/cmdline; grep -E ' / | /boot ' /proc/mounts; df -m /")

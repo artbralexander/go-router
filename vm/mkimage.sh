@@ -21,7 +21,7 @@ cp -r /etc/apk/keys $R/etc/apk/
 cp /etc/apk/repositories $R/etc/apk/repositories # the release of this container
 # linux-lts, not linux-virt: the virt kernel has no PPPoE. linux-firmware-none keeps out
 # the firmware blobs a virtual machine never loads.
-apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc \
+apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc kexec-tools \
   iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp ppp-radius rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen openssh-client-default syslinux mtools ${EXTRA_PKGS:-} >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
@@ -151,6 +151,12 @@ printf '{"format":1,"product":"bgprouter","version":"%s","built":%s,"features":[
   "$VERSION" "$BUILT" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" > /tmp/pkg/manifest.json
 tar -C /tmp/pkg -cf /out/bgprouter.upg manifest.json vmlinuz initramfs rootfs.tar.gz
 (cd /out && sha256sum bgprouter.upg > bgprouter.upg.sha256)
+
+# a live patch of this kernel can only be built with exactly its headers, and Alpine
+# deletes a package when the next one comes: keep it beside the image (vm/livepatch.sh)
+KREL=$(ls $R/lib/modules | head -1)
+rm -f /out/linux-lts-dev-*.apk
+(cd /tmp && apk fetch -q linux-lts-dev && mv linux-lts-dev-*.apk "/out/linux-lts-dev-$KREL.apk") || echo "linux-lts-dev was not kept" >&2
 
 qemu-img convert -f raw -O vhdx -o subformat=dynamic $IMG /out/bgprouter.vhdx
 qemu-img convert -f raw -O qcow2 -c $IMG /out/bgprouter.qcow2

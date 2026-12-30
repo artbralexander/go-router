@@ -152,6 +152,10 @@ system had before the router turned forwarding on. `ip routing` that you configu
 not affected by those features: it stays in the configuration, and forwarding stays on,
 when the last of them is removed.
 
+`system mode maintenance` moves traffic to other routers before an upgrade, and `no system mode
+maintenance` takes it back. It is one line; no other setting changes. JSON: `system.maintenance`. See
+[live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers).
+
 `hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
 
 ## System: clock, NTP, logging, users and management access
@@ -2854,12 +2858,48 @@ All are off by default, changed in place, and work in a VRF's instance too.
 - **`shutdown`** of the process withdraws its LSAs and routes and keeps the configuration;
   `ip ospf shutdown` does it for one interface. Neighbors are told at once.
 
-Not available: `ip ospf multi-area`, demand circuits, `max-metric ... wait-for-bgp`. JSON, under
+Not available: demand circuits, `max-metric ... wait-for-bgp`. JSON, under
 `ospf`: `prefix_suppression`, `no_compatible_rfc1583`, `abr_type`, `max_lsa`,
 `redistribute_maximum_prefix`, `ttl_security_hops`, `shutdown`, and in `max_metric`
 `include_stub`, `external_lsa`, `summary_lsa`; per interface `prefix_suppression`,
-`database_filter_all_out`, `ttl_security_hops` (0 disables), `shutdown`. FRR lab:
-`bash lab/ospf2opts/verify.sh`.
+`database_filter_all_out`, `ttl_security_hops` (0 disables), `shutdown`, `multi_areas`
+(`area`, `cost`). FRR lab: `bash lab/ospf2opts/verify.sh`.
+
+### OSPF multi-area adjacency
+
+```
+interface GigabitEthernet0/0/0
+ ip ospf 1 area 0
+ ip ospf multi-area 1
+ ip ospf multi-area 2 cost 50
+```
+
+Puts one link into further areas (RFC 5185). Use it on the link between two border routers:
+OSPF prefers any path inside an area to one through the backbone, so without it, traffic of
+area 1 goes round over slow links of area 1 even where the border routers have a fast link in
+area 0. Off by default.
+
+- Each area has an adjacency of its own over the link, always point-to-point, with the timers,
+  authentication and BFD of the interface. If the interface has no authentication of its own, that of the
+  further area counts (`area 1 authentication`), not that of the interface's area. The cost is the interface's unless `cost` gives one.
+- Configure it at both ends. The other end may also be an ordinary point-to-point interface in
+  that area, as with FRR, which has no multi-area adjacencies.
+- The network of the link stays in the area of the interface.
+- On a broadcast network there may be only two OSPF routers; a third one is not let into the
+  adjacency. It does not run on passive, non-broadcast and point-to-multipoint interfaces, nor
+  for the area that the interface is in: the log says `multi-area adjacency not used` and why.
+- A router with an interface in area 0 and a multi-area adjacency is an area border router.
+- Adding or removing one leaves the interface's other adjacencies alone.
+- A virtual link may run over it. The far end of a virtual link needs an address in the transit area for that:
+  a router whose only links there are multi-area adjacencies has none.
+- Where the other end of the adjacency is a multi-area one too, `distribute link-state` tells the two addresses of
+  the link apart by the area's other point-to-point links. Without one that is numbered they may be the wrong way round.
+- SNMP lists only the interface's own neighbor, because OSPF-MIB names neighbors by address.
+- Such links get no adjacency SID, no traffic engineering attributes and no fast reroute
+  repair path of their own; prefix SIDs work across them.
+
+`show ip ospf interface` and `show ip ospf neighbor` list the interface once per area, the
+further ones with the type `multi-area`.
 
 ### OSPF over unnumbered links
 
@@ -3246,7 +3286,7 @@ JSON: `vrfs[].ospf`, `vrfs[].ospf6` and `vrfs[].isis` take the fields of the top
 
 Refused in a VRF instance: an interface the configuration puts in another table,
 `mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
-OSPF virtual links, and an area that is not a dotted quad. See
+and an area that is not a dotted quad. See
 [vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
 
 ## RIP and RIPng
@@ -3905,6 +3945,8 @@ chain](#key-chains-and-ospf-hmac-sha-authentication) works as on an interface, a
 `virtual_links` (router IDs) and `virtual_link_options` (by router ID: `hello_interval`,
 `dead_interval`, `retransmit_interval`, `transmit_delay`, `auth`) on an entry of
 `ospf.areas`. Verified against FRR in `lab/ospfvl`, `lab/ospfareas` and `lab/ospf2opts`.
+
+They work in a VRF too (`router ospf N vrf NAME`), checked in `lab/igpvrf`.
 
 ## OSPF domain ID and PE-CE options
 

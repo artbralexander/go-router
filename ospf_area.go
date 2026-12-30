@@ -424,7 +424,7 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 	root := &spfVertex{key: rootLSA.lsaKey, lsa: rootLSA, root: true}
 	t.verts[vkey{lsaRouter, o.rid}] = root
 
-	consider := func(v *spfVertex, typ uint8, id uint32, cost uint32, linkData uint32) {
+	consider := func(v *spfVertex, typ uint8, id uint32, cost uint32, lk routerLink) {
 		l := o.findLSA(a.id, typ, id)
 		if l == nil {
 			return
@@ -446,7 +446,7 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 		var inherit []ospfNH
 		switch {
 		case v.root:
-			nhI = o.ifaceInArea(a, linkData)
+			nhI = o.ifaceInArea(a, lk)
 			if nhI == nil {
 				return
 			}
@@ -501,15 +501,15 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 			for _, lk := range links {
 				switch lk.Type {
 				case linkP2P, linkVirtual:
-					consider(v, lsaRouter, lk.ID, uint32(lk.Metric), lk.Data)
+					consider(v, lsaRouter, lk.ID, uint32(lk.Metric), lk)
 				case linkTransit:
-					consider(v, lsaNetwork, lk.ID, uint32(lk.Metric), lk.Data)
+					consider(v, lsaNetwork, lk.ID, uint32(lk.Metric), lk)
 				}
 			}
 		} else {
 			_, rs := decodeNetworkLSA(v.lsa.body())
 			for _, r := range rs {
-				consider(v, lsaRouter, r, 0, 0)
+				consider(v, lsaRouter, r, 0, routerLink{})
 			}
 		}
 		v = nil
@@ -525,9 +525,15 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 	return t
 }
 
-func (o *OSPF) ifaceInArea(a *ospfArea, addr uint32) *ospfIface {
+// ifaceInArea is the interface that a link of our own router LSA describes. A virtual link has
+// the address of the interface it leaves through, which can be in the backbone too, and
+// several virtual links can have the same.
+func (o *OSPF) ifaceInArea(a *ospfArea, lk routerLink) *ospfIface {
 	for _, i := range a.ifaces {
-		if i.unnum && uint32(i.ifc.Index) == addr || !i.unnum && addrToU32(i.ifc.Addr) == addr {
+		if (i.virt != nil) != (lk.Type == linkVirtual) || i.virt != nil && i.virt.peer != lk.ID {
+			continue
+		}
+		if i.names(lk.Data) {
 			return i // an unnumbered link is named by its ifindex (RFC 2328 12.4.1.1)
 		}
 	}

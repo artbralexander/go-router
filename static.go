@@ -262,7 +262,7 @@ func (s *staticLinks) set(routes []StaticRoute) {
 	for _, k := range watch {
 		// in a VRF the session's socket is bound to the VRF device, so that its
 		// packets are routed in the VRF's table
-		cancel := b.Watch(k.nh, k.src, s.vrf, k.multihop, k.profile, func(up bool) {
+		cancel, up := b.watch(k.nh, k.src, s.vrf, k.multihop, k.profile, func(up bool) {
 			s.mu.Lock()
 			if _, ok := s.bfdCancel[k]; ok {
 				s.bfdUp[k] = up
@@ -274,6 +274,9 @@ func (s *staticLinks) set(routes []StaticRoute) {
 		_, still := s.bfdCancel[k]
 		if still {
 			s.bfdCancel[k] = cancel
+			if _, told := s.bfdUp[k]; !told {
+				s.bfdUp[k] = up
+			}
 		}
 		s.mu.Unlock()
 		if !still {

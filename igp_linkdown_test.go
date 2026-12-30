@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sync"
@@ -41,74 +44,123 @@ func TestOSPFLinkDown(t *testing.T) {
 	for _, bcast := range []bool{false, true} {
 		t.Run(map[bool]string{false: "point-to-point", true: "broadcast, DR"}[bcast], func(t *testing.T) {
 			t.Parallel()
-			l := newOSPFLab(t)
-			links := &testLinks{}
-			r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24", cost: 10, bcast: bcast},
-				labIf{seg: "y", addr: "10.0.2.2/24", cost: 50}, labIf{addr: "10.2.2.2/32", loop: true})
-			l.prep = func(o *OSPF) { o.followLinks(links.up) }
-			eventually(t, 10*time.Second, "r2 runs", func() bool { return len(r2.Status().Interfaces) == 3 })
-			r1 := l.router("r1", "3.3.3.3", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.1/24", cost: 10, bcast: bcast},
-				labIf{seg: "y", addr: "10.0.2.1/24", cost: 50}, labIf{addr: "10.1.1.1/32", loop: true}, labIf{addr: "10.9.0.1/32", loop: true})
-			ospfWantRoute(t, r1, "10.2.2.2/32", 10)
-			ospfWantRoute(t, r2, "10.9.0.1/32", 10)
-			if bcast {
-				eventually(t, 20*time.Second, "r1 is the DR", func() bool { return r1.Status().Interfaces[0].State == "DR" })
-			}
-			eventually(t, 20*time.Second, "both adjacencies", func() bool { return ospfFull(r1) == 2 })
-			time.Sleep(2 * minLSInterval)
-
-			seq := func() int32 {
-				r1.mu.Lock()
-				defer r1.mu.Unlock()
-				return r1.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
-			}
-			was := seq()
-			r1.linkEvent(10, "r1-a", true) // reported up as it was: nothing happens
-			if s := seq(); s != was || ospfFull(r1) != 2 {
-				t.Fatalf("a repeated report changed something: seq %x, was %x", s, was)
-			}
-
-			links.set(10, false)
-			r1.linkEvent(10, "r1-a", false)
-			if r, ok := r1.route("10.2.2.2/32"); !ok || r.NextHop != ip("10.0.2.2") {
-				t.Errorf("not over the other link at once: %+v", r)
-			}
-			st := r1.Status()
-			if len(st.Neighbors) != 1 || !slices.ContainsFunc(st.Interfaces, func(i OSPFIfaceStatus) bool { return i.Name == "r1-a" && i.State == "Down" }) {
-				t.Errorf("neighbors %+v, interfaces %+v", st.Neighbors, st.Interfaces)
-			}
-			r1.mu.Lock()
-			_, ls := decodeRouterLSA(r1.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].body())
-			if slices.ContainsFunc(ls, func(x routerLink) bool {
-				return x.Data == addrToU32(ip("10.0.1.1")) || x.Type == linkStub && x.ID == addrToU32(ip("10.0.1.0"))
-			}) {
-				t.Errorf("the router LSA still has the link: %+v", ls)
-			}
-			if n := r1.lsdb[lsaKey{lsaNetwork, addrToU32(ip("10.0.1.1")), r1.rid, 0}]; n != nil && n.Age() != maxAge {
-				t.Error("the network LSA was not flushed")
-			}
-			r1.mu.Unlock()
-
-			// a passive interface: its network goes, and nothing else
-			links.set(13, false)
-			r1.linkEvent(13, "r1-d", false)
-			eventually(t, 10*time.Second, "r2 without the passive interface's network", func() bool {
-				_, gone := r2.route("10.9.0.1/32")
-				_, kept := r2.route("10.1.1.1/32")
-				return !gone && kept
-			})
-
-			links.set(10, true)
-			r1.linkEvent(10, "r1-a", true)
-			r1.mu.Lock()
-			i := r1.ifaceByAddr(addrToU32(ip("10.0.1.1")))
-			if i == nil || i.helloAt.IsZero() {
-				t.Error("no hello at once")
-			}
-			r1.mu.Unlock()
-			ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+			steady(t, ospfLabDead, ospfLabSlack, func() error { return ospfLinkDown(t, bcast) })
 		})
 	}
+}
+
+// ospfSettled: a and b, with two links between them, know both of them from each other, and a
+// may originate its LSAs again at once and has nothing left to do.
+func ospfSettled(a, b *OSPF) bool {
+	if ospfFull(a) != 2 || ospfFull(b) != 2 {
+		return false
+	}
+	seqs := map[lsaKey]int32{}
+	b.mu.Lock()
+	for k, l := range b.lsdb {
+		seqs[k] = l.Seq
+	}
+	b.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range []uint32{a.rid, b.rid} {
+		l := a.lsdb[lsaKey{lsaRouter, r, r, 0}]
+		if l == nil {
+			return false
+		}
+		_, ls := decodeRouterLSA(l.body())
+		if ls = slices.DeleteFunc(ls, func(x routerLink) bool { return x.Type == linkStub }); len(ls) != 2 {
+			return false
+		}
+	}
+	for k, l := range a.lsdb {
+		if seqs[k] != l.Seq || time.Since(a.lastOrig[k]) < minLSInterval {
+			return false
+		}
+	}
+	return len(seqs) == len(a.lsdb) && !a.dirty && !a.spfDirty
+}
+
+func ospfLinkDown(t *testing.T, bcast bool) error {
+	l := newOSPFLab(t)
+	links := &testLinks{}
+	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24", cost: 10, bcast: bcast},
+		labIf{seg: "y", addr: "10.0.2.2/24", cost: 50}, labIf{addr: "10.2.2.2/32", loop: true})
+	l.prep = func(o *OSPF) {
+		o.followLinks(links.up)
+		// This kernel answers at once. On a busy machine its goroutine may still not run within
+		// lateGrace, and then the interface starts a tick later, rightly.
+		o.links.opens.wait, o.links.facts.wait = time.Minute, time.Minute
+	}
+	if err := within(10*time.Second, "r2 to run", func() bool { return len(r2.Status().Interfaces) == 3 }); err != nil {
+		return err
+	}
+	r1 := l.router("r1", "3.3.3.3", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.1/24", cost: 10, bcast: bcast},
+		labIf{seg: "y", addr: "10.0.2.1/24", cost: 50}, labIf{addr: "10.1.1.1/32", loop: true}, labIf{addr: "10.9.0.1/32", loop: true})
+	metric10 := func(r *OSPF, prefix string) bool {
+		x, ok := r.route(prefix)
+		return ok && x.Metric == 10
+	}
+	if err := within(30*time.Second, "both adjacencies, and r1 as the DR", func() bool {
+		return ospfSettled(r1, r2) && metric10(r1, "10.2.2.2/32") && metric10(r2, "10.9.0.1/32") && (!bcast || r1.Status().Interfaces[0].State == "DR")
+	}); err != nil {
+		return err
+	}
+
+	seq := func() int32 {
+		r1.mu.Lock()
+		defer r1.mu.Unlock()
+		return r1.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
+	}
+	was := seq()
+	r1.linkEvent(10, "r1-a", true) // reported up as it was: nothing happens
+	if s := seq(); s != was || ospfFull(r1) != 2 {
+		return fmt.Errorf("a repeated report changed something: seq %x, was %x", s, was)
+	}
+
+	links.set(10, false)
+	r1.linkEvent(10, "r1-a", false)
+	if r, ok := r1.route("10.2.2.2/32"); !ok || r.NextHop != ip("10.0.2.2") {
+		return fmt.Errorf("not over the other link at once: %+v", r)
+	}
+	st := r1.Status()
+	if len(st.Neighbors) != 1 || !slices.ContainsFunc(st.Interfaces, func(i OSPFIfaceStatus) bool { return i.Name == "r1-a" && i.State == "Down" }) {
+		return fmt.Errorf("neighbors %+v, interfaces %+v", st.Neighbors, st.Interfaces)
+	}
+	r1.mu.Lock()
+	_, ls := decodeRouterLSA(r1.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].body())
+	n := r1.lsdb[lsaKey{lsaNetwork, addrToU32(ip("10.0.1.1")), r1.rid, 0}]
+	r1.mu.Unlock()
+	if slices.ContainsFunc(ls, func(x routerLink) bool {
+		return x.Data == addrToU32(ip("10.0.1.1")) || x.Type == linkStub && x.ID == addrToU32(ip("10.0.1.0"))
+	}) {
+		return fmt.Errorf("the router LSA still has the link: %+v", ls)
+	}
+	if n != nil && n.Age() != maxAge {
+		return errors.New("the network LSA was not flushed")
+	}
+
+	// a passive interface: its network goes, and nothing else
+	links.set(13, false)
+	r1.linkEvent(13, "r1-d", false)
+	if err := within(10*time.Second, "r2 to be without the passive interface's network", func() bool {
+		_, gone := r2.route("10.9.0.1/32")
+		_, kept := r2.route("10.1.1.1/32")
+		return !gone && kept
+	}); err != nil {
+		return err
+	}
+
+	links.set(10, true)
+	r1.linkEvent(10, "r1-a", true)
+	r1.mu.Lock()
+	i := r1.ifaceByAddr(addrToU32(ip("10.0.1.1")))
+	hello := i != nil && !i.helloAt.IsZero()
+	r1.mu.Unlock()
+	if !hello {
+		return errors.New("no hello at once")
+	}
+	return within(30*time.Second, "the better link again", func() bool { return metric10(r1, "10.2.2.2/32") })
 }
 
 func ospfFull(o *OSPF) int {
@@ -426,68 +478,168 @@ func TestLinkDownEndsHelper(t *testing.T) {
 	}
 }
 
+// flapWatched takes the link away so that the instance's own look finds it (watchIfaces), before
+// any report comes.
+func flapWatched(t *testing.T, mu sync.Locker, lastWatch *time.Time, down func() []OSPFIfaceStatus) error {
+	mu.Lock()
+	*lastWatch = time.Time{}
+	mu.Unlock()
+	return within(10*time.Second, "the interface to be taken down", func() bool { mu.Lock(); defer mu.Unlock(); return len(down()) == 1 })
+}
+
 // A restarting router whose link flaps goes on restarting until its adjacencies are back;
-// it does not wait for a link that stays away.
+// it does not wait for a link that stays away. The link is the only one of the area.
 func TestLinkFlapWhileRestarting(t *testing.T) {
 	t.Parallel()
-	for _, stuck := range []bool{false, true} {
-		t.Run(map[bool]string{false: "quick kernel", true: "stuck kernel"}[stuck], func(t *testing.T) {
+	for _, how := range []string{"quick kernel", "stuck kernel", "seen before the report"} {
+		t.Run(how, func(t *testing.T) {
 			t.Parallel()
-			l := newOSPFLab(t)
-			gr := &OSPFGRConfig{Restart: true, GracePeriod: 60}
-			r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24", bcast: true}, labIf{addr: "10.2.2.2/32", loop: true})
-			eventually(t, 10*time.Second, "r2 runs", func() bool { return len(r2.Status().Interfaces) == 2 })
-			l1, stop1 := grSubLab(t, l)
-			r1 := l1.router("r1", "1.1.1.1", OSPFConfig{GR: gr}, labIf{seg: "x", addr: "10.0.1.1/24", bcast: true})
-			ospfWantRoute(t, r1, "10.2.2.2/32", 0)
-			eventually(t, 20*time.Second, "r2 adjacent", func() bool { return ospfFull(r2) == 1 })
-			r1.graceStop(gr.period(), graceReasonRestart, time.Second)
-			eventually(t, 5*time.Second, "r2 helps", func() bool { return r2.Status().GR.Helping == 1 })
-			stop1()
-			l1.wg.Wait()
+			steady(t, ospfLabDead, ospfLabSlack, func() error { return linkFlapWhileRestarting(t, how) })
+		})
+	}
+}
 
-			links := &testLinks{slow: newStall(t)}
-			l2, _ := grSubLab(t, l)
-			l2.prep = func(o *OSPF) {
-				o.gr = igpGR{restarting: true, restarted: true, started: time.Now(), until: time.Now().Add(gr.period()), sweep: newIGPSweep("ospf", nil, nil)}
-				o.followLinks(links.up)
+func linkFlapWhileRestarting(t *testing.T, how string) error {
+	l := newOSPFLab(t)
+	gr := &OSPFGRConfig{Restart: true, GracePeriod: 60}
+	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "x", addr: "10.0.1.2/24", bcast: true}, labIf{addr: "10.2.2.2/32", loop: true})
+	if err := within(10*time.Second, "r2 to run", func() bool { return len(r2.Status().Interfaces) == 2 }); err != nil {
+		return err
+	}
+	l1, stop1 := grSubLab(t, l)
+	r1 := l1.router("r1", "1.1.1.1", OSPFConfig{GR: gr}, labIf{seg: "x", addr: "10.0.1.1/24", bcast: true})
+	k := lsaKey{lsaRouter, r1.rid, r1.rid, 0}
+	var old *ospfLSA // r1's router LSA from before the restart, as r2 has it
+	if err := within(30*time.Second, "the adjacency", func() bool {
+		if _, ok := r1.route("10.2.2.2/32"); !ok || ospfFull(r1) != 1 || ospfFull(r2) != 1 {
+			return false
+		}
+		r2.mu.Lock()
+		defer r2.mu.Unlock()
+		if old = r2.lsdb[k]; old == nil {
+			return false
+		}
+		_, ls := decodeRouterLSA(old.body())
+		return slices.ContainsFunc(ls, func(x routerLink) bool { return x.Type == linkTransit })
+	}); err != nil {
+		return err
+	}
+	r1.graceStop(gr.period(), graceReasonRestart, time.Second)
+	if err := within(5*time.Second, "r2 to help", func() bool { return r2.Status().GR.Helping == 1 }); err != nil {
+		return err
+	}
+	stop1()
+	l1.wg.Wait()
+
+	// The link flaps when r1 has its old router LSA back, but not its adjacency. A neighbor
+	// gives both within moments, so the test gives the LSA, and nobody hears r1's first socket.
+	links := &testLinks{slow: newStall(t)}
+	defer links.slow.release() // the routers of a failed attempt stop, too
+	l2, _ := grSubLab(t, l)
+	l2.prep = func(o *OSPF) {
+		o.gr = igpGR{restarting: true, restarted: true, started: time.Now(), until: time.Now().Add(gr.period()), sweep: newIGPSweep("ospf", nil, nil)}
+		o.lsdb[k] = buildLSA(k, old.Options, old.Seq, old.body())
+		o.followLinks(links.up)
+		open, silent := o.openSock, true
+		o.openSock = func(i *ifaceInfo) (pktConn, error) {
+			if silent {
+				silent = false
+				return &memPkt{seg: &ospfSeg{}, addr: i.Addr, ch: make(chan memMsg), done: make(chan struct{})}, nil
 			}
-			r1b := l2.router("r1", "1.1.1.1", OSPFConfig{GR: gr}, labIf{seg: "x", addr: "10.0.1.1/24", bcast: true})
-			eventually(t, 10*time.Second, "the old router LSA came back", func() bool {
-				r1b.mu.Lock()
-				defer r1b.mu.Unlock()
+			return open(i)
+		}
+	}
+	r1b := l2.router("r1", "1.1.1.1", OSPFConfig{GR: gr}, labIf{seg: "x", addr: "10.0.1.1/24", bcast: true})
+	if err := within(10*time.Second, "r1 to run again", func() bool {
+		r1b.mu.Lock()
+		defer r1b.mu.Unlock()
+		return len(r1b.ifaces) == 1
+	}); err != nil {
+		return err
+	}
+	if st := r1b.Status().GR; !st.Restarting {
+		return fmt.Errorf("the restart is over without a neighbor: %+v", st)
+	}
+	links.set(10, false)
+	if how == "seen before the report" {
+		if err := flapWatched(t, &r1b.mu, &r1b.lastWatch, r1b.downIfaces); err != nil {
+			return err
+		}
+	}
+	if how == "stuck kernel" {
+		links.slow.stick()
+	}
+	r1b.linkEvent(10, "r1-a", false)
+	time.Sleep(500 * time.Millisecond)
+	if st := r1b.Status().GR; !st.Restarting {
+		return fmt.Errorf("the flap ended the restart: %+v", st)
+	}
+	r1b.mu.Lock()
+	asking, now, later := r1b.asking, r1b.grReformed(time.Now()), r1b.grReformed(time.Now().Add(grLinkWait))
+	r1b.mu.Unlock()
+	if asking {
+		return errors.New("the restart waits for a lost link as long as the kernel is silent")
+	}
+	if now || !later {
+		return fmt.Errorf("a lost link must be waited for, but not for long: over now %v, later %v", now, later)
+	}
+	links.set(10, true)
+	r1b.linkEvent(10, "r1-a", true)
+	if how == "stuck kernel" {
+		r1b.mu.Lock()
+		asking := r1b.asking
+		r1b.mu.Unlock()
+		if !asking {
+			return errors.New("the restart does not wait for the kernel's answer about a link that is back")
+		}
+		links.slow.release()
+	}
+	if err := within(30*time.Second, "the end of the restart", func() bool { return !r1b.Status().GR.Restarting }); err != nil {
+		return err
+	}
+	if st := r1b.Status().GR; st.ExitReason != "adjacencies re-formed" || ospfFull(r1b) != 1 {
+		return fmt.Errorf("%d adjacencies, %+v", ospfFull(r1b), st)
+	}
+	return nil
+}
+
+// OSPFv3 the same, with a link that flaps before a neighbor was heard.
+func TestOSPF6LinkFlapWhileRestarting(t *testing.T) {
+	t.Parallel()
+	for _, watched := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reported", true: "seen before the report"}[watched], func(t *testing.T) {
+			t.Parallel()
+			steady(t, ospfLabDead, ospfLabSlack, func() error {
+				l := newOSPF6Lab(t)
+				links := &testLinks{}
+				l.prep = func(o *OSPF6) {
+					o.gr = igpGR{restarting: true, restarted: true, started: time.Now(), until: time.Now().Add(time.Minute), sweep: newIGPSweep("ospf6", nil, nil)}
+					o.followLinks(links.up)
+				}
+				r := l.router("r1", "1.1.1.1", OSPF6Config{GR: &OSPFGRConfig{Restart: true, GracePeriod: 60}}, labIf6{seg: "x", ll: "fe80::1", cost: 10})
+				if err := within(10*time.Second, "r1 to run", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.ifaces) == 1 }); err != nil {
+					return err
+				}
 				links.set(10, false)
-				return r1b.lsdb[lsaKey{lsaRouter, r1b.rid, r1b.rid, 0}] != nil || !r1b.gr.restarting
+				if watched {
+					if err := flapWatched(t, &r.mu, &r.lastWatch, func() (out []OSPFIfaceStatus) {
+						for _, i := range r.downIfaces() {
+							out = append(out, i.OSPFIfaceStatus)
+						}
+						return out
+					}); err != nil {
+						return err
+					}
+				}
+				r.linkEvent(10, "r1-a", false)
+				time.Sleep(500 * time.Millisecond)
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				if now, later := !r.gr.restarting || r.grReformed(time.Now()), r.grReformed(time.Now().Add(grLinkWait)); now || !later {
+					return fmt.Errorf("a lost link must be waited for, but not for long: over now %v, later %v", now, later)
+				}
+				return nil
 			})
-			if !r1b.Status().GR.Restarting {
-				t.Skip("the restart was over before the link could flap")
-			}
-			if stuck {
-				links.slow.stick()
-			}
-			r1b.linkEvent(10, "r1-a", false)
-			time.Sleep(500 * time.Millisecond)
-			if st := r1b.Status().GR; !st.Restarting {
-				t.Fatalf("the flap ended the restart: %+v", st)
-			}
-			r1b.mu.Lock()
-			if r1b.asking {
-				t.Error("the restart waits for a lost link as long as the kernel is silent")
-			}
-			if r1b.grReformed(time.Now()) || !r1b.grReformed(time.Now().Add(grLinkWait)) {
-				t.Error("a lost link must be waited for, but not for long")
-			}
-			r1b.mu.Unlock()
-			links.set(10, true)
-			r1b.linkEvent(10, "r1-a", true)
-			if stuck {
-				wantAsking(t, &r1b.mu, &r1b.asking, true, "a link that is back")
-				links.slow.release()
-			}
-			eventually(t, 30*time.Second, "restart over", func() bool { return !r1b.Status().GR.Restarting })
-			if st := r1b.Status().GR; st.ExitReason != "adjacencies re-formed" {
-				t.Errorf("%+v", st)
-			}
 		})
 	}
 }
@@ -838,7 +990,7 @@ func TestISISLinkFlapWhileRestarting(t *testing.T) {
 }
 
 // Two links to one neighbor in two areas, with a virtual link through area 1. (Both areas on
-// one link, RFC 5185, is not implemented.) Whichever link fails, the area border router
+// one link: ospf_multiarea_test.go.) Whichever link fails, the area border router
 // uses the other area at once, tells its neighbors, and goes back when the link returns.
 func TestOSPFLinkDownBetweenAreas(t *testing.T) {
 	t.Parallel()
@@ -886,4 +1038,30 @@ func TestOSPFLinkDownBetweenAreas(t *testing.T) {
 	links.set(11, true)
 	r1.linkEvent(11, "r1-b", true)
 	settled()
+}
+
+// A restarting router waits for a lost multi-area adjacency until its neighbor is back, and no
+// longer: the link has the neighbor's address in the router LSA, not one of the interface.
+func TestLinkLostWithMultiArea(t *testing.T) {
+	o := &OSPF{log: slog.New(slog.DiscardHandler)}
+	n := &ospfNbr{rid: 2, addr: netip.MustParseAddr("10.0.1.2")}
+	i := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Index: 3, Addr: netip.MustParseAddr("10.0.1.1")}, nbrs: map[netip.Addr]*ospfNbr{}}
+	x := &ospfIface{ifc: i.ifc, parent: i, nbrs: map[netip.Addr]*ospfNbr{n.addr: n}}
+	i.multis = []*ospfIface{x}
+	o.linkLost(i) // both links of the old router LSA are lost
+	now := time.Now()
+	if !o.grLinkWaits(now) || o.grLinkWaits(now.Add(grLinkWait)) {
+		t.Fatal("the lost links are not waited for, or for too long")
+	}
+	o.ifaces = []*ospfIface{i} // the interface is back, the multi-area neighbor is not
+	if lost, wait := o.grLinkGone(addrToU32(i.ifc.Addr), now); lost || wait {
+		t.Error("the interface is back and still counts as lost")
+	}
+	if !o.grLinkWaits(now) {
+		t.Error("the multi-area adjacency is not waited for")
+	}
+	o.ifaces = []*ospfIface{i, x}
+	if o.grLinkWaits(now) {
+		t.Error("everything is back, and the restart still waits")
+	}
 }

@@ -96,7 +96,7 @@ type ospfOwnSID struct {
 func (i *ospfIface) srPrefixes(o *OSPF) []netip.Prefix {
 	var out []netip.Prefix
 	switch {
-	case i.virt != nil || i.sham != nil:
+	case i.virtual():
 		return nil
 	case i.p2mp:
 		out = append(out, netip.PrefixFrom(i.ifc.Addr, 32))
@@ -214,7 +214,7 @@ func (o *OSPF) srPrefixLSAs(ps *srParams, add func(sc ospfSRScope, x ospfExtPref
 // links; on a LAN also the neighbors that stay in 2-Way.
 func (o *OSPF) srNbrs(f func(i *ospfIface, n *ospfNbr)) {
 	for _, i := range o.ifaces {
-		if i.passive || i.virt != nil || i.sham != nil {
+		if i.passive || i.virtual() {
 			continue
 		}
 		for _, a := range slices.SortedFunc(maps.Keys(i.nbrs), netip.Addr.Compare) {
@@ -678,12 +678,15 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 			}
 			n.Cost = min(n.Cost, x.dist)
 			_, links := decodeRouterLSA(x.lsa.body())
+			own := slices.ContainsFunc(links, func(k routerLink) bool { return k.Type == linkP2P && lineAddr(links, k.Data) })
 			for _, lk := range links {
 				l := srLink{Metric: uint32(lk.Metric)}
 				switch lk.Type {
 				case linkP2P:
 					l.To = u32ToAddr(lk.ID).String()
-					ends[[2]string{name, l.To}] = append(ends[[2]string{name, l.To}], u32ToAddr(lk.Data))
+					if !own || lineAddr(links, lk.Data) { // else the neighbor's address, of a multi-area adjacency (ospf_multiarea.go)
+						ends[[2]string{name, l.To}] = append(ends[[2]string{name, l.To}], u32ToAddr(lk.Data))
+					}
 				case linkTransit:
 					l.To = "net " + u32ToAddr(lk.ID).String()
 				case linkStub:
@@ -766,7 +769,7 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 		own(x.p, x.sid, x.ok)
 	}
 	for _, i := range o.ifaces {
-		if i.passive || i.virt != nil || i.sham != nil {
+		if i.passive || i.virtual() {
 			continue
 		}
 		v.Ifaces = append(v.Ifaces, i.ifc.Name)

@@ -167,7 +167,7 @@ func addSystem2Grammar(g map[string]*cliNode) {
 	global := g[modeGlobal]
 	service := childNamed(global, "service")
 	service.children = append(service.children, kw("timestamps", "Timestamps of log lines", timestampsNodes()...))
-	global.children = append(global.children, addKronGrammar(g),
+	global.children = append(global.children, addKronGrammar(g), systemModeNode(),
 		kw("security", "Infrastructure security",
 			kw("passwords", "Password security",
 				kw("min-length", "Minimum length of new secrets (web and SSH users)",
@@ -211,6 +211,9 @@ func renderSystem2(w func(depth int, f string, a ...any), c *Config) {
 	s := c.System
 	if s == nil {
 		return
+	}
+	if s.Maintenance {
+		w(0, "system mode maintenance")
 	}
 	if wd := s.Watchdog; wd != nil {
 		line := "watchdog"

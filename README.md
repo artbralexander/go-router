@@ -80,6 +80,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
+| [docs/live-upgrade.md](docs/live-upgrade.md) | Upgrading without an outage: `reload live`, kernel live patches, maintenance mode, `reload fast` |
 | [docs/releases.md](docs/releases.md) | Automatic builds on GitHub: the ISO and the upgrade package as releases |
 | [docs/pki.md](docs/pki.md) | PKI: trustpoints, self-signed and local-CA certificates, ACME (Let's Encrypt) with automatic renewal, CSRs and imports, keys in the key store, HTTPS for the web UI and mutual-TLS syslog from a trustpoint, expiry warnings |
 | [docs/aaa.md](docs/aaa.md) | AAA: RADIUS and TACACS+ method lists for the web UI and the CLI (authentication, exec and command authorization, accounting), the management VRF for SSH, `show users` and `clear line` |
@@ -133,7 +134,8 @@ strongSwan, FreeRADIUS and Wireshark's decoders.
 Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet table (more than 1M routes).
 
 - **Address families:** IPv4 and IPv6 unicast, multicast and labeled unicast (RFC 8277),
-  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552), route
+  VPNv4 and VPNv6, multicast VPN, L2VPN EVPN and VPLS, FlowSpec, link state (RFC 9552) with
+  segment routing, SRv6 and flexible algorithms (RFC 9085, 9514, 9351), route
   target constraints (RFC 4684), segment routing policies (RFC 9830)
 - **Sessions:** 4-byte AS numbers, peer groups, peer templates, dynamic neighbors
   (`bgp listen range`), [unnumbered sessions](docs/routing.md#bgp-unnumbered) by interface,
@@ -159,8 +161,8 @@ Details: [docs/routing.md](docs/routing.md#bgp). Tested with a full Internet tab
 Compared with FRR feature by feature in [docs/igp-parity.md](docs/igp-parity.md). OSPFv2, OSPFv3
 and IS-IS run in the default table and [in VRFs](docs/vrf-vpn.md#igp-instances-in-a-vrf).
 
-- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, summaries,
-  unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
+- **[OSPFv2](docs/routing.md#ospfv2):** multiple areas, stub and NSSA areas, virtual links, [multi-area
+  adjacencies](docs/configuration.md#ospf-multi-area-adjacency) (RFC 5185), summaries, unnumbered links, broadcast, point-to-point, NBMA and point-to-multipoint networks, simple, MD5 and
   HMAC-SHA authentication with key chains, fast hellos, prefix suppression, `max-metric`,
   graceful restart (RFC 3623)
 - **[OSPFv3](docs/routing.md#ospfv3):** the same areas, virtual links and network types;
@@ -391,6 +393,8 @@ Details: [docs/qos.md](docs/qos.md).
 - **Installation:** a [bootable ISO](docs/vm.md#install-on-hardware) for BIOS and UEFI machines, and
   [VM images](docs/vm.md) for Hyper-V and QEMU
 - **[Upgrades](docs/upgrades.md)** into a second system slot, with a trial boot, fallback, and optional signatures
+- **[Upgrades without an outage](docs/live-upgrade.md):** new router software while traffic goes on, kernel live
+  patches, maintenance mode for a pair of routers, and a restart that skips the firmware
 - **Time:** [NTP](docs/system.md#ntp) client and server, and [PTP](docs/ptp.md) (IEEE 1588) as ordinary or boundary clock
 - **Automation on the router:** [event manager](docs/system.md#event-manager) and [scheduled commands](docs/system.md#scheduled-commands-kron)
 - **Dataplanes:** the Linux kernel, or [VPP with DPDK](docs/vpp.md) (experimental), where the kernel forwards what VPP cannot

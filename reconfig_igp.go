@@ -96,6 +96,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 			}
 			o.bfdSync(n)
 		}
+		o.syncMulti(i) // ospf_multiarea.go
 	}
 	o.pending = nil
 	for _, ic := range cfg.Interfaces {

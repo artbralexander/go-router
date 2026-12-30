@@ -142,7 +142,9 @@ func (r *Babel) syncBFD(n *babelNbr) {
 		return
 	}
 	var was bool
-	n.bfdStop = r.bfd.Watch(n.addr, n.i.LL, n.i.Name, false, "", func(up bool) {
+	// was is set before the first call gets r.mu. Of a session that is up already the end
+	// must count.
+	n.bfdStop, was = r.bfd.watch(n.addr, n.i.LL, n.i.Name, false, "", func(up bool) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if n.bfdStop == nil || !r.nbrAlive(n) || up == was {
