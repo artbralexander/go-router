@@ -990,7 +990,7 @@ func TestISISLinkFlapWhileRestarting(t *testing.T) {
 }
 
 // Two links to one neighbor in two areas, with a virtual link through area 1. (Both areas on
-// one link, RFC 5185, is not implemented.) Whichever link fails, the area border router
+// one link: ospf_multiarea_test.go.) Whichever link fails, the area border router
 // uses the other area at once, tells its neighbors, and goes back when the link returns.
 func TestOSPFLinkDownBetweenAreas(t *testing.T) {
 	t.Parallel()

@@ -193,9 +193,15 @@ func (d *lsOSPFDB) router(c *lsObjects, a *lsOSPFArea, v lsOSPFVertex, local *ls
 			}
 			var desc []lsTLV
 			if ospfNumbered(l.Data) {
-				desc = append(desc, lsU32(lsTLVIf4, l.Data))
+				from, to := l.Data, back.Data
 				if ospfNumbered(back.Data) {
-					desc = append(desc, lsU32(lsTLVNbr4, back.Data))
+					from, to = p2pAddrs(r.links, a.routers[l.ID].links, from, to)
+				}
+				if ospfNumbered(from) {
+					desc = append(desc, lsU32(lsTLVIf4, from))
+				}
+				if ospfNumbered(to) {
+					desc = append(desc, lsU32(lsTLVNbr4, to))
 				}
 			} else {
 				remote := back.Data

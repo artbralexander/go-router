@@ -678,12 +678,15 @@ func (o *OSPF) srPublish(tbl map[netip.Prefix]*areaRoute, routes map[netip.Prefi
 			}
 			n.Cost = min(n.Cost, x.dist)
 			_, links := decodeRouterLSA(x.lsa.body())
+			own := slices.ContainsFunc(links, func(k routerLink) bool { return k.Type == linkP2P && lineAddr(links, k.Data) })
 			for _, lk := range links {
 				l := srLink{Metric: uint32(lk.Metric)}
 				switch lk.Type {
 				case linkP2P:
 					l.To = u32ToAddr(lk.ID).String()
-					ends[[2]string{name, l.To}] = append(ends[[2]string{name, l.To}], u32ToAddr(lk.Data))
+					if !own || lineAddr(links, lk.Data) { // else the neighbor's address, of a multi-area adjacency (ospf_multiarea.go)
+						ends[[2]string{name, l.To}] = append(ends[[2]string{name, l.To}], u32ToAddr(lk.Data))
+					}
 				case linkTransit:
 					l.To = "net " + u32ToAddr(lk.ID).String()
 				case linkStub:

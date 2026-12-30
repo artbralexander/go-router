@@ -88,12 +88,16 @@ func TestOSPFMultiArea(t *testing.T) {
 				for _, i := range r1.ifaces {
 					if i.ifc.Name == "r1-a" && i.parent == nil {
 						for _, n := range i.nbrs {
-							at = n.since
+							if n.state == nbrFull {
+								at = n.since
+							}
 						}
 					}
 				}
 				return at
 			}
+			// on a broadcast network it waits for the election of the designated router
+			eventually(t, 20*time.Second, "the interface's own adjacency", func() bool { return !since().IsZero() })
 			was := since()
 			set := func(m []OSPFMultiArea) {
 				r1.mu.Lock()
@@ -109,7 +113,7 @@ func TestOSPFMultiArea(t *testing.T) {
 			ospfWantRoute(t, r1, "10.2.2.2/32", 15)
 			set([]OSPFMultiArea{{Area: "0.0.0.1"}})
 			ospfWantRoute(t, r1, "10.2.2.2/32", 10)
-			if now := since(); !now.Equal(was) || was.IsZero() {
+			if now := since(); !now.Equal(was) {
 				t.Errorf("the interface's own adjacency was reset: %v, then %v", was, now)
 			}
 
@@ -183,7 +187,7 @@ func TestOSPFMultiAreaConfig(t *testing.T) {
 
 // A virtual link in a VRF is taken by the configuration as elsewhere.
 func TestOSPFVirtualLinkInVRF(t *testing.T) {
-	text := "router-id 1.1.1.1\nvrf definition red\n rd 1:1\nrouter ospf 2 vrf red\n area 0.0.0.1 virtual-link 3.3.3.3\n"
+	text := "router-id 1.1.1.1\nvrf definition red\nrouter ospf 2 vrf red\n area 0.0.0.1 virtual-link 3.3.3.3\n"
 	c, err := parseIOS(text)
 	if err != nil {
 		t.Fatal(err)
@@ -191,5 +195,116 @@ func TestOSPFVirtualLinkInVRF(t *testing.T) {
 	out := renderIOS(c)
 	if back, err := parseIOS(out); err != nil || renderIOS(back) != out || !strings.Contains(out, " area 0.0.0.1 virtual-link 3.3.3.3") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A virtual link whose path in the transit area runs over a multi-area adjacency: R1 reaches
+// R3, a border router behind R2, only by the link R1-R2. Its packets come in on an interface
+// of the backbone, or on one of the transit area that has the backbone as its further area.
+func TestOSPFVirtualLinkOverMultiArea(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct {
+		area, multi string
+		bcast       bool
+	}{
+		"backbone link": {"0.0.0.0", "0.0.0.1", false}, "backbone LAN": {"0.0.0.0", "0.0.0.1", true},
+		"transit link": {"0.0.0.1", "0.0.0.0", false}, "transit LAN": {"0.0.0.1", "0.0.0.0", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newOSPFLab(t)
+			vl := func(rid string) OSPFConfig {
+				return OSPFConfig{Areas: []OSPFAreaConf{{ID: "0.0.0.1", VirtualLinks: []string{rid}}}}
+			}
+			multi := func(o *OSPF) {
+				o.cfg.Interfaces = slices.Clone(o.cfg.Interfaces)
+				o.cfg.Interfaces[0].MultiAreas = []OSPFMultiArea{{Area: x.multi}}
+				o.qol.user = o.cfg
+			}
+			l.prep = multi
+			// R1's address on s14 comes first in its LSA: that is where R3 sends to, but R1 sends from s12
+			r1 := l.router("r1", "1.1.1.1", vl("3.3.3.3"), labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10, area: x.area, bcast: x.bcast},
+				labIf{seg: "s14", addr: "10.0.14.1/24", area: "0.0.0.1", cost: 10})
+			l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.2/24", cost: 10, area: x.area, bcast: x.bcast},
+				labIf{seg: "s23", addr: "10.0.23.2/24", area: "0.0.0.1", cost: 10})
+			l.prep = nil
+			r3 := l.router("r3", "3.3.3.3", vl("1.1.1.1"), labIf{seg: "s23", addr: "10.0.23.3/24", area: "0.0.0.1", cost: 10},
+				labIf{addr: "10.3.3.3/32", loop: true}) // in the backbone, which only the virtual link joins to the rest
+			l.router("r4", "4.4.4.4", OSPFConfig{Area: "0.0.0.1"}, labIf{seg: "s14", addr: "10.0.14.4/24", cost: 10})
+			l.setFar("s12", "10.0.23.3", "s23", "10.0.23.3")
+			for _, a := range []string{"10.0.14.1", "10.0.12.1"} {
+				l.setFar("s23", a, "s12", "10.0.12.1")
+			}
+			full := func(o *OSPF) bool {
+				o.mu.Lock()
+				defer o.mu.Unlock()
+				for _, vi := range o.vlinks {
+					return vi.hasFull() && len(vi.nbrs) == 1
+				}
+				return false
+			}
+			eventually(t, 60*time.Second, "the virtual link, Full at both ends", func() bool { return full(r1) && full(r3) })
+			if rt := ospfWantRoute(t, r1, "10.3.3.3/32", 20); rt.NextHop != ip("10.0.12.2") {
+				t.Errorf("next hop %v", rt.NextHop)
+			}
+			r1.mu.Lock()
+			defer r1.mu.Unlock()
+			for _, i := range r1.ifaces {
+				if i.virt == nil && len(i.nbrs) != 1 {
+					t.Errorf("%s in area %d has %d neighbors", i.ifc.Name, i.area, len(i.nbrs))
+				}
+			}
+		})
+	}
+}
+
+// The end of a multi-area adjacency says nothing about the interface's own neighbor, which
+// has the same next hop: with microloop avoidance it was marked as failed for good.
+func TestOSPFMultiAreaEndIsNoFailure(t *testing.T) {
+	m := newMainRIB(nil)
+	o := &OSPF{log: discardLogger(), cfg: &OSPFConfig{}, mrib: m}
+	o.cfg.FastReroute = &FRRConfig{Microloop: true}
+	i := &ospfIface{p2p: true, ifc: &ifaceInfo{Name: "eth0", Index: 7}, nbrs: map[netip.Addr]*ospfNbr{}}
+	x := &ospfIface{p2p: true, parent: i, area: 1, ifc: i.ifc, nbrs: map[netip.Addr]*ospfNbr{}}
+	k := PathKey{ip("10.0.0.2"), 7}
+	for _, c := range []struct {
+		i    *ospfIface
+		want bool
+	}{{x, false}, {i, true}} {
+		o.hold.listed = map[PathKey]bool{k: true}
+		o.setNbrState(&ospfNbr{ifc: c.i, addr: k.Addr, rid: 2, state: nbrFull}, nbrDown)
+		if got := m.failures().has(k.Addr, k.Ifindex); got != c.want {
+			t.Errorf("multi-area %v: failed %v", c.i.parent != nil, got)
+		}
+	}
+}
+
+// Link state names each end of a link by its own address, whichever end has a multi-area
+// adjacency: there the link data is the other one's.
+func TestOSPFMultiAreaLinkAddresses(t *testing.T) {
+	a1, a2 := addrToU32(ip("10.0.12.1")), addrToU32(ip("10.0.12.2"))
+	p2p := func(id, data uint32) routerLink { return routerLink{ID: id, Data: data, Type: linkP2P, Metric: 10} }
+	net := routerLink{ID: addrToU32(ip("10.0.12.0")), Data: 0xffffff00, Type: linkStub, Metric: 10}
+	other := []routerLink{p2p(3, addrToU32(ip("10.0.13.1"))), {ID: addrToU32(ip("10.0.13.0")), Data: 0xffffff00, Type: linkStub, Metric: 10}}
+	for _, x := range []struct {
+		name   string
+		r1, r2 []routerLink
+		want   string // R1's link to R2
+	}{
+		{"ordinary", []routerLink{p2p(2, a1), net}, []routerLink{p2p(1, a2), net}, "[i10.0.12.1][n10.0.12.2]"},
+		{"R1 multi-area", []routerLink{p2p(2, a2)}, []routerLink{p2p(1, a2), net}, "[n10.0.12.2]"},
+		{"R2 multi-area", []routerLink{p2p(2, a1), net}, []routerLink{p2p(1, a1)}, "[i10.0.12.1]"},
+		{"both", append([]routerLink{p2p(2, a2)}, other...), []routerLink{p2p(1, a1)}, "[i10.0.12.1][n10.0.12.2]"},
+		{"prefix suppression", []routerLink{p2p(2, a1)}, []routerLink{p2p(1, a2)}, "[i10.0.12.1][n10.0.12.2]"},
+	} {
+		o := lsOSPFTestDB(1, buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(0, x.r1)),
+			buildLSA(lsaKey{lsaRouter, 2, 2, 0}, optE, initialSeq, encodeRouterLSA(0, x.r2)))
+		found := false
+		for k := range lsTexts(o.linkState(), lsOrigin{lsProtoOSPF, 0, 65000}) {
+			found = found || strings.Contains(k, "[r0.0.0.1]][R[c65000][a0.0.0.0][r0.0.0.2]][L"+x.want+"]")
+		}
+		if !found {
+			t.Errorf("%s: no link %s in %v", x.name, x.want, lsTexts(o.linkState(), lsOrigin{lsProtoOSPF, 0, 65000}))
+		}
 	}
 }

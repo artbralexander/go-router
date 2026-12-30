@@ -192,7 +192,7 @@ func (o *OSPF) lfaArea(a *ospfArea) *lfaArea {
 			if !link(to, uint32(lk.Metric)) || !v.root || lk.Type == linkVirtual {
 				continue
 			}
-			i := o.ifaceInArea(a, lk.Data)
+			i := o.ifaceInArea(a, lk)
 			if i == nil || i.virtual() || lk.Metric == ospfMaxLinkMetric {
 				continue
 			}

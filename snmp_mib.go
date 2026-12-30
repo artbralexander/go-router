@@ -261,7 +261,7 @@ func buildMIB(in mibInput, extra ...varBind) []varBind {
 		put(oidOSPFRouterID, ip4Value(in.OSPFRouterID))
 		for _, n := range in.OSPFNeighbors {
 			addr, err := netip.ParseAddr(n.Address)
-			if err != nil || !addr.Is4() {
+			if err != nil || !addr.Is4() || n.MultiArea { // the index is the address: the interface's own neighbor has it
 				continue
 			}
 			idx := append(ip4Arcs(addr), 0)

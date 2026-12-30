@@ -2880,7 +2880,8 @@ area 1 goes round over slow links of area 1 even where the border routers have a
 area 0. Off by default.
 
 - Each area has an adjacency of its own over the link, always point-to-point, with the timers,
-  authentication and BFD of the interface. The cost is the interface's unless `cost` gives one.
+  authentication and BFD of the interface. If the interface has no authentication of its own, that of the
+  further area counts (`area 1 authentication`), not that of the interface's area. The cost is the interface's unless `cost` gives one.
 - Configure it at both ends. The other end may also be an ordinary point-to-point interface in
   that area, as with FRR, which has no multi-area adjacencies.
 - The network of the link stays in the area of the interface.
@@ -2889,6 +2890,11 @@ area 0. Off by default.
   for the area that the interface is in: the log says `multi-area adjacency not used` and why.
 - A router with an interface in area 0 and a multi-area adjacency is an area border router.
 - Adding or removing one leaves the interface's other adjacencies alone.
+- A virtual link may run over it. The far end of a virtual link needs an address in the transit area for that:
+  a router whose only links there are multi-area adjacencies has none.
+- Where the other end of the adjacency is a multi-area one too, `distribute link-state` tells the two addresses of
+  the link apart by the area's other point-to-point links. Without one that is numbered they may be the wrong way round.
+- SNMP lists only the interface's own neighbor, because OSPF-MIB names neighbors by address.
 - Such links get no adjacency SID, no traffic engineering attributes and no fast reroute
   repair path of their own; prefix SIDs work across them.
 
