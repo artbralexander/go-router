@@ -107,12 +107,13 @@ wireguard mesh
  shared-secret key SECRET
 ```
 
-`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
-it). The router derives the mesh root from the secret, generates its own signing key on first use
+`shared-secret` replaces `trust root-key`, `signing key`, `certificate` and `next-certificate` (they are refused
+alongside it). The router derives the mesh root from the secret, generates its own signing key on first use
 (`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
 site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
 renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
-`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+For a [key rotation](#rotating-a-sites-wireguard-key) give only `next-identity key`: the certificate
+of the next key is issued automatically. The serial is
 derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
 serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
 need the spokes' `anchor ... key` to bootstrap.
