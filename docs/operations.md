@@ -1441,7 +1441,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 `lab/wg-vrf.sh` checks a tunnel over an underlay in a VRF (`wireguard vrf`) the same way;
 give the container `--sysctl net.ipv4.udp_l3mdev_accept=1` as well, because its
 `/proc/sys` is read-only (the command is in the script's header). `UNDERLAY=1 bash
-lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
+lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF; it fails in this version
+([known limit](wg-mesh.md#underlay-in-a-vrf)).
 
 ## WireGuard mesh lab
 

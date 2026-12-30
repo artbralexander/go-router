@@ -51,7 +51,7 @@ These change the mesh of any scenario:
 |---|---|
 | `V6=1` | IPv6 site IDs (`fd00:255::N`), discovered over IPv6 unicast across the IPv4 underlay. |
 | `SHARED=1` | [Shared-secret mode](#less-secure-a-shared-secret-instead-of-an-offline-root) in place of root, signing keys and certificates. |
-| `UNDERLAY=1` | Every router's underlay is in a [VRF](#underlay-in-a-vrf). |
+| `UNDERLAY=1` | Every router's underlay is in a [VRF](#underlay-in-a-vrf), the anchor's too. It fails at its first check in this version, because of the known limit named there. |
 | `DEBUG=1` | Runs the routers with `-debug`; the output after a failure then says why each discovery route was rejected. |
 | `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
 
@@ -261,7 +261,8 @@ unaffected: they are the inside of the tunnels.
   instance's neighbors and logs `rejecting connection` with `unconfigured peer`. Keep the
   underlay of anchors in the global table.
 - Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
-  router's underlay in a VRF, where sites reach each other only through it.
+  router's underlay in a VRF, where sites reach each other only through it. The anchor's is too, so
+  the mesh does not form in this version (the limit above).
 
 ## Verify operation
 

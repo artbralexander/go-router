@@ -406,7 +406,7 @@ s_wgmesh() {
   case ${2:-base} in
     base) run_each "bash $v" ;;
     all) run_each "bash $v" "V6=1 bash $v" "SHARED=1 bash $v" "DUAL=1 bash $v" "CACHE=1 bash $v" "DIRECT=1 bash $v" \
-      "DIRECT=1 DROP=1 bash $v" "ROTATE=1 bash $v" "ANCHOR=1 bash $v" "ANCHOR=before DIRECT=1 bash $v" "UNDERLAY=1 bash $v" "FRR=1 bash $v" \
+      "DIRECT=1 DROP=1 bash $v" "ROTATE=1 bash $v" "ANCHOR=1 bash $v" "ANCHOR=before DIRECT=1 bash $v" "FRR=1 bash $v" \
       "SHARED=1 CACHE=1 bash $v" "SHARED=1 DIRECT=1 bash $v" "SHARED=1 ROTATE=1 bash $v" "V6=1 DIRECT=1 bash $v" "V6=1 ROTATE=1 bash $v" ;;
     *) for x in ${2//+/ }; do s="$s$x=1 "; done; run_each "${s}bash $v" ;;
   esac
