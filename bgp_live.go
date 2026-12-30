@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -15,7 +16,8 @@ import (
 // ============================================================================
 // Live upgrade: BGP sessions that outlive the process (live_upgrade.go).
 //
-// The old process stops reading and writing an established session at the edge of a
+// The old process decides nothing new about what its neighbors get, waits until they have
+// taken what is queued, stops reading and writing each established session at the edge of a
 // message and hands its TCP connection over, with the two OPENs, the part of a message
 // that has arrived already, and what it has told the neighbor. The new process runs the
 // session on a connection that first plays the neighbor's OPEN and KEEPALIVE back and
@@ -73,6 +75,9 @@ func (s *session) liveAble() string {
 	case len(s.orf.tx) > 0 || len(s.orf.rx) > 0:
 		return "outbound route filters are in use"
 	}
+	if o, _ := s.ourOpen(); !sameOpen(encodeOpen(o), s.sentOpen) {
+		return "its settings changed since it came up"
+	}
 	if _, ok := s.conn.(*net.TCPConn); !ok {
 		if _, ok := s.conn.(*liveConn); !ok {
 			return "not a TCP connection"
@@ -107,10 +112,41 @@ func (b *BGP) withdrawals(s *session) [][]byte {
 	return out
 }
 
+// liveDrain bounds the wait for the neighbors to take what waits for them.
+var liveDrain = 3 * time.Second
+
+// drained waits until the sessions in list have written everything that was queued, and
+// returns those that have. A queued withdrawal must not get lost: its prefix has left
+// adjOut already, so nobody would ever withdraw it again. Nothing new may be queued.
+func drained(list []*session) map[*session]bool {
+	done := map[*session]bool{}
+	for end := time.Now().Add(liveDrain); ; time.Sleep(2 * time.Millisecond) {
+		for _, s := range list {
+			s.qmu.Lock()
+			// a queue that overflowed was thrown away
+			if len(s.queue)+s.qwriting == 0 && !s.qfull {
+				done[s] = true
+			}
+			s.qmu.Unlock()
+			select {
+			case <-s.done: // freeze says so
+				done[s] = true
+			default:
+			}
+		}
+		if len(done) == len(list) || time.Now().After(end) {
+			return done
+		}
+	}
+}
+
 // handOver stops every session of b and returns those that can go on in another process.
 // The others are ended. b does nothing with its neighbors any more.
 func (b *BGP) handOver() []liveSession {
 	b.stopping.Store(true)
+	b.mu.Lock()
+	b.handing = true // what the neighbors have been told changes no more
+	b.mu.Unlock()
 	var list []*session
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
@@ -125,9 +161,21 @@ func (b *BGP) handOver() []liveSession {
 		p.mu.Unlock()
 	}
 	var out []liveSession
+	reason := map[*session]string{}
+	var able []*session
 	for _, s := range list {
-		why := s.liveAble()
-		if why == "" && !s.freeze() {
+		if reason[s] = s.liveAble(); reason[s] == "" {
+			able = append(able, s)
+		}
+	}
+	done := drained(able)
+	for _, s := range list {
+		why := reason[s]
+		switch {
+		case why != "":
+		case !done[s]:
+			why = "the neighbor did not take its updates in time"
+		case !s.freeze():
 			why = "it did not come to a stop in time"
 		}
 		if why != "" {
@@ -153,6 +201,9 @@ func (b *BGP) handOver() []liveSession {
 		}
 		b.mu.Lock()
 		l.Out = b.withdrawals(s)
+		for m := range s.liveOut { // of the process before this one, not settled yet
+			l.Out = append(l.Out, []byte(m))
+		}
 		b.mu.Unlock()
 		out = append(out, l)
 	}
@@ -221,6 +272,34 @@ func (p *Peer) takeLive() *liveConn {
 	return newLiveConn(l)
 }
 
+// takeLiveRanges takes the sessions of neighbors from listen ranges: nobody else makes those
+// neighbors before they connect, which they do not while the session is up. It must run
+// before any neighbor starts, or the wait for the neighbors' routes could end without them.
+func (b *BGP) takeLiveRanges(ctx context.Context) {
+	in := liveBGP.Load()
+	if in == nil || len(b.cfg.ListenRanges) == 0 {
+		return
+	}
+	left := <-in.ch
+	var addrs []netip.Addr
+	for _, l := range left {
+		if a, err := netip.ParseAddr(l.Peer); err == nil && l.VRF == b.vrf && b.peerAt(a) == nil {
+			addrs = append(addrs, a)
+		}
+	}
+	in.ch <- left
+	for _, a := range addrs {
+		p := b.dynamicPeer(ctx, a)
+		if p == nil {
+			continue // in no range any more: dropLiveBGP
+		}
+		if c := p.takeLive(); c != nil {
+			p.live.Store(true)
+			go p.handleConn(c, c.live.Outbound)
+		}
+	}
+}
+
 func newLiveConn(l liveSession) *liveConn {
 	play := slices.Concat(l.Recv, encodeKeepalive(), l.Partial)
 	return &liveConn{TCPConn: l.conn, play: bytes.NewReader(play), live: l}
@@ -282,7 +361,8 @@ func (c *liveConn) Write(b []byte) (int, error) {
 }
 
 // sameOpen compares two OPENs of ours, except for what a restart changes in the graceful
-// restart capability: the session goes on, so the neighbor never uses it.
+// restart capabilities (64, and 71 for the long-lived one): the session goes on, so the
+// neighbor never uses it.
 func sameOpen(a, b []byte) bool {
 	x, y := liveOpen(a), liveOpen(b)
 	return x != nil && y != nil && reflect.DeepEqual(x, y)
@@ -297,13 +377,23 @@ func liveOpen(m []byte) *bgpOpenMsg {
 		return nil
 	}
 	o.GRRestarted, o.GRFams = false, nil
+	for f, l := range o.LLGR {
+		l.Fwd = false
+		o.LLGR[f] = l
+	}
 	delete(o.Caps, 64)
+	delete(o.Caps, capLLGR) // compared as o.LLGR
 	return o
 }
 
 // liveQuiet is how long a neighbor must send nothing before its routes count as complete.
 // Few send an End-of-RIB after a refresh. Waiting costs nothing: the old routes forward.
 var liveQuiet = 5 * time.Second
+
+// liveLimit is when the old announcements are settled at the latest, once nothing else is
+// waited for: a neighbor with a full table may never be quiet, and those that nobody
+// announces any more would attract traffic for ever.
+var liveLimit = time.Minute
 
 // resumed asks for the neighbor's routes and waits for all of them. Caller holds b.mu.
 func (b *BGP) resumed(s *session, c *liveConn) {
@@ -324,31 +414,39 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 	for _, f := range fams {
 		s.enqueue(encodeRouteRefresh(f))
 	}
-	s.liveHeard.Store(sinceStart(time.Now()))
+	start := sinceStart(time.Now())
+	s.liveHeard.Store(start)
 	go func() {
 		t := time.NewTicker(liveQuiet / 10)
 		defer t.Stop()
+		was, others := true, true // whether another instance waited, at the last two looks
 		for {
 			select {
 			case <-s.done:
 				return
 			case <-t.C:
 			}
+			was, others = others, b.gr.waits() // not with b.mu held: it may wait for the kernel
 			b.mu.Lock()
 			if s.liveOut == nil {
 				b.mu.Unlock()
 				return
 			}
-			if time.Duration(sinceStart(time.Now())-s.liveHeard.Load()) > liveQuiet {
+			now := sinceStart(time.Now())
+			quiet := time.Duration(now-s.liveHeard.Load()) > liveQuiet
+			if quiet {
 				for _, f := range fams {
 					if !s.eorIn[f] {
 						b.grEOR(s, f)
 					}
 				}
-				// not while an IGP is still learning what is redistributed here
-				if !b.grWait && !igpRestarting() {
-					b.liveSettled(s)
-				}
+			}
+			// not before the other neighbors' routes are here (select-defer-time bounds that),
+			// nor while an IGP is still learning what is redistributed here. Routes of VRFs and
+			// VPN routes come from each other's instances: those must have theirs, too, and one
+			// look more lets the last ones arrive.
+			if (quiet || time.Duration(now-start) > liveLimit) && !b.grWait && !was && !others && !igpRestarting() {
+				b.liveSettled(s)
 			}
 			b.mu.Unlock()
 		}
@@ -358,7 +456,7 @@ func (b *BGP) resumed(s *session, c *liveConn) {
 // liveSettled withdraws what the previous process announced on s and this one does not.
 // Caller holds b.mu.
 func (b *BGP) liveSettled(s *session) {
-	if s.liveOut == nil {
+	if s.liveOut == nil || b.handing {
 		return
 	}
 	for _, m := range b.withdrawals(s) {

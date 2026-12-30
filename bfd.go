@@ -134,6 +134,10 @@ type bfdSession struct {
 
 	clients map[int]func(up bool)
 
+	// live upgrade (bfd_live.go): until when the long transmit interval is announced, and
+	// until when a session of the previous process waits for its first client
+	slowUntil, adopted time.Time
+
 	upSince, downSince time.Time
 	rxCount, txCount   uint64
 	upCount, downCount uint64
@@ -428,10 +432,19 @@ func (b *BFD) addConfigured() {
 }
 
 // Watch asks BFD to monitor a peer for a client. cb is called (without locks
-// held) whenever the session enters or leaves Up. cancel stops the watch. iface is the
+// held) whenever the session enters or leaves Up, but not of a session that is up already
+// (watch). cancel stops the watch. iface is the
 // interface toward a single-hop peer; a session in a VRF without one names the VRF
 // device instead (bfd_vrf.go).
 func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func()) {
+	cancel, _ = b.watch(peer, local, iface, multi, profile, cb)
+	return cancel
+}
+
+// watch is Watch for a client that must also know the state it begins with: cb tells only
+// of changes, and the session may be up already, for another client or since before a live
+// upgrade. up is from before the first call of cb, which may come before watch returns.
+func (b *BFD) watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func(), up bool) {
 	if !local.IsValid() && multi && b.srcFor != nil {
 		// Name the session by the address the route would use, so a client that
 		// gives the address and one that does not share one session.
@@ -448,10 +461,13 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 		// the peer may be several hops away. Configured peers default to 254.
 		s.minTTL = 1
 		s.profile = profile
+	} else if !s.adopted.IsZero() {
+		b.claimed(s, profile)
 	}
 	b.nextCli++
 	id := b.nextCli
 	s.clients[id] = cb
+	up = s.state == bfdUp
 	b.mu.Unlock()
 	return func() {
 		b.mu.Lock()
@@ -460,7 +476,7 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 		if len(s.clients) == 0 && !s.configured && b.sessions[k] == s {
 			b.drop(s)
 		}
-	}
+	}, up
 }
 
 // IsUp reports whether the session to peer is Up.
@@ -497,7 +513,7 @@ func (b *BFD) setState(s *bfdSession, st, diag uint8, now time.Time) []func() {
 		return nil
 	}
 	was := s.state
-	s.state, s.diag = st, diag
+	s.state, s.diag, s.slowUntil = st, diag, time.Time{}
 	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag), "remoteDiag", bfdDiagName(s.remoteDiag))
 	var out []func()
 	switch {
@@ -706,6 +722,9 @@ func (b *BFD) tick(now time.Time) {
 	var notes []func()
 	b.mu.Lock()
 	for _, s := range b.sessions {
+		if b.liveTick(s, now) {
+			continue
+		}
 		if s.sender == nil && now.Sub(s.dialAt) >= time.Second {
 			b.redial(s, now)
 		}
@@ -748,6 +767,7 @@ func (b *BFD) Run(ctx context.Context) error {
 	b.init()
 	b.mu.Lock()
 	b.running = true
+	b.adoptLive(time.Now()) // bfd_live.go
 	b.mu.Unlock()
 	for _, port := range []int{bfdPortSingle, bfdPortMulti, bfdPortEcho} {
 		ln, err := b.listen(port)

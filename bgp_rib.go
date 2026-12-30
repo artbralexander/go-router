@@ -1126,7 +1126,7 @@ func (s *session) linkLocalOnly() (nh, ll netip.Addr) {
 // Unicast routes with identical attributes share UPDATE messages, as every real
 // implementation does, which matters for Internet-sized tables. Caller holds mu.
 func (b *BGP) exportMany(s *session, ns []nlri) {
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovery() || b.handing {
 		return
 	}
 	type group struct {
@@ -1192,7 +1192,7 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 
 // exportTo sends the current best for n to session s (or withdraws it).
 func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
-	if s.peer.cfg.discovery() {
+	if s.peer.cfg.discovery() || b.handing {
 		return
 	}
 	wire := s.wireFamily(n.Fam)
@@ -2010,7 +2010,7 @@ func (b *BGP) AdjRIBOut(addr string) ([]BGPRouteStatus, error) {
 // default-originate route-map, if any, is applied to the default route itself
 // (a deny suppresses it). A real default route in the RIB is sent as usual.
 func (b *BGP) defaultOriginate(s *session) {
-	if !s.peer.cfg.DefaultOriginate {
+	if !s.peer.cfg.DefaultOriginate || b.handing {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {

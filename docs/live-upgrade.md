@@ -59,7 +59,8 @@ CLI and web sessions end and can log in again at once.
 |---|---|
 | Static and connected routes, VRFs, switching, VLANs, firewall, NAT, QoS | untouched |
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
-| BGP and BFD sessions | handed over; the neighbor sees no reset |
+| BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
+| BFD sessions | handed over; the neighbors are [asked for patience](#bfd) first |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
@@ -77,8 +78,20 @@ CLI and web sessions end and can log in again at once.
   over IPv6, spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,
-  or of the WireGuard mesh and the mDNS relay. With graceful restart on both ends the neighbor
-  keeps the routes meanwhile.
+  or of the WireGuard mesh and the mDNS relay, and those whose settings changed since they came up
+  in a way that only a new session applies, such as the hold time. With graceful restart on both
+  ends the neighbor keeps the routes meanwhile.
+- What depends on BFD, when a BFD neighbor does not confirm a longer detection time.
+
+A BGP neighbor must also take the updates that wait for it within 3 seconds, so that no withdrawal
+is lost. The session of one that reads more slowly starts again. The log says so with
+`live upgrade: session not handed over`; `live upgrade: the session of the previous process does
+not go on` comes from the new version, when it negotiates the session differently.
+
+The new version announces its routes again and then withdraws what it no longer has: once the
+neighbor has sent nothing for 5 seconds, or, for one that never stops, after a minute. It first
+waits for the routes of every BGP neighbor, in every VRF (at most `bgp graceful-restart select-defer-time`) and
+for the IGPs.
 
 `reload live` is also refused during a confirmed commit, and for a version whose handover has
 another form: use `reload` for that upgrade.
@@ -86,6 +99,21 @@ another form: use `reload` for that upgrade.
 When the new version cannot read the handover, it starts as after a crash: it closes the BGP
 sessions it inherited, uses the saved configuration and is not on trial. The log says `the handover
 is not readable`, and the next start of the router runs the installed version.
+
+### BFD
+
+A BFD neighbor with the default timers takes this router for dead after 900 ms, which is less than
+the software needs to start. Before it hands over, the router therefore announces a longer transmit
+interval to each neighbor (RFC 5880, section 6.8.3), which makes the neighbor wait at least 10
+seconds. The router goes on sending at the usual rate until the neighbor has confirmed. The usual
+timers come back 5 seconds after the new version has started, or after 30 seconds when no handover
+follows. Meanwhile this neighbor notices a real failure of this router later.
+
+`reload live` waits up to 2 seconds for the confirmations and names each neighbor that gave none.
+Nothing helps with a neighbor in demand mode, which decides by itself how long it waits for an
+answer. If such a neighbor reports the failure, the BGP sessions, OSPF or IS-IS adjacencies and
+static routes that use BFD go down on its side until BFD is up again. Raise its timers, or take
+BFD off, before `reload live`.
 
 ## Kernel fixes: live patches
 

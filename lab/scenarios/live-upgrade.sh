@@ -2,6 +2,7 @@
 # Scenario: what a change of the daemon costs the traffic, per feature. Hosts send a ping
 # every 10 ms through a router (static, OSPF, BGP, GRE, WireGuard, VRF, switch, SVI, VXLAN,
 # EVPN, NAT, VRRP, HSRP, PPPoE) while its daemon is replaced. The other router keeps running.
+# OSPF, BGP and a static route use BFD with its default timers.
 #
 # Runs in the bgplab-qa image (lab/scenarios/run.sh live-upgrade). MODES says how the
 # daemon is replaced: restart (SIGTERM), crash (kill -9), live (docs/live-upgrade.md).
@@ -57,6 +58,7 @@ vlan 10
 vlan 20
 interface wan
  ip address 192.0.2.$2 255.255.255.252
+ ip ospf bfd
 interface Tunnel1
  ip address 10.9.1.$2 255.255.255.252
  tunnel source 192.0.2.$2
@@ -79,6 +81,7 @@ router ospf 1
 router bgp $4
  bgp graceful-restart
  neighbor 192.0.2.$3 remote-as $5
+ neighbor 192.0.2.$3 bfd
  address-family ipv4 unicast
   neighbor 192.0.2.$3 activate
 C
@@ -139,7 +142,7 @@ interface p2
  switchport access vlan 10
 interface vlan10
  ip address 10.30.0.1 255.255.255.0
-ip route 172.16.1.1 255.255.255.255 192.0.2.2
+ip route 172.16.1.1 255.255.255.255 192.0.2.2 bfd
 ip route 172.16.4.1 255.255.255.255 10.9.1.2
 C
 } >/tmp/a/router.conf
@@ -157,7 +160,7 @@ l2vpn evpn
   member interface p4
 interface Loopback0
  ip address 172.16.2.1 255.255.255.255
-ip route 10.10.1.0 255.255.255.0 192.0.2.1
+ip route 10.10.1.0 255.255.255.0 192.0.2.1 bfd
 ip route 10.10.6.0 255.255.254.0 192.0.2.1
 ip local pool SUBS 10.8.0.10 10.8.0.11
 pppoe server bras 10.8.0.1 pool SUBS
@@ -190,6 +193,7 @@ for f in $flows; do
   IFS=: read -r name ns dst <<<"$f"
   wait_for 60 "$name: $ns reaches $dst" nsx "$ns" ping -c1 -W1 "$dst"
 done
+wait_for 30 "BFD is up on both routers" sh -c "bgprouter cli -c 'show bfd peers brief' | grep -qw up && bgprouter cli -a $B -c 'show bfd peers brief' | grep -qw up"
 sleep 5 # adjacencies and databases settle
 
 replace() { # MODE: the daemon that runs afterwards is a new process

@@ -111,6 +111,9 @@ type BGP struct {
 	gr      *grRestart
 	grWait  bool
 	grDefer bool
+	// handing: the sessions are being handed over, nothing is exported any more
+	// (bgp_live.go). Guarded by mu.
+	handing bool
 
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.
@@ -260,6 +263,7 @@ func (b *BGP) Run(ctx context.Context) error {
 
 	if b.vrf != "" {
 		b.log.Info("vrf instance started", "vrf", b.vrf, "asn", b.cfg.ASN)
+		b.takeLiveRanges(ctx)
 		for _, p := range b.peerMap() {
 			b.startPeer(ctx, p)
 		}
@@ -288,6 +292,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		b.lis.close("")
 	}()
 	b.syncKeys() // neighbors added since wantKeys
+	b.takeLiveRanges(ctx)
 	for _, p := range b.peerMap() {
 		b.startPeer(ctx, p)
 	}
@@ -457,7 +462,8 @@ type Peer struct {
 	sessions   map[*session]struct{}
 	est        *session
 	upSince    time.Time
-	dynamic    string // listen range this neighbor was created from
+	dynamic    string      // listen range this neighbor was created from
+	live       atomic.Bool // of a listen range, with a session of the process before (bgp_live.go)
 	quietUntil time.Time
 	flaps      int // consecutive short-lived sessions, for oscillation damping
 	lastError  string
@@ -734,12 +740,19 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 			}
 		}
 		p.bgp.sessionDown(s)
+	} else if raw != conn && err != nil {
+		p.bgp.log.Warn("live upgrade: the session of the previous process does not go on, a new one is made", "peer", p.name(), "reason", err)
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.name(), "err", err)
 	}
 	p.mu.Lock()
 	s.gone = true
 	p.mu.Unlock()
+	if raw != conn && p.live.Swap(false) { // it may not come back: do not wait for its routes
+		p.bgp.mu.Lock()
+		p.bgp.grCheckLocked()
+		p.bgp.mu.Unlock()
+	}
 	if s.replaced.Load() {
 		return // no flap: its successor is waiting
 	}
@@ -1067,9 +1080,9 @@ func (s *session) fail(err error) error {
 	return err
 }
 
-func (s *session) run() error {
+// ourOpen is the OPEN that the settings of now give, and the code of its mesh capability.
+func (s *session) ourOpen() (*bgpOpenMsg, uint8) {
 	b := s.peer.bgp
-	s.setState("OpenSent")
 	open := &bgpOpenMsg{BFDStrict: s.peer.bfdSettings().strict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
@@ -1089,6 +1102,13 @@ func (s *session) run() error {
 	}
 	open.Roles = roleCapability(s.peer.role()) // bgp_role.go
 	open.ORF = s.peer.orfCaps()                // bgp_orf.go
+	return open, meshCode
+}
+
+func (s *session) run() error {
+	b := s.peer.bgp
+	s.setState("OpenSent")
+	open, meshCode := s.ourOpen()
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
 		return err
