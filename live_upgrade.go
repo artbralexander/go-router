@@ -56,6 +56,8 @@ type liveHandover struct {
 	// live_hold.go
 	Gateways []liveGateway `json:"gateways,omitempty"`
 	PPP      []livePPP     `json:"ppp,omitempty"`
+	// Troubled are the components that did not work before: no reason to go back
+	Troubled []string `json:"troubled,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -192,6 +194,9 @@ func (h *liveHandover) liveConfig() *Config {
 func (r *Router) liveSwitch(req liveRequest) error {
 	c := r.config()
 	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c)}
+	if r.super != nil {
+		h.Troubled = r.super.troubled()
+	}
 	if takePending() != nil {
 		h.Config = renderIOS(c)
 	}
@@ -419,8 +424,9 @@ func (r *Router) liveStarted(h *liveHandover) {
 		_ = os.Remove(h.Target + ".next")
 		return
 	}
+	healthy := func() error { return r.healthSince(h.Troubled) }
 	go func() {
-		if err := liveWatch(r.ctx, r.liveHealth, liveTrial, livePause, liveGood); err != nil {
+		if err := liveWatch(r.ctx, healthy, liveTrial, livePause, liveGood); err != nil {
 			if r.ctx.Err() != nil {
 				return
 			}
@@ -461,11 +467,15 @@ func liveWatch(ctx context.Context, healthy func() error, trial, pause time.Dura
 	}
 }
 
-func (r *Router) liveHealth() error {
+func (r *Router) liveHealth() error { return r.healthSince(nil) }
+
+// healthSince is the router's health, apart from components that had trouble before.
+func (r *Router) healthSince(before []string) error {
 	if e := lastApplyError(); e != "" {
 		return errors.New(e)
 	}
-	if d := r.degraded(); len(d) > 0 {
+	d := slices.DeleteFunc(r.degraded(), func(n string) bool { return slices.Contains(before, n) })
+	if len(d) > 0 {
 		return fmt.Errorf("components not working: %s", strings.Join(d, ", "))
 	}
 	return nil

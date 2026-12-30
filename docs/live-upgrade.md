@@ -40,6 +40,9 @@ What happens:
 4. The new version is on trial for up to two minutes. When it is healthy it becomes the installed
    one. When it is not, or crashes, the old version comes back. `show reload live` says which.
 
+- Healthy means that every component works which worked before. One that already failed under
+  the old version does not count, even when it now fails for another reason.
+
 CLI and web sessions end and can log in again at once.
 
 | Part | During `reload live` |
