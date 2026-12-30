@@ -169,10 +169,13 @@ func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAtt
 	if err := cert.checkASN(wgOrigin(a)); err != nil {
 		return nil, nil, wgVersion{}, err.Error()
 	}
-	// An anchor's own site must match its configured bootstrap key.
+	// An anchor's own site must match its configured bootstrap key: with the key in use, or with
+	// the one it has announced, so that the line can be changed before the switch. acceptSite
+	// has checked that the root certified the next key for this same site.
 	for _, anchor := range conf.Anchors {
 		if ip, err := netip.ParseAddr(anchor.Address); err == nil && ip == peerAddr && wgOrigin(a) == peerAS {
-			if cert.Role != certRoleAnchor || base64.StdEncoding.EncodeToString(site.PublicKey[:]) != anchor.Key {
+			is := func(k *[32]byte) bool { return k != nil && base64.StdEncoding.EncodeToString(k[:]) == anchor.Key }
+			if cert.Role != certRoleAnchor || !is(&site.PublicKey) && !is(site.NextKey) {
 				return nil, nil, wgVersion{}, "does not match the configured anchor"
 			}
 		}

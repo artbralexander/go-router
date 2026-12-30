@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -241,5 +242,65 @@ func TestWGRotationReceiveChecks(t *testing.T) {
 	noCert.NextCert = nil
 	if why := check(&noCert); why == "" {
 		t.Fatal("a next key without a certificate was accepted")
+	}
+}
+
+// TestWGAnchorLineDuringRotation: the "anchor" line of a spoke may name the anchor's key in use
+// or the next one it has announced. The spoke asks for the advertisement again when the line
+// changes, so a refusal would cut it off until the switch.
+func TestWGAnchorLineDuringRotation(t *testing.T) {
+	root, sign := testKey(10), testKey(20)
+	k1, k2 := [32]byte{1, 1}, [32]byte{2, 2}
+	const asn = 4200000001
+	from := ip("192.0.2.1")
+	// advert is what a site says: key in use, and the next one with the certificate for it.
+	advert := func(id string, role uint8, key [32]byte, epoch uint32, next *[32]byte, nextCert []byte) (*wgSiteAdvert, *pathAttrs) {
+		s := testSite()
+		s.SiteID, s.PublicKey, s.Epoch, s.VRFs = ip(id), key, epoch, nil
+		s.Endpoints = []wgEndpoint{{Addr: from, Port: s.Port, LocalPort: s.Port, Flags: wgEPStatic, Seq: 1}}
+		s.NextKey, s.NextKeyEpoch, s.NextCert = nil, 0, nil
+		if next != nil {
+			s.NextKey, s.NextKeyEpoch, s.NextCert = next, epoch+1, nextCert
+		}
+		s.Cert = issueCert(testCert(id, key, sign, role), root)
+		s.sign(sign, defaultWGTunnelType)
+		conf := &WGMeshConfig{}
+		raw, err := s.attr(conf.tunnelType(), conf.containerCode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &pathAttrs{TunnelEncap: raw}
+		a.prepend(asn)
+		return s, a
+	}
+	const anchor, other = "10.255.0.1", "10.255.0.9"
+	certified := issueCert(testCert(anchor, k2, sign, certRoleAnchor), root)
+	for _, tc := range []struct {
+		name string
+		line [32]byte
+		id   string
+		role uint8
+		key  [32]byte
+		next *[32]byte
+		cert []byte // for next
+		ok   bool
+	}{
+		{"announced, old line", k1, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"announced, new line", k2, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"not announced, new line", k2, anchor, certRoleAnchor, k1, nil, nil, false},
+		{"switched, new line", k2, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line", k1, anchor, certRoleAnchor, k2, nil, nil, false},
+		{"another anchor claims the key as its next", k2, other, certRoleAnchor, [32]byte{9}, &k2, certified, false},
+		{"a next key certified by nobody we trust", k2, anchor, certRoleAnchor, k1, &k2, issueCert(testCert(anchor, k2, sign, certRoleAnchor), testKey(99)), false},
+		{"a spoke with the key", k2, anchor, certRoleSpoke, k1, &k2, certified, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a := advert(tc.id, tc.role, tc.key, 3, tc.next, tc.cert)
+			c := &Config{WGMesh: &WGMeshConfig{Anchors: []WGAnchorConf{{Address: from.String(), Port: 51820, Key: base64.StdEncoding.EncodeToString(tc.line[:])}}}}
+			m := &wgMesh{cfg: c, trust: *trustOf(root), highest: map[netip.Addr]wgVersion{}}
+			if _, _, _, why := m.verifyAdvert(s.SiteID, from, asn, a, certNow); (why == "") != tc.ok {
+				t.Errorf("accepted %v, want %v (%s)", why == "", tc.ok, why)
+			}
+		})
 	}
 }

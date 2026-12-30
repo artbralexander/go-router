@@ -438,7 +438,9 @@ roles, new serial) and adds `next-identity key`, `next-certificate` and optional
 Removing the next key before the switch cancels the rotation. A next key that cannot be loaded, or whose certificate is refused, is
 never announced; the site goes on with its current key and does not switch. Anchors rotate the same
 way, but the `anchor ... key` line at every spoke must then be updated, because a configured
-anchor must present the configured key. A spoke has dropped the advertisement it refused, so a change
+anchor must present the configured key: as the one in use, or as its announced next key, which the root
+has certified for the same site. So the line may be changed before the switch. After the switch only the
+new key is accepted. A spoke has dropped the advertisement it refused, so a change
 of the anchors asks the discovery neighbors for theirs again (`takeConfig`). The order with the
 shortest interruption is in [wg-mesh.md](wg-mesh.md#rotating-a-sites-wireguard-key).
 
