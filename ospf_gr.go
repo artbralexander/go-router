@@ -122,7 +122,7 @@ func (o *OSPF) grNbr(rid uint32) *ospfNbr {
 // grReformed reports whether every adjacency of the pre-restart router LSAs is full
 // again. Caller holds mu.
 func (o *OSPF) grReformed(now time.Time) bool {
-	if o.anyExchanging() {
+	if o.anyExchanging() || o.grLinkWaits(now) {
 		return false
 	}
 	for _, a := range o.areas {
@@ -161,9 +161,7 @@ func (o *OSPF) grReformed(now time.Time) bool {
 		}
 		_, links := decodeRouterLSA(pre.body())
 		for _, ln := range links {
-			if lost, wait := o.grLinkGone(ln.Data, now); wait {
-				return false
-			} else if lost && ln.Type != linkStub {
+			if lost, _ := o.grLinkGone(ln.Data, now); lost && ln.Type != linkStub {
 				continue // its link went away during the restart (igp_linkdown.go)
 			}
 			switch ln.Type {

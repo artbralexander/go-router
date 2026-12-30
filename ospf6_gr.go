@@ -108,7 +108,7 @@ func (o *OSPF6) ifaceByID(id uint32) *ospf6Iface {
 
 // grReformed: every adjacency of the pre-restart router LSAs is full again.
 func (o *OSPF6) grReformed(now time.Time) bool {
-	if o.anyExchanging() {
+	if o.anyExchanging() || o.grLinkWaits(now) {
 		return false
 	}
 	for _, a := range o.areaList() {
@@ -145,9 +145,7 @@ func (o *OSPF6) grReformed(now time.Time) bool {
 		}
 		_, _, links := decodeRouter6LSA(pre.body())
 		for _, ln := range links {
-			if lost, wait := o.grLinkGone(ln.IfaceID, now); wait {
-				return false
-			} else if lost {
+			if lost, _ := o.grLinkGone(ln.IfaceID, now); lost {
 				continue // its link went away during the restart (igp_linkdown.go)
 			}
 			switch ln.Type {

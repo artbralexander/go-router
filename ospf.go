@@ -328,6 +328,9 @@ func (o *OSPF) watchIfaces() {
 			continue
 		}
 		o.log.Log(context.Background(), missLevel(err), "interface changed or gone", "if", i.ifc.Name, "err", err)
+		if err != nil {
+			o.linkLost(i) // igp_linkdown.go
+		}
 		o.detach(i)
 		o.pending = append(o.pending, i.cfg)
 	}
