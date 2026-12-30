@@ -24,6 +24,8 @@ func liveCloseFD(int)                                         {}
 func liveCloseOnExec(int)                                     {}
 func liveAdoptChildren(map[int]bool)                          {}
 
+func openMNRaw(string, uint32) (*mnRaw, error) { return nil, errNotLinux }
+
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }
 
 func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {

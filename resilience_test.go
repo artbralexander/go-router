@@ -137,6 +137,7 @@ func wireParsers() map[string]func([]byte) {
 		"rip": func(b []byte) { parseRIP(b) }, "ripng": func(b []byte) { parseRIPng(b) },
 		"eigrp": func(b []byte) { parseEIGRP(b, false) }, "eigrp6": func(b []byte) { parseEIGRP(b, true) },
 		"lisp":                    lispFuzz, // lisp_test.go
+		"wg-mesh nat":             mnFuzz,   // wgmesh_relay_test.go
 		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
 		"babel":                   func(b []byte) { fuzzBabel(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
