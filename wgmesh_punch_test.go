@@ -212,6 +212,9 @@ func (s *simSite) recv(p simPkt) {
 		return
 	}
 	if len(p.b) >= 32 && p.b[0] == 4 {
+		if _, again := s.got[binary.BigEndian.Uint32(p.b[16:])]; again {
+			return // replayed
+		}
 		s.endpoint = p.src // the last authenticated packet wins
 		s.rx += uint64(len(p.b))
 		s.got[binary.BigEndian.Uint32(p.b[16:])] = s.n.now
@@ -717,7 +720,7 @@ func TestWGPunchHostileAnchor(t *testing.T) {
 	n := w.a.direct
 	for i := range 6000 { // ten minutes of new attempts, ten a second
 		w.a.e.mu.Lock()
-		p.state = pathRelay
+		p.state, l.missed = pathRelay, 0
 		e.status(p, l, l.port, mnState{Flags: mnBound, RelayPort: l.port, Port: simPort, Peer: w.b.id, PeerPort: simPort, Seen: seen, Attempt: uint64(i + 1), Candidates: []netip.AddrPort{mustAP("203.0.113.9:1"), mustAP("203.0.113.9:2"), mustAP("203.0.113.9:3"), mustAP("203.0.113.9:4")}}, w.now)
 		w.a.e.mu.Unlock()
 		w.run(100 * time.Millisecond)

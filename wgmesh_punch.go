@@ -544,6 +544,14 @@ func (a *punchAttempt) add(ap netip.AddrPort, now time.Time) *punchCand {
 	return c
 }
 
+// makeRoom gives up an old address when the list is full, but not the one in use.
+func (a *punchAttempt) makeRoom(keep netip.AddrPort) {
+	if len(a.cands) >= punchMaxCand {
+		i := slices.IndexFunc(a.cands, func(c *punchCand) bool { return c.addr != keep })
+		a.cands = slices.Delete(a.cands, i, i+1)
+	}
+}
+
 // sane refuses what no other site's address can be. An anchor is trusted with little: it can
 // make a site send some small probes to an address.
 func (e *mnPunch) sane(a netip.AddrPort, l *punchLeg, m mnState) bool {
@@ -598,6 +606,9 @@ func (e *mnPunch) ping(p *punchPair, from netip.AddrPort, m mnProbe, now time.Ti
 		// has seen: otherwise somebody could put himself between the sites with recorded probes.
 		if !slices.Contains(a.allowed, from.Addr()) {
 			return "unknown address"
+		}
+		if p.state == pathDirect {
+			a.makeRoom(p.direct)
 		}
 		if c = a.add(from, now); c == nil {
 			return "too many addresses"
@@ -849,10 +860,8 @@ func (e *mnPunch) observe(k mnPairKey, st wgPeerState, now time.Time) {
 		case leg == nil && !p.relay(ep.Addr()):
 			// Its NAT has given the other site another port, and WireGuard has followed.
 			p.moved, p.direct, p.kaMissed, p.kaNext = now, ep, 0, now
-			if c := p.att.cand(ep); c == nil {
-				if len(p.att.cands) >= punchMaxCand {
-					p.att.cands = p.att.cands[1:]
-				}
+			if p.att.cand(ep) == nil {
+				p.att.makeRoom(ep)
 				p.att.add(ep, now)
 			}
 		}
