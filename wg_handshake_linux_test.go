@@ -81,4 +81,30 @@ func TestWGKernelHandshake(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	// wgPoke makes the kernel send at once, not after the interval (wgWorker.poke)
+	idle := 3600
+	quiet := &wgDeviceChange{Name: ends[1].Name, Peers: []wgPeerChange{{PublicKey: ends[0].PublicKey, UpdateOnly: true, Keepalive: &idle}}}
+	if err := k.Configure(quiet); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond) // the last keepalive of the old interval
+	received := func() uint64 {
+		d, err := k.Device(ends[0].Name)
+		if err != nil || len(d.Peers) != 1 {
+			t.Fatalf("responder: %v", err)
+		}
+		return d.Peers[0].RxBytes
+	}
+	before := received()
+	for i := range 3 {
+		if err := k.Configure(wgPoke(ends[1].Name, idle, [][32]byte{ends[0].PublicKey})); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); received() == before; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("poke %d sent nothing", i)
+			}
+		}
+		before = received()
+	}
 }

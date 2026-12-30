@@ -8,11 +8,74 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 )
+
+// TestWGKernelFence: the mark of the nftables table follows what others do to it, and a
+// reload never leaves the chains out. Needs nft.
+func TestWGKernelFence(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		t.Skip("needs nft")
+	}
+	nft := func(script string) {
+		t.Helper()
+		if err := meshCommand(script, "nft", "-f", "-"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func() string {
+		t.Helper()
+		m, err := wgFenceMark()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	_ = meshCommand("", "nft", "delete", "table", "inet", wgFenceTable)
+	if m := mark(); m != "" {
+		t.Fatalf("mark %q without a table", m)
+	}
+	vrfs := []VRFConfig{{Name: "RED", RD: "1:1", WG: &VRFWGConf{ListenPort: 51901, MSS: 1300}}}
+	fence := wgFence(netip.MustParseAddr("10.255.0.2"), vrfs)
+	nft(fence)
+	defer meshCommand("", "nft", "delete", "table", "inet", wgFenceTable)
+	first := mark()
+	if first == "" || mark() != first {
+		t.Fatal("no steady mark")
+	}
+	// what happens to other tables does not matter
+	nft("add table inet wgtest_other\nadd chain inet wgtest_other c\nadd rule inet wgtest_other c drop\n")
+	defer meshCommand("", "nft", "delete", "table", "inet", "wgtest_other")
+	if mark() != first {
+		t.Fatal("another table changed the mark")
+	}
+	for what, cmd := range map[string]string{
+		"a rule more":       "insert rule inet bgprouter_wg forward accept\n",
+		"a chain flushed":   "flush chain inet bgprouter_wg forward\n",
+		"the table flushed": "flush table inet bgprouter_wg\n",
+		"the table deleted": "delete table inet bgprouter_wg\n",
+		"the ruleset gone":  "flush ruleset\nadd table inet wgtest_other\n",
+		"another MSS": wgFence(netip.MustParseAddr("10.255.0.2"),
+			[]VRFConfig{{Name: "RED", RD: "1:1", WG: &VRFWGConf{ListenPort: 51901, MSS: 1200}}}),
+	} {
+		nft(cmd)
+		if mark() == first {
+			t.Errorf("%s: not seen", what)
+		}
+		nft(fence)
+		if mark() == "" {
+			t.Errorf("%s: no rules after the reload", what)
+		}
+		first = mark()
+	}
+}
 
 // TestWGKernel drives a real WireGuard device. It needs root and a kernel with
 // WireGuard, so it skips elsewhere; run it in a privileged container:

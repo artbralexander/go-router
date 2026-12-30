@@ -352,6 +352,15 @@ func TestWGDiscoveryBeforeTheMeshRuns(t *testing.T) {
 	if refreshes() != len(s.families) {
 		t.Fatal("no route refresh after a change of the trust")
 	}
+	// so does another key of an anchor: its own advertisement was refused and forgotten
+	cp, mm := *m.cfg, *m.cfg.WGMesh
+	mm.Anchors = append(slices.Clone(mm.Anchors), WGAnchorConf{Address: "192.0.2.77", Port: 51820, Key: testAnchorKey})
+	cp.WGMesh = &mm
+	m.next.Store(&wgNext{&cp, trust})
+	m.takeConfig(nil)
+	if refreshes() != len(s.families) {
+		t.Fatal("no route refresh after a change of the anchors")
+	}
 }
 
 // TestWGExportOverIPv6Site: the overlay of an IPv6 site ID has no IPv4 address at all. VPN

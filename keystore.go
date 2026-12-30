@@ -171,6 +171,24 @@ func (s *keyStore) write(name, kind string, data []byte) error {
 	return err
 }
 
+// replace writes a key in place of the one of that name, which stays when that fails.
+func (s *keyStore) replace(name, kind string, data []byte) error {
+	next := name + ".new"
+	to, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	from, err := s.path(next)
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(from)
+	if err := s.write(next, kind, data); err != nil {
+		return err
+	}
+	return os.Rename(from, to)
+}
+
 func (s *keyStore) remove(name string) error {
 	p, err := s.path(name)
 	if err != nil {

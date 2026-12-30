@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math/rand"
 	"net/netip"
 	"slices"
 	"time"
@@ -19,16 +18,7 @@ type wgPathStatus struct {
 	Result                                          string
 	Stale                                           bool   // served from the site cache
 	NextKey                                         string // fingerprint of the key the site announced to rotate to
-}
-
-type wgChoice struct {
-	first, current netip.AddrPort
-	since, next    time.Time
-	backoff        int
-	probing        bool
-	before         time.Time
-	beforeRx       uint64
-	result         string
+	Problem                                         string `json:",omitempty"` // what fails for this peer, or for its device
 }
 
 func (m *WGMeshConfig) choices(local, remote *wgSiteAdvert, port uint16) []netip.AddrPort {
@@ -50,54 +40,6 @@ func (m *WGMeshConfig) choices(local, remote *wgSiteAdvert, port uint16) []netip
 		}
 	}
 	return out
-}
-
-func (c *wgChoice) selectPath(m *WGMeshConfig, opts []netip.AddrPort, p wgPeerState, now time.Time) (netip.AddrPort, bool) {
-	base, limit, fixed := m.probe()
-	if c.first != opts[0] || !slices.Contains(opts, c.current) {
-		*c = wgChoice{first: opts[0], current: opts[0], since: now, backoff: base}
-	}
-	healthy := !p.LastHandshake.IsZero() && now.Sub(p.LastHandshake) < 180*time.Second && p.Endpoint == c.current
-	if len(opts) < 2 {
-		return c.current, healthy
-	}
-	schedule := func() {
-		c.next = now.Add(time.Duration(float64(c.backoff) * (.8 + .4*rand.Float64()) * float64(time.Second)))
-	}
-	switch {
-	case c.probing:
-		if healthy && (p.LastHandshake.After(c.before) || p.RxBytes > c.beforeRx) {
-			c.probing = false
-			c.backoff = base
-			c.result = "success"
-			c.next = time.Time{}
-			return c.current, true
-		}
-		if now.Sub(c.since) >= 2*time.Second {
-			c.probing = false
-			c.result = "timeout"
-			c.current = opts[1]
-			c.since = now
-			if !fixed {
-				c.backoff = min(limit, 2*c.backoff)
-			}
-			schedule()
-		}
-		// Keep the route during a bounded probe on an established path.
-		return c.current, !c.before.IsZero() && now.Sub(c.before) < 180*time.Second
-	case c.current == opts[0] && !healthy && now.Sub(c.since) >= 10*time.Second:
-		c.current = opts[1]
-		c.since = now
-		schedule()
-	case c.current != opts[0] && (!now.Before(c.next) || (!healthy && now.Sub(c.since) >= 10*time.Second)):
-		c.current = opts[0]
-		c.since = now
-		c.probing = true
-		c.before = p.LastHandshake
-		c.beforeRx = p.RxBytes
-		c.result = "probing"
-	}
-	return c.current, healthy
 }
 
 type wgPlan struct {

@@ -19,6 +19,7 @@ type wgLocalStatus struct {
 	Endpoints   []string
 	Reasons     []string
 	Overlays    []wgOverlayStatus
+	incomplete  bool // the configuration lacks something: no attempt can succeed
 }
 
 type wgOverlayStatus struct {
@@ -104,6 +105,7 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 		st.Reasons = append(st.Reasons, "no advertised endpoint")
 	}
 	if len(st.Reasons) > 0 {
+		st.incomplete = true
 		return st, nil
 	}
 	var addresses []netip.Addr

@@ -21,7 +21,7 @@ import (
 )
 
 // version is raised by every merge into main (AGENTS.md, "Raise the version").
-var version = "0.5.0"
+var version = "0.5.1"
 
 type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)

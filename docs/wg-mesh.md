@@ -33,14 +33,31 @@ while blue stays up, a WAN address change and a site shutdown. See
 [the configuration generator](../wgmesh_lab_test.go) and
 [the checks](../lab/wgmesh/verify.sh).
 
-The same script takes switches through environment variables:
+One run is one scenario. Pick it with an environment variable, or run the tests above without:
+
+| Variable | Scenario |
+|---|---|
+| none | The checks above, plus: an overlay VRF and `tcp adjust-mss` changed on the running router must reach the nftables table `bgprouter_wg`; a foreign interface in the place of `wg-red` must not disturb blue. |
+| `DUAL=1` | An underlay with IPv4 and IPv6. A packet filter blocks the preferred IPv6 path between two sites, then all IPv6 of one site, then one direction only: traffic must be back over IPv4 within 15 seconds, and return to IPv6 afterwards. |
+| `CACHE=1` | Every anchor is lost without direct peering, and returns. `SHORT=N` sets the lifetime of site 3's certificate (420 s). |
+| `DIRECT=1` | A third spoke and [direct sessions](#direct-sessions-between-sites): no anchor, a restart without one, a revoked site. With `DROP=1` it checks `stale-sites drop-after` instead. |
+| `ROTATE=1` | Site 3 [rotates its key](#rotating-a-sites-wireguard-key) with the anchor stopped, with direct sessions. |
+| `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The `anchor ... key` lines of the spokes are changed after the switch, or before it. Both work with `DIRECT=1`. |
+| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | An FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor must accept the site routes and keep the session. The other checks follow. |
+
+These change the mesh of any scenario:
 
 | Variable | Effect |
 |---|---|
 | `V6=1` | IPv6 site IDs (`fd00:255::N`), discovered over IPv6 unicast across the IPv4 underlay. |
-| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | Adds an FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor, and checks that it accepts the site routes and keeps the session stable. `V6=1` works with it. |
-| `DEBUG=1` | Runs the routers with `-debug`; the failure dump then shows why each discovery route was rejected. |
+| `SHARED=1` | [Shared-secret mode](#less-secure-a-shared-secret-instead-of-an-offline-root) in place of root, signing keys and certificates. |
+| `UNDERLAY=1` | Every router's underlay is in a [VRF](#underlay-in-a-vrf), the anchor's too. It fails at its first check in this version, because of the known limit named there. |
+| `DEBUG=1` | Runs the routers with `-debug`; the output after a failure then says why each discovery route was rejected. |
 | `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
+
+The script prints `PASS` or `FAIL` per check and `passed: N  failed: M` at the end. Scenarios with
+interrupted traffic also print the lost pings and the longest silence. Through the test runner:
+`bash lab/test.sh wgmesh:SHARED+DIRECT`; `wgmesh:all` runs every scenario.
 
 ## Provision each site
 
@@ -107,12 +124,13 @@ wireguard mesh
  shared-secret key SECRET
 ```
 
-`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
-it). The router derives the mesh root from the secret, generates its own signing key on first use
+`shared-secret` replaces `trust root-key`, `signing key`, `certificate` and `next-certificate` (they are refused
+alongside it). The router derives the mesh root from the secret, generates its own signing key on first use
 (`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
 site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
 renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
-`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+For a [key rotation](#rotating-a-sites-wireguard-key) give only `next-identity key`: the certificate
+of the next key is issued automatically. The serial is
 derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
 serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
 need the spokes' `anchor ... key` to bootstrap.
@@ -238,8 +256,13 @@ unaffected: they are the inside of the tunnels.
   underlay range the same way. Such a route also turns on `tcp_l3mdev_accept`, so the
   answers arriving in the VRF reach the BGP socket. The tunnels themselves need no global
   route: only these sessions do. The VPN sessions run inside `wg-ctl`.
+- **Known limit: an anchor whose own underlay is in a VRF gets no discovery sessions.** The
+  sites' connections reach the VRF's BGP listener, which does not know the global
+  instance's neighbors and logs `rejecting connection` with `unconfigured peer`. Keep the
+  underlay of anchors in the global table.
 - Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
-  router's underlay in a VRF, where sites reach each other only through it.
+  router's underlay in a VRF, where sites reach each other only through it. The anchor's is too, so
+  the mesh does not form in this version (the limit above).
 
 ## Verify operation
 
@@ -270,15 +293,25 @@ for another BGP update.
   an interface-only route after WireGuard accepts that prefix. An ordinary
   MPLS VPN neighbor keeps the existing label-based path.
 - Direct IPv6 is preferred over IPv4 when both sites advertise both families.
-  Initial failure triggers fallback after ten seconds. Preferred-path probes
-  run with jitter and either fixed or exponential backoff. A probe uses a
-  two-second window for fresh handshake or receive activity. The default MTU
+  When BFD of a VRF tunnel goes down, the tunnel changes to the other endpoint at
+  once; the control tunnel and tunnels with `no bfd` follow when BFD is up there.
+  A path that never worked is left after ten seconds. Probes of the preferred path
+  run with jitter and either fixed or exponential backoff, first in the control
+  tunnel; a VRF tunnel follows, and stays only if BFD stays up. See
+  [choosing a path](wg-mesh-internals.md#11-choosing-a-path). The default MTU
   is 1420 for IPv4-only sites and 1400 when advertising IPv6.
-- A handshake expires after 180 seconds. With compatible tunnel addresses,
+- Keep BFD on in at least one VRF per pair of sites. Without it a dead path is noticed
+  only when the handshake expires after 180 seconds. With compatible tunnel addresses,
   BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
   VRF and site, especially when customer prefixes overlap. Linux needs
   `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
-- The worker retries transient failures. A clean shutdown removes its devices.
+- A failure affects only the device, site or file it happens to. The other tunnels
+  keep forwarding, and the worker tries again every second. `show wireguard mesh paths`
+  has a `Problem:` line for each, and the log says it once. The whole mesh stops only when
+  it must: this site's certificate has expired or is revoked, its identity key is gone, or
+  the mesh is no longer configured. See
+  [when something fails](wg-mesh-internals.md#when-something-fails).
+- A clean shutdown removes the devices.
   If devices survive a process crash, peers with the same local identity
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
@@ -337,10 +370,17 @@ wireguard mesh
 
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
-as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
-loses no pings). This works when the anchors are down, if the announcement reached the sites
+as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
+loses 2 to 7 of about 420 pings, at most one second in a row). This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
-lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+lines.
+
+**Rotating an anchor** also means a new key in its `anchor ... key` line at every spoke, because a
+spoke refuses an anchor that does not present the configured key. Change these lines *after* the
+anchor has announced its next key and *before* it switches, so give it a `rotation-delay` that is
+long enough for that. In the lab that costs 9 of about 320 pings, an interruption of 2 seconds.
+A spoke whose line is changed only after the switch has no contact to that anchor until then; it
+asks for the advertisement again as soon as the line is changed.
 
 ## Losing every anchor
 

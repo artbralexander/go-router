@@ -65,7 +65,7 @@ In `configure terminal`:
   them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
   NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
-  until both lines are there, like the PPPoE client below.
+  until both lines are there, like the PPPoE client below. With `shared-secret` the first is enough.
 - `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
@@ -4687,7 +4687,7 @@ wireguard mesh
  local-identity key MESH-B            ! names in the key store, never key material
  signing key SIGN-B
  shared-secret key SECRET             ! less secure: all sites share one secret and self-issue certificates;
-                                     ! replaces trust root-key, signing key and certificate
+                                     ! replaces trust root-key, signing key and both certificates
  certificate CERT-B
  site-id 10.255.0.2
  role spoke                           ! or anchor
