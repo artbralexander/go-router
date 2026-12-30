@@ -934,15 +934,15 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerPPPAPI(mux)       // ppp_aaa_unit.go
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
-		if r.bgp != nil && r.bgp.mesh != nil {
-			result = r.bgp.mesh.status()
+		if m := r.mesh(); m != nil {
+			result = m.status()
 		}
 		js(w, result)
 	})
 	mux.HandleFunc("/api/wgmesh/sites", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgSites
-		if r.bgp != nil && r.bgp.mesh != nil {
-			result = r.bgp.mesh.sites(time.Now())
+		if m := r.mesh(); m != nil {
+			result = m.sites(time.Now())
 		}
 		js(w, result)
 	})

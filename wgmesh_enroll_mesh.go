@@ -179,15 +179,23 @@ func (a *enrollAnchor) lineText() string {
 		keyFingerprint(a.Pin[:]), keyFingerprint(a.Key[:]), base64.StdEncoding.EncodeToString(a.Key[:]))
 }
 
+// mesh is the running mesh, or nil.
+func (r *Router) mesh() *wgMesh {
+	if r.bgp == nil {
+		return nil
+	}
+	return r.bgp.meshNow()
+}
+
 // meshStatus is localMeshStatus with what the running mesh knows.
 func (r *Router) meshStatus(now time.Time) wgLocalStatus {
 	c := r.config()
 	st := localMeshStatus(c, keyStoreFor(r.cfgPath), now, meshInterfaceAddresses)
 	st.Warnings = c.wgMeshWarnings()
-	if r.bgp == nil || r.bgp.mesh == nil {
+	m := r.mesh()
+	if m == nil {
 		return st
 	}
-	m := r.bgp.mesh
 	st.Enrollment = m.enroll.status(now)
 	if c.WGMesh != nil && c.WGMesh.role() == wgRoleAnchor {
 		st.Enrollment.Port = c.WGMesh.enrollPort()
@@ -214,10 +222,10 @@ func (r *Router) registerMeshAPI(mux *apiMux, js func(http.ResponseWriter, any))
 			return
 		}
 		n := 0
-		if r.bgp != nil && r.bgp.mesh != nil && r.bgp.mesh.enroll.forgetSite(id) {
+		if m := r.mesh(); m != nil && m.enroll.forgetSite(id) {
 			n = 1
 			slog.Info("wireguard mesh: enrollment cleared", "site", id)
-			r.bgp.mesh.signal()
+			m.signal()
 		}
 		js(w, apiCleared{n})
 	})
