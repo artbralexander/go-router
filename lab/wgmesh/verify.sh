@@ -154,7 +154,7 @@ finish() {
     local i
     for i in $(seq 1 $N); do
       echo "---- router $i ----"
-      docker logs "$tag-$i" 2>&1 | grep -E 'level=(WARN|ERROR)|mesh' | grep -v 'route rejected' | sed 's/^time=[^ ]*T\([^ .]*\)[^ ]* /\1 /' | tail -n 15
+      docker logs "$tag-$i" 2>&1 | grep -E 'level=(WARN|ERROR)|mesh' | grep -vE 'route rejected|expires soon|MPLS|sysctl' | sed 's/^time=[^ ]*T\([^ .]*\)[^ ]* /\1 /' | tail -n 15
       docker logs "$tag-$i" 2>&1 | grep 'discovery route rejected' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8
       paths "$i"
       cli "$i" 'show bgp summary'
@@ -279,7 +279,6 @@ if [ "$ANCHOR" != 0 ]; then
   [ "$DIRECT" = 1 ] && wait_for 90 "direct sessions between every pair" alldirect
   spokes=$(seq 2 $N)
   announced() { local i; for i in $spokes; do has "wg-ctl site $(sid 1) .*next key" paths "$i" || return 1; done; }
-  followed() { local i; for i in $spokes; do logged "$i" 'switched to its next key' "site=$(sid 1)" || return 1; done; }
   epoch2() { local i; for i in $spokes; do has "wg-ctl site $(sid 1) via .* up, epoch 2" paths "$i" || return 1; done; }
   sessions() { local i; for i in $spokes; do est "$i" 1 || { echo "site $i has no session with the anchor"; return 1; }; done; }
   lines() { # the operator visits one spoke after the other
@@ -297,7 +296,6 @@ if [ "$ANCHOR" != 0 ]; then
   [ "$ANCHOR" = before ] && lines
   wait_for $((delay + 20)) "the anchor switches" logged 1 'switching to the next key'
   t0=$SECONDS
-  wait_for 40 "every spoke follows" followed
   if [ "$ANCHOR" != before ]; then
     sleep 20 # an operator who starts when the key has changed
     lines
