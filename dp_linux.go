@@ -23,6 +23,7 @@ const (
 	ndaDst        = 1
 	ndaLLAddr     = 2
 	ndaMaster     = 9
+	ndaVNI        = 7
 	ntfSelf       = 0x02
 	ntfMaster     = 0x04
 	ntfExtLearned = 0x10
@@ -37,8 +38,9 @@ type linuxEVPNDataplane struct {
 	mu     sync.Mutex
 	tables map[string]uint32 // VRF device -> the table its unreachable defaults are in
 
-	mh    *linuxMH   // Ethernet segments (evpn_mh_linux.go)
-	ports *portWatch // EVPN access ports, used by the EVPN goroutine only
+	mh     *linuxMH   // Ethernet segments (evpn_mh_linux.go)
+	ports  *portWatch // EVPN access ports, used by the EVPN goroutine only
+	hasFar bool       // VNIs of other fabrics have a dataplane of their own (evpn_sites_linux.go)
 
 	gw gwLinux // evpn_multisite_linux.go
 	// evpn_single_linux.go, evpn_lease_linux.go
@@ -228,6 +230,16 @@ func (d *linuxEVPNDataplane) LocalMACs(v *evpnVNI) ([]net.HardwareAddr, error) {
 	return out, nil
 }
 
+// tunnel is neigh for an entry of the VXLAN device: where frames for a MAC go.
+func (d *linuxEVPNDataplane) tunnel(typ, flags uint16, v *evpnVNI, state uint16, mac net.HardwareAddr, dst netip.Addr) error {
+	body := ndmsg(v.vxIdx, state, ntfSelf)
+	body = rtattr(rtattr(body, ndaLLAddr, mac), ndaDst, dst.AsSlice())
+	if v.dev != 0 {
+		body = rtattr(body, ndaVNI, nlU32(v.vni)) // not the device's own (evpn_sites_linux.go)
+	}
+	return d.nl.request(typ, flags, body)
+}
+
 func (d *linuxEVPNDataplane) neigh(typ, flags uint16, ifindex int, state uint16, ntf uint8, mac net.HardwareAddr, dst netip.Addr) error {
 	body := ndmsg(ifindex, state, ntf)
 	body = rtattr(body, ndaLLAddr, mac)
@@ -241,8 +253,8 @@ var zeroMAC = net.HardwareAddr{0, 0, 0, 0, 0, 0}
 
 func (d *linuxEVPNDataplane) AddRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep netip.Addr) error {
 	// VXLAN FDB: where to tunnel frames for this MAC
-	if err := d.neigh(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, v.vxIdx,
-		nudPermanent|nudNoARP, ntfSelf, mac, vtep); err != nil {
+	if err := d.tunnel(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, v,
+		nudPermanent|nudNoARP, mac, vtep); err != nil {
 		return err
 	}
 	// bridge FDB: the MAC lives behind the VXLAN port (control-plane learned)
@@ -252,6 +264,9 @@ func (d *linuxEVPNDataplane) AddRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep
 
 func (d *linuxEVPNDataplane) DelRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep netip.Addr) error {
 	err1 := d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfSelf, mac, vtep)
+	if v.dev != 0 {
+		err1 = d.tunnel(syscall.RTM_DELNEIGH, 0, v, 0, mac, vtep)
+	}
 	err2 := d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfMaster, mac, netip.Addr{})
 	if err1 != nil {
 		return err1
@@ -260,12 +275,11 @@ func (d *linuxEVPNDataplane) DelRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep
 }
 
 func (d *linuxEVPNDataplane) AddFlood(v *evpnVNI, vtep netip.Addr) error {
-	return d.neigh(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_APPEND, v.vxIdx,
-		nudPermanent|nudNoARP, ntfSelf, zeroMAC, vtep)
+	return d.tunnel(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_APPEND, v, nudPermanent|nudNoARP, zeroMAC, vtep)
 }
 
 func (d *linuxEVPNDataplane) DelFlood(v *evpnVNI, vtep netip.Addr) error {
-	return d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfSelf, zeroMAC, vtep)
+	return d.tunnel(syscall.RTM_DELNEIGH, 0, v, 0, zeroMAC, vtep)
 }
 
 // ---------------------------------------------------------------- VRFs and L3VNIs

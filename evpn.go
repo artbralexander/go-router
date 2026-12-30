@@ -55,6 +55,8 @@ type EVPNVNIConf struct {
 	DefaultGateway bool   `json:"default_gateway_advertise,omitempty"`
 	// BD is the bridge domain it is a member of (evpnVNIs)
 	BD int `json:"-"`
+	// The VNI of another fabric in the same bridge domain (evpn_sites_config.go)
+	Stitch *EVPNStitch `json:"stitching,omitempty"`
 	// Hosts that never move (evpn_mobility.go)
 	StaticMACs []EVPNStaticMAC `json:"static_macs,omitempty"`
 	// IGMP and MLD proxy (evpn_mcast_config.go)
@@ -107,6 +109,8 @@ type evpnVNI struct {
 	mpls    *evInst                           // the MPLS side (evpn_mpls.go); nil with VXLAN
 	// one of several sides of a bridge domain (evpn_multisite.go)
 	gw     *evpnGW
+	far    *evpnGW                // a VNI of this fabric: the gateway to another one (evpn_sites.go)
+	dev    uint32                 // the VNI of the device, if it is not vni
 	mirror map[string]*evpnMirror // MACs of the other side, advertised from here
 	pw     map[string]*evpnLocal  // MPLS: MACs on pseudowires (RFC 8560)
 }
@@ -123,7 +127,8 @@ type evpnProg struct {
 	sticky bool
 	proxy  bool // the VTEP has the MAC from another VTEP of the segment
 	ip     netip.Addr
-	router bool // ND: the host is a router
+	router bool   // ND: the host is a router
+	site   uint64 // of the gateway that brought it from another fabric (evpn_sites.go)
 	// MPLS (evpn_mpls.go): the label to send with, and of an IMET route whether the
 	// other end wants a control word
 	label uint32
@@ -159,6 +164,8 @@ type EVPN struct {
 	mpls  *evpnMPLS         // the instance runs over MPLS (evpn_mpls.go)
 	ms    *evpnMS           // VXLAN: gateways to MPLS (evpn_multisite.go)
 	twin  *EVPN             // the instance of the other encapsulation, under the same lock
+	home  *EVPN             // this is the instance of the other fabrics' VNIs, home that of ours (evpn_sites.go)
+	far   *EVPN             // the other way around
 	gates *bdGates          // bridge domains shared with pseudowires (evpn_multisite_gate.go)
 	mobil mobilityPlan      // limits of moves and static MACs (evpn_mobility.go)
 	id    netip.Addr
@@ -250,12 +257,18 @@ func newEVPN(cfg *EVPNConfig, b *BGP, routerID netip.Addr, dp evpnDataplane) (*E
 		}
 		e.vnis[vc.VNI] = v
 	}
+	if err := e.addFar(); err != nil {
+		return nil, err
+	}
 	b.onEVPN = e.enqueue
 	return e, nil
 }
 
 // enqueue is called by BGP with its lock held: never block.
 func (e *EVPN) enqueue(n nlri, best *bgpPath) {
+	if e.far != nil {
+		e.far.enqueue(n, best)
+	}
 	e.qmu.Lock()
 	e.queue = append(e.queue, evpnEvent{n, best})
 	e.qmu.Unlock()
@@ -304,6 +317,8 @@ func (e *EVPN) Run(ctx context.Context) error {
 	e.irb.start()
 	e.mu.Unlock()
 	defer watchLinks(e.mh.linkEvent)()
+	failed, end := e.runFar(ctx) // evpn_sites.go
+	defer end()
 	go e.mh.lease(ctx.Done())
 	if e.mpls == nil {
 		go e.mcast.loop(ctx)
@@ -346,6 +361,8 @@ func (e *EVPN) Run(ctx context.Context) error {
 			e.mu.Unlock()
 		case <-e.irb.sig: // a host spoke (evpn_irb.go)
 			e.pollLocal()
+		case p := <-failed:
+			panic(p)
 		case <-e.mcast.imet:
 			e.mu.Lock()
 			e.imets()
@@ -399,6 +416,9 @@ func (e *EVPN) attrs(v *evpnVNI, imet bool) *pathAttrs {
 		return e.mpls.attrs(v, imet)
 	}
 	a := &pathAttrs{Origin: originIGP, NextHop: e.vtep, ExtCommunities: append(append([]uint64(nil), v.exportRT...), encapVXLAN())}
+	if e.home != nil {
+		a.site = siteFar
+	}
 	if imet {
 		a.PMSI = pmsiIngressReplication(v.vni, e.vtep)
 		if e.mcast.proxies(v.vni) {
@@ -447,7 +467,7 @@ func (e *EVPN) resolve(n nlri, best *bgpPath) []evpnProg {
 			match = true
 		}
 	}
-	if !match || e.foreign(vtep) || v.gw != nil && mplsEncap(best.Attrs.ExtCommunities) {
+	if !match || e.otherSide(best) || e.foreign(vtep) || v.gw != nil && mplsEncap(best.Attrs.ExtCommunities) {
 		return nil
 	}
 	p := evpnProg{vni: vni, kind: r.Type, vtep: vtep}
@@ -468,6 +488,7 @@ func (p *evpnProg) macIP(r *evpnRoute, ecs []uint64) {
 	p.esi = r.ESI
 	p.seq, p.sticky = mobilityFromEC(ecs)
 	p.proxy = proxyFromEC(ecs)
+	p.site = siteFromEC(ecs)
 	// the gateway of another VTEP does not move
 	p.sticky = p.sticky || slices.Contains(ecs, defaultGatewayEC)
 }
@@ -536,7 +557,7 @@ func (e *EVPN) program(n nlri, p evpnProg) {
 		if v.floods[p.vtep] == 1 {
 			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep added", "vni", p.vni, "vtep", p.vtep)
-			if v.gw != nil && !v.gw.hasDevice() {
+			if v.gw != nil && !v.gw.floodsTo(p.vtep) {
 				return // tick adds them all when the device is there
 			}
 			if err := e.dp.AddFlood(v, p.vtep); err != nil {
@@ -550,8 +571,8 @@ func (e *EVPN) program(n nlri, p evpnProg) {
 		e.macRoute(v, n, p.mac, &p)
 		if p.ip.IsValid() {
 			e.selectHost(v, p.ip)
-			if v.gw != nil {
-				v.gw.hostMoved(v, p.ip, p.mac)
+			if g := v.joins(); g != nil {
+				g.hostMoved(v, p.ip, p.mac)
 			}
 		}
 	}
@@ -570,7 +591,7 @@ func (e *EVPN) unprogram(n nlri, p evpnProg) {
 			delete(v.floods, p.vtep)
 			e.mh.vtepChanged(p.vtep)
 			e.log.Info("remote vtep removed", "vni", p.vni, "vtep", p.vtep)
-			if v.gw != nil && !v.gw.hasDevice() {
+			if v.gw != nil && !v.gw.floodsTo(p.vtep) {
 				return
 			}
 			if err := e.dp.DelFlood(v, p.vtep); err != nil {
@@ -584,8 +605,8 @@ func (e *EVPN) unprogram(n nlri, p evpnProg) {
 		e.macRoute(v, n, p.mac, nil)
 		if p.ip.IsValid() {
 			e.selectHost(v, p.ip)
-			if v.gw != nil {
-				v.gw.hostMoved(v, p.ip, p.mac)
+			if g := v.joins(); g != nil {
+				g.hostMoved(v, p.ip, p.mac)
 			}
 		}
 	}
@@ -603,14 +624,21 @@ type EVPNVNIStatus struct {
 	LocalMACs   []string          `json:"local_macs"`
 	RemoteMACs  map[string]string `json:"remote_macs"`
 	RemoteVTEPs []string          `json:"remote_vteps"`
+	// StitchedTo: a VNI of another fabric, and the one of ours that it is joined to
+	StitchedTo uint32 `json:"stitched_to,omitempty"`
 }
 
-func (e *EVPN) Status() []EVPNVNIStatus {
+func (e *EVPN) Status() (out []EVPNVNIStatus) {
+	if e.far != nil {
+		defer func() { out = append(out, e.far.Status()...) }()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []EVPNVNIStatus
 	for _, v := range e.sortedVNIs() {
 		st := EVPNVNIStatus{VNI: v.vni, RD: v.rd.String(), Bridge: v.bridge, VXLAN: v.vxlan, RemoteMACs: map[string]string{}}
+		if e.home != nil && v.gw != nil {
+			st.StitchedTo = v.gw.plan.Home
+		}
 		for rt := range v.importRT {
 			st.ImportRT = append(st.ImportRT, extCommString(rt))
 		}
@@ -665,15 +693,21 @@ func evpnChangesDP(inVPP bool, next *Config) bool {
 	return on != inVPP
 }
 
-// releaseBridges gives the names of the VNIs' bridges to VPP.
-func (e *EVPN) releaseBridges() {
+// releaseBridges gives the names of the VNIs' bridges to VPP. They are those of the configuration:
+// a VNI in a bridge domain runs in that one's bridge, and its own is there only for the
+// interface that has its name.
+func (e *EVPN) releaseBridges(conf []EVPNVNIConf) {
 	d, ok := e.dp.(interface{ ReleaseBridge(*evpnVNI) error })
 	if !ok {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, v := range e.sortedVNIs() {
+	for _, vc := range conf {
+		v := &evpnVNI{vni: vc.VNI, bridge: evpnBridgeName(vc)}
+		if x := e.vnis[vc.VNI]; x != nil && x.bridge == v.bridge {
+			v = x
+		}
 		if err := d.ReleaseBridge(v); err != nil {
 			e.log.Warn("evpn moves to VPP", "vni", v.vni, "err", err)
 		}

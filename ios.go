@@ -1858,17 +1858,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeEVPN].with(duplicationNodes()...)
 	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
-		kw("route-target", "Route target",
-			kw("both", "Import and export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error { b.evpnVNI().RouteTarget = t[2]; return nil })),
-			kw("import", "Import", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
-				b.evpnVNI().ImportRT = appendUnique(b.evpnVNI().ImportRT, t[2])
-				return nil
-			}).many()),
-			kw("export", "Export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
-				b.evpnVNI().ExportRT = appendUnique(b.evpnVNI().ExportRT, t[2])
-				return nil
-			}).many()),
-		),
+		evpnRouteTargetNode(), // evpn_sites_config.go
 		kw("bridge", "Linux bridge for this VNI",
 			param("WORD", "Bridge name").set(func(b *iosB, t []string) error { b.evpnVNI().Bridge = t[1]; return nil })),
 		kw("vxlan-interface", "VXLAN device for this VNI",

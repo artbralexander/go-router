@@ -35,7 +35,7 @@ type linuxMH struct {
 	on                        map[string]mhLinuxPort
 	nexthops                  map[netip.Addr]uint32
 	groups                    map[uint32][]netip.Addr
-	nextNH                    uint32
+	nextNH, baseNH            uint32
 	marks                     string
 }
 
@@ -48,7 +48,7 @@ type mhLinuxPort struct {
 }
 
 func newLinuxMH() *linuxMH {
-	return &linuxMH{ports: -1, peers: -1, known: -1, prog: -1, on: map[string]mhLinuxPort{},
+	return &linuxMH{baseNH: mhGroupBase | 0x800000, ports: -1, peers: -1, known: -1, prog: -1, on: map[string]mhLinuxPort{},
 		nexthops: map[netip.Addr]uint32{}, groups: map[uint32][]netip.Addr{}}
 }
 
@@ -62,6 +62,7 @@ func (d *linuxEVPNDataplane) StartMH(ports []string) error {
 	for _, fam := range []string{"ip", "ip6"} { // fails when there is no such table, as nearly always
 		_ = exec.Command("nft", "delete", "table", fam, mhNFTTable).Run()
 	}
+	sweepFar(d)
 	// next hops of a run that did not end cleanly; their FDB entries go with them
 	msgs, err := d.nl.dump(rtmGetNexthop, make([]byte, 8))
 	if err != nil {
@@ -187,7 +188,7 @@ func (d *linuxEVPNDataplane) SetGroup(id uint32, vteps []netip.Addr) error {
 		nh := d.mh.nexthops[a]
 		if nh == 0 {
 			d.mh.nextNH++
-			nh = mhGroupBase | 0x800000 | d.mh.nextNH
+			nh = d.mh.baseNH | d.mh.nextNH
 			if err := d.nl.request(rtmNewNexthop, replace, fdbNexthopMsg(nh, a)); err != nil {
 				return fmt.Errorf("next hop %s: %w", a, err)
 			}

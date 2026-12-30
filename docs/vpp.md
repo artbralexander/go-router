@@ -655,6 +655,8 @@ EVPN runs in VPP when:
   kernel's bridge and neighbour table.
 - no VNI has `multicast advertise enable` ([evpn-multicast.md](evpn-multicast.md)): it needs the
   kernel's IGMP and MLD snooping.
+- no VNI is a member of a `bridge-domain`, joined to [MPLS, pseudowires or another VXLAN
+  fabric](evpn-multisite.md): the port of a gateway must close by itself when the daemon ends.
 
 It is all or nothing, for every VNI at once. Once VPP has one VXLAN tunnel, it claims
 UDP 4789 for the router's addresses and drops a VXLAN packet from a VTEP it has no

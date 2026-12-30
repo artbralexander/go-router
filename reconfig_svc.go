@@ -84,6 +84,10 @@ func (r *Router) bgpUnit() *unit {
 func (b *BGP) ReplayEVPN() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.replayEVPN()
+}
+
+func (b *BGP) replayEVPN() {
 	if b.onEVPN == nil && b.onEVPNMPLS == nil {
 		return
 	}
@@ -104,6 +108,10 @@ func (b *BGP) ReplayEVPN() {
 // Withdraw removes what a stopped EVPN instance advertised and programmed, and the
 // VXLAN devices of VNIs that are not in keep.
 func (e *EVPN) Withdraw(keep []uint32) {
+	if e.far != nil {
+		e.far.Withdraw(nil) // evpn_sites.go
+		e.bgp.takeSites(false)
+	}
 	e.bgp.mu.Lock()
 	if e.mpls != nil {
 		e.bgp.onEVPNMPLS = nil

@@ -1250,6 +1250,18 @@ wait_for 30 "FRR has host7 with its address" sh -c "$FV -c 'show evpn arp-cache 
 printf 'configure terminal\ninterface br10100\nno fabric forwarding mode anycast-gateway\nend\n' | bgprouter cli >/dev/null
 wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8 && ip netns exec host7 ping -c 2 -W 2 10.150.0.1'
 
+echo "== A VNI joined to another VXLAN fabric moves EVPN to the kernel =="
+# the second fabric has no VTEP here (two fabrics with traffic: lab/evpnsites); this router's own
+# side of the bridge domain goes on
+printf 'configure terminal\nl2vpn evpn\nvni 10100\nno member interface vpp7\nroute-target both 65200:20100 stitching\nstitching vni 20100\nexit\nexit\nbridge-domain 10\nmember vpp7\nmember vni 10100\nend\n' | bgprouter cli | grep '%'
+wait_for 60 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^EVPN: kernel" | grep -q "joined to another VXLAN fabric"'
+wait_for 90 "host7 reaches host8 through the kernel's VXLAN device" sh -c 'ip link show vxlan10100 && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
+wait_for 30 "the device of the other fabric is in the bridge" sh -c 'ip link show master l2bd10 | grep -q vxlan20100s'
+printf 'configure terminal\nno bridge-domain 10\nl2vpn evpn\nvni 10100\nno route-target both 65200:20100 stitching\nno stitching vni 20100\nmember interface vpp7\nend\n' | bgprouter cli | grep '%'
+wait_for 90 "without it EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
+wait_for 60 "and forwards there" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+check "the device of the other fabric is gone" no ip link show vxlan20100s
+
 echo "== A crypto map puts its port in kernel mode =="
 cmkeys="crypto ikev2 keyring CM|peer x|address 10.91.9.0 255.255.255.0|pre-shared-key lab-key-0123456789-abcdef|crypto ikev2 profile CM|match identity remote address 10.91.9.0 255.255.255.0|authentication local pre-share|authentication remote pre-share|keyring local CM"
 echo "configure terminal|interface Loopback9|ip address 10.84.0.1 255.255.255.0|ip route 10.91.1.0 255.255.255.0 10.91.9.1|ip access-list extended CM|permit ip 10.84.0.0 0.0.0.255 10.91.1.0 0.0.0.255|$cmkeys|crypto map CM 10 ipsec-isakmp|match address CM|set peer 10.91.9.1|set ikev2-profile CM|interface eth0|ip address 10.91.9.10 255.255.255.0|crypto map CM|end" |

@@ -129,6 +129,9 @@ func vppEVPN(c *Config) (bool, string) {
 	if c.hasIRB() {
 		return false, "anycast gateways, ARP learning and suppression, and host routes need the kernel's bridge and neighbour table"
 	}
+	if slices.ContainsFunc(planGateways(c), func(p gwPlan) bool { return p.Far != 0 }) {
+		return false, "a VNI that is joined to another VXLAN fabric (EVPN multi-site) needs the kernel's bridge, whose port closes when this daemon ends"
+	}
 	if len(planGateways(c)) > 0 {
 		return false, "a VNI in a bridge domain (EVPN multi-site) needs the kernel's bridge"
 	}

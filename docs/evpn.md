@@ -4,7 +4,7 @@ bgprouter is a VXLAN tunnel endpoint (VTEP) with a BGP EVPN control plane
 (RFC 7432, RFC 8365). It extends layer-2 segments between VTEPs over an IP underlay.
 Type-5 routes belong to VRFs and are covered in [vrf-vpn.md](vrf-vpn.md); gateways in the
 VNIs, the addresses of hosts and ARP suppression in [evpn-irb.md](evpn-irb.md); a VNI that
-continues in an MPLS network in [evpn-multisite.md](evpn-multisite.md).
+continues in an MPLS network or in another VXLAN fabric in [evpn-multisite.md](evpn-multisite.md).
 
 The code is in [evpn.go](../evpn.go) (control plane), [evpn_msg.go](../evpn_msg.go)
 (route encoding) and [dp_linux.go](../dp_linux.go) (kernel bridge, VXLAN and FDB over

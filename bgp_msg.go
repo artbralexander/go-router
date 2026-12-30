@@ -680,6 +680,7 @@ type pathAttrs struct {
 	DPath        []byte
 	DPathPartial bool
 	fabric       uint8
+	site         uint8 // likewise, of the layer 2 routes (evpn_sites.go)
 	// LinkState is the BGP-LS attribute's value, kept as received (bgp_ls_msg.go). Only
 	// link-state routes have one.
 	LinkState []byte
