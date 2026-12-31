@@ -133,7 +133,7 @@ func nbarExpr(ids []int, not, expected bool) string {
 // class-maps, the IP version.
 func nbarIsApp(proto string) bool { return proto != "" && proto != "ip" && proto != "ipv6" }
 
-var qosHasApp = qosMatches(func(m QoSMatch) bool { return nbarIsApp(m.Protocol) })
+var qosHasApp = qosMatches(func(m QoSMatch) bool { return m.app() != "" })
 
 // nbarQoSIfaces are the interfaces with a policy that matches applications.
 func nbarQoSIfaces(c *Config) []string {
@@ -302,6 +302,9 @@ func validateNBAR(c *Config) error {
 			}
 		}
 	}
+	if err := validateNBARSites(c); err != nil { // qos_tune.go
+		return err
+	}
 	if c.Flow != nil && nbarActive(c) && len(flowSlots(c.Flow)) > nbarFlowSlots {
 		return fmt.Errorf("application recognition (ip nbar protocol-discovery, match protocol) and flow monitors on more than %d interfaces exclude each other: they share the labels of connections", nbarFlowSlots)
 	}
@@ -319,7 +322,7 @@ func nbarKnown(c *Config, name string) error {
 
 // nbarIDsOf are the numbers of names that validation has accepted.
 func nbarIDsOf(c *Config, names []string) []int {
-	t := newNBARTable(c.NBAR)
+	t := newNBARTable(c.nbarConfig())
 	var out []int
 	for _, n := range names {
 		if id := t.ids[n]; id != 0 {
@@ -332,7 +335,7 @@ func nbarIDsOf(c *Config, names []string) []int {
 
 // nbarQoSConds is "match [not] protocol APPLICATION" in a class-map.
 func (w *qosNftWriter) nbarConds(m QoSMatch, at *qosWhere) []qosCond {
-	ids := nbarIDsOf(w.c, []string{m.Protocol})
+	ids := nbarIDsOf(w.c, []string{m.app()})
 	// neither the queues of received packets, nor the control plane, nor the tables of
 	// sessions see a recognised connection (nbarProblems)
 	if len(ids) == 0 || at.dir != qosDirIn && at.dir != qosDirOut || at.iface == sessDev {
@@ -353,7 +356,7 @@ func nbarScript(c *Config) string {
 	if !nbarActive(c) {
 		return ""
 	}
-	t := newNBARTable(c.NBAR)
+	t := newNBARTable(c.nbarConfig())
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	b.WriteString(nbarNftClear)

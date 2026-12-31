@@ -152,8 +152,9 @@ type vmResult struct {
 	ingress  bool   // and that the frame is to arrive there, not to leave
 	mark     uint32 // skb->mark and skb->priority as the program left them
 	prio     uint32
-	toHost   bool // bpf_skb_change_type made it a packet for this host
-	vlanPop  bool // bpf_skb_vlan_pop removed the accelerated tag
+	hash     uint32 // skb->hash
+	toHost   bool   // bpf_skb_change_type made it a packet for this host
+	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 	// the accelerated tag and skb->tc_index as the program left them
 	vlanPresent bool
 	vlanTCI     uint16
@@ -191,7 +192,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 // that uses one fails here as the verifier would refuse it.
 func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 	const headroom = 256
-	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex, mark: in.mark, prio: in.prio}
+	res := vmResult{vlanPresent: in.vlanPresent, vlanTCI: in.vlanTCI, tcIndex: in.tcIndex, mark: in.mark, prio: in.prio, hash: in.hash}
 	vm.steps = 0
 	buf := make([]byte, headroom+len(in.frame))
 	copy(buf[headroom:], in.frame)
@@ -231,6 +232,8 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					return vmVal{n: uint64(in.l3)}, nil
 				case 32:
 					return vmVal{n: uint64(res.prio)}, nil
+				case skbHash:
+					return vmVal{n: uint64(res.hash)}, nil
 				case 36:
 					return vmVal{n: uint64(in.iif)}, nil
 				case 40:
@@ -703,6 +706,13 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						return res, fmt.Errorf("pc %d: bpf_get_hash_recalc in XDP", pc)
 					}
 					clobber(vmVal{n: uint64(in.hash)})
+					continue
+				case fnSetHash:
+					if !in.tc {
+						return res, fmt.Errorf("pc %d: bpf_set_hash in XDP", pc)
+					}
+					res.hash = uint32(r[2].n)
+					clobber(vmVal{})
 					continue
 				case fnSkbPullData:
 					if !in.tc {

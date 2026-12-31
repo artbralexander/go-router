@@ -226,6 +226,11 @@ there is traffic: `latest handshake: never` is normal on an idle tunnel without
 - Static routes and BGP are the tested ways to route over a tunnel. OSPF, IS-IS
   and OSPFv3 over `wgN` are not tested.
 
+## Quality of service
+
+`qos pre-classify` on the interface lets the policy of the uplink see what is inside the tunnel
+([qos.md](qos.md#wireguard-classes-from-inside-a-tunnel)). It needs `wireguard listen-port`.
+
 ## With the VPP dataplane
 
 With `dataplane vpp`, VPP carries a WireGuard interface when one of its ports in the

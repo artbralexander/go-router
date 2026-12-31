@@ -162,6 +162,9 @@ func (s *cfgSession) modeGrammar(depth int) (g *cliNode, what string) {
 	case modeIf:
 		kind := s.interfaceKind(s.stack[depth-1])
 		excluded, what = notInterface[kind], "a "+kind+" interface"
+		if kind != "" && kind != "WireGuard" {
+			excluded = append(slices.Clone(excluded), "qos") // qos_preclass.go
+		}
 	case modeBGPAF, modeBGPVRF:
 		what, excluded = notInFamily(s.stack[depth-1].text)
 	}

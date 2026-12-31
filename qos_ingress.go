@@ -100,11 +100,11 @@ func (t qosTarget) oneQueue(q *QoSConfig) bool {
 }
 
 // qosIFBScript is the table that sends a port's packets to the queues of its ifb.
-func qosIFBScript(c *Config, t qosTarget) (string, error) {
+func qosIFBScript(c *Config, t qosTarget, st *qosState) (string, error) {
 	w := &qosNftWriter{c: c}
 	rule := "fwd to " + nftQuote(t.dev)
 	if !t.oneQueue(c.QoS) {
-		rule = "jump " + w.policyChain("q", qosAt(c, t.pm, qosDirIFB, t.iface), qosTree(c.QoS, t.pm), true)
+		rule = "jump " + w.policyChain("q", qosAt(c, t.pm, qosDirIFB, t.iface), st.tree(c.QoS, t.pm, qosDirIn, t.iface), true)
 	}
 	if w.err != nil {
 		return "", w.err
@@ -249,7 +249,7 @@ func (rt *qosRuntime) applyIngress(c *Config, t qosTarget) {
 			return
 		}
 	}
-	script, err := qosIFBScript(c, t)
+	script, err := qosIFBScript(c, t, rt.state)
 	if err == nil {
 		if rt.applyDev(c.QoS, t, false); rt.errs[t.dev] != "" {
 			rt.dropIFB(t.dev, t.iface)

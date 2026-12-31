@@ -23,6 +23,7 @@ import "time"
 //	         0x05e0 ring protection                        0xb000 ring protection
 //	         0x0600 storm control                          0xb800 Ethernet CFM
 //	         0x0700 CDP and UDLD frames                    0xe000 DF bit of L2TPv3
+//	                                                       0xe800 QoS: a tunnel's classes
 //	         0x0800 private VLANs                          0xf000 mirror
 //	         0x0b67 LAN guard                              0xf100 mirror destination
 //	         0x0c00 vPC: peer-gateway, then the others     0xf180 GETVPN

@@ -282,6 +282,20 @@ if tc qdisc add dev lo root handle 9: cake bandwidth 1mbit 2>/dev/null; then
 	echo "     sparse flow RTT under load with cake: ${be:-?} ms"
 	check "cake isolates a sparse flow from the bulk flow (< 60 ms)" between "${be:-9999}" 0 59
 	check "show policy-map reports the cake queue" sh -c 'bgprouter cli -c "show policy-map interface wan" | grep -q "Queueing (class 4242:, cake)"'
+	{ echo "configure terminal"; echo "policy-map HOME"; echo "class class-default"; echo "fair-queue cake nat dual-srchost overhead 26"; echo end; } | bgprouter cli >/dev/null
+	wait_for 20 "cake's options: nat, fairness and overhead" sh -c 'tc qdisc show dev wan | grep "cake 4242: root" | grep dual-srchost | grep " nat " | grep -q "overhead 26"'
+	ip -n lan addr add 10.10.0.3/24 dev host
+	$I nft add rule inet tally in tcp dport 5014 counter comment '"rx5014"'
+	$I nft add rule inet tally in tcp dport 5015-5019 counter comment '"rx5015"'
+	for p in 5014 5015 5016 5017 5018 5019; do $I sh -c "nc -l -p $p >/dev/null 2>&1" & done
+	sleep 0.5
+	$L timeout 14 nc -s 10.10.0.3 192.0.2.2 5014 </dev/zero 2>/dev/null &
+	for p in 5015 5016 5017 5018 5019; do $L timeout 14 nc -s 10.10.0.2 192.0.2.2 $p </dev/zero 2>/dev/null & done
+	sleep 4; one=$(rxb 5014) five=$(rxb 5015)
+	sleep 8; one=$(($(rxb 5014) - one)) five=$(($(rxb 5015) - five)) # bytes in 8 s are bits in 1 s
+	echo "     a host with one connection: $one bit/s, a host with five: $five bit/s"
+	check "both hosts get about half (40-60 %)" between $((one * 100 / (one + five + 1))) 40 60
+	sleep 3
 	{ echo "configure terminal"; echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
 else
 	echo "     (this kernel has no sch_cake: checking that the failure is reported)"
