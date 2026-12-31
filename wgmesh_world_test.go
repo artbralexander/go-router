@@ -34,6 +34,9 @@ type meshWorld struct {
 	block func(x, y *meshNode, dev string) bool
 	// quiet: nobody sends anything in a tunnel but keepalives that the worker asks for
 	quiet bool
+	// the Internet between NATs (wgmesh_nat_mesh_test.go); nil: nobody has one
+	net     *natSim
+	natKind simNATKind
 }
 
 type meshNode struct {
@@ -54,6 +57,12 @@ type meshNode struct {
 	vs    *VRFs
 	stop  context.CancelFunc
 	conns []net.Conn
+
+	box     *simNAT
+	inside  netip.Addr
+	flows   map[string]*natFlow
+	relay   *mnRelay
+	relayOf *mnRelayConf
 }
 
 // meshOS is wgFakeOS with loopbacks and the wire.
@@ -230,6 +239,9 @@ func (x *meshNode) boot() *meshNode {
 	x.w.mu.Lock()
 	defer x.w.mu.Unlock()
 	x.b, x.m, x.vs, x.wk, x.k, x.stop, x.up = b, m, vs, wk, k, stop, true
+	if x.w.net != nil {
+		x.joinNet()
+	}
 	return x
 }
 
@@ -306,6 +318,9 @@ func (w *meshWorld) step() {
 		}
 	}
 	w.wire(now)
+	if w.net != nil {
+		w.stepNet(now)
+	}
 }
 
 // peerOf finds the entry of a peer in a device.
@@ -341,7 +356,7 @@ func (w *meshWorld) wire(now time.Time) {
 			for i := range d.Peers {
 				p := &d.Peers[i]
 				for _, y := range w.nodes {
-					if y == x || !y.up || y.k.devs[dev] == nil || y.key(dev) != p.PublicKey {
+					if y == x || !y.up || y.k.devs[dev] == nil || y.key(dev) != p.PublicKey || w.net != nil && x.nat && y.nat {
 						continue
 					}
 					q := y.peerOf(dev, d.PublicKey)

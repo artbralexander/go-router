@@ -780,3 +780,169 @@ func TestWGPunchOneSiteStartsTheHandshake(t *testing.T) {
 		}
 	}
 }
+
+// silence is the longest time in which one of the sites heard nothing, from a time on.
+func (w *simWorld) silence(from time.Time) (worst time.Duration) {
+	for _, s := range []*simSite{w.a, w.b} {
+		at := []time.Time{from, w.now}
+		for _, t := range s.got {
+			if t.After(from) {
+				at = append(at, t)
+			}
+		}
+		slices.SortFunc(at, time.Time.Compare)
+		for i := range at[1:] {
+			worst = max(worst, at[i+1].Sub(at[i]))
+		}
+	}
+	return
+}
+
+// How long traffic stands still when the direct path dies, with nobody but the engine to see
+// it, and when BFD (three packets of a second) says so.
+func TestWGPunchFallbackTime(t *testing.T) {
+	for _, bfd := range []bool{false, true} {
+		var worst time.Duration
+		for seed := range int64(10) {
+			w := newSimWorld(seed, oneNAT(simEIM), oneNAT(simEIM), false, 1)
+			w.run(20*time.Second + time.Duration(w.rng.Intn(10000))*time.Millisecond)
+			if w.paths() != "punched/punched" {
+				t.Fatal(w.paths())
+			}
+			w.block = func(p simPkt) bool { return p.src.Addr() != ip("192.0.2.1") && p.dst.Addr() != ip("192.0.2.1") }
+			from := w.now
+			if bfd {
+				w.after(900*time.Millisecond, func() { w.a.e.lost("wg-RED", w.b.id, "BFD is down", w.now) })
+			}
+			w.run(15 * time.Second)
+			if w.paths() != "relay/relay" {
+				t.Fatal(w.paths())
+			}
+			worst = max(worst, w.silence(from))
+		}
+		t.Logf("BFD %v: at most %v without traffic", bfd, worst)
+		if limit := map[bool]time.Duration{false: 4 * time.Second, true: 1200 * time.Millisecond}[bfd]; worst > limit {
+			t.Errorf("BFD %v: %v without traffic", bfd, worst)
+		}
+	}
+}
+
+// The other site is dead, not the path: the pair goes back to the relay, says so once, and does
+// not punch before the site is heard again.
+func TestWGPunchDeadSite(t *testing.T) {
+	for _, bfd := range []bool{false, true} {
+		w := newSimWorld(11, oneNAT(simEIM), oneNAT(simEIM), false, 1)
+		w.run(20 * time.Second)
+		if w.paths() != "punched/punched" {
+			t.Fatal(w.paths())
+		}
+		w.b.stopped = true
+		if bfd {
+			w.run(time.Second)
+			w.a.e.lost("wg-RED", w.b.id, "BFD is down", w.now)
+		}
+		before := w.a.e.results()
+		probes := w.a.direct
+		w.run(10 * time.Second)
+		if s := w.a.status(); s.Path != "relay" || !s.NextTry.IsZero() {
+			t.Errorf("BFD %v: 10 s after its death: %v", bfd, s)
+		}
+		w.run(6 * time.Hour)
+		after := w.a.e.results()
+		lost := after["lost"] - before["lost"]
+		if bfd {
+			lost++ // before the count
+		}
+		if after["attempts"] != before["attempts"] || lost != 1 || after["failures"] != before["failures"] {
+			t.Errorf("BFD %v: a dead site was called: %v, then %v", bfd, before, after)
+		}
+		if n := w.a.direct - probes; n > 20 {
+			t.Errorf("BFD %v: %d probes to a dead site", bfd, n)
+		}
+		if s := w.a.status(); s.Path != "down" {
+			t.Errorf("BFD %v: the anchor has forgotten the site: %v", bfd, s)
+		}
+		w.b.stopped = false
+		w.run(2 * time.Minute)
+		if w.paths() != "punched/punched" || w.flows(time.Second) != 0 {
+			t.Errorf("BFD %v: after its return: %v / %v", bfd, w.a.status(), w.b.status())
+		}
+	}
+}
+
+// Keys change at a site and at the anchor, and the others hear of it one after the other: no
+// path ends for that, neither a direct one nor the relay.
+func TestWGPunchKeysChange(t *testing.T) {
+	for _, k := range []simNATKind{simEIM, simSym} {
+		w := newSimWorld(12, oneNAT(k), oneNAT(k), false, 1)
+		w.run(20 * time.Second)
+		want := map[bool]string{false: "punched/punched", true: "relay/relay"}[k.perDest]
+		if w.paths() != want {
+			t.Fatal(w.paths())
+		}
+		lost := w.a.e.results()["lost"] + w.b.e.results()["lost"]
+		change := func(e *mnPunch, f func(c *mnSiteConf)) {
+			c := *e.conf
+			c.Anchors, c.Pairs = slices.Clone(c.Anchors), slices.Clone(c.Pairs)
+			f(&c)
+			e.configure(&c, w.now)
+		}
+		relay := func(f func(c *mnRelayConf)) {
+			c := *w.confs[0]
+			c.Sites = slices.Clone(c.Sites)
+			f(&c)
+			w.confs[0] = &c
+			w.relays[0].configure(&c)
+		}
+		// the site's key; the anchor and the other site follow
+		priv, pub := natSimKey(w.rng)
+		start := w.now
+		change(w.a.e, func(c *mnSiteConf) { c.Priv, c.Pub = priv, pub })
+		w.run(2 * time.Second)
+		relay(func(c *mnRelayConf) { c.Sites[0].Key = pub })
+		w.run(2 * time.Second)
+		change(w.b.e, func(c *mnSiteConf) { c.Pairs[0].PeerKey = pub })
+		w.run(time.Minute)
+		// the anchor's
+		priv, pub = natSimKey(w.rng)
+		relay(func(c *mnRelayConf) { c.Priv, c.Pub = priv, pub })
+		w.run(2 * time.Second)
+		change(w.a.e, func(c *mnSiteConf) { c.Anchors[0].Key = pub })
+		w.run(3 * time.Second)
+		change(w.b.e, func(c *mnSiteConf) { c.Anchors[0].Key = pub })
+		w.run(2 * time.Minute)
+		if w.paths() != want || w.a.e.results()["lost"]+w.b.e.results()["lost"] != lost || w.silence(start) > 500*time.Millisecond {
+			t.Errorf("%s: %s, %v without traffic, %v %v", k.name, w.paths(), w.silence(start), w.a.e.results(), w.b.e.results())
+		}
+		// the new keys do work: a direct path is found again with them
+		if !k.perDest {
+			w.a.e.lost("wg-RED", w.b.id, "test", w.now)
+			w.run(3 * time.Minute)
+			if w.paths() != want {
+				t.Errorf("not punched with the new keys: %v", w.a.status())
+			}
+		}
+	}
+}
+
+// Two anchors and a direct path: the death of the one that brought them together changes
+// nothing, and the other one is there when the path dies.
+func TestWGPunchAnchorDiesBehindPath(t *testing.T) {
+	w := newSimWorld(13, oneNAT(simEIM), oneNAT(simEIM), false, 2)
+	w.run(20 * time.Second)
+	if w.paths() != "punched/punched" {
+		t.Fatal(w.paths())
+	}
+	from := w.now
+	w.off[0] = true
+	w.run(10 * time.Minute)
+	if w.paths() != "punched/punched" || w.silence(from) > 200*time.Millisecond || w.a.e.results()["lost"] != 0 {
+		t.Fatalf("%s, %v without traffic", w.paths(), w.silence(from))
+	}
+	from = w.now
+	w.block = func(p simPkt) bool { return p.src.Addr().As4()[0] != 192 && p.dst.Addr().As4()[0] != 192 }
+	w.run(15 * time.Second)
+	if s := w.a.status(); w.paths() != "relay/relay" || s.Anchor != ip("10.255.0.102") || w.silence(from) > 4*time.Second {
+		t.Fatalf("%v, %v without traffic", s, w.silence(from))
+	}
+}
