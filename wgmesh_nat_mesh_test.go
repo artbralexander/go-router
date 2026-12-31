@@ -507,7 +507,7 @@ func TestWGMeshNATConfig(t *testing.T) {
 // What keeps the relay from running is said, and is no error; the firewall opens its ports
 // only when it runs.
 func TestWGMeshRelayProblem(t *testing.T) {
-	vrf := "vrf definition RED\n rd 1:1\n wireguard-overlay\n  listen-port 52010\n  tunnel-address 100.64.1.1/24\n!\n"
+	vrf := "router bgp 65000\n!\nvrf definition RED\n rd 1:1\n wireguard-overlay\n  listen-port 52010\n  tunnel-address 100.64.1.1/24\n!\n"
 	for _, tc := range []struct{ text, want string }{
 		{relayAnchorConfig + " relay\n", ""},
 		{strings.Replace(relayAnchorConfig, " role anchor\n", " anchor 192.0.2.1 port 51820 key "+testAnchorKey+"\n", 1) + " relay\n", "only an anchor"},
