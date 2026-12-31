@@ -804,7 +804,8 @@ differently:
 - A malformed attribute no longer passes: the route is withdrawn (VPN and EVPN) or loses the
   attribute.
 
-An interface called `srv6` cannot be configured while `segment-routing srv6` is on.
+An interface called `srv6` cannot be configured while `segment-routing srv6` is on. A device `srv6pol`
+that is not the router's keeps [policies over SRv6](segment-routing.md#policies-over-srv6) down, with the reason in the show command.
 
 ### Multicast: learned RPs, asserts and prunes
 

@@ -35,7 +35,7 @@ like multi-WAN with its labs.
 | Joining [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) to VXLAN and VPLS in a bridge domain; over MPLS [it is done](evpn-multisite.md) | `bridge-domain` | M | - |
 | Multicast VPN with GRE (draft-rosen); with BGP and MPLS [it is done](mvpn.md) | `mdt default A.B.C.D` | M | - |
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
-| SR policies with SRv6 segment lists; with MPLS [they are done](segment-routing.md#policies) | `segment-routing traffic-eng` | M | - |
+| EVPN over SRv6 in [SR policies](segment-routing.md#policies-over-srv6); VPNs and unicast are done | `set extcommunity color` | M | - |
 | BGP prefix SIDs for SR-MPLS (RFC 8669) | `segment-routing mpls` | M | - |
 | Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
@@ -89,7 +89,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [EIGRP](eigrp.md) | nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads |
 | [Babel](babel.md) | source-specific routing (RFC 9079): the routing table and VPP's are keyed by destination alone |
 | [Flexible algorithms](segment-routing.md#flexible-algorithms) | fast reroute per algorithm, measured delay, ASBR metric (FAAM) |
-| [SR policies](segment-routing.md#policies) | originating them in BGP, null end point, `steering invalid drop`, segment types other than labels |
+| [SR policies](segment-routing.md#policies) | originating them in BGP, null end point, `steering invalid drop`, segment types other than labels and SRv6 SIDs; over SRv6 also fast reroute and compressed SID lists |
 | [OSPF multi-area adjacencies](configuration.md#ospf-multi-area-adjacency) | adjacency SIDs, traffic engineering attributes and fast reroute on these links; OSPFv3 |
 | [BGP link state](routing.md#bgp-link-state) | application-specific link attributes (RFC 9294), such as a link's colours and delay for flexible algorithms; egress peer engineering (RFC 9086) |
 | [SRv6](srv6.md#what-is-missing) | see its list |

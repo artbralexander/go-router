@@ -15,6 +15,7 @@ between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
 | Locators of [flexible algorithms](#flexible-algorithms) in IS-IS | RFC 9350, 9352 |
 | [OSPFv3](#ospfv3) announces locators, End and End.X SIDs | RFC 9513 |
 | [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): bridge domains, segments, routing, point-to-point services (End.DT2U, End.DT2M, End.DX2, and uDT2U, uDT2M, uDX2) | RFC 9252, 9819 |
+| [Policies](segment-routing.md#policies-over-srv6): chosen traffic over a list of SIDs, binding SIDs (End.B6.Encaps), policies from a controller | RFC 9256, 8986, 9830 |
 | A closed border of the SR domain | RFC 8754 section 5.1 |
 
 Nothing of it is on by default. [What is missing](#what-is-missing) is at the end.
@@ -283,7 +284,7 @@ VXLAN and MPLS VPNs.
 
 ## MTU
 
-A packet grows by 40 bytes. The device `srv6` has the smallest MTU of the domain's
+A packet grows by 40 bytes, and by more [in a policy](segment-routing.md#policies-over-srv6), whose device `srv6pol` has its own MTU. The device `srv6` has the smallest MTU of the domain's
 interfaces less 40 (1460 on Ethernet), and senders of larger packets are told by ICMP. To
 give customers 1500 bytes, set `mtu 1540` or more on all core interfaces.
 
@@ -311,7 +312,9 @@ in the kernel while the router is away: its SIDs, End.X included, the encapsulat
 border. The runtime keeps the adjacencies and the locators of the other routers in
 `api.sock.srv6-domain` next to the API socket, so that the new process has them before the IGP
 and BGP have learned anything. It keeps these locators in its border for 30 minutes more,
-also when nobody announces them any longer. The file is used after a crash too; a full stop
+also when nobody announces them any longer. [Policies](segment-routing.md#policies-over-srv6) that were up are in the file with
+their numbers: they stay as they were until the IGPs are back, one from BGP for up to 5 minutes until its
+controller has sent it again. The file is used after a crash too; a full stop
 removes it, and all of SRv6 from the kernel.
 
 ## Requirements and what the kernel gets
@@ -319,12 +322,13 @@ removes it, and all of SRv6 from the kernel.
 The kernel needs `CONFIG_IPV6_SEG6_LWTUNNEL` (the VM image has it; the WSL2 kernel of
 Docker Desktop has not) and, for micro-SIDs, Linux 6.1, for uA 6.6. Reverse-path filtering
 (`rp_filter`) must be off for the VRF devices, as in the VM image: a packet out of a SID
-arrives on the VRF's device.
+arrives on the VRF's device. Policies also need `CONFIG_NET_CLS_BPF` and `CONFIG_BPF_SYSCALL`.
 
 | Object | What for |
 |---|---|
 | Table 1000320, `ip -6 rule` 960 per domain interface | The SIDs (`seg6local` routes) |
 | Device `srv6` (`ip6tnl external`) | Encapsulation; VPN routes in the VRFs point at it |
+| Device `srv6pol` (dummy) with a tc program, and `ip sr tunsrc` | [Policies](segment-routing.md#policies-over-srv6); only while there are any. The source address of `ip sr tunsrc` is for binding SIDs |
 | nftables table `inet bgprouter_srv6` | The border |
 | `net.vrf.strict_mode=1` | One VRF per table, which End.DT4 and End.DT46 need. The value before is restored |
 | A route `unreachable` per locator, protocol `srv6` | A SID that does not exist is not looked for elsewhere |
@@ -332,7 +336,8 @@ arrives on the VRF's device.
 **VPP.** With `dataplane vpp`, the ports of the domain and those of VRFs with a locator are
 forwarded by the kernel; `show dataplane` gives the reason. VPP has SRv6 of its own, but no
 SID that serves both families of a VRF, and the VRFs' routes over SIDs would have to be in
-VPP as well.
+VPP as well. [Policies](segment-routing.md#policies-over-srv6) are the kernel's too, although VPP has an API for them: their traffic comes out of
+and goes into those ports.
 
 ## Design
 
@@ -342,8 +347,8 @@ passing the firewall's forward chain with its own addresses, and without a check
 MTU. A route through an `ip6tnl` in external mode with the SID as metadata is an ordinary
 route to an interface: the firewall sees the packet, the MTU of the device is checked, and
 the outer packet is routed in the default table. On the wire both are the same for one segment (H.Encaps.Red
-of RFC 8986: an IPv6 header and nothing else). The encoder for `seg6` with a segment list
-is there for SR policies.
+of RFC 8986: an IPv6 header and nothing else). Policies need a routing header,
+which such a tunnel cannot write; they have [a device and a program of their own](segment-routing.md#internals).
 
 **"Packet too big" for IPv6.** The kernel looks for the way back of this message in the table
 of the device the packet would have left by. `srv6` is in no VRF, so the message would be
@@ -385,7 +390,7 @@ demands; a locator that is in Locator LSAs alone gets a route by the rules of it
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
 structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`, `ospf6SRv6Node`). The
 topology itself is in the `srView` of [segment routing with MPLS](segment-routing.md#internals).
-SR policies and TI-LFA can build on them.
+[Policies](segment-routing.md#policies-over-srv6) use a short form of it (`srv6TopoNode`), and TI-LFA can build on it.
 
 **Beside segment routing with MPLS.** Both can run at once. IS-IS then announces both in the
 same TLVs: one Router Capability TLV, and the End.X SID beside the adjacency SID of a
@@ -405,7 +410,8 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 | Flavors PSP, USP, USD | not announced, received ones are fine |
 | The DSCP and hop limit of the packet in the outer header | the outer DSCP is 0, the hop limit 64 |
 | Many SIDs of one router in a row in one packet | the Linux kernel handles them recursively and drops the packet at its limit (7 End SIDs before the last one pass on Linux 6.12); segments over several routers are not affected |
-| SR policies, TI-LFA | separate features |
+| TI-LFA | a separate feature |
+| End.B6.Encaps.Red, the micro-SID form of binding SIDs | the kernel has only End.B6.Encaps |
 | Fast reroute for locators of a flexible algorithm | repair paths would have to be computed per algorithm |
 | Leaking locator TLVs between IS-IS levels | the prefix is passed on, so VPNs work (for a flexible algorithm in the locator TLV); the End SIDs are seen in their own level only |
 | IS-IS and OSPFv3 in a VRF | locators are announced by the default instance |
@@ -421,6 +427,6 @@ lists, changes at run time and restarts, and tries to get into a VRF from outsid
 another VRF and across a transit router. `bash lab/srv6/vm.sh flex.sh` has two VRFs between
 the same routers, one on the shortest path and one on the path with the lowest delay, a
 border router between two levels, failures and the border. `bash lab/srv6/vm.sh ospf6.sh` is
-[OSPFv3](#ospfv3) in two areas with a router in between that knows no SRv6 (FRR). `bash lab/srv6/vm.sh evpn.sh` runs EVPN
+[OSPFv3](#ospfv3) in two areas with a router in between that knows no SRv6 (FRR). `bash lab/srv6/vm.sh policy.sh` has [policies](segment-routing.md#policies-over-srv6). `bash lab/srv6/vm.sh evpn.sh` runs EVPN
 between three PEs. `bash lab/vpp/verify.sh srv6`
 runs SRv6 on a router with VPP. See [operations.md](operations.md#srv6-lab).

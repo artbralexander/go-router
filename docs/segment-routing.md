@@ -329,7 +329,8 @@ lost, and whether the algorithm runs; `... topology flex-algo N` the paths to th
 ## Policies
 
 A segment routing policy (RFC 9256) sends chosen traffic another way than the IGP's shortest
-path: over a list of segments, each a label of this network. A policy has a **colour** and an
+path: over a list of segments, each a label of this network, or each an [SRv6](srv6.md) SID
+([policies over SRv6](#policies-over-srv6)). A policy has a **colour** and an
 **end point**. A BGP route takes it when the route carries the colour, as an extended
 community, and its next hop is the end point. Nothing else changes: no tunnel interface, no
 state in the routers on the way.
@@ -388,6 +389,81 @@ A segment list is valid while the router knows how to reach its **first** segmen
 happens to the labels behind it is not checked: RFC 9256 leaves that to whoever wrote the list. If the
 first segment has fast reroute, the policy uses its repair path too.
 
+### Policies over SRv6
+
+The segments can be SRv6 SIDs instead of labels. Everything above stays the same: colour and end
+point, candidate paths, preferences, weights. What the router needs is
+[`segment-routing srv6`](srv6.md#configuration) with a source address and interfaces in the SR
+domain; `segment-routing mpls` is not needed.
+
+```
+segment-routing traffic-eng
+ segment-list name VIA-P2
+  index 10 srv6 sid 2001:db8:a2:1::          ! the End SID of P2
+ policy TO-PE2
+  color 10 end-point ipv6 2001:db8:ffff::4   ! the next hop of PE2's routes
+  candidate-paths
+   preference 200
+    explicit segment-list VIA-P2
+   preference 100
+    dynamic
+```
+
+VPN routes with colour 10 and this next hop now travel over P2: the router sends them to P2's
+SID with a routing header, in which PE2's SID for the VRF comes last. So a list names the way
+only; for VPN routes it does not have to name the end point.
+
+| Command | Meaning |
+|---|---|
+| `index N srv6 sid X:X::X` (segment list) | A SID of another router, or an End.X of this one |
+| `no topology-check` (segment list) | Trust SIDs that are in no locator this router knows |
+| `srv6` (policy) | The policy is one of SRv6. Only needed where nothing else says so: a policy with nothing but `dynamic` paths and no binding SID |
+| `srv6` / `locator NAME binding-sid dynamic` | Give the policy a binding SID out of this locator |
+| `binding-sid srv6 X:X::X` (policy) | This binding SID. It must be in a locator of this router, with a function below 0x40, or 0xfe00-0xffff in a micro-SID locator: the router gives out the others itself |
+
+**One data plane.** A policy is one of MPLS or one of SRv6: `srv6` or `binding-sid srv6` decide,
+otherwise the first segment of its best candidate path. A list with labels and SIDs is
+invalid (RFC 9256 section 5.1), and so is a list of the other kind; the show command says so.
+
+**Dynamic paths** lead to the End SID of the router that has the end point's address, as IS-IS or
+OSPFv3 announce it, or to the one in a locator of `algorithm N`. The end point can also be an address inside
+a locator. OSPFv3 knows the End SIDs of its own areas only.
+
+**When a list is valid.** The first SID must be reachable: a route more specific than the default, over
+an interface of the SR domain. Each of the others must be in a locator that this router
+knows, and there must be a route to it, so a path is given up when the IGP loses any of its
+routers. With `no topology-check` only the first SID is checked. SIDs of this router at the
+beginning are skipped. A list has at most 10 SIDs, a path at most 8 lists.
+
+**Which traffic.** VPNv4 and VPNv6 routes with an SRv6 service SID
+(`encapsulation-type srv6`), and IPv4 and IPv6 unicast of BGP in the default table, whatever the family of the
+end point. For **unicast** there is no service SID, so the last segment of the list must take the
+outer header off: an End.DT4, DT6 or DT46, or an End with USD (RFC 8986 section 4.16.3). If the IGP announces
+another behavior for it, unicast routes stay on the ordinary path, and the show command gives the
+reason. **bgprouter's own End SIDs have no USD**, because the Linux kernel has none; as the
+last segment for unicast they do not work. Routes that contain a segment of the policy
+are never sent into it.
+
+**Binding SID.** Off unless configured or asked for by the controller. Packets to it get the
+policy's header in front of the one they have (End.B6.Encaps, RFC 8986 section 4.13). They are packed whole,
+so here too the last segment must decapsulate, otherwise the policy works without a binding
+SID and says why. The Linux kernel has neither the reduced form (End.B6.Encaps.Red) nor one for
+micro-SIDs: the header has all SIDs in the routing header, 16 bytes more than necessary. The SID keeps
+its number over restarts, as [all SIDs](srv6.md#sids-across-restarts).
+
+**When a policy is down** its routes go straight to their service SID, or as plain IP, as with
+MPLS. The [border](srv6.md#the-border-of-the-domain) is closed for binding SIDs like for every SID.
+
+**MTU.** The device `srv6pol` has the MTU of the domain's links less the longest header of all
+policies: 40 bytes, 8 for the routing header and 16 for each further SID. A list of two SIDs and a VPN's SID
+make 80, so 1420 on Ethernet. `show segment-routing srv6 manager` has the number, and senders
+are told as for [the rest of SRv6](srv6.md#mtu). Raise the MTU of the core.
+
+**Compared with Cisco.** `binding-sid srv6`, `segment-routing traffic-eng` and the candidate paths are written
+as for MPLS on IOS XE. IOS XE documents only dynamic paths for SRv6; `srv6 sid` in a list, `topology-check` and the
+`srv6` block of a policy follow IOS XR's words, in the shape of this router's lists. They were compared with the
+published command references, not with a router.
+
 ### Which traffic takes a policy
 
 - IPv4 and IPv6 unicast, [VPNv4/VPNv6](vrf-vpn.md) and labeled unicast routes of BGP, also as
@@ -433,9 +509,11 @@ router bgp 65000
 - A route with neither a route target of type IPv4 address nor `NO_ADVERTISE`, or without a well-formed Tunnel
   Encapsulation attribute, is treated as withdrawn (RFC 9830 section 5). The session stays.
 - Paths from BGP join a configured policy with the same colour and end point.
-- Read: preference, binding SID and its S flag (no path without it), segment lists of labels (type A) with
-  weights, names. A list with a segment of another type is shown as not usable, and so
-  is a path with a sub-TLV this router does not know, or with an SRv6 binding SID. The Explicit
+- Read: preference, binding SID and its S flag (no path without it), segment lists of labels (type A)
+  or [SRv6](#policies-over-srv6) SIDs (type B) with weights, names, and the SRv6 binding SID with its behavior. A list with
+  a segment of another type is shown as not usable, and so is a path with a sub-TLV this
+  router does not know. A SID counts as trusted (`no topology-check`) unless its V flag asks
+  for verification. The behavior and structure of a segment are passed on and change nothing here. The Explicit
   NULL policy and the priority are accepted and have no effect.
 
 ### How many labels
@@ -451,9 +529,13 @@ enough for load balancing, and the neighbors' MTU must have room for 4 bytes per
 
 - Originating policies in BGP, and `steering invalid drop`.
 - The null end point (0.0.0.0) and the colour-only bits of the community (`CO`, RFC 9830 section 3).
-- Other segment types than labels, SRv6 binding SIDs, the I flag, the ENLP and priority of
+- Other segment types than labels (A) and SRv6 SIDs (B), the I flag, the ENLP and priority of
   BGP policies.
-- Static routes, IGP routes, pseudowires, EVPN over MPLS and multicast VPNs do not take policies.
+- Static routes, IGP routes, pseudowires, EVPN over MPLS or SRv6 and multicast VPNs do not take
+  policies. EVPN over SRv6 has its own encapsulation programs, which write one SID and no
+  routing header.
+- Over SRv6: compressed lists (several micro-SIDs in one address are only sent if you write such an
+  address as one SID), fast reroute for the first segment, and dynamic paths into another OSPFv3 area.
 - IPv6 packets without a label of their own under them do not take a policy with an IPv4 end
   point (and the reverse), because the last router might not expect them.
 - Policies in VRFs; per-flow steering.
@@ -516,7 +598,7 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show isis flex-algo [N]`, `show ip ospf flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
 | `show isis topology flex-algo N`, `show ip ospf topology flex-algo N` | Paths to the routers that take part |
 | `show isis rib flex-algo N`, `show ip ospf rib flex-algo N` | The algorithm's prefix SIDs with metric and paths |
-| `show segment-routing traffic-eng policy [all]`, `... policy name NAME`, `... policy summary` | [Policies](#policies): state and reason, binding SID, candidate paths with their labels, next hops |
+| `show segment-routing traffic-eng policy [all]`, `... policy name NAME`, `... policy summary` | [Policies](#policies): state and reason, data plane, binding SID, candidate paths with their labels or SIDs, next hops, over SRv6 packet counters |
 | `show bgp ipv4\|ipv6 sr-policy` | Policies in BGP, and which are for this router |
 | `show mpls forwarding-table` | The label table; a label that ends here has no next hop |
 | `show mpls interfaces` | `Yes (SR)`: segment routing takes labels from the interface |
@@ -559,6 +641,8 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [ios_sr.go](../ios_sr.go), [cli_sr.go](../cli_sr.go) | Grammar and show commands |
 | [srte_config.go](../srte_config.go), [cli_srte.go](../cli_srte.go) | Policies: model, validation and grammar; show commands and API |
 | [srte.go](../srte.go) | `srteCompute`: configured and received candidate paths and the label table to active paths, pure; the manager's part in `SR.Run`, binding SIDs |
+| [srte_srv6.go](../srte_srv6.go) | The part of the computation for SRv6: which SIDs are known, dynamic paths, binding SIDs, pure; what the IGPs tell of the other routers |
+| [srv6_policy.go](../srv6_policy.go), [srv6_policy_bpf.go](../srv6_policy_bpf.go), [srv6_policy_linux.go](../srv6_policy_linux.go) | SRv6 policies in the kernel: numbers, lists, restarts; the program; the device |
 | [srte_rib.go](../srte_rib.go) | Colours, and the policy as the first choice for a next hop |
 | [bgp_srpolicy.go](../bgp_srpolicy.go) | SAFI 73: codec, which routes are malformed and which are for this router |
 | [flexalgo.go](../flexalgo.go) | Flexible algorithms, pure: definitions, election, link attributes and their codec, which links a definition allows, SPF |
@@ -596,6 +680,16 @@ and `Relabel` resolves the routes again when a policy changes. The kernel never 
 (RFC 9256 allows to prefer it), so that the same inputs always give the same path. BGP hands
 its candidates over with its own lock held: `setBGPPolicy` only stores.
 
+**Policies over SRv6.** `SR.Run` gives the lists to the SRv6 runtime (`setPolicies`), which has
+the kernel side. A route points at the dummy device `srv6pol` with the number of the policy and,
+for a VPN, the service SID as tunnel metadata. A tc program on that device looks the number up, picks a list by the flow's
+hash, writes the outer header (H.Encaps.Red: the first SID is only the destination), and lets the
+packet come in again as if it had arrived there. So a change of path is one write to a map
+however many routes use the policy, the firewall and the MTU see an ordinary route, and the outer packet is
+routed like any other. The kernel's own `seg6` routes would have needed a new route per prefix with
+the full list, and [would skip both](srv6.md#design). When a policy goes down, its number leads straight to the
+service SID for a minute, while the routes are written again.
+
 **Cost for an old configuration:** none. Without `segment-routing mpls` no block is taken and
 the IGPs send the same bytes as before.
 
@@ -610,7 +704,8 @@ only, IPv6 and IPv4). `bash lab/sr-forward/verify.sh` and `bash lab/vpp/verify.s
 through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and measure what a
 link failure costs with fast reroute; policies have a section there: steering of IPv4 and VPN routes, binding
 SIDs, weights, more labels than the fast path pushes, and a policy that goes down. The labs for
-flexible algorithms and for traffic engineering tunnels have a policy too. See [operations.md](operations.md#segment-routing-lab).
+flexible algorithms and for traffic engineering tunnels have a policy too. `bash lab/srv6/vm.sh policy.sh`
+is the one for policies over SRv6. See [operations.md](operations.md#segment-routing-lab).
 
 `bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
 see [operations.md](operations.md#flexible-algorithms-lab).

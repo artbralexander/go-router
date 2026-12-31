@@ -2200,7 +2200,7 @@ segment routing works next to LDP.
 #### Segment routing policies
 
 ```
-segment-routing traffic-eng                       ! needs segment-routing mpls to run
+segment-routing traffic-eng                       ! needs segment-routing mpls, or srv6 for lists of SIDs
  segment-list name VIA-P2
   index 10 mpls label 16003                       ! a prefix, adjacency or binding SID
   index 20 mpls adjacency 198.51.100.9            ! or the link to the neighbor with this address
@@ -2228,8 +2228,34 @@ router bgp 65000
   neighbor 192.0.2.99 activate
 ```
 
-A segment list has at most 12 segments; two policies cannot share a colour and end point, or a
-binding SID. A policy that cannot work (an unknown list, no valid path) loads and is shown as
+Over [SRv6](segment-routing.md#policies-over-srv6) the segments are SIDs, and the policy needs `segment-routing srv6`:
+
+```
+segment-routing traffic-eng
+ segment-list name VIA-P2-V6
+  no topology-check                               ! trust SIDs outside of the locators that are known; default: check
+  index 10 srv6 sid 2001:db8:a2:1::               ! no labels in the same list
+ policy TO-PE2-V6
+  color 20 end-point ipv6 2001:db8:ffff::4
+  binding-sid srv6 2001:db8:a1:9::                ! default: none
+  candidate-paths
+   preference 100
+    explicit segment-list VIA-P2-V6
+ policy LOW-DELAY
+  color 30 end-point ipv6 2001:db8:ffff::4
+  srv6                                            ! nothing else says that it is one of SRv6
+   locator MAIN binding-sid dynamic               ! a binding SID that the router chooses
+  candidate-paths
+   preference 100
+    constraints
+     segments
+      algorithm 128                               ! the End SID in a locator of the algorithm
+    dynamic
+```
+
+A segment list has at most 12 segments (10 SIDs); two policies cannot share a colour and end point, or a
+binding SID. In JSON the SRv6 parts are `sid` of a segment, `no_topology_check` of a list, and `srv6` and
+`binding_sid_srv6` of a policy. A policy that cannot work (an unknown list, no valid path) loads and is shown as
 down with the reason, and its traffic takes the IGP's path. In JSON:
 `segment_routing.traffic_eng`, `extcommunity_color` in a route-map's `set`, and
 `ipv4-sr-policy` and `ipv6-sr-policy` in a neighbor's `families`. See

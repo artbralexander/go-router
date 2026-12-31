@@ -1635,7 +1635,7 @@ with OSPFv2.
   9513), which the lab reads and sends to.
 - `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
   in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
-  what is passed on. Control plane only, so any kernel will do.
+  what is passed on, with labels and with SRv6 SIDs. Control plane only, so any kernel will do.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1709,7 +1709,10 @@ take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
 instance with a server on two PEs, routes between subnets, joins two ports, sends frames to the SIDs
 from inside and outside the domain, and changes a locator. `lab/srv6/ospf6.sh` has SRv6 in
 [OSPFv3](srv6.md#ospfv3) over FRR, which only floods the LSAs, and a border router between two
-areas: VPN traffic, the border, a crash, a planned restart, failures and changes. Then `TestSRv6Kernel` runs as root in the
+areas: VPN traffic, the border, a crash, a planned restart, failures and changes. `lab/srv6/policy.sh` has
+[policies over SRv6](segment-routing.md#policies-over-srv6): the SIDs on every link, a VPN and IPv6 unicast by colour, a binding
+SID used by another router and refused to an outsider, the MTU, weights, the next candidate path
+after a failure, and the pings lost during a graceful restart and `reload live`. Then `TestSRv6Kernel` runs as root in the
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).
@@ -2141,6 +2144,8 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
 | Small packets pass over SRv6, large ones or whole TCP transfers do not | The MTU: compare `MTU of the packets inside` in `show segment-routing srv6 manager` with what the customers send. Senders are told, so look for a filter on ICMP in front of them. Toward FRR or another router with the kernel's own encapsulation, the way back needs 64 bytes instead of 40, and that router does not say so. See [srv6.md](srv6.md#mtu) |
 | VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
+| A policy over SRv6 is up, but unicast routes with its colour take the ordinary path, or it has no binding SID | `show segment-routing traffic-eng policy` says that the last segment does not decapsulate. Unicast packets and those to a binding SID need a list that ends in an End.DT4, DT6, DT46 or an End with USD; End SIDs of Linux routers have none. VPN routes need nothing of the kind. See [segment-routing.md](segment-routing.md#policies-over-srv6) |
+| Traffic in a policy over SRv6 is lost on the way | `Packets` and `dropped` of the policy count what this router sent. Each router of the list must have its SID (`show segment-routing srv6 sid` counts there) and take packets from the domain on the interface they arrive on; a Linux router also needs `rp_filter` 0 on the VRF device. A list with `no topology-check` stays up when a SID behind the first one is gone |
 | A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
 | An EVPN instance over SRv6 is up, but a PE is missing or gets no frames | `show l2vpn evpn evi N detail`: no PE at all means that `encapsulation-type srv6` is missing for the neighbor in `address-family l2vpn evpn`, or the route targets differ; a reason beside the PE is about the way to its SID. If only large frames are lost, the core MTU is below 1554. Spanning tree and CDP frames never cross. See [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6) |
 | Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
