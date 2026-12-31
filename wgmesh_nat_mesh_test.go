@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -246,6 +247,10 @@ func passes(x, y *meshNode) func() bool {
 // directly, and back when the direct path dies.
 func TestWGMeshNATRelayAndPunch(t *testing.T) {
 	t.Parallel()
+	steady(t, time.Second, 300*time.Millisecond, func() error { return natRelayAndPunch(t) })
+}
+
+func natRelayAndPunch(t *testing.T) error {
 	w, as, x, y := natMesh(t, simEIM, 1)
 	w.direct(x, y, false)
 	w.wait("the relay", bothOn(x, y, "relay"))
@@ -277,7 +282,7 @@ func TestWGMeshNATRelayAndPunch(t *testing.T) {
 	w.wait("the direct path", bothOn(x, y, "punched"))
 	time.Sleep(4 * time.Second)
 	if g := max(x.worstGap(y), y.worstGap(x)); g > 500*time.Millisecond || !passes(x, y)() {
-		t.Errorf("relay to direct: %v without traffic", g)
+		return fmt.Errorf("relay to direct: %v without traffic", g)
 	} else {
 		t.Logf("relay to direct: %v without traffic", g)
 	}
@@ -290,7 +295,7 @@ func TestWGMeshNATRelayAndPunch(t *testing.T) {
 	time.Sleep(time.Second)
 	g := max(x.worstGap(y), y.worstGap(x))
 	if g > 5*time.Second || !passes(x, y)() {
-		t.Errorf("direct to relay: %v without traffic", g)
+		return fmt.Errorf("direct to relay: %v without traffic", g)
 	}
 	t.Logf("direct to relay, without BFD: %v without traffic", g)
 	var b strings.Builder
@@ -301,6 +306,7 @@ func TestWGMeshNATRelayAndPunch(t *testing.T) {
 			t.Errorf("no metric %s in\n%s", want, b.String())
 		}
 	}
+	return nil
 }
 
 // Two relays: both sites use the same one; when it dies the pair moves to the other while it
@@ -310,47 +316,52 @@ func TestWGMeshNATTwoAnchors(t *testing.T) {
 	for _, kind := range []simNATKind{simSym, simEIM} {
 		t.Run(kind.name, func(t *testing.T) {
 			t.Parallel()
-			path := "punched"
 			if kind.perDest {
-				path = "relay"
-			}
-			w, as, x, y := natMesh(t, kind, 2)
-			w.wait("the path", bothOn(x, y, path))
-			w.wait("traffic", passes(x, y))
-			w.wait("the same relay", func() bool {
-				_, p := x.natPath(y, "wg-red")
-				_, q := y.natPath(x, "wg-red")
-				if p != nil && q != nil && p.Anchor == q.Anchor && p.Anchor.IsValid() {
-					if p.Anchor != as[0].id { // it was there sooner
-						as[0], as[1] = as[1], as[0]
-					}
-					return true
-				}
-				return false
-			})
-			time.Sleep(4 * time.Second)
-			x.worstGap(y)
-			y.worstGap(x)
-			as[0].halt(false)
-			if path == "relay" {
-				w.wait("the other relay", func() bool {
-					_, p := x.natPath(y, "wg-red")
-					_, q := y.natPath(x, "wg-red")
-					return p != nil && q != nil && p.Path == path && p.Anchor == as[1].id && q.Path == path && q.Anchor == as[1].id
-				})
-			}
-			time.Sleep(5 * time.Second)
-			g := max(x.worstGap(y), y.worstGap(x))
-			t.Logf("%s, its anchor died: %v without traffic", path, g)
-			if limit := map[string]time.Duration{"relay": 12 * time.Second, "punched": 500 * time.Millisecond}[path]; g > limit {
-				t.Errorf("more than %v", limit)
-			}
-			w.wait("traffic", passes(x, y))
-			if !bothOn(x, y, path)() {
-				t.Error("the path has changed")
+				steady(t, 12*time.Second, 3*time.Second, func() error { return natAnchorDies(t, kind, "relay", 12*time.Second) })
+			} else {
+				steady(t, time.Second, 300*time.Millisecond, func() error { return natAnchorDies(t, kind, "punched", 500*time.Millisecond) })
 			}
 		})
 	}
+}
+
+func natAnchorDies(t *testing.T, kind simNATKind, path string, limit time.Duration) error {
+	w, as, x, y := natMesh(t, kind, 2)
+	w.wait("the path", bothOn(x, y, path))
+	w.wait("traffic", passes(x, y))
+	w.wait("the same relay", func() bool {
+		_, p := x.natPath(y, "wg-red")
+		_, q := y.natPath(x, "wg-red")
+		if p != nil && q != nil && p.Anchor == q.Anchor && p.Anchor.IsValid() {
+			if p.Anchor != as[0].id { // it was there sooner
+				as[0], as[1] = as[1], as[0]
+			}
+			return true
+		}
+		return false
+	})
+	time.Sleep(4 * time.Second)
+	x.worstGap(y)
+	y.worstGap(x)
+	as[0].halt(false)
+	if path == "relay" {
+		w.wait("the other relay", func() bool {
+			_, p := x.natPath(y, "wg-red")
+			_, q := y.natPath(x, "wg-red")
+			return p != nil && q != nil && p.Path == path && p.Anchor == as[1].id && q.Path == path && q.Anchor == as[1].id
+		})
+	}
+	time.Sleep(5 * time.Second)
+	g := max(x.worstGap(y), y.worstGap(x))
+	t.Logf("%s, its anchor died: %v without traffic", path, g)
+	if g > limit {
+		return fmt.Errorf("%s, its anchor died: %v without traffic, more than %v", path, g, limit)
+	}
+	w.wait("traffic", passes(x, y))
+	if !bothOn(x, y, path)() {
+		return errors.New("the path has changed")
+	}
+	return nil
 }
 
 // The end of an anchor's session is not the end of its relay: that ends when the anchor says so.

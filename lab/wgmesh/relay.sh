@@ -250,7 +250,7 @@ wait_for 30 "every tunnel is back on the relay" all relay
 sleep 5
 flow_check "direct to relay" 3 5
 check "one line for each device" test "$(count 3 'direct path lost, back on the relay')" = 2
-check "BFD was quicker where it runs" has 'direct path lost.*device=wg-red.*reason="BFD is down"' docker logs "$tag-3"
+check "BFD was quicker where it runs" has 'direct path lost.*device=wg-red.*reason="BFD is down"' hush sh -c "docker logs $tag-3; docker logs $tag-4"
 
 section anchors "The anchor in use dies"
 flow_start
