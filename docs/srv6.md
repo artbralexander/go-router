@@ -12,9 +12,10 @@ between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
 | End, End.X, End.DT4, End.DT6, End.DT46, and uN, uA, uDT | RFC 8986, 9800 |
 | VPNv4 and VPNv6 over SRv6, with other vendors' routers | RFC 9252 |
 | IS-IS announces locators, End and End.X SIDs | RFC 9352 |
-| Locators of [flexible algorithms](#flexible-algorithms) in IS-IS | RFC 9350, 9352 |
+| Locators of [flexible algorithms](#flexible-algorithms) in IS-IS and OSPFv3 | RFC 9350, 9352, 9513 |
 | [OSPFv3](#ospfv3) announces locators, End and End.X SIDs | RFC 9513 |
 | [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): bridge domains, segments, routing, point-to-point services (End.DT2U, End.DT2M, End.DX2, and uDT2U, uDT2M, uDX2) | RFC 9252, 9819 |
+| [Policies](segment-routing.md#policies-over-srv6): chosen traffic over a list of SIDs, binding SIDs (End.B6.Encaps), policies from a controller | RFC 9256, 8986, 9830 |
 | A closed border of the SR domain | RFC 8754 section 5.1 |
 
 Nothing of it is on by default. [What is missing](#what-is-missing) is at the end.
@@ -123,10 +124,9 @@ has a SID per protocol.
 - `extended-lsa only` and `segment-routing mpls` in the same OSPFv3 work together with SRv6.
 - `graceful-restart` keeps SRv6 going, as described [below](#sids-across-restarts).
 
-Not with OSPFv3: locators of flexible algorithms (this router has these algorithms in IS-IS and
-OSPFv2 only; such a locator is not announced, and `show segment-routing srv6 manager` says
-so), the IPv4 address family, and instances in a VRF. What other routers announce for a
-flexible algorithm gets no route, but the border knows it.
+Not with OSPFv3: the IPv4 address family, and instances in a VRF. Locators of
+[flexible algorithms](#flexible-algorithms) are not in ordinary LSAs: only routers that take
+part in the algorithm have a route to them.
 
 ## Flexible algorithms
 
@@ -150,7 +150,7 @@ performance-measurement
   delay-measurement
    advertise-delay 1500
 !
-router isis
+router isis                                    ! or ipv6 router ospf N, router ospfv3 N
  flex-algo 128
   advertise-definition
   metric-type delay
@@ -166,7 +166,8 @@ This sends other routers' packets *to* this router's VRF `voice` over the fast p
 other direction is the choice of the router at the other end.
 
 - Definitions, metrics, affinities and shared risk groups are those of
-  [segment routing with MPLS](segment-routing.md#flexible-algorithms), under `router isis`.
+  [segment routing with MPLS](segment-routing.md#flexible-algorithms), under `router isis`,
+  `ipv6 router ospf N` or `router ospfv3 N`.
   `segment-routing mpls` is not needed; when both run, they share the algorithms.
 - **Every router on the paths needs `flex-algo N` and `segment-routing srv6`**, also without
   a locator. One that takes part has the routes to all locators of the algorithm.
@@ -176,16 +177,21 @@ other direction is the choice of the router at the other end.
   `show segment-routing srv6 manager` says when it is not, and why.
 - It is not announced as an ordinary IPv6 prefix, so routers without SRv6 or without the
   algorithm have no route to it. If another vendor's router announces its own both ways,
-  the ordinary route is used, as RFC 9352 section 5 wants.
+  the ordinary route is used, as RFC 9352 and RFC 9513 want (section 5 of both).
 - **Give each algorithm prefixes of its own.** A prefix that is announced for two algorithms
   gets no route: the routers would not agree about its paths.
 - Between IS-IS levels, a border router passes locators on that it reaches in the algorithm:
   up always, down with `redistribute isis ip level-2 into level-1`, whose route-map applies.
   The metric is the algorithm's own, with or without `prefix-metric`.
+- Between OSPFv3 areas, a border router that takes part passes locators on that it reaches in the
+  algorithm, with the algorithm's metric; it needs no locator of its own. `area N range` does not
+  summarise them, for the summary would belong to no algorithm, but `area N range PREFIX
+  not-advertise` keeps them in. The translator of an NSSA passes external ones on with AS scope.
 - [Fast reroute](routing.md#fast-reroute) has no repair paths for these locators: after a
   failure they wait for the IGP.
 
-`show isis rib flex-algo N` lists the locators with their paths:
+`show isis rib flex-algo N` (`show ipv6 ospf rib flex-algo N`, `show ospfv3 rib flex-algo N`) lists
+the locators with their paths:
 
 ```
 Flex-algo 128, level-2, SRv6 locators
@@ -283,7 +289,7 @@ VXLAN and MPLS VPNs.
 
 ## MTU
 
-A packet grows by 40 bytes. The device `srv6` has the smallest MTU of the domain's
+A packet grows by 40 bytes, and by more [in a policy](segment-routing.md#policies-over-srv6), whose device `srv6pol` has its own MTU. The device `srv6` has the smallest MTU of the domain's
 interfaces less 40 (1460 on Ethernet), and senders of larger packets are told by ICMP. To
 give customers 1500 bytes, set `mtu 1540` or more on all core interfaces.
 
@@ -311,7 +317,9 @@ in the kernel while the router is away: its SIDs, End.X included, the encapsulat
 border. The runtime keeps the adjacencies and the locators of the other routers in
 `api.sock.srv6-domain` next to the API socket, so that the new process has them before the IGP
 and BGP have learned anything. It keeps these locators in its border for 30 minutes more,
-also when nobody announces them any longer. The file is used after a crash too; a full stop
+also when nobody announces them any longer. [Policies](segment-routing.md#policies-over-srv6) that were up are in the file with
+their numbers: they stay as they were until 10 seconds after the IGPs are back, one from BGP for up to 5 minutes until its
+controller has sent it again. The file is used after a crash too; a full stop
 removes it, and all of SRv6 from the kernel.
 
 ## Requirements and what the kernel gets
@@ -319,12 +327,13 @@ removes it, and all of SRv6 from the kernel.
 The kernel needs `CONFIG_IPV6_SEG6_LWTUNNEL` (the VM image has it; the WSL2 kernel of
 Docker Desktop has not) and, for micro-SIDs, Linux 6.1, for uA 6.6. Reverse-path filtering
 (`rp_filter`) must be off for the VRF devices, as in the VM image: a packet out of a SID
-arrives on the VRF's device.
+arrives on the VRF's device. Policies also need `CONFIG_NET_CLS_BPF` and `CONFIG_BPF_SYSCALL`.
 
 | Object | What for |
 |---|---|
 | Table 1000320, `ip -6 rule` 960 per domain interface | The SIDs (`seg6local` routes) |
 | Device `srv6` (`ip6tnl external`) | Encapsulation; VPN routes in the VRFs point at it |
+| Device `srv6pol` (dummy) with a tc program, and `ip sr tunsrc` | [Policies](segment-routing.md#policies-over-srv6); only while there are any. The source address of `ip sr tunsrc` is for binding SIDs |
 | nftables table `inet bgprouter_srv6` | The border |
 | `net.vrf.strict_mode=1` | One VRF per table, which End.DT4 and End.DT46 need. The value before is restored |
 | A route `unreachable` per locator, protocol `srv6` | A SID that does not exist is not looked for elsewhere |
@@ -332,7 +341,8 @@ arrives on the VRF's device.
 **VPP.** With `dataplane vpp`, the ports of the domain and those of VRFs with a locator are
 forwarded by the kernel; `show dataplane` gives the reason. VPP has SRv6 of its own, but no
 SID that serves both families of a VRF, and the VRFs' routes over SIDs would have to be in
-VPP as well.
+VPP as well. [Policies](segment-routing.md#policies-over-srv6) are the kernel's too, although VPP has an API for them: their traffic comes out of
+and goes into those ports.
 
 ## Design
 
@@ -342,8 +352,8 @@ passing the firewall's forward chain with its own addresses, and without a check
 MTU. A route through an `ip6tnl` in external mode with the SID as metadata is an ordinary
 route to an interface: the firewall sees the packet, the MTU of the device is checked, and
 the outer packet is routed in the default table. On the wire both are the same for one segment (H.Encaps.Red
-of RFC 8986: an IPv6 header and nothing else). The encoder for `seg6` with a segment list
-is there for SR policies.
+of RFC 8986: an IPv6 header and nothing else). Policies need a routing header,
+which such a tunnel cannot write; they have [a device and a program of their own](segment-routing.md#internals).
 
 **"Packet too big" for IPv6.** The kernel looks for the way back of this message in the table
 of the device the packet would have left by. `srv6` is in no VRF, so the message would be
@@ -385,7 +395,7 @@ demands; a locator that is in Locator LSAs alone gets a route by the rules of it
 **For later features.** `srv6State` ([srv6.go](../srv6.go)) has the locators, SIDs and
 structure of this router; IS-IS keeps those of the others per node (`isisSRv6Info`, `ospf6SRv6Node`). The
 topology itself is in the `srView` of [segment routing with MPLS](segment-routing.md#internals).
-SR policies and TI-LFA can build on them.
+[Policies](segment-routing.md#policies-over-srv6) use a short form of it (`srv6TopoNode`), and TI-LFA can build on it.
 
 **Beside segment routing with MPLS.** Both can run at once. IS-IS then announces both in the
 same TLVs: one Router Capability TLV, and the End.X SID beside the adjacency SID of a
@@ -398,14 +408,15 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 
 | Missing | Why |
 |---|---|
-| Locators of flexible algorithms in OSPFv3 | OSPFv3 has no flexible algorithms here; use IS-IS |
+| Locators of flexible algorithms in OSPFv3 with another implementation | [none was found](segment-routing.md#flexible-algorithms-in-ospfv3) that has them: tested between bgprouters |
 | OSPFv3 with another implementation of RFC 9513 | tested in one direction only: freeRtr announces locators with their End SID, and this router uses them, but freeRtr, FRR, BIRD and Holo do not read any. End.X SIDs are not tested with another implementation |
 | Global IPv4 and IPv6 unicast over SRv6 | The kernel's End.DT4 needs a VRF device: it cannot deliver into the default table. Put the Internet table in a VRF |
 | `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |
 | Flavors PSP, USP, USD | not announced, received ones are fine |
 | The DSCP and hop limit of the packet in the outer header | the outer DSCP is 0, the hop limit 64 |
 | Many SIDs of one router in a row in one packet | the Linux kernel handles them recursively and drops the packet at its limit (7 End SIDs before the last one pass on Linux 6.12); segments over several routers are not affected |
-| SR policies, TI-LFA | separate features |
+| TI-LFA | a separate feature |
+| End.B6.Encaps.Red, the micro-SID form of binding SIDs | the kernel has only End.B6.Encaps |
 | Fast reroute for locators of a flexible algorithm | repair paths would have to be computed per algorithm |
 | Leaking locator TLVs between IS-IS levels | the prefix is passed on, so VPNs work (for a flexible algorithm in the locator TLV); the End SIDs are seen in their own level only |
 | IS-IS and OSPFv3 in a VRF | locators are announced by the default instance |
@@ -421,6 +432,6 @@ lists, changes at run time and restarts, and tries to get into a VRF from outsid
 another VRF and across a transit router. `bash lab/srv6/vm.sh flex.sh` has two VRFs between
 the same routers, one on the shortest path and one on the path with the lowest delay, a
 border router between two levels, failures and the border. `bash lab/srv6/vm.sh ospf6.sh` is
-[OSPFv3](#ospfv3) in two areas with a router in between that knows no SRv6 (FRR). `bash lab/srv6/vm.sh evpn.sh` runs EVPN
+[OSPFv3](#ospfv3) in two areas with a router in between that knows no SRv6 (FRR). `bash lab/srv6/vm.sh policy.sh` has [policies](segment-routing.md#policies-over-srv6). `bash lab/srv6/vm.sh evpn.sh` runs EVPN
 between three PEs. `bash lab/vpp/verify.sh srv6`
 runs SRv6 on a router with VPP. See [operations.md](operations.md#srv6-lab).

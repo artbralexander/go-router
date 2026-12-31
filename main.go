@@ -21,7 +21,7 @@ import (
 )
 
 // version is raised by every merge into main (AGENTS.md, "Raise the version").
-var version = "0.10.0"
+var version = "0.11.0"
 
 type Router struct {
 	anchor bool       // only a mesh anchor (wg_anchor.go)
@@ -496,6 +496,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
 	r.te.attachRIB(r.mrib)
 	r.mrib.SetPolicies(r.sr.policyPaths) // srte.go
+	r.mrib.SetPolicies6(r.sr.policy6)    // srv6_policy.go
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	r.l2share.open1 = func() (l2Dataplane, error) { // VPP next to the kernel (vpp_l2_dp.go)
 		k, err := newL2Dataplane()

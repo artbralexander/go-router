@@ -254,11 +254,14 @@ func (r *srteRig) conf(text string) {
 
 // step is one round of SR.Run.
 func (r *srteRig) step() {
+	v6 := r.s.net6()
 	r.s.mu.Lock()
-	table, steer := r.s.runPolicies(r.s.res.Load().repaired(r.m.failures()))
+	table, steer := r.s.runPolicies(r.s.res.Load().repaired(r.m.failures()), v6)
+	want6 := r.s.pol.v6
 	free := r.s.pol.free
 	r.s.pol.free = nil
 	r.s.mu.Unlock()
+	r.s.srv6.Load().setPolicies(want6)
 	r.s.syncLFIB(table)
 	r.s.freeBindings(free)
 	r.s.dpw.flush()

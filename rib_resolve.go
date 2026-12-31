@@ -308,6 +308,11 @@ func (x *resolver) path(out *resolved, a netip.Addr, r *Route, pa PathNH, igp bo
 			}
 			return
 		}
+		if s, ok := x.m.steered6(r.Prefix, r, pa); ok && !igp && r.VNI == 0 {
+			out.used = append(out.used, sub.used...)
+			out.hops = append(out.hops, resHop{PathNH: s, bgp: true})
+			return
+		}
 		if bgp && (len(out.hops) == 0 || sub.metric < out.metric) {
 			out.metric = sub.metric // a BGP route's own metric is its MED
 		}
@@ -386,7 +391,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	policy := false // of a segment routing policy: several segment lists may start at one gateway
 	add := func(h PathNH, share float64) {
 		if i := slices.IndexFunc(out, func(x PathNH) bool {
-			return x.Addr == h.Addr && x.Ifindex == h.Ifindex && (!policy || slices.Equal(x.Labels, h.Labels))
+			return x.Addr == h.Addr && x.Ifindex == h.Ifindex && x.pol == h.pol && (!policy || slices.Equal(x.Labels, h.Labels))
 		}); i >= 0 {
 			shares[i] += share
 			mixed = true
@@ -411,6 +416,12 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 				add(PathNH{Addr: x.Addr, Ifindex: x.Ifindex, Labels: slices.Concat(x.Labels, h.Labels), Weight: h.Weight}, share)
 			}
 			policy = false
+			continue
+		}
+		if s, ok := m.steered6(p, r, h); rs.ok && ok && (first || vni == 0) {
+			direct, first = false, false
+			s.Weight = h.Weight
+			add(s, float64(max(h.Weight, 1)))
 			continue
 		}
 		switch {
@@ -466,6 +477,14 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 	if vni != 0 {
 		cp.Encap, cp.VNI = "vxlan", vni
 	}
+	if slices.ContainsFunc(out, func(h PathNH) bool { return h.pol != 0 }) { // srv6_policy.go
+		cp.Encap = "srv6"
+		for i, h := range out {
+			if h.pol != 0 && len(out) > 1 && p.Addr().Is6() {
+				out[i].Addr = srv6GW
+			}
+		}
+	}
 	if onlink {
 		cp.Onlink = true
 		for i, h := range out {
@@ -474,6 +493,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 			}
 		}
 	}
+	cp.SID, cp.pol = out[0].SID, out[0].pol
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Alt = out[0].Addr, out[0].Ifindex, out[0].Labels, out[0].Weight, nil
 	if len(out) > 1 {
 		cp.Alt = out[1:]

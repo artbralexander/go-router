@@ -31,6 +31,7 @@ const (
 	seg6IPTunnelSRH = 1
 
 	seg6LocalAction   = 1
+	seg6LocalSRH      = 2
 	seg6LocalNH4      = 4
 	seg6LocalNH6      = 5
 	seg6LocalOIF      = 7
@@ -47,14 +48,15 @@ const (
 	seg6LocalFlvNodeFn = 3
 	seg6FlvNextCSID    = 1 << 4
 
-	seg6ActEnd     = 1
-	seg6ActEndX    = 2
-	seg6ActEndDX2  = 4
-	seg6ActEndDX6  = 5
-	seg6ActEndDX4  = 6
-	seg6ActEndDT6  = 7
-	seg6ActEndDT4  = 8
-	seg6ActEndDT46 = 16
+	seg6ActEnd        = 1
+	seg6ActEndX       = 2
+	seg6ActEndDX2     = 4
+	seg6ActEndDX6     = 5
+	seg6ActEndDX4     = 6
+	seg6ActEndDT6     = 7
+	seg6ActEndDT4     = 8
+	seg6ActEndB6Encap = 10
+	seg6ActEndDT46    = 16
 )
 
 // Modes of the kernel's seg6 encapsulation.
@@ -74,11 +76,16 @@ type srv6Action struct {
 	OutIf    int        // End.DX2
 	// NEXT-CSID (micro-SIDs): the lengths of the block and of what this SID consumes
 	Block, NodeFn int
+	Lists         string // End.B6.Encaps: the segment lists of its policy (srv6ListsText)
+	SRH           string // End.B6.Encaps: the routing header it adds (a string, so that == works)
 }
 
 // seg6LocalEncap is the RTA_ENCAP payload of a local SID, with counters.
 func seg6LocalEncap(a srv6Action) []byte {
 	b := rtattr(nil, seg6LocalAction, nlU32(uint32(a.Action)))
+	if a.SRH != "" {
+		b = rtattr(b, seg6LocalSRH, []byte(a.SRH))
+	}
 	if a.VRFTable != 0 {
 		b = rtattr(b, seg6LocalVRFTable, nlU32(a.VRFTable))
 	}
@@ -123,6 +130,9 @@ func seg6LocalMsg(typ uint16, p netip.Prefix, table uint32, oif int, a srv6Actio
 	if typ == rtmDelRoute {
 		return b
 	}
+	if a.Lists != "" { // a policy's binding SID (srv6_policy.go)
+		return append(b, seg6B6Attrs(srv6ListsOf(a.Lists), oif)...)
+	}
 	b = rtattr(b, rtaOif, nlU32(uint32(oif)))
 	b = rtattr(b, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapSeg6Local))
 	return rtattr(b, rtaEncap|nlaFNested, seg6LocalEncap(a))
@@ -140,31 +150,43 @@ func srv6NeighMsg(typ uint16, a netip.Addr, table uint32, gw netip.Addr, oif int
 	return rtattr(b, rtaOif, nlU32(uint32(oif)))
 }
 
-// srv6EncapIP6 is the RTA_ENCAP payload that puts a packet in an IPv6 header to a SID.
-func srv6EncapIP6(src, sid netip.Addr) []byte {
-	b := rtattr(nil, lwtunnelIP6ID, make([]byte, 8))
+// srv6EncapIP6 is the RTA_ENCAP payload that puts a packet in an IPv6 header to a SID. For a
+// path through the device of the SRv6 policies pol is the tunnel ID, which its program
+// reads (srv6_policy_bpf.go), and the SID may be missing.
+func srv6EncapIP6(src, sid netip.Addr, pol uint32) []byte {
+	if !sid.IsValid() {
+		sid = netip.IPv6Unspecified()
+	}
+	if !src.IsValid() { // the program has the source address
+		src = netip.IPv6Unspecified()
+	}
+	b := rtattr(nil, lwtunnelIP6ID, binary.BigEndian.AppendUint64(nil, uint64(pol)))
 	b = rtattr(b, lwtunnelIP6Dst, sid.AsSlice())
 	b = rtattr(b, lwtunnelIP6Src, src.AsSlice())
 	return rtattr(b, lwtunnelIP6HopLimit, []byte{64})
 }
 
 // srv6EncapAttrs appends the encapsulation attributes of a route or of one of its paths.
-func srv6EncapAttrs(b []byte, src, sid netip.Addr) []byte {
+func srv6EncapAttrs(b []byte, src, sid netip.Addr, pol uint32) []byte {
 	b = rtattr(b, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapIP6))
-	return rtattr(b, rtaEncap|nlaFNested, srv6EncapIP6(src, sid))
+	return rtattr(b, rtaEncap|nlaFNested, srv6EncapIP6(src, sid, pol))
 }
 
 // seg6Encap is the RTA_ENCAP payload of the kernel's own encapsulation with a segment
 // list, segs in the order of travel (struct seg6_iptunnel_encap: the mode and the routing
 // header of RFC 8754, which holds the list backwards).
 func seg6Encap(mode int, segs []netip.Addr) []byte {
+	return rtattr(nil, seg6IPTunnelSRH, append(binary.NativeEndian.AppendUint32(nil, uint32(mode)), srhBytes(segs)...))
+}
+
+// srhBytes is a routing header with all of segs.
+func srhBytes(segs []netip.Addr) []byte {
 	n := len(segs)
-	b := binary.NativeEndian.AppendUint32(nil, uint32(mode))
-	b = append(b, 0, byte(2*n), 4, byte(n-1), byte(n-1), 0, 0, 0)
+	b := []byte{0, byte(2 * n), srhType, byte(n - 1), byte(n - 1), 0, 0, 0}
 	for i := n - 1; i >= 0; i-- {
 		b = append(b, segs[i].AsSlice()...)
 	}
-	return rtattr(nil, seg6IPTunnelSRH, b)
+	return b
 }
 
 // seg6Counters reads packets, bytes and errors from the route of a local SID.

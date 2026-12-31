@@ -101,6 +101,7 @@ type FirewallConfig struct {
 	nbarIfs map[string]string
 	nbar    bool
 	getvpn  bool // some of them for a GETVPN group (gkm_config.go)
+	srv6    bool // packets that got their headers for a policy may leave (srv6_policy.go)
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -126,6 +127,7 @@ func bindObjectGroups(c *Config) error {
 		f.qosIfs = qosNoOffload(c)
 		f.pbrSkips = pbrSkips(c)
 		f.cryptoMapIfs, f.getvpn = nil, c.IPsec.gkmActive()
+		f.srv6 = c.SRv6 != nil
 		if c.IPsec != nil {
 			for _, b := range c.IPsec.MapBindings {
 				f.cryptoMapIfs = append(f.cryptoMapIfs, b.Interface)
@@ -587,6 +589,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	fwStateRules(w)
 	if c.getvpn {
 		w("    %s", gkmForwardRule())
+	}
+	if c.srv6 {
+		w("    %s", srv6PolicyForwardRule)
 	}
 	for _, l := range synproxyRules(pol, opts) {
 		w("    %s", l)

@@ -37,6 +37,7 @@ type OSPF6Options struct {
 	SR                *SRIGPConfig      `json:"segment_routing,omitempty"`   // sr_ospf6.go
 	SRv6Locators      []string          `json:"srv6_locators,omitempty"`     // announced locators (srv6_ospf6.go)
 	ExtendedOnly      bool              `json:"extended_lsa_only,omitempty"` // ospf6_ext.go
+	FlexAlgoIGP                         // flexalgo_config.go
 }
 
 func (o OSPF6Options) under(a OSPF6Options) OSPF6Options {
@@ -48,6 +49,7 @@ func (o OSPF6Options) under(a OSPF6Options) OSPF6Options {
 	}
 	o.PrefixSuppression = o.PrefixSuppression || a.PrefixSuppression
 	o.ExtendedOnly = o.ExtendedOnly || a.ExtendedOnly
+	o.FlexAlgoIGP = o.FlexAlgoIGP.under(a.FlexAlgoIGP)
 	o.SRv6Locators = slices.Clone(o.SRv6Locators)
 	for _, n := range a.SRv6Locators {
 		o.SRv6Locators = appendUnique(o.SRv6Locators, n)

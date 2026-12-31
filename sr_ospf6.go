@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"encoding/binary"
-	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -20,6 +19,8 @@ type ospf6SR struct {
 	adjs  []srOwnAdj // as last published
 	read  *ospf6SRRead
 	locs  map[netip.Prefix]bool // SRv6 locators of others that this router routes to
+	fresh *ospf6SRRead          // read by the running SPF for flex, not used by srPublish yet
+	flex  *ospf6Flex            // flexalgo_ospf6.go; nil: no flexible algorithms
 }
 
 // ospf6SRRead is what the extended LSAs of the others say.
@@ -28,6 +29,13 @@ type ospf6SRRead struct {
 	pfx   map[netip.Prefix][]ospf6SRAdvert
 	links map[uint32][]ext6Link
 	maps  map[ospfSRScope][]srMapping
+
+	// flexalgo_ospf6.go: definitions, who takes part in what, SIDs and metrics
+	defs      map[ospfSRScope][]flexDef
+	algos     map[ospfSRScope][]uint8
+	flex      map[ospfSRKey]*ospfExtPrefix
+	propagate map[ospfSRKey]bool // the P-bit
+	asbrs     map[ospf6ASBR]map[uint8]uint32
 }
 
 type ospf6SRAdvert struct {
@@ -41,7 +49,9 @@ type ospf6SRAdvert struct {
 type ext6Link struct {
 	router6Link
 	SIDs []srAdjSID
-	SRv6 []isisSID // srv6_ospf6.go
+	SRv6 []isisSID  // srv6_ospf6.go
+	ASLA []flexASLA // flexalgo_ospf6.go
+	area uint32
 }
 
 const lsa6RangeID = 1 << 31 // link state IDs from here on: the mapping server's LSAs
@@ -53,9 +63,14 @@ func (o *OSPF6) srOn() *srParams {
 	return o.sr.current()
 }
 
+// srSays reports whether this router says anything about segment routing.
+func (o *OSPF6) srSays() bool {
+	return o.srOn() != nil || len(o.srv6Locators()) > 0 || o.flexOn() != nil
+}
+
 // srLSA reports whether srOriginate looks after our LSA with key k.
 func (o *OSPF6) srLSA(k lsa6Key) bool {
-	if o.srOn() == nil && len(o.srv6Locators()) == 0 {
+	if !o.srSays() {
 		return false
 	}
 	return k.Type == lsa6RI || k.Type == lsa6Locator || k.Type == lsa6LocatorAS || lsa6Extended(k.Type) && (!o.cfg.ExtendedOnly || k.Type == lsa6EIntraPfx && k.ID >= lsa6RangeID)
@@ -193,13 +208,21 @@ func (o *OSPF6) srSubs(k lsa6Key, body []byte) e6Subs {
 			if ps != nil {
 				out = o.srLinkSIDs(k.Scope, l)
 			}
-			return append(out, o.srv6LinkSIDs(k.Scope, l)...)
+			out = append(out, o.srv6LinkSIDs(k.Scope, l)...)
+			return append(out, o.flexLinkAttrs(k.Scope, l)...)
 		}}
 	}
-	if ps == nil {
+	if k.Type == lsa6InterRtr {
+		return e6Subs{rtr: o.flexASBRSubs(k.Scope)}
+	}
+	flex := o.flexPrefixSubs(ps, k, body) // flexalgo_ospf6.go
+	if ps == nil && flex == nil {
 		return e6Subs{}
 	}
-	own := o.srOwn(ps)
+	var own map[netip.Prefix]ospfOwnSID
+	if ps != nil {
+		own = o.srOwn(ps)
+	}
 	// a border router passes on the SIDs of the prefixes it summarises; the penultimate
 	// router must not pop them unless the prefix is its own (RFC 8666 section 6)
 	passOn := func(p netip.Prefix) (srPrefixSID, bool) {
@@ -219,6 +242,9 @@ func (o *OSPF6) srSubs(k lsa6Key, body []byte) e6Subs {
 		return sid, true
 	}
 	pick := func(p netip.Prefix) (srPrefixSID, bool) {
+		if ps == nil {
+			return srPrefixSID{}, false
+		}
 		switch k.Type {
 		case lsa6IntraPfx:
 			return own[p].sid, own[p].ok
@@ -236,18 +262,26 @@ func (o *OSPF6) srSubs(k lsa6Key, body []byte) e6Subs {
 		return srPrefixSID{}, false
 	}
 	return e6Subs{pfx: func(p netip.Prefix) (uint8, []byte) {
+		var opts uint8
+		var subs []byte
 		sid, ok := pick(p)
-		if !ok {
+		if ok {
+			subs = ospf6PrefixSID(sid)
+		}
+		if flex != nil {
+			more, node := flex(p)
+			subs, sid.Node = append(subs, more...), sid.Node || node
+		}
+		if len(subs) == 0 {
 			return 0, nil
 		}
-		var opts uint8
 		if sid.Node && p.IsSingleIP() {
 			opts |= ospf6PfxN
 		}
 		if _, mine := own[p]; mine && p.IsSingleIP() {
 			opts |= ospf6PfxLA
 		}
-		return opts, ospf6PrefixSID(sid)
+		return opts, subs
 	}}
 }
 
@@ -287,22 +321,22 @@ func (o *OSPF6) srLinkSIDs(area uint32, l router6Link) (out []byte) {
 
 // srOriginate brings the LSAs with our SIDs up to date, for both data planes.
 func (o *OSPF6) srOriginate() {
-	ps, v6 := o.srOn(), len(o.srv6Locators()) > 0
-	if ps == nil && !v6 {
+	if !o.srSays() {
 		return // originateAll flushes them
 	}
+	ps, flex := o.srOn(), o.srs.flex
 	want := map[lsa6Key][]byte{}
-	info := ospfSRInfo{Algos: []uint8{0}}
+	info := ospfSRInfo{}
 	if ps != nil {
 		info.SRGB = []SRBlock{ps.Global}
 		if ps.HasLocal {
 			info.SRLB = []SRBlock{ps.Local}
 		}
 	}
-	if v6 { // srv6_ospf6.go
-		info.SRv6, info.MSD = true, map[uint8]int{msdSRv6MaxSL: srv6MSD, msdSRv6MaxEndD: srv6MSD}
-		o.srv6LSAs(want)
+	if o.flexOn() != nil {
+		info.Defs = o.cfg.definitions()
 	}
+	o.srv6LSAs(want) // srv6_ospf6.go
 	var mapping []srMapping
 	if ps != nil && o.cfg.SR.AdvertiseMap {
 		for _, m := range ps.Mapping {
@@ -318,6 +352,10 @@ func (o *OSPF6) srOriginate() {
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue
+		}
+		info.Algos = append([]uint8{0}, flex.area(id).active()...)
+		if info.SRv6, info.MSD = len(o.srv6Announced(id)) > 0, nil; info.SRv6 {
+			info.MSD = map[uint8]int{msdSRv6MaxSL: srv6MSD, msdSRv6MaxEndD: srv6MSD}
 		}
 		want[lsa6Key{lsa6RI, 0, o.rid, id}] = encodeOSPFRI(info)
 		for n, m := range mapping {
@@ -383,10 +421,11 @@ func (o *OSPF6) srAdjs() ([]srOwnAdj, map[srAdjKey]bool) {
 // LSA are only read for their SIDs: whether they can be reached is said by the others.
 func (o *OSPF6) srReadLSDB() *ospf6SRRead {
 	rd := &ospf6SRRead{info: map[uint32]*ospfSRInfo{}, pfx: map[netip.Prefix][]ospf6SRAdvert{}, links: map[uint32][]ext6Link{},
-		maps: map[ospfSRScope][]srMapping{}}
+		maps: map[ospfSRScope][]srMapping{}, defs: map[ospfSRScope][]flexDef{}, algos: map[ospfSRScope][]uint8{},
+		flex: map[ospfSRKey]*ospfExtPrefix{}, propagate: map[ospfSRKey]bool{}, asbrs: map[ospf6ASBR]map[uint8]uint32{}}
 	var keys []lsa6Key
 	for k, l := range o.lsdb {
-		if k.Adv != o.rid && l.Age() < ospf6MaxLSAAge && (k.Type == lsa6RI || lsa6Extended(k.Type)) {
+		if k.Adv != o.rid && l.Age() < ospf6MaxLSAAge && (k.Type == lsa6RI || k.Type == lsa6RIAS || lsa6Extended(k.Type)) {
 			keys = append(keys, k)
 		}
 	}
@@ -395,10 +434,25 @@ func (o *OSPF6) srReadLSDB() *ospf6SRRead {
 		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Adv, b.Adv), cmp.Compare(a.ID, b.ID))
 	})
 	for _, k := range keys {
-		sc := ospfSRScope{area: k.Scope, as: k.Type == lsa6EExternal, adv: k.Adv}
+		sc := ospfSRScope{area: k.Scope, as: k.Type == lsa6EExternal || k.Type == lsa6RIAS, adv: k.Adv}
 		b := o.lsdb[k].body()
-		if k.Type == lsa6RI {
-			if i, err := decodeOSPFRI(b); err == nil && (i.Algos != nil || i.SRGB != nil) && rd.info[k.Adv] == nil {
+		if k.Type == lsa6RI || k.Type == lsa6RIAS {
+			i, err := decodeOSPFRI(b)
+			if err != nil {
+				continue
+			}
+			for _, d := range i.Defs { // the first one counts (RFC 9350 section 5.2)
+				if !slices.ContainsFunc(rd.defs[sc], func(x flexDef) bool { return x.Algo == d.Algo }) {
+					rd.defs[sc] = append(rd.defs[sc], d)
+				}
+			}
+			if k.Type == lsa6RIAS { // the rest is for an area (RFC 8665 section 3)
+				continue
+			}
+			if rd.algos[sc] == nil {
+				rd.algos[sc] = i.Algos
+			}
+			if (i.Algos != nil || i.SRGB != nil) && rd.info[k.Adv] == nil {
 				rd.info[k.Adv] = &i
 			}
 			continue
@@ -411,7 +465,12 @@ func (o *OSPF6) srReadLSDB() *ospf6SRRead {
 			switch {
 			case k.Type == lsa6ERouter && t.t == e6RouterLink:
 				if l, ok := decodeE6Link(t.v); ok {
+					l.area = k.Scope
 					rd.links[k.Adv] = append(rd.links[k.Adv], l)
+				}
+			case k.Type == lsa6EInterRtr && t.t == e6InterRtr:
+				if rid, ms, ok := decodeE6ASBR(t.v); ok && rd.asbrs[ospf6ASBR{k.Scope, k.Adv, rid}] == nil {
+					rd.asbrs[ospf6ASBR{k.Scope, k.Adv, rid}] = ms
 				}
 			case t.t == e6PrefixRange && k.Type != lsa6ERouter:
 				if m, ok := decodeOSPF6Range(t.v); ok && m.Prefix.Addr().Is4() == o.v4 {
@@ -424,6 +483,7 @@ func (o *OSPF6) srReadLSDB() *ospf6SRRead {
 				if !ok || !fam {
 					continue
 				}
+				rd.flexRead(sc, k.Type, p, &e)
 				var sids []srPrefixSID
 				for _, s := range e.Subs {
 					if s.t == e6SubPrefixSID {
@@ -462,6 +522,11 @@ func decodeE6Link(v []byte) (l ext6Link, ok bool) {
 				x.Neighbor = u32ToAddr(l.NbrRouterID).String()
 			}
 			l.SRv6 = append(l.SRv6, x)
+		}
+		if s.t == e6SubASLA {
+			if a, is := decodeOSPFASLA(s.v); is { // the same in both versions
+				l.ASLA = append(l.ASLA, a)
+			}
 		}
 	}
 	return l, ok
@@ -520,14 +585,17 @@ func (o *OSPF6) srPublish() {
 		o.sr.publish(o.name(), nil, nil)
 		return
 	}
-	rd := o.srReadLSDB()
+	rd := o.srs.fresh
+	if o.srs.fresh = nil; rd == nil {
+		rd = o.srReadLSDB()
+	}
 	o.srs.read, o.srs.dirty = rd, true // what a border router passes on may change
 	self := u32ToAddr(o.rid).String()
 	v := &srView{Proto: "ospf6", Distance: o.cfg.routeDistance(true, false), Self: self, Nodes: map[string]*srNode{},
 		NbrNode: map[netip.Addr]string{}, Prefixes: map[netip.Prefix]*srPrefix{}}
 	reach := map[ospfSRScope]bool{}
 	attached := map[netip.Prefix][]string{} // who has a prefix on an interface
-	netName := func(k vkey6) string { return fmt.Sprintf("net %s %d", u32ToAddr(k.rid), k.id) }
+	netName := o.netName
 	for _, a := range o.areaList() {
 		if len(a.ifaces) == 0 || a.tree == nil {
 			continue
@@ -555,7 +623,7 @@ func (o *OSPF6) srPublish() {
 					n.SR, n.SRGB, n.SRLB, n.Algos = len(i.SRGB) > 0, i.SRGB, i.SRLB, i.Algos
 				}
 				if k.rid == o.rid {
-					n.SR, n.SRGB, n.Algos = true, []SRBlock{ps.Global}, []uint8{0}
+					n.SR, n.SRGB, n.Algos = true, []SRBlock{ps.Global}, append([]uint8{0}, o.srs.flex.area(a.id).active()...)
 					if ps.HasLocal {
 						n.SRLB = []SRBlock{ps.Local}
 					}
@@ -677,6 +745,7 @@ func (o *OSPF6) srPublish() {
 	}
 	adjs, keys := o.srAdjs()
 	v.Adjs, o.srs.adjs = adjs, adjs
+	o.flexView(v) // flexalgo_ospf6.go
 	o.sr.publish(o.name(), v, keys)
 }
 

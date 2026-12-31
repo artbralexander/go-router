@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 	"unsafe"
@@ -34,15 +36,17 @@ func (k *srv6Kernel) PathMTU(to []netip.Prefix) int {
 }
 
 type srv6BigPort struct {
-	index, dev, mtu int
-	in, out         *sockFD
+	index   int
+	devs    map[int]int
+	in, out *sockFD
+	looks   tokens // route lookups
 }
 
 func (p *srv6BigPort) close() { p.in.Close(); p.out.Close() }
 
-// TooBig answers IPv6 packets on the ports that are routed to the device dev and larger
-// than mtu. Calling it again replaces what was asked for before.
-func (k *srv6Kernel) TooBig(ports []string, dev, mtu int) error {
+// TooBig answers IPv6 packets on the ports that are routed to one of the devices and larger
+// than its MTU. Calling it again replaces what was asked for before.
+func (k *srv6Kernel) TooBig(ports []string, devs map[int]int) error {
 	want := map[string]int{}
 	for _, n := range ports {
 		if i, err := net.InterfaceByName(n); err == nil {
@@ -50,7 +54,7 @@ func (k *srv6Kernel) TooBig(ports []string, dev, mtu int) error {
 		}
 	}
 	for n, p := range k.big {
-		if want[n] != p.index || p.dev != dev || p.mtu != mtu {
+		if want[n] != p.index || !maps.Equal(p.devs, devs) {
 			p.close()
 			delete(k.big, n)
 		}
@@ -60,7 +64,7 @@ func (k *srv6Kernel) TooBig(ports []string, dev, mtu int) error {
 		if k.big[n] != nil {
 			continue
 		}
-		p, err := openSRv6BigPort(n, idx, dev, mtu)
+		p, err := openSRv6BigPort(n, idx, devs)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", n, err))
 			continue
@@ -74,7 +78,7 @@ func (k *srv6Kernel) TooBig(ports []string, dev, mtu int) error {
 	return errors.Join(errs...)
 }
 
-func openSRv6BigPort(name string, index, dev, mtu int) (*srv6BigPort, error) {
+func openSRv6BigPort(name string, index int, devs map[int]int) (*srv6BigPort, error) {
 	// protocol 0: nothing arrives before the filter is there and bind names the protocol
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -85,7 +89,7 @@ func openSRv6BigPort(name string, index, dev, mtu int) (*srv6BigPort, error) {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	var filter []syscall.SockFilter
-	for _, f := range srv6BigFilter(mtu) {
+	for _, f := range srv6BigFilter(slices.Min(slices.Collect(maps.Values(devs)))) {
 		filter = append(filter, syscall.SockFilter{Code: uint16(f[0]), Jt: uint8(f[1]), Jf: uint8(f[2]), K: f[3]})
 	}
 	prog := syscall.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
@@ -111,7 +115,7 @@ func openSRv6BigPort(name string, index, dev, mtu int) (*srv6BigPort, error) {
 		syscall.Close(out)
 		return fail("icmpv6 socket", err)
 	}
-	p := &srv6BigPort{index: index, dev: dev, mtu: mtu}
+	p := &srv6BigPort{index: index, devs: devs, looks: tokens{n: srv6TooBigLooks}}
 	if p.in, err = newSockFD(fd); err != nil {
 		syscall.Close(out)
 		return nil, err
@@ -166,16 +170,32 @@ func (p *srv6BigPort) answer(nl *nlSock, limit *tokens, b []byte, ll *syscall.So
 		}
 		b = b[14:]
 	}
-	src, dst, msg := srv6TooBig(b, gso, p.mtu)
-	if msg == nil || !limit.take(time.Now()) {
+	least := slices.Min(slices.Collect(maps.Values(p.devs)))
+	src, dst, msg := srv6TooBig(b, gso, least)
+	if msg == nil {
 		return
 	}
-	// only what the VRF routes into SRv6
+	// only what the VRF routes into SRv6; large packets to anywhere else come here too, and
+	// must not keep the kernel busy
+	if !p.looks.take(time.Now()) {
+		return
+	}
 	r, err := nl.query(syscall.RTM_GETROUTE, routeGetMsg(routeGetReq{Dst: dst, Src: src, IIF: p.index}))
 	if err != nil || len(r) < 12 {
 		return
 	}
-	if v := parseAttrs(r[12:])[rtaOIFAttr]; len(v) != 4 || int(binary.NativeEndian.Uint32(v)) != p.dev {
+	v := parseAttrs(r[12:])[rtaOIFAttr]
+	if len(v) != 4 {
+		return
+	}
+	mtu, ours := p.devs[int(binary.NativeEndian.Uint32(v))]
+	if !ours {
+		return
+	}
+	if mtu != least {
+		src, _, msg = srv6TooBig(b, gso, mtu)
+	}
+	if msg == nil || !limit.take(time.Now()) {
 		return
 	}
 	_ = p.out.sendto(msg, &syscall.SockaddrInet6{Addr: src.As16()})

@@ -436,14 +436,47 @@ func (s *ISIS) srv6Learn(lv *isisLevel, nodes map[isisNode]*isisNodeInfo) {
 			}
 		}
 	}
-	lv.srv6Nets = nets
+	lv.srv6Nets, lv.srv6Topo = nets, s.srv6Topology(nodes)
 	all := map[netip.Prefix]bool{}
+	var topo []srv6TopoNode
 	for _, o := range s.lv {
 		if o != nil {
 			maps.Copy(all, o.srv6Nets)
+			topo = append(topo, o.srv6Topo...)
 		}
 	}
 	n.setRemote("isis", slices.Collect(maps.Keys(all)))
+	n.setTopology("isis", topo)
+}
+
+// srv6Topology is what policies need to know of the other routers of a level (srte_srv6.go).
+func (s *ISIS) srv6Topology(nodes map[isisNode]*isisNodeInfo) (out []srv6TopoNode) {
+	for id, ni := range nodes {
+		if id.sys() == s.sys || id[6] != 0 || ni.srv6.empty() {
+			continue
+		}
+		x := srv6TopoNode{ID: s.name(id.sys()), Hosts: map[netip.Addr]uint32{}}
+		for _, ps := range []map[netip.Prefix]reachInfo{ni.prefixes, ni.mt.prefixes} {
+			for p, r := range ps {
+				if p.IsSingleIP() && !r.down { // else a router of the other level has it
+					x.Hosts[p.Addr()] = r.metric
+				}
+			}
+		}
+		for _, l := range ni.srv6.usable() {
+			t := srv6TopoLoc{Prefix: l.Prefix, Algo: l.Algo}
+			if len(l.SIDs) > 0 {
+				t.End = srv6TopoSID{l.SIDs[0].SID, l.SIDs[0].Behavior}
+			}
+			x.Locs = append(x.Locs, t)
+		}
+		for _, a := range ni.srv6.Adj {
+			x.Adj = append(x.Adj, srv6TopoSID{a.SID, a.Behavior})
+		}
+		out = append(out, x)
+	}
+	slices.SortFunc(out, func(a, b srv6TopoNode) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
 
 // srv6Changed: the runtime has other SIDs or locators now.
@@ -460,6 +493,7 @@ func (s *ISIS) srv6Drop() {
 	n := s.srv6Node()
 	n.setAdjacencies("isis", nil, nil)
 	n.setRemote("isis", nil)
+	n.dropTopology("isis")
 }
 
 // ---------------------------------------------------------------- show

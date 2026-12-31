@@ -27,6 +27,8 @@ type SRv6Status struct {
 	Border       []netip.Prefix      `json:"border"`
 	Problems     []string            `json:"problems,omitempty"`
 	AllocatorMax int                 `json:"remembered_sids"`
+	Policies     int                 `json:"policies"`             // in the kernel (srv6_policy.go)
+	PolicyMTU    int                 `json:"policy_mtu,omitempty"` // of the packets inside
 }
 
 // SRv6IfaceStatus is an interface of the SR domain.
@@ -60,6 +62,7 @@ func (s *srv6Node) status() SRv6Status {
 	out.SIDs = append(out.SIDs, st.SIDs...)
 	out.Border = append(out.Border, st.Border...)
 	out.AllocatorMax = s.alloc.count()
+	out.Policies, out.PolicyMTU = len(st.Policies), st.PolicyMTU
 	s.mu.Lock()
 	domain := slices.Clone(s.want.Domain)
 	s.mu.Unlock()
@@ -95,6 +98,9 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 		st := r.srv6.Load().status()
 		if r.isis != nil && st.Enabled {
 			st.Problems = append(slices.Clone(st.Problems), r.isis.srv6LocatorProblems()...) // srv6_flex.go
+		}
+		if r.ospf6 != nil && st.Enabled {
+			st.Problems = append(slices.Clone(st.Problems), r.ospf6.srv6LocatorProblems()...) // flexalgo_ospf6.go
 		}
 		reply(w, st)
 	})
@@ -182,6 +188,8 @@ func (c *cliCtx) showSRv6SIDs() error {
 		switch {
 		case s.VRF != "":
 			ctx = "vrf " + s.VRF
+		case s.Policy != "":
+			ctx = "policy " + s.Policy
 		case strings.HasPrefix(s.Owner, "evi:"): // the interface is a device of the EVPN dataplane
 			ctx = "evi " + strings.Split(s.Owner, ":")[1]
 		case s.Iface != "":
@@ -211,6 +219,9 @@ func (c *cliCtx) showSRv6Manager() error {
 		fmt.Fprintf(c.out, " (a link further away carries %d only)", st.PathMTU)
 	}
 	fmt.Fprintln(c.out)
+	if st.Policies > 0 {
+		fmt.Fprintf(c.out, "Policies: %d, MTU of the packets inside: %d\n", st.Policies, st.PolicyMTU)
+	}
 	fmt.Fprintf(c.out, "Locators: %d, SIDs: %d (%d functions remembered)\n", len(st.Locators), len(st.SIDs), st.AllocatorMax)
 	fmt.Fprintln(c.out, "Interfaces of the SR domain:")
 	for _, i := range st.Interfaces {

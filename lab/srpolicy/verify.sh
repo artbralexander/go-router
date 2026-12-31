@@ -34,9 +34,21 @@ section receive "what the controller sends" && {
 	check "its binding SID" says "Binding SID: 15100" policy r1 "$G"
 	check "both segment lists with their weights" bash -c "docker exec srp-r1 bgprouter api /api/segment-routing/policies | tr -d ' \n' | grep -qE '\"weight\":3.*\"weight\":1'"
 	wait_for 30 "NO_ADVERTISE without a target: r1 uses it" says "Status: up" policy r1 "Color: 30 End-point: 10.89.100.4"
-	check "a segment that is no label: down, and says why" says "segment type 13 is not supported" policy r1 "Color: 40 End-point: 10.89.100.4"
+	check "an SRv6 SID that nothing leads to: down, and says why" says "2001:db8::1, is not reachable" policy r1 "Color: 40 End-point: 10.89.100.4"
 	check "r2's policy is not used here" lacks "Color: 20" go r1 "show segment-routing traffic-eng policy all"
 	wait_for 30 "the policy with an IPv6 end point is there" says "End-point: 2001:db8:100::4" go r1 "show segment-routing traffic-eng policy all"
+}
+S="Color: 60 End-point: 2001:db8:100::4"
+section srv6 "policies whose segments are SRv6 SIDs (type B)" && {
+	wait_for 30 "r1: up" says "Status: up" policy r1 "$S"
+	check "over SRv6" says "Data plane: SRv6" policy r1 "$S"
+	check "with its lists" says "SIDs: 2001:db8:a4:1::, 2001:db8:a4:77::" policy r1 "$S"
+	wait_for 20 "its binding SID" says "Binding SID: 2001:db8:a2:9::" policy r1 "$S"
+	check "which is in the kernel, with both lists" bash -c "docker exec srp-r1 ip -6 route show table 1000320 | tr '\n' ' ' | grep -q '2001:db8:a2:9::.*End.B6.Encaps.*2001:db8:a4:77::.*2001:db8:a4:78::'"
+	check "labels and SIDs in one list: not used" says "mixes labels and SRv6 SIDs" policy r1 "Color: 61 End-point: 2001:db8:100::4"
+	check "a segment of type C: not used" says "segment type 3 is not supported" policy r1 "Color: 62 End-point: 10.89.100.4"
+	wait_for 30 "the reader gets it as ExaBGP sent it, behavior and structure included" says '"srv6-binding-sid": "2001:db8:a2:9::".*"type": "B", "sid": "2001:db8:a4:1::".*32.*16.*16.*"sid": "2001:db8:a4:77::".*"color": 60' got reader
+	check "the ones r1 cannot use too" bash -c "docker exec srp-reader cat /tmp/received | grep '\"color\": 61' >/dev/null && docker exec srp-reader cat /tmp/received | grep -q '\"color\": 62'"
 }
 section steer "routes with a colour" && {
 	wait_for 30 "colour 10 takes the policy" says "Color 10, segment routing policy bgp_c_10_ep_10.89.100.4$" go r1 "show ip route 198.51.100.0"
@@ -51,7 +63,7 @@ section reflect "what r1 passes on" && {
 	wait_for 30 "ExaBGP reads the policy as it sent it" says '"extended-community".*target:10.89.0.2:0.*"preference": 200, "binding-sid": \{"type": "mpls", "label": 15100\}.*"weight": 3, "segments": \[\{"type": "A", "label": 16004.*"weight": 1, "segments": \[\{"type": "A", "label": 16002.*"distinguisher": 1, "color": 10, "endpoint": "10.89.100.4"' got reader
 	check "with the names" says 'gold-main' got reader
 	check "with the priority and the Explicit NULL policy, which r1 does not use" says '"color": 20' got reader
-	check "the segment type r1 cannot use too" says '"color": 40' got reader
+	check "the policy r1 cannot use too" says '"color": 40' got reader
 	check "the IPv6 policy" says 'ipv6 sr-policy.*2001:db8:100::4' got reader
 	check "but not the one with NO_ADVERTISE" lacks '"color": 30' got reader
 	wait_for 30 "another AS gets the routes" says '198.51.100.0/24' got outside

@@ -10,6 +10,7 @@ package main
 //	srv6_linux.go  the kernel
 //	srv6_bgp.go    BGP services over SRv6 (RFC 9252)
 //	srv6_vrf.go    VPN routes through SIDs in the VRFs
+//	srv6_policy.go policies (RFC 9256); srte_srv6.go chooses their paths
 //	srv6_isis.go   IS-IS extensions (RFC 9352)
 //	cli_srv6.go    show commands and the API
 //

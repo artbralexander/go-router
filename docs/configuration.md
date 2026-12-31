@@ -2239,7 +2239,7 @@ the defaults: [segment-routing.md](segment-routing.md#bgp-prefix-sids).
 #### Segment routing policies
 
 ```
-segment-routing traffic-eng                       ! needs segment-routing mpls to run
+segment-routing traffic-eng                       ! needs segment-routing mpls, or srv6 for lists of SIDs
  segment-list name VIA-P2
   index 10 mpls label 16003                       ! a prefix, adjacency or binding SID
   index 20 mpls adjacency 198.51.100.9            ! or the link to the neighbor with this address
@@ -2267,8 +2267,34 @@ router bgp 65000
   neighbor 192.0.2.99 activate
 ```
 
-A segment list has at most 12 segments; two policies cannot share a colour and end point, or a
-binding SID. A policy that cannot work (an unknown list, no valid path) loads and is shown as
+Over [SRv6](segment-routing.md#policies-over-srv6) the segments are SIDs, and the policy needs `segment-routing srv6`:
+
+```
+segment-routing traffic-eng
+ segment-list name VIA-P2-V6
+  no topology-check                               ! trust SIDs outside of the locators that are known; default: check
+  index 10 srv6 sid 2001:db8:a2:1::               ! no labels in the same list
+ policy TO-PE2-V6
+  color 20 end-point ipv6 2001:db8:ffff::4
+  binding-sid srv6 2001:db8:a1:9::                ! default: none
+  candidate-paths
+   preference 100
+    explicit segment-list VIA-P2-V6
+ policy LOW-DELAY
+  color 30 end-point ipv6 2001:db8:ffff::4
+  srv6                                            ! nothing else says that it is one of SRv6
+   locator MAIN binding-sid dynamic               ! a binding SID that the router chooses
+  candidate-paths
+   preference 100
+    constraints
+     segments
+      algorithm 128                               ! the End SID in a locator of the algorithm
+    dynamic
+```
+
+A segment list has at most 12 segments (10 SIDs); two policies cannot share a colour and end point, or a
+binding SID. In JSON the SRv6 parts are `sid` of a segment, `no_topology_check` of a list, and `srv6` and
+`binding_sid_srv6` of a policy. A policy that cannot work (an unknown list, no valid path) loads and is shown as
 down with the reason, and its traffic takes the IGP's path. In JSON:
 `segment_routing.traffic_eng`, `extcommunity_color` in a route-map's `set`, and
 `ipv4-sr-policy` and `ipv6-sr-policy` in a neighbor's `families`. See
@@ -2283,7 +2309,7 @@ segment-routing mpls
    192.0.2.1/32 index 801 range 1
   exit-address-family
 !
-router isis                                       ! or router ospf N
+router isis                                       ! or router ospf N, ipv6 router ospf N, router ospfv3 N
  affinity-map RED bit-position 0
  flex-algo 128                                    ! take part
   advertise-definition                            ! and say what the algorithm is
@@ -2307,9 +2333,28 @@ performance-measurement                           ! link delays, typed by hand
    advertise-delay 1500                           ! microseconds
 ```
 
-A block that is not complete is not used, and `show isis flex-algo` or
-`show ip ospf flex-algo` says why. In JSON: `flex_algo` and `affinity_map` under `isis` and
-`ospf`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
+OSPFv3 has the same commands, and on interfaces those of its two spellings:
+
+```
+ipv6 router ospf 1                                ! or router ospfv3 1, or its address-family
+ affinity-map RED bit-position 0
+ flex-algo 128
+  advertise-definition
+  metric-type te-metric
+!
+interface Ethernet1
+ ipv6 ospf affinity flex-algo                     ! or ospfv3 [N [ipv4|ipv6]] affinity flex-algo
+  name RED
+ ipv6 ospf te-metric flex-algo 10                 ! or ospfv3 [N [ipv4|ipv6]] te-metric flex-algo 10
+```
+
+Under `router ospfv3 N` both address families have the algorithms and the map; an
+`address-family` that names an algorithm or an affinity itself has its own instead. An address
+family of a VRF ignores those of the process, and refuses its own.
+
+A block that is not complete is not used, and `show isis flex-algo`, `show ip ospf flex-algo`
+or `show ipv6 ospf flex-algo` says why. In JSON: `flex_algo` and `affinity_map` under `isis`,
+`ospf` and `ospf6`; `flex_algo_affinity` and `flex_algo_te_metric` on their interfaces;
 `performance_measurement`, `srlg`, and `flex_algo` in the address families of
 `segment_routing.mpls`. See [segment-routing.md](segment-routing.md#flexible-algorithms).
 
@@ -2497,8 +2542,8 @@ router bgp 65000
   accepted there only, and dropped at every other interface.
 - A locator that is named before it is defined is no error; `show segment-routing srv6
   manager` lists it as a problem.
-- A locator with `algorithm N` (JSON: `algorithm`) is announced only while `router isis` takes part in the
-  [flexible algorithm](srv6.md#flexible-algorithms).
+- A locator with `algorithm N` (JSON: `algorithm`) is announced only while the IGP that announces it
+  takes part in the [flexible algorithm](srv6.md#flexible-algorithms).
 - Two locators may not overlap, and the encapsulation source may not be inside a micro-SID
   locator.
 - A VRF whose locator is missing, or whose SID is not in the kernel, is announced with its

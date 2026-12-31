@@ -66,6 +66,7 @@ type Route struct {
 	Backup *Route `json:"backup,omitempty"`
 	from   *Peer
 	end    string // see PathNH.end
+	pol    uint32 // see PathNH.pol
 	repair bool   // an IGP route under fast-reroute: paths over a failed link or neighbor are left out (igp_lfa.go)
 
 	via     []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
@@ -90,11 +91,14 @@ type PathNH struct {
 	// end: Labels are the segments of a TI-LFA repair, which lead to this router. The
 	// label it expects for the prefix goes under them when the path is used (repairLabels).
 	end string
+	// pol is the SRv6 policy the packets take, as its device knows it (srv6PolKey): the path
+	// is over that device, and SID, if there is one, comes last in the segment list.
+	pol uint32
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, SID: r.SID, Color: r.Color, from: r.from, end: r.end}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight, SID: r.SID, Color: r.Color, from: r.from, end: r.end, pol: r.pol}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -118,10 +122,10 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom && r.Color == o.Color &&
-		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && r.SID == o.SID && r.SIDSrc == o.SIDSrc && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && r.shared == o.shared && r.overlay == o.overlay && r.SID == o.SID && r.pol == o.pol && r.SIDSrc == o.SIDSrc && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		r.from == o.from && r.end == o.end && r.repair == o.repair && (r.Backup == nil) == (o.Backup == nil) && (r.Backup == nil || r.Backup.same(o.Backup)) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.SID == b.SID && a.Color == b.Color && a.from == b.from && a.end == b.end
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight && a.SID == b.SID && a.Color == b.Color && a.from == b.from && a.end == b.end && a.pol == b.pol
 		})
 }
 
@@ -165,10 +169,12 @@ type MainRIB struct {
 	// way to the prefixes with a candidate that needed it, so they are selected
 	// again when the route to it changes; resCache memoizes resolutions per
 	// generation; watch is the sorted set of the addresses in either.
-	deps     map[netip.Addr]map[netip.Prefix]struct{}
-	resGen   uint64
-	resCache map[resKey]*resolved
-	watch    []netip.Addr
+	deps map[netip.Addr]map[netip.Prefix]struct{}
+	// policies6 finds the segment routing policy over SRv6 for a route to p (srte_rib.go)
+	policies6 func(p netip.Prefix, color uint32, end netip.Addr) (PathNH, bool)
+	resGen    uint64
+	resCache  map[resKey]*resolved
+	watch     []netip.Addr
 
 	// failed holds the prefixes whose selected route the kernel refused; they are
 	// tried again by RetryFailed (see fibwatch.go). quietFIB mutes the log there.
@@ -194,7 +200,7 @@ type MainRIB struct {
 	gone     atomic.Pointer[failedPaths]
 	onFail   func()
 	reach    func(pe netip.Addr, mpls bool) bool
-	reachSID func(sid netip.Addr) bool // srv6_vrf.go
+	reachSID func(h PathNH) bool // srv6_vrf.go
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu

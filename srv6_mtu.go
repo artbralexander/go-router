@@ -22,7 +22,8 @@ const (
 
 	ip6MinMTU = 1280
 
-	srv6TooBigRate = 100 // messages per second and port
+	srv6TooBigRate  = 100  // messages per second and port
+	srv6TooBigLooks = 2000 // route lookups for them
 )
 
 // parseSRv6PMTU reads "ip -6 route show cache": the smallest path MTU toward one of the

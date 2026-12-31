@@ -52,16 +52,18 @@ func (n srteNode) String() string {
 	return fmt.Sprintf("%d:%s", n.AS, n.ID)
 }
 
-// srteSeg is one segment: a label, or the link to a neighbor.
+// srteSeg is one segment: a label, the link to a neighbor, or an SRv6 SID.
 type srteSeg struct {
 	Label uint32
 	Adj   netip.Addr
+	SID   netip.Addr
 }
 
 type srteList struct {
 	Name    string
 	Weight  uint32
 	Segs    []srteSeg
+	Trust   bool   // SIDs outside of the known locators are used too
 	Problem string // it cannot be used at all, whatever the network looks like
 }
 
@@ -73,7 +75,8 @@ type srteCand struct {
 	Disc   uint32   // discriminator
 	Name   string
 	BSID   uint32
-	NeedID bool // the path is not valid without its binding SID (S flag, RFC 9830 2.4.2)
+	Bind6  srte6Bind // the same over SRv6 (srte_srv6.go)
+	NeedID bool      // the path is not valid without its binding SID (S flag, RFC 9830 2.4.2)
 	Lists  []srteList
 
 	Dynamic bool
@@ -94,6 +97,8 @@ type srtePolicyIn struct {
 	Name    string
 	Down    string // shut down
 	WantID  uint32 // binding-sid of the configuration
+	Want6   srte6Bind
+	SRv6    bool // it says that it is a policy over SRv6
 	Problem string
 	Cands   []srteCand
 }
@@ -101,6 +106,7 @@ type srtePolicyIn struct {
 // srteState is the outcome of a computation; it never changes once stored.
 type srteState struct {
 	fwd map[srteKey][]PathNH // of the policies that are up
+	v6  []srv6PolicyWant     // the policies over SRv6, for its runtime (srv6_policy.go)
 	pol []SRPolicyStatus
 }
 
@@ -111,6 +117,11 @@ type srteNet struct {
 	res   *srResult
 	table map[uint32]lfibEntry // the label table as it forwards now
 	off   string               // why no policy can be up
+	v6    *srte6Net            // policies over SRv6 (srte_srv6.go)
+}
+
+func srteNoMetric(m string) string {
+	return "metric type " + m + " needs a flexible algorithm with that metric (constraints, segments, algorithm)"
 }
 
 // sid is the label of an end point's prefix SID in an algorithm (0: the ordinary one).
@@ -202,7 +213,7 @@ func (n *srteNet) evaluate(end netip.Addr, c *srteCand) ([]PathNH, []SRSegmentLi
 	lists := c.Lists
 	if c.Dynamic {
 		if c.Algo == 0 && c.Metric != "" && c.Metric != "igp" {
-			return nil, nil, "metric type " + c.Metric + " needs a flexible algorithm with that metric (constraints, segments, algorithm)"
+			return nil, nil, srteNoMetric(c.Metric)
 		}
 		l, ok := n.sid(end, c.Algo)
 		if !ok {
@@ -222,7 +233,7 @@ func (n *srteNet) evaluate(end netip.Addr, c *srteCand) ([]PathNH, []SRSegmentLi
 	var st []SRSegmentListStatus
 	for _, l := range lists {
 		w := max(l.Weight, 1)
-		s := SRSegmentListStatus{Name: l.Name, Weight: w, Problem: l.Problem}
+		s := SRSegmentListStatus{Name: l.Name, Weight: w, Problem: cmp.Or(l.Problem, l.mixed("mpls"))}
 		if s.Problem == "" && len(l.Segs) == 0 {
 			s.Problem = "it has no segments"
 		}
@@ -260,10 +271,20 @@ func (n *srteNet) evaluate(end netip.Addr, c *srteCand) ([]PathNH, []SRSegmentLi
 // or a dynamic one for 0; an error says why not.
 func srteCompute(n *srteNet, in []srtePolicyIn, sid func(srteKey, uint32) (uint32, string)) *srteState {
 	st := &srteState{fwd: map[srteKey][]PathNH{}}
+	taken := map[netip.Addr]srteKey{}
 	for _, p := range in {
-		s := SRPolicyStatus{srteKey: p.srteKey, Name: p.Name}
-		why := cmp.Or(p.Down, p.Problem, n.off)
 		slices.SortStableFunc(p.Cands, func(a, b srteCand) int { return srteBetter(&a, &b) })
+		s := SRPolicyStatus{srteKey: p.srteKey, Name: p.Name, Dataplane: p.dataplane()}
+		over6 := s.Dataplane == "srv6"
+		why := cmp.Or(p.Down, p.Problem)
+		if over6 && n.v6 == nil {
+			why = cmp.Or(why, "segment-routing srv6 is not configured")
+		} else if over6 {
+			why = cmp.Or(why, n.v6.off)
+		} else {
+			why = cmp.Or(why, n.off)
+		}
+		want6 := srv6PolicyWant{srteKey: p.srteKey, Name: p.Name}
 		if why == "" && len(p.Cands) == 0 {
 			why = "no candidate path"
 		}
@@ -272,6 +293,11 @@ func srteCompute(n *srteNet, in []srtePolicyIn, sid func(srteKey, uint32) (uint3
 			cs := SRCandidateStatus{Preference: c.Pref, Origin: "configuration", Discriminator: c.Disc, Originator: c.Node.String(), Name: c.Name, Dynamic: c.Dynamic, Metric: c.Metric, Algorithm: c.Algo}
 			if c.Origin == srteFromBGP {
 				cs.Origin = "bgp"
+			}
+			if over6 {
+				want6.choose(n.v6, &p, c, &cs, &s, why, taken)
+				s.Candidates = append(s.Candidates, cs)
+				continue
 			}
 			var hops []PathNH
 			var label uint32
@@ -304,6 +330,9 @@ func srteCompute(n *srteNet, in []srtePolicyIn, sid func(srteKey, uint32) (uint3
 				s.Problem = s.Candidates[0].Problem
 			}
 		}
+		if over6 && p.Endpoint.IsValid() {
+			st.v6 = append(st.v6, want6)
+		}
 		st.pol = append(st.pol, s)
 	}
 	return st
@@ -333,6 +362,7 @@ type srteManager struct {
 	dynamic map[uint32]bool // which of ids are not from a configuration
 	free    []uint32        // to be given back once the table no longer has them
 	seq     uint64
+	v6      []srv6PolicyWant // what the last computation gave for SRv6
 }
 
 // srteBGPCand is a candidate path from BGP.
@@ -349,7 +379,11 @@ func compileSRTE(t *SRTEConfig) []srtePolicyIn {
 	}
 	var out []srtePolicyIn
 	for _, p := range t.Policies {
-		x := srtePolicyIn{Name: p.Name, WantID: p.BindingSID}
+		x := srtePolicyIn{Name: p.Name, WantID: p.BindingSID, SRv6: p.SRv6 != nil || p.BindingSID6 != ""}
+		x.Want6.SID, _ = netip.ParseAddr(p.BindingSID6)
+		if p.SRv6 != nil && p.BindingSID6 == "" {
+			x.Want6.Locator = p.SRv6.Locator
+		}
 		x.Color = p.Color
 		x.Endpoint, _ = netip.ParseAddr(p.Endpoint)
 		if p.Shutdown {
@@ -368,9 +402,11 @@ func compileSRTE(t *SRTEConfig) []srtePolicyIn {
 				if s := t.list(r.List); s == nil {
 					l.Problem = "the segment list is not configured"
 				} else {
+					l.Trust = s.NoTopologyCheck
 					for _, g := range s.Segments {
 						a, _ := netip.ParseAddr(g.Adjacency)
-						l.Segs = append(l.Segs, srteSeg{g.Label, a})
+						sid, _ := netip.ParseAddr(g.SID)
+						l.Segs = append(l.Segs, srteSeg{g.Label, a, sid})
 					}
 				}
 				y.Lists = append(y.Lists, l)
@@ -503,13 +539,14 @@ func (s *SR) bindingSID(ps *srParams, used map[uint32]bool) func(srteKey, uint32
 // runPolicies computes the policies on the label table that is about to be written, and
 // returns the table with their binding SIDs, and whether routes have to be looked at
 // again. Only Run calls it; caller holds mu.
-func (s *SR) runPolicies(table map[uint32]lfibEntry) (map[uint32]lfibEntry, bool) {
+func (s *SR) runPolicies(table map[uint32]lfibEntry, v6 *srte6Net) (map[uint32]lfibEntry, bool) {
 	old := s.pol.state.Load()
 	in := s.policies()
 	if len(in) == 0 && (old == nil || len(old.pol) == 0 && len(s.pol.ids) == 0) {
+		s.pol.v6 = nil
 		return table, false
 	}
-	n := &srteNet{ps: s.params.Load(), res: s.res.Load(), table: table, views: s.sortedViews()}
+	n := &srteNet{v6: v6, ps: s.params.Load(), res: s.res.Load(), table: table, views: s.sortedViews()}
 	switch {
 	case s.conf == nil:
 		n.off = "segment-routing mpls is not configured"
@@ -559,6 +596,7 @@ func (s *SR) runPolicies(table map[uint32]lfibEntry) (map[uint32]lfibEntry, bool
 	}
 	s.pol.since, s.pol.up = since, up
 	s.pol.state.Store(st)
+	s.pol.v6 = st.v6 // for Run to hand over
 	return out, old == nil && len(st.fwd) > 0 || old != nil && !old.sameForwarding(st)
 }
 
@@ -593,12 +631,14 @@ func (s *SR) policyPaths(color uint32, end netip.Addr) []PathNH {
 type SRPolicyStatus struct {
 	srteKey
 	Name           string              `json:"name,omitempty"`
+	Dataplane      string              `json:"data_plane,omitempty"` // mpls or srv6
 	Up             bool                `json:"up"`
 	Problem        string              `json:"problem,omitempty"` // why it is down
 	Since          string              `json:"since,omitempty"`   // how long it is up or down
 	BindingSID     uint32              `json:"binding_sid,omitempty"`
 	BindingProblem string              `json:"binding_sid_problem,omitempty"`
 	Paths          []PathNH            `json:"paths,omitempty"`
+	SRv6           *SRv6PolicyStatus   `json:"srv6,omitempty"` // of a policy over SRv6
 	Candidates     []SRCandidateStatus `json:"candidate_paths,omitempty"`
 
 	since time.Time
@@ -620,12 +660,13 @@ type SRCandidateStatus struct {
 	Lists         []SRSegmentListStatus `json:"segment_lists,omitempty"`
 }
 
-// SRSegmentListStatus is a segment list as labels.
+// SRSegmentListStatus is a segment list as labels or SIDs.
 type SRSegmentListStatus struct {
-	Name    string   `json:"name,omitempty"`
-	Weight  uint32   `json:"weight"`
-	Labels  []uint32 `json:"labels,omitempty"`
-	Problem string   `json:"problem,omitempty"`
+	Name    string       `json:"name,omitempty"`
+	Weight  uint32       `json:"weight"`
+	Labels  []uint32     `json:"labels,omitempty"`
+	SIDs    []netip.Addr `json:"sids,omitempty"` // of a policy over SRv6
+	Problem string       `json:"problem,omitempty"`
 }
 
 // SRPoliciesStatus is /api/segment-routing/policies.
@@ -652,5 +693,6 @@ func (s *SR) Policies(now time.Time) SRPoliciesStatus {
 		p.Paths = slices.Clone(p.Paths)
 		out.Policies = append(out.Policies, p)
 	}
+	s.srv6.Load().state().addPolicies(out.Policies)
 	return out
 }

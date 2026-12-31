@@ -115,6 +115,7 @@ func nodeOf(s sysID, pn byte) isisNode {
 // isisLevel is the link-state database and results of one level.
 type isisLevel struct {
 	srv6Nets map[netip.Prefix]bool // locators of the other routers (srv6_isis.go)
+	srv6Topo []srv6TopoNode        // the routers with their SIDs (srte_srv6.go)
 	n        int
 	lsdb     map[lspID]*isisLSP
 	seqs     map[lspID]uint32 // highest sequence number used for our own fragments

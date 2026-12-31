@@ -2764,6 +2764,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				for _, l := range i.OSPF6IfaceOpts.lines() { // ospf6_ifopts.go
 					add(i.Name, "ipv6 ospf "+l)
 				}
+				for _, l := range i.FlexAlgoIface.lines("ipv6 ospf") { // flexalgo_config.go
+					add(i.Name, l)
+				}
 				if a := i.Auth; a != nil && a.KeyChain != "" {
 					add(i.Name, "ipv6 ospf authentication key-chain "+a.KeyChain)
 				} else if a != nil {

@@ -683,7 +683,7 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				case fnSkbAdjustRoom: // room between the Ethernet header and an IP packet
 					// skb->protocol stays what it was when the packet came
 					ip := len(in.frame) >= 14 && (binary.BigEndian.Uint16(in.frame[12:]) == 0x0800 || binary.BigEndian.Uint16(in.frame[12:]) == 0x86dd)
-					if !in.tc || r[1].mem != ctx || r[3].n != bpfAdjRoomMAC || r[4].n != 0 {
+					if !in.tc || r[1].mem != ctx || r[3].n != bpfAdjRoomMAC || r[4].n&^(bpfRoomFixedGSO|bpfRoomEncapIPv6) != 0 {
 						return res, fmt.Errorf("pc %d: bpf_skb_adjust_room", pc)
 					}
 					delta := int(int32(r[2].n))

@@ -278,7 +278,7 @@ func TestSRv6NetlinkBytes(t *testing.T) {
 			"0800" + "0100" + "02000000" + "1400" + "0500" + "fe800000000000000000000000000001" + cnt},
 		"End flavors next-csid lblen 32 nflen 16": {seg6LocalEncap(srv6Action{Action: seg6ActEnd, Block: 32, NodeFn: 16}),
 			"0800" + "0100" + "01000000" + "1c00" + "0b80" + "0800" + "0100" + "10000000" + "0500" + "0200" + "20000000" + "0500" + "0300" + "10000000" + cnt},
-		"encap ip6": {srv6EncapIP6(ip("2001:db8::1"), ip("fc00:0:2:40::")),
+		"encap ip6": {srv6EncapIP6(ip("2001:db8::1"), ip("fc00:0:2:40::"), 0),
 			"0c00" + "0100" + "0000000000000000" + "1400" + "0200" + "fc000000000200400000000000000000" + "1400" + "0300" + "20010db8000000000000000000000001" + "0500" + "0400" + "40000000"},
 		"encap seg6 encap.red, 2 segments": {seg6Encap(seg6ModeEncapRed, []netip.Addr{ip("fc00::1"), ip("fc00::2")}),
 			"3000" + "0100" + "03000000" + "0004" + "04" + "01" + "01" + "000000" + "fc000000000000000000000000000002" + "fc000000000000000000000000000001"},
@@ -301,11 +301,11 @@ func TestSRv6RouteHasEncap(t *testing.T) {
 	src, a, b := ip("2001:db8::1"), ip("fc00:0:2:40::"), ip("fc00:0:3:40::")
 	one := routeMsg(rtmNewRoute, &Route{Prefix: pfx("10.0.0.0/24"), Ifindex: 9, SID: a, SIDSrc: src, Encap: "srv6"}, 1000)
 	at := parseAttrs(one[12:])
-	if string(at[rtaEncap]) != string(srv6EncapIP6(src, a)) || binary.NativeEndian.Uint16(at[rtaEncapType]) != lwtunnelEncapIP6 {
+	if string(at[rtaEncap]) != string(srv6EncapIP6(src, a, 0)) || binary.NativeEndian.Uint16(at[rtaEncapType]) != lwtunnelEncapIP6 {
 		t.Errorf("%x", one)
 	}
 	two := routeMsg(rtmNewRoute, &Route{Prefix: pfx("10.0.0.0/24"), Ifindex: 9, SID: a, SIDSrc: src, Encap: "srv6", Alt: []PathNH{{Ifindex: 9, SID: b}}}, 1000)
-	if s := string(two); !strings.Contains(s, string(srv6EncapIP6(src, a))) || !strings.Contains(s, string(srv6EncapIP6(src, b))) {
+	if s := string(two); !strings.Contains(s, string(srv6EncapIP6(src, a, 0))) || !strings.Contains(s, string(srv6EncapIP6(src, b, 0))) {
 		t.Errorf("%x", two)
 	}
 }
@@ -358,6 +358,7 @@ func TestSRv6GuardScript(t *testing.T) {
 // ---------------------------------------------------------------- the runtime
 
 type fakeSRv6 struct {
+	bigPol  int // MTU of the policies device, as TooBig got it
 	guard   string
 	dev     int
 	strict  bool
@@ -396,8 +397,15 @@ func (f *fakeSRv6) Device(mtu int) (int, error) {
 	return 20, f.note("device")
 }
 func (f *fakeSRv6) PathMTU([]netip.Prefix) int { return f.pmtu }
-func (f *fakeSRv6) TooBig(ports []string, dev, mtu int) error {
-	f.big = fmt.Sprint(ports, dev, mtu)
+func (f *fakeSRv6) TooBig(ports []string, devs map[int]int) error {
+	f.big = fmt.Sprint(ports, 0, 0)
+	for _, d := range slices.Sorted(maps.Keys(devs)) {
+		if d == f.dev || len(devs) == 1 {
+			f.big = fmt.Sprint(ports, d, devs[d])
+		} else {
+			f.bigPol = devs[d]
+		}
+	}
 	return f.failing["toobig"]
 }
 func (f *fakeSRv6) RemoveDevice() error        { f.dev = 0; return f.note("nodevice") }

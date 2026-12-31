@@ -45,7 +45,7 @@ func (c *Config) internalDevices() map[string]bool {
 		out[oamDevName] = true
 	}
 	if c.SRv6 != nil {
-		out[srv6Device] = true // srv6.go
+		out[srv6Device], out[srv6PolicyDevice] = true, true // srv6.go, srv6_policy.go
 	}
 	return out
 }

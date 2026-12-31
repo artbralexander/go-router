@@ -792,6 +792,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
 | `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
+| `show ipv6 ospf flex-algo`, `show ipv6 ospf flex-algo <128-255>`, `show ospfv3 flex-algo`, `show ospfv3 flex-algo <128-255>` | [Flexible algorithms in OSPFv3](segment-routing.md#flexible-algorithms-in-ospfv3), per area: as `show ip ospf flex-algo`. `show ospfv3` has a heading for each instance, and takes a process and address family like its other commands |
+| `show ipv6 ospf topology flex-algo <128-255>`, `show ospfv3 topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
+| `show ipv6 ospf rib flex-algo <128-255>`, `show ospfv3 rib flex-algo <128-255>` | The algorithm's prefix SIDs and [SRv6 locators](srv6.md#flexible-algorithms), and why a locator has no route |
 | `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none. With [TI-LFA](routing.md#ti-lfa) also its segments, or why TI-LFA is not in use |
 | `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected, with segments; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
@@ -973,10 +976,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 |---|---|
 | `show mpls interfaces` | Interfaces that accept labelled packets, in the IOS columns: `IP` (`mpls ip`, LDP), `BGP` (`mpls bgp forwarding`, set or automatic toward a directly connected labelled BGP neighbor), `Operational`. Works without LDP |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, outgoing interface, next hop. LDP's labels, the VRFs' VPN labels and BGP's labels (prefix `RD:prefix` for a VPN route); works without LDP. A BGP label the kernel does not have is listed with a `% LABEL (...): not installed: REASON` line; a first line says when the kernel forwards no MPLS at all |
-| `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, problems |
+| `show segment-routing srv6 manager` | SRv6: whether packets can be encapsulated, the interfaces of the SR domain, the prefixes dropped at all others, the number of policies and the MTU for them, problems |
 | `show segment-routing srv6 locator` | SRv6 locators of this router, their flexible algorithm and their state |
 | `show segment-routing srv6 locator WORD` | One locator |
-| `show segment-routing srv6 sid` | Local SIDs: behavior, VRF or neighbor, packets, errors, and why one is not installed |
+| `show segment-routing srv6 sid` | Local SIDs: behavior, VRF, neighbor or policy, packets, errors, and why one is not installed |
 | `show mpls label range` | Range dynamic labels are allocated from (LDP and BGP) |
 | `show mpls label table` | Every label the router holds and its owner: `ldp`, `bgp-vpn`, `bgp-lu`, `vrf:NAME`, `l2vpn`, `sr-global`, `sr-local`, `sr-adj`, `sr-policy` ([segment routing](segment-routing.md): its two blocks as ranges, adjacency SIDs, and binding SIDs outside of the local block) |
 | `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
@@ -999,7 +1002,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show segment-routing mpls gb`, `show segment-routing mpls lb` | The global block (SRGB) and the local block (SRLB) |
 | `show segment-routing mpls connected-prefix-sid-map ipv4`, `show segment-routing mpls connected-prefix-sid-map ipv6` | The configured prefix SIDs, and all prefix SIDs in use with their label and outgoing labels, those of BGP too |
 | `show segment-routing mpls mapping-server ipv4`, `show segment-routing mpls mapping-server ipv6` | Mapping server entries, configured and received |
-| `show segment-routing traffic-eng policy`, `show segment-routing traffic-eng policy all` | [Segment routing policies](segment-routing.md#policies): up or down with the reason and since when, binding SID, candidate paths of the configuration and of BGP with their labels, the next hops in use |
+| `show segment-routing traffic-eng policy`, `show segment-routing traffic-eng policy all` | [Segment routing policies](segment-routing.md#policies): up or down with the reason and since when, binding SID, candidate paths of the configuration and of BGP with their labels or SRv6 SIDs, the next hops in use; over SRv6 also the packets sent, and why unicast traffic cannot use it |
 | `show segment-routing traffic-eng policy name WORD` | One policy |
 | `show segment-routing traffic-eng policy summary` | One line per policy |
 | `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain`, an attachment circuit `VPP, bridge-domain N` or `VPP, point-to-point service`. Ethernet over MPLS: the tunnels, labels and MAC addresses in VPP, the labels handed to the kernel, and what VPP refused |
@@ -1491,7 +1494,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ospf6` | OSPFv3 state, IPv6 family; `?vrf=NAME` as for `/api/ospf` |
 | `/api/ospfv3` | A list of OSPFv3 instances, each as `/api/ospf6` with `vrf`, `process` and `address_family`: `?process=N`, `?af=ipv4\|ipv6`, `?vrf=NAME` (`*` for all; default the default table). 404 when none matches |
 | `/api/ospfv3/clear` | `POST` with `?what=process\|force-spf\|redistribution` and the same filters: `clear ospfv3` |
-| `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, problems |
+| `/api/srv6` | Segment routing over IPv6: locators with their `algorithm`, SIDs with counters, domain, border, `policies` and `policy_mtu`, problems |
 | `/api/ospf6/srv6` | SRv6 locators and SIDs in the OSPFv3 database, per area and router |
 | `/api/isis/srv6` | SRv6 locators and SIDs in the IS-IS database, per router |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
@@ -1514,7 +1517,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/mpls/traffic-eng/topology` | The traffic engineering database per area or level |
 | `/api/mpls/traffic-eng/reoptimize` | `POST [?tunnel=TunnelN]`: look for better paths now |
 | `/api/rsvp` | RSVP: neighbors, paths, reservations, message counters |
-| `/api/segment-routing/policies` | Segment routing policies: state, reason, binding SID, candidate paths and segment lists as labels, next hops; `bgp_paths_over_limit` |
+| `/api/segment-routing/policies` | Segment routing policies: state, reason, binding SID, candidate paths and segment lists as labels or SIDs, next hops; `dataplane` (`mpls`, `srv6`), and under `srv6` the lists in use, binding SID, `service_sid_needed` and counters; `bgp_paths_over_limit` |
 | `/api/segment-routing` | Segment routing: state, blocks, problems, prefix SIDs with labels and paths (`proto` `bgp` for [BGP prefix SIDs](segment-routing.md#bgp-prefix-sids), `bgp` true when BGP takes labels from the block), and per IGP the nodes, links and adjacency SIDs, and the flexible algorithms (`flex_algo`: definitions, state, paths, prefixes, SRv6 `locators`; there with SRv6 alone too) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |

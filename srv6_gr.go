@@ -33,6 +33,10 @@ type srv6Handover struct {
 	Locators []string       `json:"isis_locators,omitempty"`
 	Adj3     []srv6Adj      `json:"ospf6_adjacencies,omitempty"`
 	Loc3     []string       `json:"ospf6_locators,omitempty"`
+	// the policies that were up, with the numbers their routes have (srv6_policy.go), and
+	// the IGPs that the domain was known from
+	Policies []srv6PolicyHeld `json:"policies,omitempty"`
+	IGPs     []string         `json:"igps,omitempty"`
 }
 
 // saveHandover writes what the next process needs, when it has changed.
@@ -45,6 +49,13 @@ func (s *srv6Node) saveHandover() {
 	all := map[netip.Prefix]struct{}{}
 	for _, m := range s.remote {
 		maps.Copy(all, m)
+	}
+	h.Policies = s.policiesHeld()
+	if len(h.Policies) > 0 {
+		h.IGPs = slices.Sorted(maps.Keys(s.topo))
+		if !s.restart.IsZero() { // those that are not back yet
+			h.IGPs = slices.Compact(slices.Sorted(slices.Values(append(h.IGPs, s.polIGPs...))))
+		}
 	}
 	s.mu.Unlock()
 	h.Remote = slices.SortedFunc(maps.Keys(all), func(a, b netip.Prefix) int {
@@ -84,6 +95,7 @@ func (s *srv6Node) resume(path string, c *Config) {
 	s.setRemote("restart", h.Remote)
 	s.mu.Lock()
 	s.restart = s.now().Add(srv6RestartHold)
+	s.resumePolicies(h.Policies, h.IGPs)
 	s.mu.Unlock()
 	if c.ISIS != nil && c.ISIS.NET != "" && len(h.Locators) > 0 && slices.Equal(c.ISIS.SRv6Locators, h.Locators) {
 		s.setAdjacencies("isis", h.Locators, h.Adj)
@@ -98,5 +110,6 @@ func (s *srv6Node) endRestart() {
 	if !s.restart.IsZero() && s.now().After(s.restart) {
 		delete(s.remote, "restart")
 		s.restart = time.Time{}
+		clear(s.polHeld)
 	}
 }

@@ -16,8 +16,10 @@ package main
 // translator of an NSSA with its externals: the others then know them as SIDs, which closes
 // the border of their SR domain (srv6_guard.go), and not only as prefixes.
 //
-// Flexible algorithms exist in OSPFv2 and IS-IS here, not in OSPFv3: only locators of
-// algorithm 0 are announced and used. Those of other algorithms still close the border.
+// The locator of a flexible algorithm is in a Locator LSA only: as an ordinary prefix it would
+// attract packets along the ordinary shortest path (RFC 9513 section 5). It is announced in
+// the areas where this router takes part in the algorithm; flexalgo_ospf6.go has the routes
+// to those of the others.
 
 import (
 	"cmp"
@@ -221,28 +223,36 @@ func (o *OSPF6) srv6Node() *srv6Node {
 	return o.srv6()
 }
 
-// srv6Locators are the locators this router announces.
+// srv6Locators are the configured locators that exist, of any algorithm.
 func (o *OSPF6) srv6Locators() (out []srv6Loc) {
 	st := o.srv6Node().state()
 	if st == nil || o.cfg == nil {
 		return nil
 	}
 	for _, n := range o.cfg.SRv6Locators {
-		if l, ok := srv6FindLoc(st.Locators, n); ok && l.Algo == 0 {
+		if l, ok := srv6FindLoc(st.Locators, n); ok {
 			out = append(out, l)
 		}
 	}
 	return out
 }
 
+// srv6Announced are the locators this router announces in an area.
+func (o *OSPF6) srv6Announced(area uint32) []srv6Loc {
+	f := o.srs.flex.area(area)
+	return slices.DeleteFunc(o.srv6Locators(), func(l srv6Loc) bool { return l.Algo != 0 && !f.has(l.Algo) })
+}
+
 func (o *OSPF6) srv6Announces(p netip.Prefix) bool {
-	return slices.ContainsFunc(o.srv6Locators(), func(l srv6Loc) bool { return l.Prefix == p })
+	return slices.ContainsFunc(o.srv6Locators(), func(l srv6Loc) bool { return l.Algo == 0 && l.Prefix == p })
 }
 
 // srv6Prefixes are the locators for our Intra-Area-Prefix LSA.
 func (o *OSPF6) srv6Prefixes() (out []pfx6) {
 	for _, l := range o.srv6Locators() {
-		out = append(out, pfx6{Prefix: l.Prefix})
+		if l.Algo == 0 {
+			out = append(out, pfx6{Prefix: l.Prefix})
+		}
 	}
 	return out
 }
@@ -255,17 +265,7 @@ func (o *OSPF6) srv6Adjacencies() {
 	if node == nil {
 		return
 	}
-	// Those of a flexible algorithm are not announced. The runtime reports a locator that
-	// does not exist.
-	st, names := node.state(), []string(nil)
-	for _, n := range o.cfg.SRv6Locators {
-		if st != nil {
-			if l, ok := srv6FindLoc(st.Locators, n); ok && l.Algo != 0 {
-				continue
-			}
-		}
-		names = append(names, n)
-	}
+	names := o.cfg.SRv6Locators // the runtime reports one that does not exist
 	var l []srv6Adj
 	if len(names) > 0 {
 		o.srNbrs(func(i *ospf6Iface, n *ospf6Nbr) {
@@ -280,7 +280,7 @@ func (o *OSPF6) srv6Adjacencies() {
 
 // srv6LinkSIDs are the End.X SIDs of a link in our router LSA.
 func (o *OSPF6) srv6LinkSIDs(area uint32, l router6Link) (out []byte) {
-	locs := o.srv6Locators()
+	locs := o.srv6Announced(area)
 	if len(locs) == 0 || l.Type != link6P2P && l.Type != link6Transit {
 		return nil
 	}
@@ -307,6 +307,9 @@ func (o *OSPF6) srv6LinkSIDs(area uint32, l router6Link) (out []byte) {
 // srv6LSAs are the Locator LSAs of this router: its own locators in each area, and those it
 // carries from one to another.
 func (o *OSPF6) srv6LSAs(want map[lsa6Key][]byte) {
+	if o.srs.flex != nil {
+		o.srs.flex.passLocators(want) // flexalgo_ospf6.go
+	}
 	locs := o.srv6Locators()
 	if len(locs) == 0 {
 		return
@@ -319,9 +322,9 @@ func (o *OSPF6) srv6LSAs(want map[lsa6Key][]byte) {
 				end = x
 			}
 		}
-		b := encodeOSPF6Locator(ospf6Locator{Prefix: l.Prefix, Type: loc6Intra}, end)
+		b := encodeOSPF6Locator(ospf6Locator{Prefix: l.Prefix, Type: loc6Intra, Algo: l.Algo}, end)
 		for id, a := range o.areas {
-			if len(a.ifaces) > 0 {
+			if len(a.ifaces) > 0 && (l.Algo == 0 || o.srs.flex.area(id).has(l.Algo)) {
 				want[lsa6Key{lsa6Locator, o.idFor(lsa6Locator, l.Prefix), o.rid, id}] = b
 			}
 		}
@@ -438,8 +441,8 @@ func (o *OSPF6) srv6Read() []*ospf6SRv6Node {
 	return slices.DeleteFunc(out, func(n *ospf6SRv6Node) bool { return !n.Capable && len(n.Locators) == 0 })
 }
 
-// srv6Routes adds the locators that are in Locator LSAs only to the table, and reports all
-// of them to the border of the SR domain. rtrs are the routes to the border routers.
+// srv6Routes adds the locators of algorithm 0 that are in Locator LSAs only to the table, and
+// reports those of every algorithm to the border of the SR domain. rtrs are the routes to the border routers.
 func (o *OSPF6) srv6Routes(tbl map[netip.Prefix]*route6, rtrs map[uint32]*route6) {
 	node := o.srv6Node()
 	o.srs.locs = nil
@@ -530,13 +533,56 @@ func (o *OSPF6) srv6Routes(tbl map[netip.Prefix]*route6, rtrs map[uint32]*route6
 		o.srs.dirty = true // what a border router passes on may change
 	}
 	node.setRemote(srv6OSPF6Name, slices.Collect(maps.Keys(nets)))
+	node.setTopology(srv6OSPF6Name, o.srv6Topology(ns))
+}
+
+// srv6Topology is what policies need to know of the other routers of the areas
+// (srte_srv6.go).
+func (o *OSPF6) srv6Topology(ns []*ospf6SRv6Node) (out []srv6TopoNode) {
+	hosts := map[ospfSRScope]map[netip.Addr]uint32{}
+	for k, l := range o.view() {
+		if k.Type != lsa6IntraPfx || k.Adv == o.rid || l.Age() >= ospf6MaxLSAAge {
+			continue
+		}
+		ref, _, adv, ps := decodeIntraPfx6LSA(l.body())
+		if ref != lsa6Router || adv != k.Adv {
+			continue
+		}
+		sc := ospfSRScope{area: k.Scope, adv: k.Adv}
+		for _, p := range ps {
+			if p.Prefix.IsSingleIP() {
+				if hosts[sc] == nil {
+					hosts[sc] = map[netip.Addr]uint32{}
+				}
+				hosts[sc][p.Prefix.Addr()] = uint32(p.Metric)
+			}
+		}
+	}
+	for _, n := range ns {
+		if n.Self || n.scope.as || len(n.Locators) == 0 {
+			continue
+		}
+		x := srv6TopoNode{ID: n.Router, Hosts: hosts[n.scope]}
+		for _, l := range n.Locators {
+			t := srv6TopoLoc{Prefix: l.Prefix, Algo: l.Algo}
+			if len(l.SIDs) > 0 && l.Type == loc6Intra { // else it is of a router behind this one
+				t.End = srv6TopoSID{l.SIDs[0].SID, l.SIDs[0].Behavior}
+			}
+			x.Locs = append(x.Locs, t)
+		}
+		for _, a := range n.Adj {
+			x.Adj = append(x.Adj, srv6TopoSID{a.SID, a.Behavior})
+		}
+		out = append(out, x)
+	}
+	return out
 }
 
 // srv6Changed: the runtime has other SIDs or locators now.
 func (o *OSPF6) srv6Changed() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if len(o.cfg.SRv6Locators) > 0 {
+	if len(o.cfg.SRv6Locators)+len(o.cfg.FlexAlgos) > 0 {
 		o.dirty = true
 	}
 	o.spfDirty = true // the border of a runtime that has just started needs the locators
@@ -547,6 +593,7 @@ func (o *OSPF6) srv6Drop() {
 	n := o.srv6Node()
 	n.setAdjacencies(srv6OSPF6Name, nil, nil)
 	n.setRemote(srv6OSPF6Name, nil)
+	n.dropTopology(srv6OSPF6Name)
 }
 
 // ---------------------------------------------------------------- configuration
@@ -564,13 +611,6 @@ func srv6LocatorNode(rfc string, list func(b *iosB) *[]string) *cliNode {
 
 // srv6OSPF6Notes are the lines about SRv6 in OSPFv3 that have no effect.
 func (c *Config) srv6OSPF6Notes() (out []string) {
-	if o := c.ospf6In("", false); o != nil {
-		for _, n := range o.SRv6Locators {
-			if l, ok := srv6FindLoc(c.srv6Locators(), n); ok && l.Algo != 0 {
-				out = append(out, fmt.Sprintf("OSPFv3: locator %s belongs to algorithm %d, and OSPFv3 has no flexible algorithms here: it is not announced", n, l.Algo))
-			}
-		}
-	}
 	if o4, o6 := c.ospf6In("", true), c.ospf6In("", false); o4 != nil && len(o4.SRv6Locators) > 0 && (o6 == nil || len(o6.SRv6Locators) == 0) {
 		out = append(out, "OSPFv3 address family ipv4: locators are IPv6 prefixes and are announced by the ipv6 address family only")
 	}

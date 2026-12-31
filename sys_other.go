@@ -451,6 +451,8 @@ func establishedTCP() []coppTCP { return nil } // copp_linux.go
 
 func openSRv6Dataplane() (srv6Dataplane, error) { return nil, errNotLinux } // srv6_linux.go
 func srv6CleanupStale(*Config)                  {}
+func openSRv6PolicyDP() (srv6PolicyDP, error)   { return nil, errNotLinux } // srv6_policy_linux.go
+func srv6PolicyLeft() srv6PolicyDP              { return nil }
 
 func lispKernelAddrs(string) (map[string][]lispIfAddr, bool) { return nil, false } // lisp_linux.go
 func lispCleanupStale()                                      {}
