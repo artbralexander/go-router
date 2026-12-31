@@ -53,6 +53,9 @@ In `configure terminal`:
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
     address families too. A peer group keeps its other lines.
+  - A BGP line is removed where it was typed, also when it is shown in another block. For
+    example `redistribute connected` typed directly under `router bgp` is shown under
+    `address-family ipv4 unicast`, and `no redistribute connected` works in both places.
   - `no neighbor GROUP peer-group` removes every line about the group and the memberships, in a
     VRF from the VRF's IPv4 and IPv6 address families.
 
