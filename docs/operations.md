@@ -1228,7 +1228,10 @@ script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
 policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
 policing under a flood with BGP and OSPF up. `lab/qos-ingress.sh` (`network:qos-ingress`, and
 `vmkernel:qos-ingress` with the VM image's kernel) counts received packets per class queue, for
-every kind of match, and runs again as a kernel without nftables' `fwd`. To run the first lab by hand:
+every kind of match, and runs again as a kernel without nftables' `fwd`. `lab/qos-tunnel.sh`
+(`network:qos-tunnel`) has two routers with a plain WireGuard tunnel and the mesh over one shaped uplink: the queue of
+calls inside tunnels, their delay under load, the order for spare bandwidth, changes under traffic, and that the outer
+packets show nothing. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
