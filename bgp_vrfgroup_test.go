@@ -280,6 +280,15 @@ func TestVRFGroupUndefined(t *testing.T) {
 	if w := vrfGroupWarnings(c); len(w) != 1 || !strings.Contains(w[0], `"S" is not defined`) {
 		t.Errorf("warnings %q", w)
 	}
+	// a neighbor of an undefined group is no member: its templates count
+	c = mustParse(t, "router-id 192.0.2.1\nvrf definition RED\nrouter bgp 65000\n template peer-session S\n  description from-s\n"+
+		" address-family ipv4 vrf RED\n  neighbor 10.1.0.2 remote-as 65010\n  neighbor 10.1.0.2 peer-group NONE\n  neighbor 10.1.0.2 inherit peer-session S\n")
+	if w := vrfGroupWarnings(c); len(w) != 1 || !strings.Contains(w[0], "peer-group NONE") {
+		t.Errorf("warnings %q", w)
+	}
+	if n := vrfEffective(t, c, "RED", "10.1.0.2"); n.Description != "from-s" {
+		t.Errorf("%+v", n)
+	}
 }
 
 // vrfBlock is one address-family block of the running configuration.

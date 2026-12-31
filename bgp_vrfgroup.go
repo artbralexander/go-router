@@ -45,7 +45,7 @@ func noVRFFamilies(n NeighborConfig) bool {
 	return len(n.Families) == 0 && len(n.Deactivated) == 0 && len(n.InheritedFamilies) == 0
 }
 
-// rangeFamily is the block a listen range is written in.
+// family is the block a listen range is written in.
 func (lr ListenRange) family() string {
 	if p, err := netip.ParsePrefix(lr.Prefix); err == nil && p.Addr().Is6() {
 		return "ipv6"
@@ -304,6 +304,7 @@ func vrfGroupWarnings(c *Config) (out []string) {
 				_, global := c.BGP.PeerGroups[n.PeerGroup]
 				if _, ok := v.BGP.PeerGroups[n.PeerGroup]; !ok {
 					out = append(out, undefinedVRFGroup(v.Name, n.Address, n.PeerGroup, global))
+					n.PeerGroup = "" // as in the instance (vrfGroupsInto)
 				}
 			}
 			if why := bc.templateProblem(n); why != "" {
