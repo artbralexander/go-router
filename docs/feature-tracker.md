@@ -36,7 +36,6 @@ like multi-WAN with its labs.
 | Multicast VPN with GRE (draft-rosen); with BGP and MPLS [it is done](mvpn.md) | `mdt default A.B.C.D` | M | - |
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
 | SR policies with SRv6 segment lists; with MPLS [they are done](segment-routing.md#policies) | `segment-routing traffic-eng` | M | - |
-| BGP prefix SIDs for SR-MPLS (RFC 8669) | `segment-routing mpls` | M | - |
 | Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
 

@@ -86,15 +86,15 @@ func TestBGPPrefixSIDErrors(t *testing.T) {
 
 // sidRig is labelRig for labeled unicast, with segment routing on in both families.
 type sidRig struct {
-	t          *testing.T
-	b          *BGP
-	a, c, i    *session // eBGP, eBGP, iBGP
-	sr         *SR
-	lfib       *srLFIB
-	dyn        *recLFIB
-	table      *bgpLFIB
-	got        map[*session]map[nlri]sentRoute
-	attr       map[*session]map[nlri][]byte // the prefix SID attribute each route was last sent with
+	t       *testing.T
+	b       *BGP
+	a, c, i *session // eBGP, eBGP, iBGP
+	sr      *SR
+	lfib    *srLFIB
+	dyn     *recLFIB
+	table   *bgpLFIB
+	got     map[*session]map[nlri]sentRoute
+	attr    map[*session]map[nlri][]byte // the prefix SID attribute each route was last sent with
 }
 
 func newSIDRig(t *testing.T, change func(c *BGPConfig)) *sidRig {
