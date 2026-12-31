@@ -257,7 +257,8 @@ wireguard mesh
 A spoke whose anchor passes no routes on and that has no `direct-peering` gets no routes at all. It
 says so once in the log and in `show wireguard mesh`.
 
-An anchor needs no VRF, no interface configuration and no other protocol.
+An anchor needs no VRF, no interface configuration and no other protocol. On a small server that is no router, run it as
+[`bgprouter anchor`](wg-anchor.md), with systemd or Docker: it is ready in a few commands and leaves the rest of the server alone.
 [What it changes on its host](wg-mesh-internals.md#what-an-anchor-changes-on-its-host) is listed in
 the reference.
 

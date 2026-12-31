@@ -541,6 +541,9 @@ func (r *Router) readConfig(req *http.Request) (*Config, []byte, error) {
 	if err == nil {
 		err = checkWireGuardKeys(cfg, keyStoreFor(r.cfgPath))
 	}
+	if err == nil {
+		err = admitConfig(cfg)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -558,6 +561,9 @@ func (r *Router) readConfig(req *http.Request) (*Config, []byte, error) {
 func (r *Router) saveStartup(cfg *Config, body []byte, m changeMeta) error {
 	if cfg == nil {
 		return errors.New("give a configuration: a file or the body")
+	}
+	if err := admitConfig(cfg); err != nil {
+		return err
 	}
 	cm := cfgMgr(r.cfgPath)
 	cm.mu.Lock()

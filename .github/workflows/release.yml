@@ -1,5 +1,5 @@
-# Builds the installer ISO and the upgrade package, boot-tests them in virtual machines and
-# publishes them as a GitHub release (docs/releases.md):
+# Builds the installer ISO, the upgrade package and the small anchor, tests them (the first two in
+# virtual machines) and publishes them as a GitHub release and an image (docs/releases.md):
 #
 #   push to main    replaces "main-latest", and makes the permanent release X.Y.Z when
 #                   main.go has a version that was not released yet
@@ -45,6 +45,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+      # the small anchor of a WireGuard mesh, for x86-64 and ARM64 (docs/wg-anchor.md)
+      - run: bash anchor/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anchor
+          path: anchor/out/
+          if-no-files-found: error
+          retention-days: 3
+  # Runs the small anchor's image with the one capability it may have.
+  anchor:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anchor
+          path: anchor/out
+      - run: sudo modprobe wireguard
+      - run: bash lab/anchor/verify.sh --section image
   # Installs from the ISO onto a blank disk, boots it and upgrades it with the package.
   install:
     needs: build
@@ -65,7 +86,7 @@ jobs:
           EXPECT: "System image ${{ needs.build.outputs.version }},"
           RUN: ${{ matrix.run }}
   publish:
-    needs: [build, install]
+    needs: [build, install, anchor]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -77,7 +98,28 @@ jobs:
         with:
           name: images
           path: vm/out
+      - uses: actions/download-artifact@v4
+        with:
+          name: anchor
+          path: anchor/out
       - run: bash .github/release.sh publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
+  # The image of the small anchor, for a commit that is a numbered release.
+  image:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # only this job can, and it runs no code from the build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anchor
+          path: anchor/out
+      - run: bash .github/release.sh image
+        env:
+          GH_TOKEN: ${{ github.token }}

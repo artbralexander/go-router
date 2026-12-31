@@ -251,7 +251,7 @@ func TestBGPAFOldConfigurationsNegotiateTheSame(t *testing.T) {
 	}
 	checked := 0
 	for _, f := range files {
-		if strings.HasSuffix(f, ".expected") {
+		if strings.HasSuffix(f, ".expected") || strings.Contains(f, "-small-anchor") { // the small anchor is younger than activation states
 			continue
 		}
 		data, err := os.ReadFile(f)

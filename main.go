@@ -21,10 +21,11 @@ import (
 )
 
 // version is raised by every merge into main (AGENTS.md, "Raise the version").
-var version = "0.7.0"
+var version = "0.8.0"
 
 type Router struct {
-	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
+	anchor bool       // only a mesh anchor (wg_anchor.go)
+	gr     *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved    map[string]string
@@ -152,6 +153,8 @@ func main() {
 			return
 		case "show":
 			os.Exit(runShow(os.Args[2:]))
+		case "anchor": // only a mesh anchor (wg_anchor.go)
+			os.Exit(runAnchor(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		case "system":
 			if err := runSystemTool(os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -173,6 +176,11 @@ func main() {
 	cfgPath := flag.String("config", "/etc/bgprouter/config.json", "configuration file")
 	debug := flag.Bool("debug", false, "debug logging")
 	flag.Parse()
+	serve(cfgPath, debug)
+}
+
+// serve runs the daemon until it is stopped.
+func serve(cfgPath *string, debug *bool) {
 	level := slog.LevelInfo
 	if *debug {
 		level = slog.LevelDebug
@@ -182,7 +190,10 @@ func main() {
 	defer logs.flush(logExitWait)
 
 	rolledBack := false
-	handover := takeLiveHandover() // live_upgrade.go
+	var handover *liveHandover
+	if !anchorMode.Load() {
+		handover = takeLiveHandover() // live_upgrade.go
+	}
 	if c := handover.liveConfig(); c != nil {
 		setPending(c)
 	}
@@ -199,8 +210,15 @@ func main() {
 			var err error
 			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
+				if anchorMode.Load() {
+					logs.exit(exitConfig)
+				}
 				logs.exit(1)
 			}
+		}
+		if err := admitConfig(cfg); err != nil {
+			slog.Error("config", "file", *cfgPath, "err", err)
+			logs.exit(exitConfig)
 		}
 		reload, err := run(cfg, *cfgPath, strict, handover)
 		handover = nil // its trial goes on in the next run (liveStarted)
@@ -319,6 +337,9 @@ func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool
 	defer func() { cancel(); r.stop() }()
 
 	apiHandler := withSystemAPI(r.webHandler(nil), r)
+	if r.anchor {
+		apiHandler = anchorAPI(apiHandler)
+	}
 	r.cliHandler.Store(&apiHandler) // commands of CLI sessions inside the daemon (cli_host.go)
 	api := &http.Server{Handler: apiHandler, ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
@@ -344,8 +365,10 @@ func run(cfg *Config, cfgPath string, strict bool, handover *liveHandover) (bool
 	cfgMgr(cfgPath).started(r, "boot") // configuration archive (cfgmgmt.go)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
-	r.liveStarted()
-	go kernelPatches.start(r.liveHealth) // livepatch.go
+	if !r.anchor {
+		r.liveStarted()
+		go kernelPatches.start(r.liveHealth) // livepatch.go
+	}
 
 	reload := false
 loop:
@@ -357,6 +380,10 @@ loop:
 			// SIGHUP applies the configuration file, like any other change
 			next, err := loadConfig(cfgPath)
 			if err != nil {
+				slog.Error("reload: configuration not applied", "err", err)
+				continue
+			}
+			if err := admitConfig(next); err != nil {
 				slog.Error("reload: configuration not applied", "err", err)
 				continue
 			}
@@ -390,7 +417,7 @@ loop:
 	} else {
 		curAlarm.Load().end() // the router stops: nobody goes back
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !r.anchor {
 		kernelPatches.orderly()
 	}
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
@@ -423,12 +450,15 @@ loop:
 
 // startRouter brings up every unit of the configuration.
 func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) (*Router, error) {
+	// a small anchor writes no route and leaves alone what it finds on its host (wg_anchor.go)
+	anchor := anchorMode.Load()
+	host := runtime.GOOS == "linux" && !anchor
 	// a graceful restart: what the previous process left (bgp_grrestart.go)
 	grExiting.Store(false)
 	var gr *grRestart
 	// before anything looks at a VRF's table: the numbers of the previous process
 	vrfNums := cfg.numberVRFs(loadVRFNumbers(cfg.API, cfg))
-	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
+	if host && *cfg.InstallRoutes && cfg.BGP != nil {
 		marker := grTakeMarker(cfg.API)
 		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
 		kept, err := grKernelRoutes(grTables(cfg))
@@ -440,14 +470,14 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		gr.onDone = closeDel
 		grNote.Store(gr)
 	}
-	if runtime.GOOS == "linux" && *cfg.InstallRoutes {
+	if host && *cfg.InstallRoutes {
 		igpGRPrepare(cfg.API, igpKernelRoutes, igpKernelDeleter) // IGP graceful restart (igp_gr.go)
 	}
 	vppdp := newVPPDP()
 	vppdp.prep = vppPrepDoor
 	vppdp.mirrorUp = vppMirrorUp
 	var fib FIB
-	if *cfg.InstallRoutes {
+	if *cfg.InstallRoutes && !anchor {
 		f, err := newFIB()
 		if err != nil {
 			slog.Warn("kernel route installation disabled", "err", err)
@@ -456,7 +486,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			fib = &vppTeeFIB{inner: newLateFIB(f), dp: vppdp}
 		}
 	}
-	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
+	r := &Router{anchor: anchor, gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(), gates: newBDGates(),
 		bgpLabelKick: make(chan struct{}, 1)}
 	r.st.vrfNums = vrfNums
@@ -482,6 +512,40 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.mrib.connected = vrfConnectedFilter(cfg)
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.mrib.runConnected(r.ctx.Done()) }()
+	if !anchor {
+		cleanLeftovers(cfg)
+	}
+	r.rec = newReconciler(r.unitList)
+	r.rec.check = r.checkStarted
+	r.rec.settle = r.flushFIBs
+	r.target = cfg
+	routerStarting.Store(true) // evpn_mh_config.go
+	defer routerStarting.Store(false)
+	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
+		cancel()
+		r.wg.Wait()
+		r.mrib.Close()
+		r.gr.stop()
+		return nil, err
+	}
+	routerStarting.Store(false)
+	bootFirst.Store(false)
+	r.gr.seal()       // every BGP instance of the startup has joined
+	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
+	r.live = true
+	r.super.setStrict(false)
+	if fib != nil && runtime.GOOS == "linux" {
+		// the kernel drops routes behind our back: follow it (fibwatch.go)
+		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
+	}
+	if host {
+		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
+	}
+	return r, nil
+}
+
+// cleanLeftovers removes from the kernel what an earlier process left and cfg does not have.
+func cleanLeftovers(cfg *Config) {
 	// tunnels an earlier process left behind would stop new ones from being created
 	if runtime.GOOS == "linux" && *cfg.InstallRoutes {
 		// a fast path an earlier process left attached would forward with its old
@@ -524,33 +588,6 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			}
 		}
 	}
-	r.rec = newReconciler(r.units)
-	r.rec.check = r.checkStarted
-	r.rec.settle = r.flushFIBs
-	r.target = cfg
-	routerStarting.Store(true) // evpn_mh_config.go
-	defer routerStarting.Store(false)
-	if _, err := r.rec.apply(nil, canonicalConfig(cfg)); err != nil {
-		cancel()
-		r.wg.Wait()
-		r.mrib.Close()
-		r.gr.stop()
-		return nil, err
-	}
-	routerStarting.Store(false)
-	bootFirst.Store(false)
-	r.gr.seal()       // every BGP instance of the startup has joined
-	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
-	r.live = true
-	r.super.setStrict(false)
-	if fib != nil && runtime.GOOS == "linux" {
-		// the kernel drops routes behind our back: follow it (fibwatch.go)
-		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
-	}
-	if runtime.GOOS == "linux" {
-		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
-	}
-	return r, nil
 }
 
 // flushFIBs waits until the kernel has every route the RIBs gave it (fib_late.go). It takes no

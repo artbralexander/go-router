@@ -15,6 +15,7 @@ import (
 
 const (
 	soReusePort       = 15 // SO_REUSEPORT
+	ipv6FreeBind      = 78 // IPV6_FREEBIND, Linux 4.15
 	tcpMD5SigExtOpt   = 32 // TCP_MD5SIG_EXT, Linux 4.13
 	netlinkSockDiag   = 4  // NETLINK_SOCK_DIAG
 	sockDiagByFamily  = 20 // SOCK_DIAG_BY_FAMILY
@@ -23,8 +24,9 @@ const (
 
 // listenBGP opens a listening socket. device binds it to a VRF; share lets it use a port
 // that one of the router's own sockets has (openSockets). keys gets the setter for the
-// socket's keys before the socket listens.
-func listenBGP(ctx context.Context, addr, device string, share bool, keys func(keySetter)) (net.Listener, error) {
+// socket's keys before the socket listens. early allows an address that the host does not have
+// yet: the small anchor's site ID comes with its tunnel (wg_anchor.go).
+func listenBGP(ctx context.Context, addr, device string, share, early bool, keys func(keySetter)) (net.Listener, error) {
 	lc := net.ListenConfig{Control: func(network, _ string, c syscall.RawConn) error {
 		var serr error
 		err := c.Control(func(fd uintptr) {
@@ -35,6 +37,15 @@ func listenBGP(ctx context.Context, addr, device string, share bool, keys func(k
 			}
 			if share {
 				if serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort, 1); serr != nil {
+					return
+				}
+			}
+			if early {
+				level, opt := syscall.IPPROTO_IP, syscall.IP_FREEBIND
+				if network == "tcp6" {
+					level, opt = syscall.IPPROTO_IPV6, ipv6FreeBind
+				}
+				if serr = syscall.SetsockoptInt(int(fd), level, opt, 1); serr != nil {
 					return
 				}
 			}

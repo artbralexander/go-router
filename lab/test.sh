@@ -43,6 +43,7 @@ nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-gr
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|9000|WireGuard mesh; wgmesh:V6|SHARED|UNDERLAY|DUAL|CACHE|DIRECT|ONLY|ROTATE|ANCHOR|RESTART|NAT|HOSTILE picks a variant, wgmesh:SHARED+DIRECT joins them, wgmesh:all runs all
+anchor|3|lab|2400|the small anchor of a mesh: its image with one capability, sites that join through it, a new container, small and full anchors together, systemd, what it leaves alone on its host; anchor:SECTION runs one (image join source replace pair systemd hostnet redirects)
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
@@ -400,6 +401,7 @@ s_firewall() {
 s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/outside.sh" "bash lab/nat/vrf-return.sh" "bash lab/cgnat/verify.sh" "bash lab/firewall/verify.sh"; }
 s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/portmap/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
+s_anchor() { ensure_image "$1" || return 2; run_each "bash lab/anchor/verify.sh ${2:+--section $2}"; }
 s_wgmesh() {
   ensure_image "$1" || return 2
   local v=lab/wgmesh/verify.sh x s=

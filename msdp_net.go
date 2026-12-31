@@ -14,7 +14,7 @@ import (
 type tcpMSDP struct{ vrf string }
 
 func (t tcpMSDP) Listen() (net.Listener, error) {
-	return listenBGP(context.Background(), netip.AddrPortFrom(netip.IPv4Unspecified(), msdpPort).String(), t.vrf, false, nil)
+	return listenBGP(context.Background(), netip.AddrPortFrom(netip.IPv4Unspecified(), msdpPort).String(), t.vrf, false, false, nil)
 }
 
 func (tcpMSDP) SetKey(ln net.Listener, peer netip.Addr, password string) error {

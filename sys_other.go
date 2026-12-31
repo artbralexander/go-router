@@ -183,7 +183,7 @@ func listenerKeySetter(net.Listener) keySetter {
 	return func(netip.Prefix, lnKey, bool) error { return errNotLinux }
 }
 
-func listenBGP(ctx context.Context, addr, device string, _ bool, keys func(keySetter)) (net.Listener, error) {
+func listenBGP(ctx context.Context, addr, device string, _, _ bool, keys func(keySetter)) (net.Listener, error) {
 	if device != "" {
 		return nil, errNotLinux
 	}
