@@ -38,6 +38,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	// BGPROUTER_WG_LAB_DUAL=1 gives every site an IPv6 endpoint besides the IPv4 one, and a
 	// short probe interval, for the scenario in which the preferred path is blocked.
 	dual := on("DUAL")
+	// BGPROUTER_WG_LAB_HOLD=N is the hold time of every session, in seconds.
+	hold := 9
+	if n := atoi(os.Getenv("BGPROUTER_WG_LAB_HOLD")); n > 0 {
+		hold = n
+	}
 	// BGPROUTER_WG_LAB_NAT=1 puts site 3 behind a NAT router, in the network 172.29.232.0/24.
 	nat := on("NAT")
 	// What nobody may read on the underlay (TestWGLabTool with "capture").
@@ -81,7 +86,7 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := &WGMeshConfig{IdentityKey: "wg", SigningKey: "sign", Certificate: "site", SiteID: id, TrustRoots: []string{base64.StdEncoding.EncodeToString(root)}, SourceInterface: "eth0", Endpoints: []WGEndpointConf{{Family: "ipv4", Mode: "dynamic"}}, Keepalive: 2}
-		bg := &BGPConfig{ASN: 4200000100 + uint32(i), ConnectRetry: 1, HoldTime: 9}
+		bg := &BGPConfig{ASN: 4200000100 + uint32(i), ConnectRetry: 1, HoldTime: hold}
 		c := Config{RouterID: rid, BGP: bg, WGMesh: m}
 		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200", "65000:300") // the last one for a VRF that the lab adds later
 		cert.Serial = uint64(i)

@@ -63,10 +63,12 @@ docker volume create "$vol" >/dev/null || infra "docker does not answer"
 v6net=(); [ "$DUAL" = 1 ] && v6net=(--ipv6 --subnet 2001:db8:231::/64)
 docker network create --internal -o com.docker.network.bridge.name="$br" --subnet 172.29.231.0/24 "${v6net[@]}" "$net" >/dev/null || infra "no lab network"
 short=0; [ "$CACHE" = 1 ] && short=${SHORT:-420}
+# ROTATE keeps wg-ctl without its first handshakes: a session may end there only when the mesh ends it
+hold=9; [ "$ROTATE" = 1 ] && hold=30
 two=0; [ "$ROTATE" = 1 ] || [ "$ANCHOR" != 0 ] && two=1
 docker run --rm -v "$root:/src:ro" -v "$vol:/lab" -v bgprouter-gocache:/root/.cache/go-build -w /src \
   -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_NAT="$NAT" -e BGPROUTER_WG_LAB_ONLY="$ONLY" -e BGPROUTER_WG_LAB_V6="$V6" -e BGPROUTER_WG_LAB_DIRECT="$DIRECT" \
-  -e BGPROUTER_WG_LAB_ROTATE="$two" -e BGPROUTER_WG_LAB_DROP="$DROP" -e BGPROUTER_WG_LAB_SHARED="$SHARED" \
+  -e BGPROUTER_WG_LAB_HOLD="$hold" -e BGPROUTER_WG_LAB_ROTATE="$two" -e BGPROUTER_WG_LAB_DROP="$DROP" -e BGPROUTER_WG_LAB_SHARED="$SHARED" \
   -e BGPROUTER_WG_LAB_UNDERLAY="$UNDERLAY" -e BGPROUTER_WG_LAB_DUAL="$DUAL" -e BGPROUTER_WG_LAB_SHORT="$short" golang:1.24 sh -ec '
   CGO_ENABLED=0 go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go test -c -o /lab/tool .
@@ -552,7 +554,7 @@ if [ "$DIRECT" = 1 ]; then
     # no reply. What site 2 sends there arrives again only when site 3 calls by itself; the
     # kernel would do so at its next keepalive, 10 to 25 seconds later.
     section rotate "Site 3 rotates its key while the anchor is stopped"
-    for i in 2 3 4; do check "site $i has no BFD in blue" conf $i 'vrf definition blue' wireguard-overlay 'no bfd'; done
+    for i in 2 3 4; do check "site $i has no BFD in blue, and the default keepalive" conf $i 'vrf definition blue' wireguard-overlay 'no bfd' 'keepalive 25'; done
     wait_for 30 "blue is up without it" png 2 blue 3
     run 3 nft 'add table inet wg_mute; add chain inet wg_mute pre { type filter hook prerouting priority -400; policy accept; }; add rule inet wg_mute pre iifname "wg-blue" ip saddr 10.44.2.1 icmp type echo-request drop'
     cert=('next-certificate site2'); [ "$SHARED" = 1 ] && cert=() # issued by itself
@@ -565,6 +567,7 @@ if [ "$DIRECT" = 1 ]; then
     docker stop -t 4 "$tag-1" >/dev/null
     for i in 2 4; do flow_start $i red 3; done
     docker exec -d "$tag-3" sh -c 'exec tcpdump -l -n -tt -i wg-blue host 10.44.2.1 > /tmp/oneway 2>/dev/null'
+    for i in 2 4; do docker exec -d "$tag-$i" sh -c 'exec tcpdump -l -n -tttt -i wg-ctl tcp port 179 > /tmp/ctl 2>/dev/null'; done
     sleep 1; flow_start 2 blue 3
     follows() { docker logs "$tag-$1" 2>&1 | grep 'switched to its next key' | grep -F "site=$(sid 3) " | head -n 1 | grep -E "device=wg-${2:-.}"; }
     down2=$(downs 2 3) down4=$(downs 4 3)
@@ -581,7 +584,7 @@ if [ "$DIRECT" = 1 ]; then
     end=$(run 3 date +%s); run 2 sh -c 'kill -INT $(cat /tmp/flow-blue-3.pid)'; run 3 pkill -INT tcpdump
     run 3 nft delete table inet wg_mute
     read -r n back gap <<<"$(run 3 cat /tmp/oneway | awk -v end="$end" '
-      $3 == "10.44.2.1" { if (n++ && $1 - last > gap) gap = $1 - last; last = $1; next } { back++ }
+      $3 == "10.44.2.1" { if (n++ && $1 - last > gap) gap = $1 - last; last = $1; next } $2 ~ /^IP/ { back++ }
       END { if (end - last > gap) gap = end - last; printf "%d %d %.1f\n", n, back, gap }')"
     measure "one way to site 3: arrived" "$n" pings
     measure "one way to site 3: longest silence" "$gap" s
@@ -591,6 +594,11 @@ if [ "$DIRECT" = 1 ]; then
     check "the direct sessions are still up" alldirect
     check "site 2 has not ended its session" test "$(downs 2 3)" = "$down2"
     check "site 4 has not ended its session" test "$(downs 4 3)" = "$down4"
+    for i in 2 4; do
+      check "site $i: the mesh has removed no session" not logged $i 'automatic session removed'
+      check "site $i still has site 3" has "^  $(sid 3) " cli $i 'show wireguard mesh sites'
+      run $i pkill -INT tcpdump; docker cp "$tag-$i:/tmp/ctl" "$LAB_OUT/wg-ctl-$i.txt" >/dev/null 2>&1 # BGP in wg-ctl
+    done
     for i in 2 4; do check "site $i has not gone back to the old key" not logged $i 'went back to the key before'; done
     check "traffic with the new key, red" png 2 red 3
     check "traffic with the new key, blue" png 3 blue 4
