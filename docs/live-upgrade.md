@@ -75,7 +75,7 @@ CLI and web sessions end and can log in again at once.
 - NAT64, 464XLAT, MAP, DS-Lite and 6rd. Their interfaces are made again. Connections through
   stateful NAT64 must be opened again.
 - Pseudowires and VPLS, EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
-  over IPv6, spanning tree, ring protection, port access control, subscriber sessions and multicast
+  over IPv6 with OSPFv3 (with IS-IS it goes on, [policies](segment-routing.md#policies-over-srv6) included), spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,
   or of the WireGuard mesh and the mDNS relay, and those whose settings changed since they came up

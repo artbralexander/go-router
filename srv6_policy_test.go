@@ -636,7 +636,9 @@ func TestSRv6PolicyHandover(t *testing.T) {
 	r.node.log, r.node.now = discardLogger(), func() time.Time { return r.now }
 	r.node.resume(file, &Config{})
 	r.wire(r.node, r.pol)
-	r.node.setTopology("isis", srv6TopoTest(3, 5))
+	ns := srv6TopoTest(3, 4, 5)
+	ns[1].Hosts = nil // TWO's end point is gone
+	r.node.setTopology("isis", ns)
 	r.round()
 	same("one is down now, at first")
 	r.now = r.now.Add(srv6PolicySettle)

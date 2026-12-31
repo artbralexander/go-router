@@ -574,7 +574,8 @@ func (r *Router) liveLosses() []string {
 	stops(c.VPC != nil, "the vPC domain")
 	stops(len(macsecPorts(c)) > 0, "MACsec")
 	stops(c.LISP != nil && !c.LISP.Shutdown, "LISP")
-	stops(c.SRv6 != nil, "segment routing over IPv6")
+	stops(c.SRv6 != nil && slices.ContainsFunc(c.igpInstances()[0].ospf6s(), func(o *OSPF6Config) bool { return len(o.SRv6Locators) > 0 }),
+		"segment routing over IPv6 with OSPFv3") // with IS-IS it is kept (srv6_gr.go); this is not measured
 	stops(c.L2 != nil && c.L2.STP != nil, "spanning tree")
 	stops(c.ERPS != nil, "ring protection")
 	stops(c.Dot1x != nil, "port access control")

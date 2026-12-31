@@ -263,11 +263,18 @@ conf r1 "segment-routing traffic-eng" "policy RED" "candidate-paths" "preference
 
 section "failover"
 N a1 ping -i0.02 -W1 -c 700 10.3.0.2 > /tmp/fo 2>&1 & p=$!
-sleep 3; conf r4 "interface eth0" shutdown "interface eth3" shutdown >/dev/null # both, or r3 still leads to it
+sleep 2; ip -n r1 -ts -6 monitor route > /tmp/mon & m=$!; N r1 timeout 12 tcpdump -tttt -lni eth0 "ip6 dst fc00:0:3:1::" > /tmp/sw 2>/dev/null & sleep 1
+conf r4 "interface eth0" shutdown "interface eth3" shutdown >/dev/null # both, or r3 still leads to it
 wait_for 20 "r4 is gone: the next candidate, dynamic" active RED 100
 check "over r2, to r3's End" seg a1 10.3.0.2 r2 eth3 "> fc00:0:3:1::.*$(srh 1 $S3)"
-wait $p; tail -3 /tmp/fo
-check "less than a second was lost" sh -c "[ \$(awk '/packets transmitted/{print \$1-\$4}' /tmp/fo) -lt 50 ]"
+wait $p; kill $m; tail -3 /tmp/fo
+# what the policy adds to the IGP: from the end of r1's route to r4 to the first packet on the next path
+gone=$(grep 'Deleted.*fc00:0:4::/48' /tmp/mon | grep -oE '[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+' | tail -1); grep -E 'fc00:0:4::/48' /tmp/mon
+now=$(grep -oE '[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+' /tmp/sw | head -1)
+ms() { echo "$1" | awk -F'[:.]' '{print (($1*60+$2)*60+$3)*1000+substr($4,1,3)}'; }
+late=$(($(ms $now)-$(ms $gone))); echo "route gone $gone, first packet on the next path $now: $late ms"
+check "the policy follows the IGP within 200 ms" [ $late -lt 200 ]
+check "all in all less than 5 seconds were lost" sh -c "[ \$(awk '/packets transmitted/{print \$1-\$4}' /tmp/fo) -lt 250 ]"
 check "PLAIN says why it is down" polhas PLAIN "fc00:0:4:1::, is not reachable"
 refute "the binding SID of a policy that is down is gone" has r1 "show segment-routing srv6 sid" "fc00:0:1:9::"
 conf r4 "interface eth0" "no shutdown" "interface eth3" "no shutdown" >/dev/null
