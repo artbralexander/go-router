@@ -36,6 +36,7 @@ ip link add red0 type veth peer name host netns red
 ip link set wan up
 for n in peer lan red; do ip -n $n link set lo up; done
 ip -n peer link add far type dummy
+ip -n peer link set under up; ip -n peer link set far up
 ip -n lan addr add 10.44.1.10/24 dev host; ip -n lan link set host up; ip -n lan route add default via 10.44.1.1
 ip -n red addr add 10.55.1.10/24 dev host; ip -n red link set host up; ip -n red route add default via 10.55.1.1
 # packets as a network card sends them, not segments of 64 KB
@@ -200,7 +201,7 @@ for t in wg0 wg-ctl wg-red; do
 	check "show names $t" sh -c "bgprouter cli -c 'show policy-map interface wan' | grep 'Classified before encryption: ' | grep -qw -- $t"
 done
 check "the shaper counts 4 more bytes per packet" sh -c 'tc -d class show dev wan | grep "class htb 4242:1 root" | grep -q "overhead 4"'
-if [ $fail -gt 0 ]; then a -c "show wireguard mesh"; tail -n 8 /tmp/a/log /tmp/b/log; tc -s -d class show dev wan; fi
+if [ $fail -gt 0 ]; then a -c "show wireguard mesh"; tail -n 8 /tmp/a/log /tmp/b/log; tc -s -d class show dev wan; ip -n peer -br a; echo "the setup is not complete: nothing else is tested"; echo "passed: $pass  failed: $fail"; exit 1; fi
 
 echo "== which queue"
 goes() { # name class cmd...: 50 packets go through the queue of a class
