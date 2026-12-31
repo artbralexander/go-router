@@ -851,8 +851,8 @@ to addresses that a site has proven to be its own.
 The forwarder is a goroutine per port with one system call to receive and one to send for each packet,
 and one lock for the table.
 Measured by the lab with everything (sender, relay, both sites) on one virtual machine with 8 CPUs,
-two runs, no limits set: 57000 to 61000 packets a second of 96 octets, 56000 to 67000 of 1452 octets
-(650 to 780 Mbit/s), and 250 to 260 Mbit/s for one TCP connection through WireGuard and the relay.
+three runs, no limits set: 57000 to 63000 packets a second of 96 octets, 43000 to 67000 of 1452 octets
+(500 to 780 Mbit/s), and 230 to 260 Mbit/s for one TCP connection through WireGuard and the relay.
 A small server with one CPU was not measured; expect less, and note that the traffic crosses its line
 twice.
 
