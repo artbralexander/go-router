@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -343,6 +344,49 @@ func TestWGMeshNATTwoAnchors(t *testing.T) {
 				t.Error("the path has changed")
 			}
 		})
+	}
+}
+
+// The end of an anchor's session is not the end of its relay: that ends when the anchor says so.
+func TestWGMeshNATAnchorWithoutSession(t *testing.T) {
+	t.Parallel()
+	w, as, x, y := natMesh(t, simSym, 1)
+	w.wait("the relay", bothOn(x, y, "relay"))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wk, id, now := x.wk, as[0].id, time.Now()
+	local, _, err := wk.advert(filepath.Join(t.TempDir(), "state.json"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors := func(change func(sites map[netip.Addr]*wgLearned)) int {
+		v := *wk.view.Load()
+		v.sites = maps.Clone(v.sites)
+		change(v.sites)
+		wk.natPass(wk.plans(local, v.sites, wk.enrolled), &v, local, now)
+		return len(wk.offers)
+	}
+	without := func(epoch uint32) func(map[netip.Addr]*wgLearned) {
+		return func(sites map[netip.Addr]*wgLearned) {
+			r, s := *sites[id], *sites[id].site
+			s.Epoch, s.Relay = epoch, nil
+			r.site, sites[id] = &s, &r
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(map[netip.Addr]*wgLearned)
+		want   int
+	}{
+		{"with its session", func(map[netip.Addr]*wgLearned) {}, 1},
+		{"not in the view", func(sites map[netip.Addr]*wgLearned) { delete(sites, id) }, 1},
+		{"enrolled only", without(0), 1},
+		{"it offers none", without(9), 0},
+		{"enrolled only after that", without(0), 0},
+	} {
+		if n := anchors(tc.change); n != tc.want {
+			t.Errorf("%s: %d anchors, not %d", tc.name, n, tc.want)
+		}
 	}
 }
 

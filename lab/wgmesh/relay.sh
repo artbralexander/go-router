@@ -270,13 +270,13 @@ docker start "$tag-1" >/dev/null
 
 section dead "The other site dies"
 a=$(count 3 'hole punching (failed|worked)') l=$(count 3 'direct path lost')
-docker kill -s KILL "$tag-4" >/dev/null
+flow_start # its line is cut without a word; the anchors withdraw it when their hold time ends
+docker exec "$tag-nat4" ip link set in0 down
 sleep 100
+run 3 sh -c 'kill $(cat /tmp/flow-red.pid /tmp/flow-blue.pid)'
 check "one line for each device" test $(($(count 3 'direct path lost') - l)) = 2
 same "attempts toward a dead site" "$a" "$(count 3 'hole punching (failed|worked)')"
-docker start "$tag-4" >/dev/null
-sleep 1; cable 4 >/dev/null 2>&1
-sites
+docker exec "$tag-nat4" ip link set in0 up
 wait_for 150 "it comes back, and the path is direct" all punched
 wait_for 20 "with traffic" traffic
 

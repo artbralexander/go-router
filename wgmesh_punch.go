@@ -284,6 +284,9 @@ func (e *mnPunch) configure(c *mnSiteConf, now time.Time) {
 		}
 		if p.leg != nil && !slices.Contains(p.legs, p.leg) {
 			p.leg = nil
+			if p.state == pathRelay {
+				e.choose(p, now)
+			}
 		}
 		if c.RelayOnly {
 			if p.state == pathDirect {
@@ -558,6 +561,10 @@ func (e *mnPunch) choose(p *punchPair, now time.Time) {
 	case p.state == pathRelay && was != nil && was != p.leg:
 		p.since = now
 		slog.Warn("wireguard mesh: relay does not answer, using another one", "site", p.Peer, "device", p.Device, "relay", p.leg.endpoint(), "anchor", p.leg.anchor.ID, "before", was.anchor.ID)
+		e.wake()
+	case p.state == pathRelay && was == nil: // its anchor offers no relay any more
+		p.since = now
+		slog.Warn("wireguard mesh: relay is no longer offered, using another one", "site", p.Peer, "device", p.Device, "relay", p.leg.endpoint(), "anchor", p.leg.anchor.ID)
 		e.wake()
 	}
 }

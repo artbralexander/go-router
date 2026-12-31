@@ -927,6 +927,34 @@ func TestWGPunchKeysChange(t *testing.T) {
 
 // Two anchors and a direct path: the death of the one that brought them together changes
 // nothing, and the other one is there when the path dies.
+// An anchor that offers no relay any more: a relayed pair takes the next one at once.
+func TestWGPunchAnchorGone(t *testing.T) {
+	w := newSimWorld(14, oneNAT(simSym), oneNAT(simSym), false, 2)
+	w.run(20 * time.Second)
+	if w.paths() != "relay/relay" {
+		t.Fatal(w.paths())
+	}
+	for _, s := range []*simSite{w.a, w.b} {
+		c := *s.e.conf
+		c.Anchors = slices.Clone(c.Anchors[1:])
+		s.e.configure(&c, w.now)
+		if st := s.status(); st.Path != "relay" || st.Anchor != ip("10.255.0.102") || !st.Endpoint.IsValid() {
+			t.Fatalf("%s: %+v", s.name, st)
+		}
+	}
+	from := w.now
+	w.run(20 * time.Second)
+	if w.paths() != "relay/relay" || w.silence(from) > time.Second {
+		t.Fatalf("%s, %v without traffic", w.paths(), w.silence(from))
+	}
+	c := *w.a.e.conf
+	c.Anchors = nil
+	w.a.e.configure(&c, w.now)
+	if st := w.a.status(); st.Path != "down" {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func TestWGPunchAnchorDiesBehindPath(t *testing.T) {
 	w := newSimWorld(13, oneNAT(simEIM), oneNAT(simEIM), false, 2)
 	w.run(20 * time.Second)

@@ -188,9 +188,23 @@ func (w *wgWorker) natPass(plans []*wgPlan, v *wgView, local *wgSiteAdvert, now 
 		pub, _ = wgPublicKey(*w.priv)
 	}
 	conf := &mnSiteConf{ID: w.id, Pub: local.PublicKey, RelayOnly: c.NATRelayOnly}
+	// An anchor's session may end while its relay works, so its last word counts until it says
+	// something else. Whether the relay lives is for the engine to find out.
+	was := w.offers
+	w.offers = map[netip.Addr]mnAnchor{}
 	for id, e := range w.enrolled {
+		if !e.Client {
+			continue
+		}
 		r := v.sites[id]
-		if !e.Client || r == nil || r.site.Relay == nil || r.site.Relay.Port == 0 {
+		if r == nil || r.site.Epoch == 0 { // known from its enrollment only
+			if a, ok := was[id]; ok && a.Key == e.Key {
+				w.offers[id] = a
+				conf.Anchors = append(conf.Anchors, a)
+			}
+			continue
+		}
+		if r.site.Relay == nil || r.site.Relay.Port == 0 {
 			continue
 		}
 		at := e.Endpoint.Addr()
@@ -199,7 +213,8 @@ func (w *wgWorker) natPass(plans []*wgPlan, v *wgView, local *wgSiteAdvert, now 
 				at = ep.Addr
 			}
 		}
-		conf.Anchors = append(conf.Anchors, mnAnchor{ID: id, Key: e.Key, Addr: netip.AddrPortFrom(at, r.site.Relay.Port)})
+		w.offers[id] = mnAnchor{ID: id, Key: e.Key, Addr: netip.AddrPortFrom(at, r.site.Relay.Port)}
+		conf.Anchors = append(conf.Anchors, w.offers[id])
 	}
 	for _, p := range plans {
 		for id, q := range p.peers {

@@ -73,6 +73,7 @@ type wgWorker struct {
 	helped   map[string]mnPairKey      // peers with a pair in the punching engine
 	helpless map[string]string         // peers behind NAT that get no help, and why
 	bfdWas   map[string]bool           // BFD was up over the path in use
+	offers   map[netip.Addr]mnAnchor   // relays of enrolled anchors, also while their sessions are down
 	relayed  map[netip.Addr][]mnDevice // the devices of the sites enrolled here
 
 	cacheKey   string // what the site cache file holds, without the last-seen times
