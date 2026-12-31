@@ -683,6 +683,7 @@ func (o *OSPF6) spf() {
 	}
 	o.srv6Routes(tbl, rtrs) // srv6_ospf6.go
 	o.table, o.asbrs = tbl, rtrs
+	o.flexUpdate() // flexalgo_ospf6.go
 	routes := map[netip.Prefix]*Route{}
 	attached, via := map[netip.Prefix]*Route{}, map[netip.Prefix]bool{} // ospf_sham.go
 	for p, r := range tbl {
@@ -717,6 +718,7 @@ func (o *OSPF6) spf() {
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Onlink: onlink, Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric, Tag: r.tag,
 			ospf: info}
 	}
+	o.srs.flex.locRoutes(tbl, routes)                  // flexalgo_ospf6.go
 	o.discardRoutes(tbl, routes)                       // ospf6_opts.go
 	o.cfg.distributeIn(routes, o.qol.pol, o.ifaceName) // ospf_redistopts.go
 	o.fastReroute(tbl, routes)                         // igp_lfa_proto.go
@@ -986,7 +988,7 @@ func lsa6TypeName(t uint16) string {
 		return "Link"
 	case lsa6IntraPfx:
 		return "Intra-Area-Prefix"
-	case lsa6RI:
+	case lsa6RI, lsa6RIAS:
 		return "Router-Information"
 	case lsa6Locator, lsa6LocatorAS:
 		return "SRv6-Locator"

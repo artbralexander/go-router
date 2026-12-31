@@ -41,6 +41,7 @@ type OSPF6IfaceOpts struct {
 	Neighbors          []OSPF6NbrConf `json:"neighbors,omitempty"`
 	NoNodeSID          bool           `json:"n_flag_clear,omitempty"` // sr_ospf6.go
 	FRRIface                          // igp_frr.go
+	FlexAlgoIface                     // flexalgo_config.go
 }
 
 // override applies the settings of a narrower scope.
@@ -54,6 +55,12 @@ func (o *OSPF6IfaceOpts) override(s OSPF6IfaceOpts) {
 	o.DatabaseFilter = o.DatabaseFilter || s.DatabaseFilter
 	o.NoNodeSID = o.NoNodeSID || s.NoNodeSID
 	o.NoCandidate, o.NoProtection = o.NoCandidate || s.NoCandidate, o.NoProtection || s.NoProtection
+	if len(s.Affinity) > 0 {
+		o.Affinity = s.Affinity
+	}
+	if s.TEMetric != 0 {
+		o.TEMetric = s.TEMetric
+	}
 	if s.PrefixSuppression != nil {
 		o.PrefixSuppression = s.PrefixSuppression
 	}
@@ -325,7 +332,7 @@ func ospf6IfOptNodes(at int, of func(b *iosB, t []string) *OSPF6IfaceOpts) []*cl
 			}
 		}
 	}
-	return []*cliNode{
+	return append(flexIf6Nodes(of), // flexalgo_config.go
 		frrIfNode(func(b *iosB, t []string) *FRRIface { return &of(b, t).FRRIface }), // igp_frr.go
 		kw("retransmit-interval", "Time between retransmitting lost link state advertisements",
 			param("<1-65535>", "Seconds (default 5)").set(set(func(o *OSPF6IfaceOpts, v []string) { o.RetransmitInterval = atoi(v[0]) }))),
@@ -335,10 +342,10 @@ func ospf6IfOptNodes(at int, of func(b *iosB, t []string) *OSPF6IfaceOpts) []*cl
 			kw("all", "Filter all LSAs", kw("out", "Outgoing LSAs").set(set(func(o *OSPF6IfaceOpts, _ []string) { o.DatabaseFilter = true })))),
 		kw("prefix-suppression", "Leave the prefixes of this interface out of the LSAs",
 			kw("disable", "Announce them, whatever the router configuration says").set(set(func(o *OSPF6IfaceOpts, _ []string) { o.PrefixSuppression = &no })).key(at+1)).
-			set(set(func(o *OSPF6IfaceOpts, _ []string) { o.PrefixSuppression = &yes })).key(at + 1),
+			set(set(func(o *OSPF6IfaceOpts, _ []string) { o.PrefixSuppression = &yes })).key(at+1),
 		kw("prefix-attributes", "Attributes of the interface's prefixes",
 			kw("n-flag-clear", "The address does not name this router: an anycast address").set(set(func(o *OSPF6IfaceOpts, _ []string) { o.NoNodeSID = true }))),
 		kw("neighbor", "OSPFv3 neighbor of a non-broadcast network",
 			param("X:X::X", "Link-local address of the neighbor", opts...).set(nbr).many().key(at+2)),
-	}
+	)
 }

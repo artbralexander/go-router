@@ -473,7 +473,7 @@ func cliTree() *cliNode {
 				kw("rip", "RIPng information", append(ripShowNodes(true), vrfNode(func() *cliNode { // rip_status.go
 					return kw("", "", ripShowNodes(true)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) }),
-				kw("ospf", "OSPFv3 information", append(ospf6ShowNodes(), vrfNode(func() *cliNode {
+				kw("ospf", "OSPFv3 information", append(flexShowNodes("ospf6", ospf6ShowNodes()), vrfNode(func() *cliNode {
 					return kw("", "", ospf6ShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),

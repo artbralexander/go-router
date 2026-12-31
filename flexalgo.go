@@ -19,10 +19,10 @@ import (
 // same one, computes the paths over the routers that take part too, and forwards the labels
 // of that algorithm's prefix SIDs along them.
 //
-// This file is what IS-IS and OSPFv2 share, without state or locks: definitions and their
+// This file is what IS-IS, OSPFv2 and OSPFv3 share, without state or locks: definitions and their
 // codec, the election, link attributes (RFC 9479, RFC 9492) and the shortest path
-// computation. flexalgo_isis.go and flexalgo_ospf.go read their databases into it and give
-// the result to the SR manager in srView.Flex.
+// computation. flexalgo_isis.go, flexalgo_ospf.go and flexalgo_ospf6.go read their databases
+// into it and give the result to the SR manager in srView.Flex.
 
 const (
 	flexAlgoMin = 128
@@ -298,6 +298,8 @@ type flexAttrTypes struct{ group, extGroup, te, delay, srlg uint16 }
 var (
 	isisAttrTypes = flexAttrTypes{group: 3, extGroup: 14, te: 18, delay: 34}
 	ospfAttrTypes = flexAttrTypes{group: 19, extGroup: 20, te: 22, delay: 13, srlg: 11}
+	// the sub-TLVs of a link in OSPFv3 have numbers of their own (RFC 9492 section 16)
+	ospf6AttrTypes = flexAttrTypes{group: 20, extGroup: 21, te: 22, delay: 14, srlg: 12}
 )
 
 // decode reads attributes; the first of each kind counts. The TE metric has three octets in

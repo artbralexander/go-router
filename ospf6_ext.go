@@ -43,7 +43,8 @@ const (
 	e6SubAdjSID    = 5
 	e6SubLANAdjSID = 6
 
-	ospf6PfxN = 0x20 // the prefix names the router (RFC 8362 3.1.1)
+	ospf6PfxN  = 0x20 // the prefix names the router (RFC 8362 3.1.1)
+	ospf6PfxAC = 0x80 // an anycast locator (RFC 9513 section 6)
 )
 
 // lsa6Legacy reports whether t is one of RFC 5340's LSA types that has an extended twin.
@@ -65,6 +66,7 @@ func lsa6BaseType(t uint16) uint16 { return t&^lsa6UBit - 0x20 }
 // e6Subs gives the sub-TLVs of what an LSA lists. pfx also returns prefix options to add.
 type e6Subs struct {
 	link func(l router6Link) []byte
+	rtr  func(rid uint32) []byte // an AS boundary router in another area
 	pfx  func(p netip.Prefix) (opts uint8, subs []byte)
 }
 
@@ -126,8 +128,15 @@ func extendLSA6(t uint16, b []byte, v4, sparse bool, s e6Subs) (out []byte, ok b
 			prefix(e6InterPfx, binary.BigEndian.Uint32(b)&0xffffff, b[4:], nil)
 		}
 	case lsa6InterRtr:
-		if !sparse && len(b) >= 12 {
-			out, ok = appendOTLV(out, e6InterRtr, b[:12]), true
+		if len(b) < 12 {
+			return nil, false
+		}
+		var subs []byte
+		if s.rtr != nil {
+			subs = s.rtr(binary.BigEndian.Uint32(b[8:]))
+		}
+		if len(subs) > 0 || !sparse {
+			out, ok = appendOTLV(out, e6InterRtr, append(append([]byte{}, b[:12]...), subs...)), true
 		}
 	case lsa6External, lsa6NSSA:
 		if len(b) < 8 {

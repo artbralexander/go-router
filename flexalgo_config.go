@@ -15,7 +15,7 @@ import (
 //	 connected-prefix-sid-map
 //	  address-family ipv4 algorithm 128
 //	   192.0.2.1/32 index 801 range 1
-//	router isis | router ospf 1
+//	router isis | router ospf 1 | ipv6 router ospf 1 | router ospfv3 1 (and its address families)
 //	 affinity-map RED bit-position 0
 //	 flex-algo 128
 //	  advertise-definition
@@ -30,13 +30,14 @@ import (
 //	 isis affinity flex-algo          | ip ospf affinity flex-algo
 //	  name RED
 //	 isis te-metric flex-algo 10      | ip ospf te-metric flex-algo 10
+//	 (OSPFv3: ipv6 ospf affinity ..., ospfv3 [1 [ipv4|ipv6]] affinity ...)
 //	 srlg gid 100
 //	performance-measurement
 //	 interface Ethernet1
 //	  delay-measurement
 //	   advertise-delay 1500
 
-// FlexAlgoIGP is the part of router isis and router ospf.
+// FlexAlgoIGP is the part of the IGPs' router modes.
 type FlexAlgoIGP struct {
 	// Affinities name the colours of links: "affinity-map NAME bit-position N".
 	Affinities []AffinityBit `json:"affinity_map,omitempty"`
@@ -97,6 +98,26 @@ type LinkSRLG struct {
 var affinityNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$`)
 
 const flexDelayMax = 0xffffff
+
+// under lays the settings of an address family over those of its process: a name or an
+// algorithm that is in both is as the address family says.
+func (c FlexAlgoIGP) under(a FlexAlgoIGP) (out FlexAlgoIGP) {
+	out.Affinities = append(out.Affinities, a.Affinities...)
+	for _, x := range c.Affinities {
+		if _, dup := a.affinityBit(x.Name); !dup {
+			out.Affinities = append(out.Affinities, x)
+		}
+	}
+	slices.SortFunc(out.Affinities, func(a, b AffinityBit) int { return cmp.Compare(a.Name, b.Name) })
+	out.FlexAlgos = append(out.FlexAlgos, a.FlexAlgos...)
+	for _, x := range c.FlexAlgos {
+		if !slices.ContainsFunc(a.FlexAlgos, func(y FlexAlgoConfig) bool { return y.Algorithm == x.Algorithm }) {
+			out.FlexAlgos = append(out.FlexAlgos, x)
+		}
+	}
+	slices.SortFunc(out.FlexAlgos, func(a, b FlexAlgoConfig) int { return a.Algorithm - b.Algorithm })
+	return out
+}
 
 // definition is the definition a block describes. why says why it is not advertised: a rule
 // with an unknown colour would let traffic onto links it should stay off.
@@ -244,6 +265,19 @@ func (c *Config) validateFlexAlgo() error {
 				}
 			}
 		}
+		if o := in.OSPF6; o != nil {
+			if in.VRF != "" && len(o.FlexAlgos) > 0 {
+				return fmt.Errorf("vrf %s: flexible algorithms run in the default table's IGPs only", in.VRF)
+			}
+			if err := o.FlexAlgoIGP.validate("ospfv3"); err != nil {
+				return err
+			}
+			for i := range o.Interfaces {
+				if err := o.Interfaces[i].FlexAlgoIface.validate("ospfv3 interface "+o.Interfaces[i].Name, 1<<32-1); err != nil {
+					return err
+				}
+			}
+		}
 		if s := in.ISIS; s != nil {
 			if in.VRF != "" && len(s.FlexAlgos) > 0 {
 				return fmt.Errorf("vrf %s: flexible algorithms run in the default table's IGPs only", in.VRF)
@@ -319,6 +353,15 @@ func (c *Config) flexUnmapped() (out []string) {
 			ifs["ospf "+ifLabel(c.OSPF.Interfaces[i].Name, c.OSPF.Interfaces[i].Address)] = &c.OSPF.Interfaces[i].FlexAlgoIface
 		}
 		out = append(out, c.OSPF.problems(ifs)...)
+	}
+	for _, v4 := range []bool{true, false} {
+		if o := c.ospf6In("", v4); o != nil {
+			ifs := map[string]*FlexAlgoIface{}
+			for i := range o.Interfaces {
+				ifs["ospfv3 "+familyWord(v4)+" "+o.Interfaces[i].Name] = &o.Interfaces[i].FlexAlgoIface
+			}
+			out = append(out, o.problems(ifs)...)
+		}
 	}
 	return out
 }
@@ -404,8 +447,10 @@ func (p *srParams) forAlgo(algo uint8) *srParams {
 const (
 	modeFlexISIS   = "config-isis-flex-algo"
 	modeFlexOSPF   = "config-ospf-flex-algo"
+	modeFlexOSPF6  = "config-ospfv3-flex-algo"
 	modeFlexIfISIS = "config-if-isis-affinity"
 	modeFlexIfOSPF = "config-if-ospf-affinity"
+	modeFlexIfOSP6 = "config-if-ospfv3-affinity"
 	modeSRConnAlgo = "config-srmpls-conn-af-algo"
 	modePM         = "config-perf-meas"
 	modePMIf       = "config-pm-intf"
@@ -416,9 +461,10 @@ const (
 
 // iosFlex is the current block while lines are read.
 type iosFlex struct {
-	algo int    // flex-algo N, and the algorithm of an address family's SIDs
-	v6   bool   // that address family
-	pmIf string // performance-measurement interface
+	algo int                    // flex-algo N, and the algorithm of an address family's SIDs
+	v6   bool                   // that address family
+	pmIf string                 // performance-measurement interface
+	of6  func() *OSPF6IfaceOpts // the scope of "ospfv3 ... affinity flex-algo"
 }
 
 var flexRules = []struct {
@@ -489,6 +535,9 @@ func addFlexAlgoGrammar(g map[string]*cliNode) {
 		{modeOSPF, modeFlexOSPF, modeFlexIfOSPF, "te-metric", "Traffic engineering metric", "<1-4294967295>",
 			func(b *iosB) *FlexAlgoIGP { return &b.ospf().FlexAlgoIGP },
 			func(b *iosB) *FlexAlgoIface { return &b.ospfIf(b.iface).FlexAlgoIface }, childNamed(childNamed(g[modeIf], "ip"), "ospf")},
+		{modeOSPF6, modeFlexOSPF6, modeFlexIfOSP6, "te-metric", "Traffic engineering metric", "<1-4294967295>",
+			func(b *iosB) *FlexAlgoIGP { return &b.ospf6().FlexAlgoIGP },
+			func(b *iosB) *FlexAlgoIface { return &b.flexst.of6().FlexAlgoIface }, nil}, // its interface commands: flexIf6Nodes
 	} {
 		f := func(b *iosB) *FlexAlgoConfig { return x.igp(b).algo(b.flexst.algo) }
 		g[x.router].children = append(g[x.router].children,
@@ -509,7 +558,7 @@ func addFlexAlgoGrammar(g map[string]*cliNode) {
 			return func(b *iosB, _ []string) error { f(b).Metric = v; return nil }
 		}
 		igpWord := "igp"
-		if x.router == modeOSPF {
+		if x.router != modeISIS {
 			igpWord = "igp-metric"
 		}
 		g[x.mode] = kw("", "",
@@ -547,15 +596,14 @@ func addFlexAlgoGrammar(g map[string]*cliNode) {
 		g[x.mode+flexAffinitySuffix] = aff
 		modePrompt[x.mode+flexAffinitySuffix] = x.mode + "-affinity"
 
-		if x.ifNode == nil {
-			continue
+		if x.ifNode != nil {
+			x.ifNode.children = append(x.ifNode.children,
+				kw("affinity", "Affinities (colours) of the link", kw("flex-algo", "For flexible algorithms").enter(x.ifMode).set(nop)),
+				kw("te-metric", "Traffic engineering metric of the link", kw("flex-algo", "For flexible algorithms", param(x.teMax, "Metric").set(func(b *iosB, t []string) error {
+					x.iface(b).TEMetric = asnArg(t[len(t)-1])
+					return nil
+				}))))
 		}
-		x.ifNode.children = append(x.ifNode.children,
-			kw("affinity", "Affinities (colours) of the link", kw("flex-algo", "For flexible algorithms").enter(x.ifMode).set(nop)),
-			kw("te-metric", "Traffic engineering metric of the link", kw("flex-algo", "For flexible algorithms", param(x.teMax, "Metric").set(func(b *iosB, t []string) error {
-				x.iface(b).TEMetric = asnArg(t[len(t)-1])
-				return nil
-			}))))
 		g[x.ifMode] = kw("", "", kw("name", "Add an affinity", affinity().set(func(b *iosB, t []string) error {
 			addSorted(&x.iface(b).Affinity, t[1])
 			return nil
@@ -609,9 +657,25 @@ func addFlexAlgoGrammar(g map[string]*cliNode) {
 	}
 }
 
+// flexIf6Nodes are OSPFv3's interface commands, for each scope they can be given in
+// (ospf6IfOptNodes).
+func flexIf6Nodes(of func(b *iosB, t []string) *OSPF6IfaceOpts) []*cliNode {
+	return []*cliNode{
+		kw("affinity", "Affinities (colours) of the link", kw("flex-algo", "For flexible algorithms").enter(modeFlexIfOSP6).set(func(b *iosB, t []string) error {
+			t = slices.Clone(t)
+			b.flexst.of6 = func() *OSPF6IfaceOpts { return of(b, t) }
+			return nil
+		})),
+		kw("te-metric", "Traffic engineering metric of the link", kw("flex-algo", "For flexible algorithms", param("<1-4294967295>", "Metric").set(func(b *iosB, t []string) error {
+			of(b, t).TEMetric = asnArg(t[len(t)-1])
+			return nil
+		}))),
+	}
+}
+
 // ---------------------------------------------------------------- rendering
 
-// lines are the lines of router isis or router ospf, with the indentation of sub-modes.
+// lines are the lines of an IGP's router mode, with the indentation of sub-modes.
 func (c *FlexAlgoIGP) lines(ospf bool) (l []string) {
 	for _, a := range c.Affinities {
 		l = append(l, fmt.Sprintf("affinity-map %s bit-position %d", a.Name, a.Bit))
@@ -655,7 +719,7 @@ func (c *FlexAlgoIGP) lines(ospf bool) (l []string) {
 	return l
 }
 
-// lines are the interface's lines; proto is "isis" or "ip ospf".
+// lines are the interface's lines; proto is "isis", "ip ospf" and the like.
 func (i *FlexAlgoIface) lines(proto string) (l []string) {
 	if len(i.Affinity) > 0 {
 		l = append(l, proto+" affinity flex-algo")
