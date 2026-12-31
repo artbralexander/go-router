@@ -320,7 +320,13 @@ func TestWGMeshNATTwoAnchors(t *testing.T) {
 			w.wait("the same relay", func() bool {
 				_, p := x.natPath(y, "wg-red")
 				_, q := y.natPath(x, "wg-red")
-				return p != nil && q != nil && p.Anchor == as[0].id && q.Anchor == as[0].id
+				if p != nil && q != nil && p.Anchor == q.Anchor && p.Anchor.IsValid() {
+					if p.Anchor != as[0].id { // it was there sooner
+						as[0], as[1] = as[1], as[0]
+					}
+					return true
+				}
+				return false
 			})
 			time.Sleep(4 * time.Second)
 			x.worstGap(y)

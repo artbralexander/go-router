@@ -771,7 +771,7 @@ path is then `down`, `the other site has not registered at the anchor`.
 **Several anchors.** A site registers at all of them. Sorted by site ID, the first anchor that is usable
 coordinates the attempts and carries the traffic, and both sites come to the same one because an anchor is
 usable for both or for none (a Status says whether both ends are registered). The one in use stays in use
-while it works. When its answers stop, 3 seconds of silence under traffic (or BFD) make the site ask it
+while it works, also when it was only the first to have both sites and one with a lower ID comes later. When its answers stop, 3 seconds of silence under traffic (or BFD) make the site ask it
 every 0.4 seconds, and after four unanswered questions it takes the next. If the two sites do not notice at the
 same time, WireGuard's own roaming shows the first one's new relay to the other, which follows. On a direct
 path the registrations go on in the background, and the loss of an anchor changes nothing.

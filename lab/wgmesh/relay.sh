@@ -211,9 +211,10 @@ between drop
 sites
 wait_for 90 "both VRFs of both sites use a relay" all relay
 wait_for 20 "traffic in both VRFs, both ways" traffic
-check "a line in the log says so" has 'site connected through a relay.*anchor=10\.255\.7\.1' docker logs "$tag-3"
-check "both sites chose the same anchor, the one with the lower site ID" hasnt ' relay 10\.255\.7\.2' state
-check "show says who sees what" has 'Relayed by anchor 10\.255\.7\.1 .*its operator sees how much is sent and when, not what' paths 3
+check "a line in the log says so" has 'site connected through a relay.*anchor=10\.255\.7\.[12]' docker logs "$tag-3"
+same_anchor() { local o; o=$(state); printf '%s\n' "$o"; [ "$(awk '{ print $4 }' <<<"$o" | sort -u | wc -l)" = 1 ]; }
+wait_for 10 "both sites use the same anchor" same_anchor
+check "show says who sees what" has 'Relayed by anchor 10\.255\.7\.[12] .*its operator sees how much is sent and when, not what' paths 3
 check "the anchor shows its pairs" has '10\.255\.7\.3 port 51901 .*10\.255\.7\.4 port 51901 .*: relaying' cli 1 'show wireguard mesh relay'
 check "wg-ctl needs no relay without direct-peering" has 'nothing needs this one' paths 3
 wait_for 20 "punching failed, and says why" has 'hole punching failed, staying on the relay.*reason=.*next-try=' docker logs "$tag-3"
@@ -225,7 +226,7 @@ wait_for 90 "every tunnel is direct" all punched
 check "one line for each device" test "$(count 3 'hole punching worked')" = 2
 sleep 5
 flow_check "relay to direct" 1 1
-fwd() { cli 1 'show wireguard mesh relay' | sed -n 's/.* pairs, \([0-9]*\) packets.*/\1/p'; }
+fwd() { local i; for i in 1 2; do cli $i 'show wireguard mesh relay' | sed -n 's/.* pairs, \([0-9]*\) packets.*/\1/p'; done; }
 n=$(fwd); traffic >/dev/null; sleep 1
 same "packets over the relay while the path is direct" "$n" "$(fwd)"
 check "the relay says so" has '10\.255\.7\.4 port 51902 .*: direct' cli 1 'show wireguard mesh relay'
@@ -242,6 +243,7 @@ check "the paths are direct as before" all punched
 same "direct paths that ended" 0 "$(count 3 'direct path lost')"
 
 section back "The direct path dies"
+sleep 20 # for 30 s after a change of keys a silent path gets more time
 flow_start
 between drop
 wait_for 30 "every tunnel is back on the relay" all relay
