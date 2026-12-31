@@ -128,13 +128,6 @@ func admitConfig(c *Config) error {
 		}
 		return fmt.Errorf("the small anchor does not run: %s%s. Remove these lines, or run the full router (docs/wg-anchor.md)", strings.Join(bad, ", "), more)
 	}
-	if c.System != nil && c.System.Logging != nil {
-		for _, h := range c.System.Logging.Hosts {
-			if h.VRF != "" {
-				return fmt.Errorf("the small anchor has no VRFs: \"logging host %s vrf %s\"", h.Host, h.VRF)
-			}
-		}
-	}
 	switch {
 	case c.WGMesh == nil || c.WGMesh.role() != wgRoleAnchor:
 		return errors.New(`the small anchor needs "wireguard mesh" with "role anchor"`)

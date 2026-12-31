@@ -81,7 +81,7 @@ func TestAnchorRefusesTheRest(t *testing.T) {
 		{"ip route 10.0.0.0 255.0.0.0 192.0.2.254\n" + anchorText, `"ip route `},
 		{"router ospf 1\n network 10.0.0.0 0.255.255.255 area 0\n" + anchorText, `"router ospf 1"`},
 		{"logging persistent\n" + anchorText, `"logging persistent`},
-		{"logging host 192.0.2.5 vrf red\n" + anchorText, `vrf red`},
+		{"vrf definition red\n rd 1:1\nlogging host 192.0.2.5 vrf red\n" + anchorText, `"vrf definition red"`},
 		{mesh("direct-peering"), `"direct-peering" under "wireguard mesh"`},
 		{anchorText + " network 10.0.0.0/8\n", `"network 10.0.0.0`},
 		{anchorText + " redistribute connected\n", `"redistribute connected`},

@@ -240,8 +240,13 @@ Restart it with systemd or Docker.
 | `/run/bgprouter`: the CLI's socket | while it runs |
 | `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | stays |
 
-Nothing else: no kernel parameter (forwarding stays as it is), no other interface, address, route or rule, no
+Nothing else: it sets no kernel parameter (forwarding stays as it is), no other interface, address, route or rule, no
 default route, no host name, DNS server, time, user or SSH setting, no other nftables table. It removes nothing that it finds, not at the start and not at the end.
+
+One kernel parameter changes without it: Linux itself sets `net.ipv4.conf.all.send_redirects` to 0 when the first
+WireGuard interface of a server comes up, whichever program made it, and leaves it so. The parameter of each interface
+(`net.ipv4.conf.eth0.send_redirects`) still decides as before, so nothing changes unless you have turned that off.
+
 After a crash its tunnel stays; the next start takes it over. To remove everything by hand:
 
 ```sh
@@ -254,7 +259,7 @@ rm -r /etc/bgprouter /usr/local/bin/bgprouter /etc/systemd/system/bgprouter-anch
 
 - **Update with systemd:** put the new program in place (`install`, as above) and `systemctl restart bgprouter-anchor`.
 - **Update with Docker:** `docker pull`, `docker rm -f bgprouter-anchor`, and the same `docker run` again. The volume holds its identity.
-- Either way the sites notice and are back within seconds. Traffic between sites goes on meanwhile.
+- Either way the sites notice and are back by themselves, in the lab within 15 seconds. Traffic between sites goes on meanwhile.
 - **Move to another server:** stop the anchor, copy `/etc/bgprouter` (it holds private keys) and start it there. With another public address change its
   `endpoint advertise` line and the `anchor` line of each site.
 - **Renew the certificate** before it ends: `init` proposes one year, and health fails when it has expired. Issue

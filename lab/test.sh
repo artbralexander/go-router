@@ -43,7 +43,7 @@ nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-gr
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|9000|WireGuard mesh; wgmesh:V6|SHARED|UNDERLAY|DUAL|CACHE|DIRECT|ONLY|ROTATE|ANCHOR|RESTART|NAT|HOSTILE picks a variant, wgmesh:SHARED+DIRECT joins them, wgmesh:all runs all
-anchor|3|lab|2400|the small anchor of a mesh: its image with one capability, sites that join through it, a new container, small and full anchors together, systemd, what it leaves alone on its host; anchor:SECTION runs one (image join source replace pair systemd hostnet)
+anchor|3|lab|2400|the small anchor of a mesh: its image with one capability, sites that join through it, a new container, small and full anchors together, systemd, what it leaves alone on its host; anchor:SECTION runs one (image join source replace pair systemd hostnet redirects)
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
