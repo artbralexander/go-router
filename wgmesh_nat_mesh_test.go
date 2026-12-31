@@ -458,7 +458,7 @@ func TestWGMeshNATConfig(t *testing.T) {
 		want []string
 	}{
 		"relay":           {relayAnchorConfig + " relay\n", []string{" relay\n"}},
-		"rendezvous only": {relayAnchorConfig + " relay rendezvous-only\n", []string{" relay rendezvous-only\n"}},
+		"rendezvous only": {relayAnchorConfig + " relay\n relay rendezvous-only\n", []string{" relay\n", " relay rendezvous-only\n"}},
 		"limits": {relayAnchorConfig + " relay port 40000 count 16\n relay rate-limit total 8000\n relay rate-limit site 4000\n relay rate-limit pair 2000\n relay maximum-pairs total 100\n relay maximum-pairs site 10\n",
 			[]string{" relay port 40000 count 16\n", " relay rate-limit total 8000\n", " relay rate-limit site 4000\n", " relay rate-limit pair 2000\n", " relay maximum-pairs total 100\n", " relay maximum-pairs site 10\n"}},
 		"port":       {relayAnchorConfig + " relay port 40000\n", []string{" relay port 40000\n"}},
@@ -495,7 +495,7 @@ func TestWGMeshNATConfig(t *testing.T) {
 			t.Errorf("%s: accepted", bad)
 		}
 	}
-	c, _ := parseIOS(relayAnchorConfig + " relay rate-limit pair 8000\n")
+	c, _ := parseIOS(relayAnchorConfig + " relay\n relay rate-limit pair 8000\n")
 	if l := c.WGMesh.Relay.limits(); l.PairBytes != 1e6 || l.PairPackets != 1600 || l.TotalBytes != 50e6 || l.SitePairs != 256 {
 		t.Errorf("limits %+v", l)
 	}
@@ -510,9 +510,10 @@ func TestWGMeshRelayProblem(t *testing.T) {
 	vrf := "router bgp 65000\n!\nvrf definition RED\n rd 1:1\n wireguard-overlay\n  listen-port 52010\n  tunnel-address 100.64.1.1/24\n!\n"
 	for _, tc := range []struct{ text, want string }{
 		{relayAnchorConfig + " relay\n", ""},
+		{relayAnchorConfig + " relay rate-limit total 8000\n", "the relay is off"},
 		{strings.Replace(relayAnchorConfig, " role anchor\n", " anchor 192.0.2.1 port 51820 key "+testAnchorKey+"\n", 1) + " relay\n", "only an anchor"},
 		{strings.Replace(relayAnchorConfig, "wireguard mesh\n", vrf+"wireguard mesh\n", 1) + " relay\n", "port 52010"},
-		{relayAnchorConfig + " relay port 51800 count 100\n", "port 51820"},
+		{relayAnchorConfig + " relay\n relay port 51820\n", "port 51820"},
 	} {
 		c, err := parseIOS(tc.text)
 		if err != nil {

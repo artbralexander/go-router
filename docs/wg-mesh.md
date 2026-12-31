@@ -337,8 +337,8 @@ site of the pair, which needs it.
 
 | Command | Where | Meaning |
 |---|---|---|
-| `relay` | anchor | Relay, and help to punch. Default off: it costs the anchor bandwidth, each packet comes in and goes out. |
-| `relay rendezvous-only` | anchor | Help to punch only. Pairs that cannot be punched have no path. |
+| `relay` | anchor | Relay, and help to punch. Default off: it costs the anchor bandwidth, each packet comes in and goes out. This line is the only switch: the lines below are settings, which do nothing without it. |
+| `relay rendezvous-only` | anchor | With `relay`: help to punch only. Pairs that cannot be punched have no path. |
 | `relay port 52000 count 64` | anchor | The UDP ports. A device of a site can have as many relayed peers as there are ports. |
 | `relay rate-limit total KBPS`, `site`, `pair` | anchor | Limits of the relayed traffic, by default 400000, 200000 and 100000 kbit/s. What is above is dropped. The limit of packets follows: KBPS / 5 a second. |
 | `relay maximum-pairs total N`, `site N` | anchor | Registered pairs of devices, by default 4096 and 256. |

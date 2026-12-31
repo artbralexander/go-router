@@ -4705,7 +4705,7 @@ wireguard mesh
  no nat-traversal                     ! two sites behind NAT: no relay and no hole punching (default: both)
  nat-traversal relay-only             ! or: use a relay, never punch
  relay                                ! on an anchor: connect sites that are both behind NAT; off without it
- relay rendezvous-only                ! or: only help them to punch holes
+ relay rendezvous-only                ! with relay: only help them to punch holes
  relay port 52000 count 64            ! UDP ports, defaults
  relay rate-limit total 400000        ! kbit/s, defaults; also: site 200000, pair 100000
  relay maximum-pairs total 4096       ! defaults; also: site 256

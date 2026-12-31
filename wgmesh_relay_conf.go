@@ -18,7 +18,9 @@ import (
 )
 
 // WGRelayConf is "relay" and the lines that begin with it. Zeros are the defaults.
+// Only "relay" itself turns the relay on: the other lines are kept for when it is there.
 type WGRelayConf struct {
+	Enabled        bool `json:"enabled,omitempty"`
 	RendezvousOnly bool `json:"rendezvous_only,omitempty"` // helps to punch, forwards nothing
 	Port           int  `json:"port,omitempty"`            // the first one, default 52000
 	Count          int  `json:"count,omitempty"`           // of ports, default 64
@@ -86,7 +88,7 @@ func (r *WGRelayConf) validate() error {
 
 // relayOffer is what the anchor's advertisement says about its relay, nil without one.
 func (m *WGMeshConfig) relayOffer() *wgRelay {
-	if m.Relay == nil || m.role() != wgRoleAnchor {
+	if m.Relay == nil || !m.Relay.Enabled || m.role() != wgRoleAnchor {
 		return nil
 	}
 	first, count := m.Relay.ports()
@@ -103,6 +105,9 @@ func (c *Config) wgRelayProblem() string {
 	m := c.WGMesh
 	if m == nil || m.Relay == nil {
 		return ""
+	}
+	if !m.Relay.Enabled {
+		return "the relay is off: its settings have no effect without the line \"relay\""
 	}
 	if m.role() != wgRoleAnchor {
 		return "\"relay\" has no effect: only an anchor can be a relay"
@@ -149,14 +154,16 @@ func relayNode() *cliNode {
 		kw("maximum-pairs", "Pairs of WireGuard devices that are registered",
 			pairs("total", "Of all sites (default 4096)", func(r *WGRelayConf, n int) { r.MaxPairs = n }),
 			pairs("site", "Of one site (default 256)", func(r *WGRelayConf, n int) { r.MaxSitePairs = n })),
-	).set(set(func(*WGRelayConf, []string) {})).many()
+	).set(set(func(r *WGRelayConf, _ []string) { r.Enabled = true })).many()
 }
 
 func (r *WGRelayConf) render(w func(depth int, f string, a ...any)) {
 	if r == nil {
 		return
 	}
-	w(1, "relay")
+	if r.Enabled {
+		w(1, "relay")
+	}
 	if r.RendezvousOnly {
 		w(1, "relay rendezvous-only")
 	}
