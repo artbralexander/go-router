@@ -1474,20 +1474,44 @@ lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
 
 [lab/wgmesh/verify.sh](../lab/wgmesh/verify.sh) runs an anchor and two or three spokes with the
 kernel's WireGuard; [wgmesh_lab_test.go](../wgmesh_lab_test.go) generates their keys, certificates
-and configurations. The scenarios and switches are listed in
+and configurations, and [wgmesh_labtool_test.go](../wgmesh_labtool_test.go) is the hostile host and
+the judge of the recorded packets. The scenarios and switches are listed in
 [wg-mesh.md](wg-mesh.md#try-the-lab-first).
 
 ```sh
 bash lab/test.sh wgmesh                 # the base mesh
 bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
-bash lab/test.sh wgmesh:all             # every scenario, about an hour
+bash lab/test.sh wgmesh:all             # every scenario, about two hours
 bash lab/test.sh anchor                 # the small anchor (docs/wg-anchor.md): image, systemd, its host
 ```
 
 | Line in the output | Meaning |
 |---|---|
 | `NAME: longest silence: N s` | The longest time without a reply in a stream of five pings a second. It is a measurement; the check after it has the limit. |
+| `NAME: whole again after: N s` | From the moment the anchor was stopped until it has every session and the spokes have every route. |
+| `underlay: ...` | What the recorder counted on the underlay. `BAD ...` names something that must not be there: a port that is not of the mesh, or a site ID, key or route target that can be read. |
+| `the underlay was recorded without a gap` fails | The machine was too slow for the recorder. The result of the capture is then incomplete; run it again. |
 | `INFRASTRUCTURE: ...` (exit 2) | The lab did not start; nothing was tested. |
+
+What the scenarios measured, in one to four runs each, on a virtual machine with 8 cores. The lab has a
+BGP hold time of 9 seconds (30 in `ROTATE`; the router's default is 90) and a WireGuard keepalive of 2
+seconds (25 in blue in `ROTATE`, which is the default), so what depends on these timers takes longer with
+the defaults. The commit is the last one of the router's code in the run.
+
+| Scenario | Commit | Lost pings (five a second) | Longest silence |
+|---|---|---|---|
+| `DUAL=1`, the preferred path blocked in both directions | fac536ff | 8 to 16 | 3.5 s |
+| `DUAL=1`, blocked in one direction | fac536ff | 13 and 22 | 4.7 s |
+| `DUAL=1`, return to the preferred path | fac536ff | 0 | 0.2 s |
+| `RESTART=1`, the anchor restarts | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 9 to 15 | 3.3 s |
+| `RESTART=1`, the anchor is killed and starts after 5 seconds | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 41 to 52 | 10.8 s |
+| `RESTART=1`, a site's enrollment is cleared | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 0 to 2 | 0.6 s |
+| `RESTART=1`, the anchor loses `wg-enroll.json` | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 50 and 51 | 10.7 s |
+| `RESTART=1 DIRECT=1`, all four | cc1bfbe4 | 0 | 0.2 s |
+| `ANCHOR=1`, `ANCHOR=before` | cc1bfbe4 | 0 of about 320 | 0.2 s |
+| `ROTATE=1`, also with `SHARED=1` | cc1bfbe4 | 1 to 7 | 1.2 s |
+| `NAT=1`, another public address, also with `V6=1` | 69711773 and, with `V6=1`, ed7d8b7e | 0 or 1 | 0.4 s |
+| `HOSTILE=1`, with the flood | fac536ff | 0 | 0.2 s |
 
 ## IPsec lab
 

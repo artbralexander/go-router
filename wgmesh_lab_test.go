@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,26 +18,12 @@ import (
 	"time"
 )
 
-// frrRelay is the underlay address of the FRR neighbor in the interop lab
-// (lab/wgmesh/verify-frr.sh), and frrASN its AS.
-const (
-	frrRelay = "172.29.231.20"
-	frrASN   = 4200000900
-)
-
 // Only the disposable lab asks for files. Nothing writes to the operator's store.
-// With BGPROUTER_WG_LAB_FRR=1 the anchor also has FRR as an ordinary discovery neighbor: FRR
-// must accept the site routes (and their Tunnel Encapsulation attribute) without resetting
-// the session or withdrawing them. The mesh itself does not depend on FRR.
+// The mesh needs no BGP neighbors: every router has "router bgp" and the mesh makes the sessions.
 func TestWGMeshLabConfigs(t *testing.T) {
-	viaFRR := os.Getenv("BGPROUTER_WG_LAB_FRR") == "1"
-	// BGPROUTER_WG_LAB_V6=1 gives the sites IPv6 site IDs and discovers them over IPv6 unicast
-	// (still across the IPv4 underlay), the form FRR's Tunnel Encapsulation parser handles.
-	v6 := os.Getenv("BGPROUTER_WG_LAB_V6") == "1"
-	fam, siteRange, anchorID := "ipv4", "10.255.9.0/24", "10.255.9.1"
-	if v6 {
-		fam, siteRange, anchorID = "ipv6", "fd00:255::/64", "fd00:255::1"
-	}
+	on := func(name string) bool { return os.Getenv("BGPROUTER_WG_LAB_"+name) == "1" }
+	// BGPROUTER_WG_LAB_V6=1 gives the sites IPv6 site IDs (still across the IPv4 underlay).
+	v6 := on("V6")
 	dir := t.TempDir()
 	if os.Getenv("BGPROUTER_WG_LAB") == "1" {
 		dir = "/lab"
@@ -44,10 +34,22 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	}
 	var anchorKey string
 	// BGPROUTER_WG_LAB_DIRECT=1 adds a third spoke and turns direct peering on in every spoke.
-	direct := os.Getenv("BGPROUTER_WG_LAB_DIRECT") == "1"
+	direct := on("DIRECT")
 	// BGPROUTER_WG_LAB_DUAL=1 gives every site an IPv6 endpoint besides the IPv4 one, and a
 	// short probe interval, for the scenario in which the preferred path is blocked.
-	dual := os.Getenv("BGPROUTER_WG_LAB_DUAL") == "1"
+	dual := on("DUAL")
+	// BGPROUTER_WG_LAB_HOLD=N is the hold time of every session, in seconds.
+	hold := 9
+	if n := atoi(os.Getenv("BGPROUTER_WG_LAB_HOLD")); n > 0 {
+		hold = n
+	}
+	// BGPROUTER_WG_LAB_NAT=1 puts site 3 behind a NAT router, in the network 172.29.232.0/24.
+	nat := on("NAT")
+	// What nobody may read on the underlay (TestWGLabTool with "capture").
+	secrets := map[string]string{"route target as text": hex.EncodeToString([]byte("65000:"))}
+	for _, rt := range []string{"65000:100", "65000:200", "65000:300"} {
+		secrets["route target "+rt] = hex.EncodeToString(binary.BigEndian.AppendUint64(nil, mustRT(rt)))
+	}
 	sites := 3
 	if direct {
 		sites = 4
@@ -60,6 +62,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		}
 		endpoint := fmt.Sprintf("172.29.231.%d", 10+i)
 		endpoint6 := fmt.Sprintf("2001:db8:231::%d", 10+i)
+		if nat && i == 3 {
+			endpoint = "172.29.232.13"
+		}
 		path := filepath.Join(dir, fmt.Sprint(i), "router.json")
 		ks := keyStoreFor(path)
 		if _, err := ks.generate("wg", keyKindWireGuard); err != nil {
@@ -81,12 +86,15 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := &WGMeshConfig{IdentityKey: "wg", SigningKey: "sign", Certificate: "site", SiteID: id, TrustRoots: []string{base64.StdEncoding.EncodeToString(root)}, SourceInterface: "eth0", Endpoints: []WGEndpointConf{{Family: "ipv4", Mode: "dynamic"}}, Keepalive: 2}
-		bg := &BGPConfig{ASN: 4200000100 + uint32(i), ConnectRetry: 1, HoldTime: 9}
+		bg := &BGPConfig{ASN: 4200000100 + uint32(i), ConnectRetry: 1, HoldTime: hold}
 		c := Config{RouterID: rid, BGP: bg, WGMesh: m}
-		disc := NeighborConfig{RemoteASType: "external", Families: []string{fam}, WGDiscovery: []string{fam}}
-		vpn := NeighborConfig{RemoteASType: "external", Families: []string{"ipv4-vpn", "ipv6-vpn"}, WGOverlay: true, WGVPN: []string{"ipv4-vpn", "ipv6-vpn"}, LocalAddress: "Loopback0", EBGPMultihop: 2}
 		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200", "65000:300") // the last one for a VRF that the lab adds later
 		cert.Serial = uint64(i)
+		addr := netip.MustParseAddr(id)
+		secrets["site ID "+id] = hex.EncodeToString(addr.AsSlice())
+		secrets["site ID "+id+" as text"] = hex.EncodeToString([]byte(id))
+		secrets["WireGuard key of site "+id] = hex.EncodeToString(pub[:])
+		secrets["signing key of site "+id] = hex.EncodeToString(cert.SignKey[:])
 		cert.NotBefore, cert.NotAfter, cert.ASN = time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour), bg.ASN
 		// BGPROUTER_WG_LAB_SHORT=N makes site 3's certificate expire N seconds from now, for the
 		// site-cache scenario (lab/wgmesh/verify.sh with CACHE=1).
@@ -101,27 +109,24 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				m.Endpoints = append(m.Endpoints, WGEndpointConf{Family: "ipv6", Mode: "static", Address: endpoint6})
 			}
 			anchorKey = base64.StdEncoding.EncodeToString(pub[:])
-			disc.RouteServerClient, vpn.RouteServerClient = true, true
-			bg.PeerGroups = map[string]NeighborConfig{"DISC": disc, "VPN": vpn}
-			bg.ListenRanges = []ListenRange{{Prefix: "0.0.0.0/0", PeerGroup: "DISC"}, {Prefix: siteRange, PeerGroup: "VPN"}}
-			if viaFRR {
-				bg.Neighbors = []NeighborConfig{{Address: frrRelay, RemoteAS: frrASN, Families: []string{fam}, WGDiscovery: []string{fam}}}
-			}
+			// BGPROUTER_WG_LAB_ONLY=1: the anchor passes on sites, no VPN routes
+			m.DiscoveryOnly = on("ONLY")
 		} else {
 			if dual {
 				m.Endpoints = append(m.Endpoints, WGEndpointConf{Family: "ipv6", Mode: "dynamic"})
 			}
+			if nat && i == 3 {
+				m.Endpoints = []WGEndpointConf{{Family: "ipv4", Mode: "nat"}}
+				c.StaticRoutes = []StaticRoute{{Prefix: "172.29.231.0/24", NextHop: "172.29.232.30", Interface: "eth0", Distance: 1}}
+			}
 			if direct {
 				m.DirectPeering = &WGDirectConf{}
 				m.MetricsListen = "127.0.0.1:9179"
-				if os.Getenv("BGPROUTER_WG_LAB_DROP") == "1" {
+				if on("DROP") {
 					m.DirectPeering.StaleGrace = 5
 				}
 			}
 			m.Anchors = []WGAnchorConf{{Address: "172.29.231.11", Port: 51820, Key: anchorKey}}
-			disc.RouteServer, vpn.RouteServer = true, true
-			disc.Address, vpn.Address = "172.29.231.11", anchorID
-			bg.Neighbors = []NeighborConfig{disc, vpn}
 			for j, name := range []string{"red", "blue"} {
 				overlay := &VRFWGConf{ListenPort: 51901 + j, TunnelAddress: fmt.Sprintf("100.64.%d.%d/24", j+1, i)}
 				if name == "blue" {
@@ -134,10 +139,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			m.ProbeInterval, m.ProbeMax = 10, 20
 		}
 		// BGPROUTER_WG_LAB_UNDERLAY=1 moves the underlay (eth0) into VRF internet: the
-		// mesh sends its tunnels there ("vrf internet", wg_underlay.go), and the global
-		// table only reaches the anchor (the sites) for the discovery sessions, through a
-		// nexthop-vrf host route. Site-to-site tunnels have no global route at all.
-		if os.Getenv("BGPROUTER_WG_LAB_UNDERLAY") == "1" {
+		// mesh sends its tunnels and enrollments there ("vrf internet", wg_underlay.go), and the
+		// global table has no route to the anchor or any site.
+		if on("UNDERLAY") {
 			m.VRF = "internet"
 			c.VRFs = append([]VRFConfig{{Name: "internet", Table: 900}}, c.VRFs...)
 			eth0 := InterfaceConf{Name: "eth0", VRF: "internet", Addresses: []string{endpoint + "/24"}}
@@ -145,13 +149,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				eth0.Addresses = append(eth0.Addresses, endpoint6+"/64")
 			}
 			c.Interfaces = append(c.Interfaces, eth0)
-			reach := "172.29.231.11/32"
-			if i == 1 {
-				reach = "172.29.231.0/24"
+			if nat && i == 3 {
+				c.VRFs[0].StaticRoutes, c.StaticRoutes = c.StaticRoutes, nil
 			}
-			c.StaticRoutes = append(c.StaticRoutes, StaticRoute{Prefix: reach, Interface: "eth0", NextHopVRF: "internet", Distance: 1})
 		}
-		if os.Getenv("BGPROUTER_WG_LAB_SHARED") == "1" {
+		if on("SHARED") {
 			// Shared-secret mode: every site and the anchor hold the same secret and issue their own
 			// certificates; no root, signing key or certificate is configured.
 			m.TrustRoots, m.SigningKey, m.Certificate = nil, "", ""
@@ -162,7 +164,7 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		} else if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
 			t.Fatal(err)
 		}
-		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" {
+		if on("ROTATE") {
 			// a second key and certificate, for the key rotation scenarios
 			if _, err := ks.generate("wg2", keyKindWireGuard); err != nil {
 				t.Fatal(err)
@@ -202,4 +204,58 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if os.Getenv("BGPROUTER_WG_LAB") != "1" {
+		return
+	}
+	writeJSON := func(name string, v any) {
+		data, err := json.Marshal(v)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name), data, 0644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON("secrets.json", secrets)
+	writeJSON("hostile.json", labHostiles(t, v6, anchorKey, issuer))
+}
+
+// labHostile is who the tool pretends to be.
+type labHostile struct {
+	Anchor string // its public key
+	Key    []byte
+	ASN    uint32
+	Cert   []byte
+}
+
+// labHostiles are the certificates that the anchor has to refuse, and a good one ("valid"),
+// which shows that the tool's requests are what the anchor expects.
+func labHostiles(t *testing.T, v6 bool, anchor string, issuer ed25519.PrivateKey) map[string]labHostile {
+	out := map[string]labHostile{}
+	_, stranger, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, kind := range []string{"stranger", "revoked", "expired", "valid"} {
+		id := fmt.Sprintf("10.255.9.%d", 66+i)
+		if v6 {
+			id = fmt.Sprintf("fd00:255::%d", 66+i)
+		}
+		key, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := testCert(id, [32]byte(key.PublicKey().Bytes()), stranger, certRoleSpoke, "65000:100")
+		c.Serial, c.ASN = uint64(66+i), 4200000166+uint32(i)
+		c.NotBefore, c.NotAfter = time.Now().Add(-2*time.Hour), time.Now().Add(2*time.Hour)
+		root := issuer
+		switch kind {
+		case "stranger":
+			root = stranger
+		case "expired":
+			c.NotAfter = time.Now().Add(-time.Minute)
+		}
+		out[kind] = labHostile{anchor, key.Bytes(), c.ASN, issueCert(c, root)}
+	}
+	return out
 }

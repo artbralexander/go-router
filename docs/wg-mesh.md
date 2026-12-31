@@ -25,11 +25,14 @@ source with Go 1.24. It creates a temporary internal network on
 It cleans them up on exit. The kernel needs WireGuard, VRF and nftables.
 No external peers, QEMU image or host network access are required.
 
-The anchor uses dynamic peer groups. Two spokes advertise identical customer
-address spaces in red and blue, each with different RDs, route targets and
+No router has a BGP neighbor in its configuration: the spokes enroll with the
+anchor. Two spokes advertise identical customer address spaces in red and blue, each with different RDs, route targets and
 ports. The test checks VPNv4 and VPNv6 routes and pings, default-table
 separation, blocked control-tunnel ping, BFD withdrawal and recovery in red
-while blue stays up, a WAN address change and a site shutdown. See
+while blue stays up, a WAN address change and a site shutdown. Everything that crosses the
+underlay is recorded, from before the first router starts until the end. The run
+fails if there is any BGP or other port in clear, or a site ID, key or route target
+that can be read. See
 [the configuration generator](../wgmesh_lab_test.go) and
 [the checks](../lab/wgmesh/verify.sh).
 
@@ -40,10 +43,12 @@ One run is one scenario. Pick it with an environment variable, or run the tests 
 | none | The checks above, plus: an overlay VRF and `tcp adjust-mss` changed on the running router must reach the nftables table `bgprouter_wg`; a foreign interface in the place of `wg-red` must not disturb blue. |
 | `DUAL=1` | An underlay with IPv4 and IPv6. A packet filter blocks the preferred IPv6 path between two sites, then all IPv6 of one site, then one direction only: traffic must be back over IPv4 within 15 seconds, and return to IPv6 afterwards. |
 | `CACHE=1` | Every anchor is lost without direct peering, and returns. `SHORT=N` sets the lifetime of site 3's certificate (420 s). |
-| `DIRECT=1` | A third spoke and [direct sessions](#direct-sessions-between-sites): no anchor, a restart without one, a revoked site. With `DROP=1` it checks `stale-sites drop-after` instead. |
-| `ROTATE=1` | Site 3 [rotates its key](#rotating-a-sites-wireguard-key) with the anchor stopped, with direct sessions. |
-| `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The `anchor ... key` lines of the spokes are changed after the switch, or before it. Both work with `DIRECT=1`. |
-| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | An FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor must accept the site routes and keep the session. The other checks follow. |
+| `DIRECT=1` | A third spoke and [direct sessions](#direct-sessions-between-sites): no anchor, a restart without one, a revoked site. With `DROP=1` it checks `stale-sites drop-after` instead. With `ONLY=1` the anchor is [for discovery only](#an-anchor-for-discovery-only), and one site is without `direct-peering` for a while. |
+| `ROTATE=1` | Site 3 [rotates its key](#rotating-a-sites-wireguard-key) with the anchor stopped, with direct sessions. The others see the new key in a VRF tunnel first, and must keep the session in `wg-ctl`. In blue, without BFD, only site 2 sends: its pings must arrive again within 6 seconds. |
+| `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The spokes must follow without a change; their `anchor ... key` lines are changed at the end, or before the switch. Both work with `DIRECT=1`. |
+| `RESTART=1` | The anchor restarts, is killed, has the enrollment of a live site cleared, and restarts without `wg-enroll.json`. It measures the time until every session and route is back. With `DIRECT=1` the traffic must not stop. |
+| `NAT=1` | Site 3 is [behind NAT](#a-site-behind-nat). The public address of the NAT router changes, and the BGP sessions must survive it. |
+| `HOSTILE=1` | Another host sends random datagrams, certificates of an unknown root, revoked and expired ones, recorded requests of real sites, and a flood. It must get no answer, and nothing may change; a site that restarts in the flood must get in. |
 
 These change the mesh of any scenario:
 
@@ -447,7 +452,9 @@ wireguard mesh
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
 as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
-loses 2 to 7 of about 420 pings, at most one second in a row). This works when the anchors are down, if the announcement reached the sites
+loses 1 to 7 of 440 to 520 pings, at most 1.2 seconds in a row). A BGP hold time of about 9 seconds is
+too short for this: if the first handshake in `wg-ctl` is lost, WireGuard repeats it after 5 seconds, and in the
+lab the direct session then ended and was back within a second. The default of 90 seconds leaves enough time. This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
 lines.
 
