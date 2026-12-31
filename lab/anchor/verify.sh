@@ -171,6 +171,7 @@ router() { # NAME VOLUME CONFIG: the full router
 }
 plug() { # NAME NUMBER: its interface in the Internet
   local p; p=$(pid "$1")
+  hostns ip link del "lab$2" 2>/dev/null # the kernel removes that of a stopped container a little later
   hostns ip link add "lab$2" type veth peer name eth0 netns "$p"
   hostns ip link set "lab$2" master labout up
   ns "$1" sysctl -qw net.ipv6.conf.eth0.accept_dad=0
