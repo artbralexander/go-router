@@ -766,3 +766,28 @@ func TestBGPPrefixSIDShow(t *testing.T) {
 	}
 	t.Log("\n" + text)
 }
+
+// A route-map that gives a whole table one index: the conflict is told once for all, and the
+// last prefix that keeps the index gets its label.
+func TestBGPPrefixSIDOneIndexForMany(t *testing.T) {
+	r := newSIDRig(t, nil)
+	r.trust(r.a)
+	const n = 3000
+	name := func(i int) string { return netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}).String() + "/32" }
+	for i := range n {
+		r.learn(r.a, name(i), uint32(1000+i), encodeLabelIndex(9))
+	}
+	if st := r.b.sids.of[nlri{Fam: famIPv4, Prefix: pfx(name(n - 1))}]; st.Label != 0 || st.Problem != sidManyText {
+		t.Errorf("the last one: %+v", st)
+	}
+	if len(r.b.sids.warned) > sidManySame+1 {
+		t.Errorf("%d different warnings", len(r.b.sids.warned))
+	}
+	for i := 1; i < n; i++ {
+		r.learn(r.a, name(i), uint32(1000+i), encodeLabelIndex(uint32(20+i)))
+	}
+	r.settle()
+	if l, _ := r.sent(r.i, name(0)); l != 16009 {
+		t.Errorf("alone again: label %d", l)
+	}
+}

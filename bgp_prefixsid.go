@@ -281,6 +281,14 @@ func (b *BGP) sidIndex(n nlri, best *bgpPath) (uint32, bool) {
 	return i, ok
 }
 
+// sidManySame is how many prefixes may claim one index before the conflict is told for all
+// of them together: a route-map that gives a whole table one index must cost neither a
+// comparison of all with all nor a log line for each.
+const (
+	sidManySame = 16
+	sidManyText = "many prefixes have it"
+)
+
 // sidJudge decides whether the index of n gives its label. Caller holds mu.
 func (b *BGP) sidJudge(n nlri, i uint32) bgpSID {
 	st := bgpSID{Index: i}
@@ -295,6 +303,10 @@ func (b *BGP) sidJudge(n nlri, i uint32) bgpSID {
 	}
 	if o, taken := b.sr.res.Load().owner[i]; taken && o != (srSIDKey{p: n.Prefix}) {
 		st.Problem = o.String() + " of the IGP has it already"
+		return st
+	}
+	if len(b.sids.byIdx[i]) > sidManySame {
+		st.Problem = sidManyText
 		return st
 	}
 	if len(b.sids.byIdx[i]) > 1 {
@@ -360,6 +372,9 @@ func (b *BGP) sidSet(n nlri, best *bgpPath) (uint32, []nlri) {
 // sidWarn logs a conflict, the same one not more than once an hour. Caller holds mu.
 func (b *BGP) sidWarn(n nlri, st bgpSID) {
 	k := fmt.Sprintf("%s %d %s", n.Prefix, st.Index, st.Problem)
+	if st.Problem == sidManyText {
+		k = fmt.Sprintf("%d %s", st.Index, st.Problem)
+	}
 	now := time.Now()
 	if t, ok := b.sids.warned[k]; ok && now.Sub(t) < time.Hour {
 		return
