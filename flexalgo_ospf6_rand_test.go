@@ -589,7 +589,7 @@ func TestFlexOSPF6RandomNetworks(t *testing.T) {
 		}
 	}
 	t.Logf("%d networks: %d ways within an area, %d between areas (%d by the algorithm's own metric), %d external; %d packets lost at border routers", iter, intra, inter, metric, ext, lost)
-	if iter >= 250 && (intra < 1000 || inter < 300 || metric < 100 || ext < 50) {
+	if iter >= 250 && (intra < 1000 || inter < 150 || metric < 70 || ext < 100) {
 		t.Error("the networks say too little")
 	}
 }

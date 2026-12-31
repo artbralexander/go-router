@@ -177,7 +177,7 @@ stop_go() {
 start_frr() { # NAME
   ns $1 sysctl -qw net.mpls.platform_labels=100000 2>/dev/null
   for i in lo eth1 eth2; do ns $1 sysctl -qw net.mpls.conf.$i.input=1 2>/dev/null; done
-  : > /tmp/frr-$1.log; chown frr:frr /tmp/frr-$1.log; mkdir -p /etc/frr/$1 /var/run/frr/$1 /var/lib/frr/$1 /lib/frr/$1
+  rm -f /tmp/frr-$1.log; : > /tmp/frr-$1.log; chown frr:frr /tmp/frr-$1.log; mkdir -p /etc/frr/$1 /var/run/frr/$1 /var/lib/frr/$1 /lib/frr/$1
   frr_cfg $1 > /etc/frr/$1/frr.conf; echo "service integrated-vtysh-config" > /etc/frr/$1/vtysh.conf
   chown -R frr:frr /etc/frr/$1 /var/run/frr /var/lib/frr
   for d in mgmtd zebra ${IGPD}; do ns $1 /usr/lib/frr/$d -d -N $1 </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
