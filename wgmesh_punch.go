@@ -14,6 +14,7 @@ import (
 	"cmp"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/netip"
 	"slices"
@@ -33,9 +34,10 @@ const (
 	punchLasting   = 10 * time.Minute // a path that lived for longer was no failure
 	punchSettle    = 3 * time.Second  // after a change the kernel's endpoint may still go back and forth
 	punchKeepalive = 10 * time.Second
-	punchProbeWait = time.Second
+	punchProbeWait = 400 * time.Millisecond
 	punchMissed    = 3
-	punchDoubt     = 3 * time.Second // sending without hearing anything
+	punchDoubt     = 1500 * time.Millisecond // sending without hearing anything
+	punchRekey     = 30 * time.Second        // after a change of keys the other end may not know them yet
 
 	legEvery  = 20 * time.Second
 	legWaits  = 10 * time.Second // while the other site is not there
@@ -72,6 +74,7 @@ type mnSiteConf struct {
 	Pairs     []mnPairConf
 	Local     []netip.Addr  // of the interfaces toward the Internet
 	Keepalive time.Duration // of a punched path; 0: punchKeepalive
+	RelayOnly bool          // never punch
 }
 
 // mnRemote is the other end of sealed messages: an anchor, or a site.
@@ -184,6 +187,9 @@ type punchPair struct {
 	rx, tx     uint64
 	rxAt       time.Time
 	doubt      time.Time
+	rekeyed    time.Time // our key, the other site's or an anchor's has changed
+	urgent     time.Time // until then the relay is asked quickly whether it is there
+	lostAt     time.Time // the direct path ended, and nothing was heard over the relay since
 }
 
 type mnPunch struct {
@@ -206,13 +212,12 @@ func newMNPunch(send func(uint16, netip.AddrPort, []byte)) *mnPunch {
 }
 
 // configure takes the pairs of now: those without a path that needs no help. Pairs that stay
-// keep their path.
+// keep their path, also with new keys: the mappings of the NATs are the same.
 func (e *mnPunch) configure(c *mnSiteConf, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.conf != nil && c != nil && e.conf.Pub != c.Pub {
 		clear(e.remotes)
-		clear(e.pairs)
 	}
 	e.conf = c
 	if c == nil {
@@ -250,9 +255,12 @@ func (e *mnPunch) configure(c *mnSiteConf, now time.Time) {
 		k := pc.key()
 		want[k] = true
 		p := e.pairs[k]
-		if p == nil || p.remote != r {
-			p = &punchPair{since: now, next: now}
+		if p == nil {
+			p = &punchPair{since: now, next: now, remote: r}
 			e.pairs[k] = p
+		}
+		if p.remote != r {
+			p.rekeyed, p.kaMissed = now, 0
 		}
 		p.mnPairConf, p.remote = pc, r
 		old := p.legs
@@ -265,8 +273,10 @@ func (e *mnPunch) configure(c *mnSiteConf, now time.Time) {
 			}
 			l := &punchLeg{next: now}
 			for _, o := range old {
-				if o.remote == ar && o.anchor.Addr == a.Addr {
-					l = o
+				if o.anchor.ID == a.ID && o.anchor.Addr == a.Addr {
+					if l = o; l.remote != ar {
+						p.rekeyed, l.missed, l.next = now, 0, now
+					}
 				}
 			}
 			l.anchor, l.remote = a, ar
@@ -274,6 +284,12 @@ func (e *mnPunch) configure(c *mnSiteConf, now time.Time) {
 		}
 		if p.leg != nil && !slices.Contains(p.legs, p.leg) {
 			p.leg = nil
+		}
+		if c.RelayOnly {
+			if p.state == pathDirect {
+				e.back(p, "hole punching was turned off", now)
+			}
+			p.att = nil
 		}
 	}
 	for k := range e.pairs {
@@ -331,22 +347,29 @@ func (e *mnPunch) bind(p *punchPair, l *punchLeg, now time.Time) {
 		m.Flags |= mnVaries
 	}
 	switch {
+	case e.conf.RelayOnly:
+		m.Flags |= mnNever
 	case p.state == pathDirect:
 		m.Flags |= mnDirect
 	case p.running(now): // an attempt is going on
-	case !now.Before(p.next) && l == p.first():
+	case !now.Before(p.next) && l == p.first() && p.lostAt.IsZero():
 		m.Flags |= mnWant
 	}
 	for _, a := range e.conf.Local {
-		if a.Is4() == to.Addr().Is4() && len(m.Local) < mnMaxLocal {
+		if a.Is4() == to.Addr().Is4() && len(m.Local) < mnMaxLocal && !e.conf.RelayOnly {
 			m.Local = append(m.Local, netip.AddrPortFrom(a, p.Port))
 		}
 	}
 	l.toldAttempt, l.toldVaries = m.Attempt, m.Flags&mnVaries != 0
 	copy(l.txns[1:], l.txns[:])
 	l.txns[0] = m.Txn
-	l.missed++
+	if l.missed++; now.Sub(p.rekeyed) < punchRekey {
+		l.missed = min(l.missed, 2)
+	}
 	l.next = now.Add(min(time.Second<<max(l.missed-1, 0), 15*time.Second))
+	if now.Before(p.urgent) {
+		l.next = now.Add(punchProbeWait)
+	}
 	e.send(p.Port, to, l.remote.send.seal(mnBind, m.bytes(), mnRelayPad))
 }
 
@@ -499,7 +522,7 @@ func (e *mnPunch) status(p *punchPair, l *punchLeg, asked uint16, m mnState, now
 	if was != l.usable() || p.state == pathDown {
 		e.choose(p, now)
 	}
-	if m.Attempt != 0 && m.Attempt != p.taken && time.Duration(m.Age)*time.Millisecond < relayAttempt && now.Sub(p.took) >= 2*time.Second && l == p.first() {
+	if m.Attempt != 0 && m.Attempt != p.taken && time.Duration(m.Age)*time.Millisecond < relayAttempt && now.Sub(p.took) >= 2*time.Second && l == p.first() && !e.conf.RelayOnly {
 		e.begin(p, l, m, now)
 	}
 	// The anchor waits for the number of the attempt, and says it again until it has it. The other
@@ -514,6 +537,7 @@ func (e *mnPunch) status(p *punchPair, l *punchLeg, asked uint16, m mnState, now
 
 // choose keeps the relay in use while it works, and takes another one when it does not.
 func (e *mnPunch) choose(p *punchPair, now time.Time) {
+	was := p.leg
 	if p.leg == nil || !p.leg.usable() {
 		p.leg = nil
 		for _, l := range p.legs {
@@ -530,6 +554,11 @@ func (e *mnPunch) choose(p *punchPair, now time.Time) {
 		e.wake()
 	case p.state == pathRelay && p.leg == nil:
 		p.state, p.since = pathDown, now
+		p.loggedDown = !p.lostAt.IsZero() // it went with the direct path: that was said
+	case p.state == pathRelay && was != nil && was != p.leg:
+		p.since = now
+		slog.Warn("wireguard mesh: relay does not answer, using another one", "site", p.Peer, "device", p.Device, "relay", p.leg.endpoint(), "anchor", p.leg.anchor.ID, "before", was.anchor.ID)
+		e.wake()
 	}
 }
 
@@ -733,15 +762,17 @@ func (e *mnPunch) back(p *punchPair, why string, now time.Time) {
 		e.later(p, now)
 	}
 	p.result = "lost: " + why
+	p.lostAt, p.rxAt = time.Time{}, time.Time{}
 	for _, l := range p.legs {
 		if l.usable() {
-			p.state, p.leg = pathRelay, l
+			// Is the other site there at all? There is no new attempt before it is heard.
+			p.state, p.leg, p.lostAt = pathRelay, l, now
 			break
 		}
 	}
 	e.counts["lost"]++
 	if p.state == pathRelay {
-		slog.Warn("wireguard mesh: direct path lost, back on the relay", "site", p.Peer, "device", p.Device, "endpoint", was, "reason", why, "lasted", lived.Round(time.Second).String(), "relay", p.leg.endpoint(), "next_try", p.next.Sub(now).Round(time.Second).String())
+		slog.Warn("wireguard mesh: direct path lost, back on the relay", "site", p.Peer, "device", p.Device, "endpoint", was, "reason", why, "lasted", lived.Round(time.Second).String(), "relay", p.leg.endpoint(), "next-try", p.next.Sub(now).Round(time.Second).String())
 	} else {
 		slog.Warn("wireguard mesh: direct path lost, and no relay answers", "site", p.Peer, "device", p.Device, "endpoint", was, "reason", why, "lasted", lived.Round(time.Second).String())
 		p.loggedDown = true
@@ -819,7 +850,7 @@ func (e *mnPunch) failed(p *punchPair, now time.Time) {
 	if p.state == pathDown {
 		msg = "wireguard mesh: hole punching failed, and there is no relay for the site"
 	}
-	slog.Log(nil, level, msg, "site", p.Peer, "device", p.Device, "reason", why, "attempt", p.attempts, "next_try", p.next.Sub(now).Round(time.Second).String())
+	slog.Log(nil, level, msg, "site", p.Peer, "device", p.Device, "reason", why, "attempt", p.attempts, "next-try", p.next.Sub(now).Round(time.Second).String())
 	p.att = nil
 }
 
@@ -833,15 +864,28 @@ func later3(a, b, c time.Time) time.Time {
 	return a
 }
 
-// lost is told by somebody who knows sooner, such as BFD, that a device's path is dead.
-func (e *mnPunch) lost(device string, peer netip.Addr, why string, now time.Time) {
+// lost is told by somebody who knows sooner, such as BFD, that a device's path is dead. false:
+// the path is so new that this may still be about the one before. Ask again.
+func (e *mnPunch) lost(device string, peer netip.Addr, why string, now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	done := true
 	for _, p := range e.pairs {
-		if p.Device == device && p.Peer == peer && p.state == pathDirect && now.Sub(p.since) >= punchSettle {
+		switch {
+		case p.Peer != peer || p.state == pathDown:
+		case p.state == pathRelay:
+			if p.Device == device && p.leg != nil { // is it the relay?
+				p.urgent, p.leg.next = now.Add(3*time.Second), now
+			}
+		case p.Device != device:
+			p.kaNext = now // a mapping of its own, but the same Internet: look at once
+		case now.Sub(p.since) < punchSettle:
+			done = false
+		default:
 			e.back(p, why, now)
 		}
 	}
+	return done
 }
 
 // observe takes a peer as the kernel has it. WireGuard answers to where the last packet came
@@ -856,11 +900,14 @@ func (e *mnPunch) observe(k mnPairKey, st wgPeerState, now time.Time) {
 	alive := st.RxBytes > p.rx
 	if alive {
 		p.rxAt = now
-	} else if quiet := later3(p.rxAt, p.since, p.doubt); st.TxBytes > p.tx && now.Sub(quiet) >= punchDoubt {
+		if p.state != pathDirect && now.Sub(p.lostAt) >= punchDoubt {
+			p.lostAt = time.Time{} // the other site lives
+		}
+	} else if quiet := now.Sub(later3(p.rxAt, p.since, p.doubt)); st.TxBytes > p.tx && (quiet >= punchDoubt && p.state == pathDirect || quiet >= 2*punchDoubt) {
 		p.doubt = now // we send and hear nothing: look at once, our NAT may have forgotten us
 		p.kaNext = now
 		if p.state != pathDirect && p.leg != nil {
-			p.leg.next = now
+			p.urgent, p.leg.next = now.Add(3*time.Second), now
 		}
 	}
 	p.rx, p.tx = st.RxBytes, st.TxBytes
@@ -876,6 +923,9 @@ func (e *mnPunch) observe(k mnPairKey, st wgPeerState, now time.Time) {
 	}
 	switch p.state {
 	case pathDirect:
+		if alive && ep == p.direct {
+			p.kaMissed = 0 // probes get lost, too
+		}
 		switch {
 		case now.Sub(p.since) < punchSettle || now.Sub(p.moved) < punchSettle || !alive || ep == p.direct:
 		case leg == nil && !p.relay(ep.Addr()):
@@ -922,16 +972,30 @@ func (e *mnPunch) endpoints(now time.Time) map[mnPairKey]mnEndpoint {
 	defer e.mu.Unlock()
 	out := map[mnPairKey]mnEndpoint{}
 	for k, p := range e.pairs {
-		ep := mnEndpoint{Wait: p.Peer.Less(e.conf.ID) && now.Sub(p.since) < punchFollow}
-		switch {
-		case p.state == pathDirect:
-			ep.Addr = p.direct
-		case p.state == pathRelay && p.leg != nil:
-			ep.Addr = p.leg.endpoint()
-		}
-		out[k] = ep
+		out[k] = e.endpointOf(p, now)
 	}
 	return out
+}
+
+// endpoint is endpoints for one pair.
+func (e *mnPunch) endpoint(k mnPairKey, now time.Time) mnEndpoint {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if p := e.pairs[k]; p != nil {
+		return e.endpointOf(p, now)
+	}
+	return mnEndpoint{}
+}
+
+func (e *mnPunch) endpointOf(p *punchPair, now time.Time) mnEndpoint {
+	ep := mnEndpoint{Wait: p.Peer.Less(e.conf.ID) && now.Sub(p.since) < punchFollow}
+	switch {
+	case p.state == pathDirect:
+		ep.Addr = p.direct
+	case p.state == pathRelay && p.leg != nil:
+		ep.Addr = p.leg.endpoint()
+	}
+	return ep
 }
 
 // changing: an endpoint may move by itself in these moments, so the kernel is to be read often.
@@ -939,7 +1003,7 @@ func (e *mnPunch) changing(now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, p := range e.pairs {
-		if p.att != nil && p.state != pathDirect || now.Sub(p.since) < punchSettle {
+		if p.att != nil && !p.att.alone && p.state != pathDirect || now.Sub(p.since) < punchSettle {
 			return true
 		}
 	}
@@ -960,7 +1024,7 @@ func (e *mnPunch) tick(now time.Time) time.Time {
 		return next
 	}
 	for _, p := range e.pairs {
-		if f := p.first(); f != nil && p.state != pathDirect && !p.asked && !p.running(now) && !now.Before(p.next) {
+		if f := p.first(); f != nil && !e.conf.RelayOnly && p.lostAt.IsZero() && p.state != pathDirect && !p.asked && !p.running(now) && !now.Before(p.next) {
 			p.asked = true
 			f.next = now
 		}
@@ -979,7 +1043,7 @@ func (e *mnPunch) tick(now time.Time) time.Time {
 		}
 		if p.state == pathDirect {
 			if !now.Before(p.kaNext) {
-				if p.kaMissed > punchMissed {
+				if p.kaMissed > punchMissed && now.Sub(p.rekeyed) >= punchRekey {
 					e.back(p, "no answer on the direct path", now)
 				} else {
 					c := p.att.cand(p.direct)
@@ -1008,6 +1072,9 @@ func (e *mnPunch) tick(now time.Time) time.Time {
 }
 
 func (p *punchPair) noRelay() string {
+	if len(p.legs) == 0 {
+		return "both sites are behind NAT, and no anchor offers a relay"
+	}
 	why := "no anchor answers: UDP to its relay ports is blocked, or its relay is off"
 	for _, l := range p.legs {
 		if !l.up() {
@@ -1015,7 +1082,7 @@ func (p *punchPair) noRelay() string {
 		}
 		switch l.refused {
 		case mnNotAllowed:
-			why = "the anchor does not allow the pair: the other site is not enrolled there, or no route target is common"
+			why = "the anchor does not allow the pair: the other site is not enrolled there, or has no such device"
 		case mnFull:
 			why = "the anchor's limit of pairs is reached"
 		case mnNoPort:
@@ -1035,43 +1102,80 @@ type punchStatus struct {
 	Device              string
 	Path                string // punched, relay, down
 	Endpoint            netip.AddrPort
-	Anchor              netip.Addr // of the relay in use, or to go back to
-	Public              netip.AddrPort
+	Anchor              netip.Addr     // of the relay in use, or to go back to
+	Public              netip.AddrPort // how the anchor sees us
 	NAT                 string
 	PeerNATVaries       bool
 	Since               time.Time
 	Trying              bool
 	Attempts, Successes int
-	Result              string
-	NextTry             time.Time
+	Result              string    // of the last attempt; without a path: why there is none
+	NextTry             time.Time `json:",omitzero"`
 }
 
 func (e *mnPunch) status4show(now time.Time) (out []punchStatus) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, p := range e.pairs {
-		s := punchStatus{Site: p.Peer, Device: p.Device, Path: p.state.String(), NAT: p.nat(), PeerNATVaries: p.peerVaries(), Since: p.since,
-			Trying: p.running(now) && p.state != pathDirect, Attempts: p.attempts, Successes: p.successes, Result: p.result}
-		if p.state != pathDirect {
-			s.NextTry = p.next
-		}
-		if p.state == pathDown && len(p.legs) > 0 {
-			s.Result = p.noRelay()
-		}
-		if p.leg != nil {
-			s.Anchor, s.Endpoint, s.Public = p.leg.anchor.ID, p.leg.endpoint(), p.leg.mapping()
-		} else if f := p.first(); f != nil {
-			s.Public = f.mapping()
-		}
-		if p.state == pathDirect {
-			s.Endpoint = p.direct
-		}
-		out = append(out, s)
+		out = append(out, e.statusOf(p, now))
 	}
 	slices.SortFunc(out, func(a, b punchStatus) int {
 		return cmp.Or(a.Site.Compare(b.Site), cmp.Compare(a.Device, b.Device))
 	})
 	return out
+}
+
+// results are the counters of attempts.
+func (e *mnPunch) results() map[string]uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return maps.Clone(e.counts)
+}
+
+// punchedNow: the pair has a direct path.
+func (e *mnPunch) punchedNow(k mnPairKey) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.pairs[k]
+	return p != nil && p.state == pathDirect
+}
+
+// pair is status4show for one pair.
+func (e *mnPunch) pair(k mnPairKey, now time.Time) *punchStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.pairs[k]
+	if p == nil {
+		return nil
+	}
+	s := e.statusOf(p, now)
+	return &s
+}
+
+func (e *mnPunch) statusOf(p *punchPair, now time.Time) punchStatus {
+	s := punchStatus{Site: p.Peer, Device: p.Device, Path: p.state.String(), NAT: p.nat(), PeerNATVaries: p.peerVaries(), Since: p.since,
+		Trying: p.running(now) && p.state != pathDirect, Attempts: p.attempts, Successes: p.successes, Result: p.result}
+	never := func(l *punchLeg) bool { return l.up() && l.flags&mnNever != 0 }
+	switch {
+	case p.state == pathDown:
+		s.Result = p.noRelay()
+	case p.state == pathDirect:
+	case e.conf.RelayOnly:
+		s.Result = "off: this site has \"nat-traversal relay-only\""
+	case slices.ContainsFunc(p.legs, never):
+		s.Result = "off: the other site has \"nat-traversal relay-only\""
+	case p.lostAt.IsZero():
+		s.NextTry = p.next
+	}
+	if p.leg != nil {
+		s.Anchor, s.Endpoint, s.Public = p.leg.anchor.ID, p.leg.endpoint(), p.leg.mapping()
+	} else if f := p.first(); f != nil {
+		s.Public = f.mapping()
+	}
+	if p.state == pathDirect {
+		s.Endpoint = p.direct
+	}
+	return s
 }
 
 func (s punchStatus) String() string {

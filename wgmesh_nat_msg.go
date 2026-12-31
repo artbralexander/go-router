@@ -49,6 +49,7 @@ const (
 	mnVaries = 1 << 1 // its NAT gives another mapping per destination
 	mnBound  = 1 << 2 // Status: the other site is bound too
 	mnDirect = 1 << 3 // it uses the direct path
+	mnNever  = 1 << 5 // it uses the relay only, and nobody is told its address
 	mnProven = 1 << 4 // Ping and Pong: the direct path works in both directions for the sender
 )
 

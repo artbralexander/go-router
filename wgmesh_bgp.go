@@ -99,7 +99,11 @@ type wgMesh struct {
 	wake    chan struct{}
 	enroll  *wgEnroll
 	runner  atomic.Pointer[enrollRunner]
-	dial    func(ctx context.Context, to netip.AddrPort) (net.Conn, error) // tests only
+	nat     *natSite // relay and hole punching (wgmesh_nat_mesh.go)
+	// relayConf is what the worker lets an anchor's relay do, relayRun the relay's unit
+	relayConf atomic.Pointer[mnRelayConf]
+	relayRun  atomic.Pointer[relayRunner]
+	dial      func(ctx context.Context, to netip.AddrPort) (net.Conn, error) // tests only
 	// underlay is the firewall mark of the devices: the underlay VRF's (wg_underlay.go),
 	// 0 for the global table. Set by the unit before the worker reads it.
 	underlay atomic.Uint32
@@ -124,6 +128,7 @@ func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	m.wake = make(chan struct{}, 1)
 	m.enroll = newWGEnroll()
 	m.enroll.wake = m.signal
+	m.nat = newNATSite(m.signal)
 	if vs != nil {
 		for _, v := range vs.list() {
 			if v.cfg.WG != nil && v.mrib != nil {

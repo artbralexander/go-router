@@ -19,6 +19,8 @@ type wgPathStatus struct {
 	Stale                                           bool   // served from the site cache
 	NextKey                                         string // fingerprint of the key the site announced to rotate to
 	Problem                                         string `json:",omitempty"` // what fails for this peer, or for its device
+	// NAT is how a peer is reached that is behind NAT as we are (wgmesh_nat_mesh.go)
+	NAT *punchStatus `json:",omitempty"`
 }
 
 func (m *WGMeshConfig) choices(local, remote *wgSiteAdvert, port uint16) []netip.AddrPort {

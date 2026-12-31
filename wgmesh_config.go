@@ -64,6 +64,9 @@ type WGMeshConfig struct {
 	SiteCacheHold   int              `json:"site_cache_hold,omitempty"` // hours a site outlives its last anchor, default 24
 	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
 	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
+	Relay           *WGRelayConf     `json:"relay,omitempty"`          // of an anchor (wgmesh_relay_conf.go); nil: off
+	NATRelayOnly    bool             `json:"nat_relay_only,omitempty"` // behind NAT: never punch
+	NATOff          bool             `json:"nat_off,omitempty"`        // behind NAT: neither relay nor punch
 	// Key rotation: the next WireGuard key and its certificate are announced, and after
 	// RotationDelay seconds (default 300) the site switches to them.
 	MetricsListen   string `json:"metrics_listen,omitempty"` // host:port of the Prometheus endpoint; empty: off
@@ -379,12 +382,15 @@ func (c *Config) validateWGMesh() error {
 			}
 		}
 	}
+	if err := m.Relay.validate(); err != nil {
+		return e("%w", err)
+	}
 	seenPath := map[string]bool{}
 	for _, p := range m.PathPreference {
 		switch p {
 		case wgPathIPv6Direct, wgPathIPv4Direct:
 		case "hole-punch", "relay":
-			return e("path %s: not supported yet (v1 assumes public addresses)", p)
+			return e("path %s is no preference: sites that are both behind NAT use it by themselves when an anchor has \"relay\"", p)
 		default:
 			return e("unknown path %q (ipv6-direct, ipv4-direct)", p)
 		}
@@ -572,8 +578,11 @@ func (c *Config) udpPortUsed(port int) string {
 // what to write instead. Discovery used to run over a BGP session of its own on the open
 // Internet: a configuration from then loads, but such a session is never made.
 func (c *Config) wgMeshWarnings() (out []string) {
+	if p := c.wgRelayProblem(); p != "" {
+		out = append(out, p)
+	}
 	if c.BGP == nil {
-		return nil
+		return out
 	}
 	if c.WGMesh != nil && c.WGMesh.DiscoveryOnly {
 		for _, v := range c.VRFs {
@@ -725,9 +734,16 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("WORD", "VRF name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.VRF = t[1]; return nil }))),
 		kw("endpoint", "Endpoints this site advertises",
 			kw("advertise", "Advertise an endpoint", endpoint("ipv4"), endpoint("ipv6")).many()),
-		kw("nat-traversal", "NAT traversal").set(func(b *iosB, t []string) error {
-			return fmt.Errorf("nat-traversal: not supported yet (v1 assumes public addresses)")
-		}),
+		relayNode(),
+		kw("nat-traversal", "Paths to other sites behind NAT, over an anchor's relay and by hole punching (default on)",
+			kw("relay-only", "Use the relay and never punch: no other site is told this one's public address").set(meshSet(func(m *WGMeshConfig, t []string) error {
+				m.NATRelayOnly, m.NATOff = true, false
+				return nil
+			})),
+		).set(meshSet(func(m *WGMeshConfig, t []string) error {
+			m.NATOff, m.NATRelayOnly = t[0] == "no", false
+			return nil
+		})).negatable(),
 		kw("path-preference", "Path candidates in order",
 			param("LINE", "ipv6-direct ipv4-direct").set(meshSet(func(m *WGMeshConfig, t []string) error {
 				m.PathPreference = strings.Fields(strings.Join(t[1:], " "))
@@ -917,6 +933,13 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 			line += " " + ep.Address
 		}
 		w(1, "%s", line)
+	}
+	m.Relay.render(w)
+	switch {
+	case m.NATOff:
+		w(1, "no nat-traversal")
+	case m.NATRelayOnly:
+		w(1, "nat-traversal relay-only")
 	}
 	if len(m.PathPreference) > 0 {
 		w(1, "path-preference %s", strings.Join(m.PathPreference, " "))

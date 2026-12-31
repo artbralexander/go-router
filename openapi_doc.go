@@ -381,6 +381,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/wgmesh/status":              {Sum: "WireGuard mesh: this site", Out: wgLocalStatus{}},
 	"POST /api/wgmesh/enrollment/clear":   {Sum: "WireGuard mesh: forget a site's enrollment", Query: "site!", Out: apiCleared{}},
 	"GET /api/wgmesh/paths":               {Sum: "WireGuard mesh: paths", Out: wgPaths{}},
+	"GET /api/wgmesh/relay":               {Sum: "WireGuard mesh: the relay of this anchor", Out: wgRelayStatus{}},
 	"GET /api/wgmesh/sites":               {Sum: "WireGuard mesh: sites", Out: wgSites{}},
 
 	// routing

@@ -34,13 +34,19 @@ const (
 )
 
 // mnDevice is a WireGuard device of a site: its listen port, and what it has in common with
-// the devices it may talk to: route targets, or mnControl.
+// the devices it may talk to.
 type mnDevice struct {
 	Port   uint16
 	Groups []uint64
 }
 
-const mnControl = 0 // the group of wg-ctl; no route target has the value 0
+// The groups. Which VRFs exchange routes only the sites know: an advertisement says what a site
+// exports, not what it imports. The relay need not know it either. Nobody is told
+// anything of the other site before both have asked for the pair, and WireGuard decides who talks.
+const (
+	mnControl = 0 // wg-ctl
+	mnOverlay = 1 // the devices of VRFs
+)
 
 type mnRelaySite struct {
 	ID      netip.Addr
@@ -69,6 +75,8 @@ type mnRelayConf struct {
 	Ports     int
 	Forward   bool // false: rendezvous only
 	Limits    mnLimits
+	VRF       string       // of the underlay
+	Addrs     []netip.Addr // where it listens
 }
 
 type mnBucket struct {
@@ -180,6 +188,8 @@ type mnRelay struct {
 	secrets [2][32]byte
 	secret  time.Time
 	counts  map[string]uint64
+	packets uint64 // forwarded
+	bytes   uint64
 
 	send func(port uint16, to netip.AddrPort, b []byte)
 	rnd  func() uint64
@@ -215,8 +225,11 @@ func (r *mnRelay) configure(c *mnRelayConf) {
 	if c != nil {
 		for _, s := range c.Sites {
 			n := old[s.ID]
-			if n == nil || n.Key != s.Key || was == nil || was.Pub != c.Pub {
+			if n == nil {
 				n = &relaySite{}
+			}
+			// a site with a new key is the same site: its pairs go on
+			if n.recv.aead == nil || n.Key != s.Key || was == nil || was.Pub != c.Pub {
 				var err error
 				if n.send, n.recv, err = mnPairKeys(c.Priv, c.Pub, s.Key); err != nil {
 					continue
@@ -363,6 +376,8 @@ func (r *mnRelay) input(port uint16, from netip.AddrPort, b []byte, now time.Tim
 		r.total.take(len(b))
 		e.packets++
 		e.bytes += uint64(len(b))
+		r.packets++
+		r.bytes += uint64(len(b))
 		return o.port, o.addr, true
 	}
 	return
@@ -424,7 +439,7 @@ func (r *mnRelay) bind(port uint16, from netip.AddrPort, b []byte, now time.Time
 		e.refused = r.assign(e, p, other.dev)
 	}
 	before := p.relayed()
-	told := e.flags & (mnDirect | mnVaries) // what the other site hears of it
+	told := e.flags & (mnDirect | mnVaries | mnNever) // what the other site hears of it
 	e.at, e.txn, e.flags, e.local, e.acked = now, m.Txn, m.Flags, m.Local, m.Attempt
 	if p.attempt != 0 && now.Sub(p.started) < relaySpacing {
 		e.flags &^= mnWant // it does not know yet that the attempt it asks for has begun
@@ -451,7 +466,7 @@ func (r *mnRelay) bind(port uint16, from netip.AddrPort, b []byte, now time.Time
 	}
 	fresh := r.attempt(p, now)
 	r.status(p, i, port, from, m.Txn, now)
-	if !fresh && (p.relayed() != before || e.flags&(mnDirect|mnVaries) != told) {
+	if !fresh && (p.relayed() != before || e.flags&(mnDirect|mnVaries|mnNever) != told) {
 		r.push(p, 1-i, now)
 	}
 	return "bound"
@@ -464,7 +479,7 @@ func (p *relayPair) relayed() bool { return p.ends[0].addr.IsValid() && p.ends[1
 // start here, also those after a failure: sites never try alone while an anchor answers.
 func (r *mnRelay) attempt(p *relayPair, now time.Time) bool {
 	a, b := &p.ends[0], &p.ends[1]
-	if (a.flags|b.flags)&mnWant == 0 || !a.ready() || !b.ready() || !p.started.IsZero() && now.Sub(p.started) < relaySpacing {
+	if (a.flags|b.flags)&mnWant == 0 || (a.flags|b.flags)&mnNever != 0 || !a.ready() || !b.ready() || !p.started.IsZero() && now.Sub(p.started) < relaySpacing {
 		return false
 	}
 	a.flags &^= mnWant
@@ -489,11 +504,11 @@ func (r *mnRelay) push(p *relayPair, i int, now time.Time) {
 
 func (r *mnRelay) status(p *relayPair, i int, port uint16, to netip.AddrPort, txn uint64, now time.Time) {
 	e, o := &p.ends[i], &p.ends[1-i]
-	m := mnState{Txn: txn, Flags: o.flags & (mnVaries | mnDirect), Refused: e.refused, Port: e.dev.port, Peer: o.dev.site, PeerPort: o.dev.port, RelayPort: e.port, Seen: to}
+	m := mnState{Txn: txn, Flags: o.flags & (mnVaries | mnDirect | mnNever), Refused: e.refused, Port: e.dev.port, Peer: o.dev.site, PeerPort: o.dev.port, RelayPort: e.port, Seen: to}
 	if p.relayed() {
 		m.Flags |= mnBound
 	}
-	if age := now.Sub(p.started); p.attempt != 0 && age < relayAttempt {
+	if age := now.Sub(p.started); p.attempt != 0 && age < relayAttempt && (e.flags|o.flags)&mnNever == 0 {
 		m.Attempt, m.Age = p.attempt, uint32(age.Milliseconds())
 		add := func(a netip.AddrPort) {
 			if a.IsValid() && a.Addr().Is4() == to.Addr().Is4() && !slices.Contains(m.Candidates, a) {
@@ -554,15 +569,17 @@ type relayPairStatus struct {
 }
 
 type relayStatus struct {
-	Forward bool
-	Pairs   []relayPairStatus
-	Counts  map[string]uint64
+	Forward        bool
+	Sites          int
+	Pairs          []relayPairStatus
+	Counts         map[string]uint64 // messages and dropped packets by result
+	Packets, Bytes uint64            // forwarded since the relay started
 }
 
 func (r *mnRelay) status4show() relayStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s := relayStatus{Forward: r.conf != nil && r.conf.Forward, Counts: map[string]uint64{}}
+	s := relayStatus{Forward: r.conf != nil && r.conf.Forward, Sites: len(r.sites), Counts: map[string]uint64{}, Packets: r.packets, Bytes: r.bytes}
 	for k, v := range r.counts {
 		s.Counts[k] = v
 	}

@@ -907,6 +907,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.vrfOwnUnit(vrfUnits))  // routing: the router's own addresses in other VRFs (vrf_own.go)
 
 	add(r.meshUnit())
+	add(r.relayUnit())
 	add(r.ospfUnit())
 	add(r.ospf6Unit("ospf6", &r.ospf6, false))
 	add(r.ospf6Unit(ospf6IPv4, &r.ospf6v4, true)) // OSPFv3's IPv4 address family

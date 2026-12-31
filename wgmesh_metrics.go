@@ -188,6 +188,8 @@ func (m *wgMesh) metrics(now time.Time) string {
 		fmt.Fprintf(&b, "bgprouter_wg_anchor_enrolled{anchor=\"%s\"} %d\n", esc(a.Address), up)
 	}
 
+	m.natMetrics(&b, head, now)
+
 	configured, established := m.b.directCount()
 	head("bgprouter_wg_direct_sessions", "gauge", "Automatic direct eBGP sessions.")
 	fmt.Fprintf(&b, "bgprouter_wg_direct_sessions{state=\"configured\"} %d\nbgprouter_wg_direct_sessions{state=\"established\"} %d\n", configured, established)

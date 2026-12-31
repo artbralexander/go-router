@@ -69,6 +69,12 @@ type wgWorker struct {
 	told     *Config                     // its warnings were logged
 	warnings []string
 
+	// wgmesh_nat_mesh.go; helped and helpless are of this pass, by "DEVICE/SITE"
+	helped   map[string]mnPairKey      // peers with a pair in the punching engine
+	helpless map[string]string         // peers behind NAT that get no help, and why
+	bfdWas   map[string]bool           // BFD was up over the path in use
+	relayed  map[netip.Addr][]mnDevice // the devices of the sites enrolled here
+
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
 }
@@ -110,7 +116,8 @@ func (r *wgRotation) clone() *wgRotation {
 
 func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
 	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
-		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}, ctlKeys: map[netip.Addr]wgCut{}, changed: map[string]wgCall{}}
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}, ctlKeys: map[netip.Addr]wgCut{}, changed: map[string]wgCall{},
+		bfdWas: map[string]bool{}, relayed: map[netip.Addr][]mnDevice{}}
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -121,11 +128,17 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	w := newWGWorker(m, time.Now())
 	defer w.cleanup()
 	defer m.startEnrollment(ctx)()
+	defer m.nat.start(ctx)()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		w.pass(time.Now())
+		var soon <-chan time.Time
+		if m.nat.e.changing(time.Now()) {
+			soon = time.After(200 * time.Millisecond)
+		}
 		select {
+		case <-soon:
 		case <-ctx.Done():
 			return
 		case <-m.wake:
@@ -147,6 +160,9 @@ func (w *wgWorker) pass(now time.Time) {
 			slog.Warn("wireguard mesh idle", "reason", v.problem)
 		}
 		m.enroll.configure(nil, now)
+		m.nat.e.configure(nil, now)
+		m.nat.set(nil)
+		m.setRelay(nil)
 		m.exchange(nil, now)
 		m.b.syncDirect(nil)
 		m.warnExpiry(now)
@@ -448,6 +464,8 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	w.b.syncDirect(append(w.anchorWanted(w.enrolled), w.directWanted(v.sites, w.enrolled, local)...))
 	plans := w.plans(local, v.sites, w.enrolled)
 	w.setMembers(v, plans[0])
+	w.natPass(plans, v, local, now)
+	w.relayPass(v, local, now)
 	for route := range w.routes {
 		w.routes[route] = false
 	}
@@ -606,13 +624,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		if r == nil { // enrolled, and not advertised yet
 			r = &wgLearned{site: &wgSiteAdvert{}}
 		}
-		var remote netip.Addr
-		port := r.site.Port
-		if p.vrf != "" {
-			entry, _ := wgRemoteVRF(r.site, w.vrfs.byName[p.vrf].p.importRT)
-			port = entry.Port
-			remote = entry.TunnelAddr.Addr()
-		}
+		port, remote := w.remotePort(p, r.site)
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
 		row := &peerRow{id: id, remote: remote, wgPathStatus: wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}}
@@ -620,7 +632,11 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			row.NextKey = keyFingerprint(sp.PublicKey[:])
 		}
 		own, calls, why := w.pathByEnrollment(p, id, local, r.site, len(opts) > 0)
-		if len(opts) == 0 && !own.IsValid() && !calls {
+		_, helped := w.helped[name]
+		if s := w.helpless[name]; s != "" {
+			why = s
+		}
+		if len(opts) == 0 && !own.IsValid() && !calls && !helped {
 			row.State = why
 			delete(p.peers, id)
 			delete(p.spare, id)
@@ -650,7 +666,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		var ch *wgChoice
 		var ep netip.AddrPort
 		var up bool
-		if own.IsValid() || calls { // no choice: the address that it enrolled us at, or it calls us
+		if helped {
+			ch, ep, up, row.NAT = w.natPath(name, p, id, state, sense, now)
+		} else if own.IsValid() || calls { // no choice: the address that it enrolled us at, or it calls us
 			ch = &wgChoice{fixed: true}
 			w.choices[name] = ch
 			ep, up = own, !state.LastHandshake.IsZero() && now.Sub(state.LastHandshake) < wgFresh && (!sense.bfd || sense.up)
