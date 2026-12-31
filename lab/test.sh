@@ -42,7 +42,7 @@ firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP), fe
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
-wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all of these, wgmesh:nat the relay and hole punching through real NATs
+wgmesh|3|lab|9000|WireGuard mesh; wgmesh:V6|SHARED|UNDERLAY|DUAL|CACHE|DIRECT|ONLY|ROTATE|ANCHOR|RESTART|NAT|HOSTILE picks a variant, wgmesh:SHARED+DIRECT joins them, wgmesh:all runs all, wgmesh:punch relay and hole punching through real NATs
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
@@ -402,11 +402,17 @@ s_portmap() { ensure_image "$1" || return 2; run_each "SKIP_BUILD=1 bash lab/por
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
 s_wgmesh() {
   ensure_image "$1" || return 2
+  local v=lab/wgmesh/verify.sh x s=
   case ${2:-base} in
-    base) run_each "bash lab/wgmesh/verify.sh" ;;
-    nat) run_each "bash lab/wgmesh/nat.sh" ;;
-    all) run_each "bash lab/wgmesh/verify.sh" "V6=1 bash lab/wgmesh/verify.sh" "SHARED=1 bash lab/wgmesh/verify.sh" "DIRECT=1 bash lab/wgmesh/verify.sh" "CACHE=1 bash lab/wgmesh/verify.sh" "ROTATE=1 bash lab/wgmesh/verify.sh" "FRR=1 bash lab/wgmesh/verify.sh" ;;
-    *) run_each "$2=1 bash lab/wgmesh/verify.sh" ;;
+    base) run_each "bash $v" ;;
+    punch) run_each "bash lab/wgmesh/nat.sh" ;;
+    all) run_each "bash $v" "V6=1 bash $v" "SHARED=1 bash $v" "DUAL=1 bash $v" "CACHE=1 bash $v" "DIRECT=1 bash $v" \
+      "DIRECT=1 DROP=1 bash $v" "ROTATE=1 bash $v" "ANCHOR=1 bash $v" "ANCHOR=before DIRECT=1 bash $v" "UNDERLAY=1 bash $v" \
+      "ONLY=1 bash $v" "RESTART=1 bash $v" "RESTART=1 DIRECT=1 bash $v" "NAT=1 bash $v" "HOSTILE=1 bash $v" \
+      "V6=1 RESTART=1 bash $v" "V6=1 NAT=1 bash $v" "V6=1 HOSTILE=1 bash $v" \
+      "UNDERLAY=1 RESTART=1 bash $v" "UNDERLAY=1 NAT=1 bash $v" "UNDERLAY=1 HOSTILE=1 bash $v" "UNDERLAY=1 V6=1 DIRECT=1 bash $v" \
+      "SHARED=1 CACHE=1 bash $v" "SHARED=1 DIRECT=1 bash $v" "SHARED=1 ROTATE=1 bash $v" "V6=1 DIRECT=1 bash $v" "V6=1 ROTATE=1 bash $v" ;;
+    *) for x in ${2//+/ }; do s="$s$x=1 "; done; run_each "${s}bash $v" ;;
   esac
 }
 s_ha() {

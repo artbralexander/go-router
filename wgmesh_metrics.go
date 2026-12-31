@@ -31,6 +31,7 @@ func rejectCategory(why string) string {
 		{"discovery not enabled", "family-disabled"},
 		{"site ID is not", "bad-site-id"},
 		{"our own site", "own-site"},
+		{"speaks for itself", "not-its-own"},
 		{"AS path loop", "as-path"},
 		{"first AS", "first-as"},
 		{"maximum-prefix", "max-prefix"},
@@ -170,6 +171,22 @@ func (m *wgMesh) metrics(now time.Time) string {
 	fmt.Fprintf(&b, "bgprouter_wg_sites{state=\"fresh\"} %d\nbgprouter_wg_sites{state=\"stale\"} %d\n", fresh, stale)
 	head("bgprouter_wg_stale_sites", "gauge", "Sites served from the cache because no anchor is reachable.")
 	fmt.Fprintf(&b, "bgprouter_wg_stale_sites %d\n", stale)
+
+	es := m.enroll.status(now)
+	head("bgprouter_wg_enroll_requests_total", "counter", "Enrollment requests that reached this anchor, by result.")
+	for _, k := range sortedKeys(es.Requests) {
+		fmt.Fprintf(&b, "bgprouter_wg_enroll_requests_total{result=\"%s\"} %d\n", k, es.Requests[k])
+	}
+	head("bgprouter_wg_enrolled_sites", "gauge", "Sites enrolled with this anchor.")
+	fmt.Fprintf(&b, "bgprouter_wg_enrolled_sites %d\n", len(es.Sites))
+	head("bgprouter_wg_anchor_enrolled", "gauge", "1 when this router is enrolled with the anchor and has a tunnel to it.")
+	for _, a := range es.Anchors {
+		up := 0
+		if a.State == "enrolled" {
+			up = 1
+		}
+		fmt.Fprintf(&b, "bgprouter_wg_anchor_enrolled{anchor=\"%s\"} %d\n", esc(a.Address), up)
+	}
 
 	configured, established := m.b.directCount()
 	head("bgprouter_wg_direct_sessions", "gauge", "Automatic direct eBGP sessions.")

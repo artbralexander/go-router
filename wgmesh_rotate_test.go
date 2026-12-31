@@ -139,7 +139,7 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	id := site.SiteID
 	sites := map[netip.Addr]*wgLearned{id: {site: site, asn: 4200000002}}
 	local := &wgSiteAdvert{PublicKey: [32]byte{9}, SiteID: m.id, Port: 51820}
-	p := m.plans(local, sites)[0]
+	p := m.plans(local, sites, nil)[0]
 	if p.peers[id].PublicKey != site.PublicKey || len(p.peers[id].AllowedIPs) != 1 {
 		t.Fatal("current key lost its AllowedIPs")
 	}
@@ -168,37 +168,40 @@ func TestWGRotationReceiverPlan(t *testing.T) {
 	if got[id] != k2 {
 		t.Fatal("did not notice the switch")
 	}
-	// With that recorded, the next plan moves the AllowedIPs and drops the old key, before
+	// With that recorded, the next plan moves the AllowedIPs, before
 	// any new advertisement arrives (or with every anchor gone).
-	m.cut[id] = k2
-	p = m.plans(local, sites)[0]
-	if p.peers[id].PublicKey != k2 || len(p.peers[id].AllowedIPs) != 1 || p.spare[id] != nil {
+	m.cut[wgTunnel{"wg-ctl", id}] = wgCut{k2, t0}
+	p = m.plans(local, sites, nil)[0]
+	if p.peers[id].PublicKey != k2 || len(p.peers[id].AllowedIPs) != 1 || p.spare[id] == nil || p.spare[id].PublicKey != site.PublicKey {
 		t.Fatalf("AllowedIPs did not move: %+v spare %v", p.peers[id], p.spare[id])
 	}
 	d = &wgDeviceState{HasKey: true, PublicKey: local.PublicKey, Peers: []wgPeerState{{PublicKey: site.PublicKey, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}, {PublicKey: k2}}}
 	if ch, err = p.diff(d, &secretKey{}, local.PublicKey); err != nil || ch == nil {
 		t.Fatal(err)
 	}
-	removed, added := false, false
+	disarmed, added := false, false
 	for _, c := range ch.Peers {
-		removed = removed || c.Remove && c.PublicKey == site.PublicKey
+		disarmed = disarmed || !c.Remove && c.PublicKey == site.PublicKey && c.ReplaceIPs && len(c.AllowedIPs) == 0
 		added = added || !c.Remove && c.PublicKey == k2 && len(c.AllowedIPs) == 1
 	}
-	if !removed || !added {
-		t.Fatalf("old key not removed or new key not authorised: %+v", ch.Peers)
+	if !disarmed || !added {
+		t.Fatalf("the old key still has AllowedIPs or new key not authorised: %+v", ch.Peers)
 	}
 	// The advertisement catches up: the key in it is now the new one, and the record is dropped.
 	site2 := *site
 	site2.PublicKey, site2.NextKey, site2.Epoch = k2, nil, site.Epoch+1
-	m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}})
-	if _, ok := m.cut[id]; ok {
+	p = m.plans(local, map[netip.Addr]*wgLearned{id: {site: &site2}}, nil)[0]
+	if p.peers[id].PublicKey != k2 || p.spare[id] != nil {
+		t.Fatal("the old key is accepted after the advertisement caught up")
+	}
+	if len(m.cut) != 0 {
 		t.Fatal("cutover record kept after the advertisement caught up")
 	}
 	// Another site claiming the same next key gets no spare peer.
 	other := *site
 	other.SiteID, other.PublicKey = ip("10.255.0.77"), [32]byte{7}
 	other.NextKey = &k2
-	pp := m.plans(local, map[netip.Addr]*wgLearned{id: {site: site}, other.SiteID: {site: &other}})[0]
+	pp := m.plans(local, map[netip.Addr]*wgLearned{id: {site: site}, other.SiteID: {site: &other}}, nil)[0]
 	if len(pp.spare) != 0 {
 		t.Fatal("a next key claimed by two sites was accepted")
 	}
@@ -221,7 +224,7 @@ func TestWGRotationReceiveChecks(t *testing.T) {
 		}
 		at := &pathAttrs{TunnelEncap: raw}
 		at.prepend(4200000002)
-		_, _, _, why := w.verifyAdvert(s.SiteID, ip("192.0.2.1"), 4200000099, at, now)
+		_, _, _, why := w.verifyAdvert(s.SiteID, at, now)
 		return why
 	}
 	if why := check(a); why != "" {
@@ -241,5 +244,71 @@ func TestWGRotationReceiveChecks(t *testing.T) {
 	noCert.NextCert = nil
 	if why := check(&noCert); why == "" {
 		t.Fatal("a next key without a certificate was accepted")
+	}
+}
+
+// TestWGAnchorLineDuringRotation: what an anchor may present while it rotates its key, whether
+// the "anchor" line of a spoke gets the new key before the switch, after it, or never. The keys
+// allowed are those that the enrollment client knows (TestEnrollAnchorRotates: how it learns them).
+func TestWGAnchorLineDuringRotation(t *testing.T) {
+	root, sign := testKey(10), testKey(20)
+	k1, k2 := [32]byte{1, 1}, [32]byte{2, 2}
+	const asn = 4200000001
+	// advert is what a site says: key in use, and the next one with the certificate for it.
+	advert := func(id string, role uint8, key [32]byte, epoch uint32, next *[32]byte, nextCert []byte) (*wgSiteAdvert, *pathAttrs) {
+		s := testSite()
+		s.SiteID, s.PublicKey, s.Epoch, s.VRFs = ip(id), key, epoch, nil
+		s.Endpoints = []wgEndpoint{{Addr: ip("192.0.2.1"), Port: s.Port, LocalPort: s.Port, Flags: wgEPStatic, Seq: 1}}
+		s.NextKey, s.NextKeyEpoch, s.NextCert = nil, 0, nil
+		if next != nil {
+			s.NextKey, s.NextKeyEpoch, s.NextCert = next, epoch+1, nextCert
+		}
+		s.Cert = issueCert(testCert(id, key, sign, role), root)
+		s.sign(sign, defaultWGTunnelType)
+		conf := &WGMeshConfig{}
+		raw, err := s.attr(conf.tunnelType(), conf.containerCode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &pathAttrs{TunnelEncap: raw}
+		a.prepend(asn)
+		return s, a
+	}
+	const anchor, other = "10.255.0.1", "10.255.0.9"
+	id := ip(anchor)
+	certified := issueCert(testCert(anchor, k2, sign, certRoleAnchor), root)
+	stranger := issueCert(testCert(anchor, k2, sign, certRoleAnchor), testKey(99))
+	for _, tc := range []struct {
+		name string
+		line enrollAnchor // what the spoke's client knows of the line's anchor; Pin is the line's key
+		id   string
+		role uint8
+		key  [32]byte
+		next *[32]byte
+		cert []byte // for next
+		ok   bool
+	}{
+		{"announced, old line", enrollAnchor{Pin: k1, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"announced, new line", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, certified, true},
+		{"not announced, new line", enrollAnchor{Pin: k2, Key: k2, ID: id}, anchor, certRoleAnchor, k1, nil, nil, false},
+		{"new line that nobody has answered yet pins no site", enrollAnchor{Pin: k2, Key: k2}, anchor, certRoleAnchor, k1, nil, nil, true},
+		{"switched, new line", enrollAnchor{Pin: k2, Key: k2, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, announcement known", enrollAnchor{Pin: k1, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, followed", enrollAnchor{Pin: k1, Key: k2, Left: true, ID: id}, anchor, certRoleAnchor, k2, nil, nil, true},
+		{"switched, old line, announcement missed", enrollAnchor{Pin: k1, Key: k1, ID: id}, anchor, certRoleAnchor, k2, nil, nil, false},
+		{"the key that the anchor gave up", enrollAnchor{Pin: k1, Key: k2, Left: true, ID: id}, anchor, certRoleAnchor, k1, nil, nil, false},
+		{"another anchor claims the key as its next", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, other, certRoleAnchor, [32]byte{9}, &k2, certified, false},
+		{"a next key certified by nobody we trust", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleAnchor, k1, &k2, stranger, false},
+		{"a spoke with the key", enrollAnchor{Pin: k2, Key: k1, Next: &k2, ID: id}, anchor, certRoleSpoke, k1, &k2, certified, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a := advert(tc.id, tc.role, tc.key, 3, tc.next, tc.cert)
+			m := &wgMesh{cfg: &Config{WGMesh: &WGMeshConfig{}}, trust: *trustOf(root), highest: map[netip.Addr]wgVersion{}}
+			e := &wgEnroll{anchors: []*enrollAnchor{&tc.line}}
+			m.view.Store(&wgView{pins: e.pins()})
+			if _, _, _, why := m.verifyAdvert(s.SiteID, a, certNow); (why == "") != tc.ok {
+				t.Errorf("accepted %v, want %v (%s)", why == "", tc.ok, why)
+			}
+		})
 	}
 }

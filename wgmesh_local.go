@@ -19,6 +19,9 @@ type wgLocalStatus struct {
 	Endpoints   []string
 	Reasons     []string
 	Overlays    []wgOverlayStatus
+	Enrollment  *wgEnrollStatus `json:",omitempty"` // of the running mesh (wgmesh_enroll_mesh.go)
+	Warnings    []string        `json:",omitempty"`
+	incomplete  bool            // the configuration lacks something: no attempt can succeed
 }
 
 type wgOverlayStatus struct {
@@ -104,11 +107,12 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 		st.Reasons = append(st.Reasons, "no advertised endpoint")
 	}
 	if len(st.Reasons) > 0 {
+		st.incomplete = true
 		return st, nil
 	}
 	var addresses []netip.Addr
 	for _, ep := range m.Endpoints {
-		if ep.Address == "" {
+		if ep.Address == "" && ep.Mode != wgEndpointModeNAT {
 			addresses = lookup(m.SourceInterface)
 			break
 		}
@@ -121,6 +125,10 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 	st.State = "prepared"
 	st.Fingerprint = keyFingerprint(advert.PublicKey[:])
 	for _, ep := range advert.Endpoints {
+		if ep.Flags == wgEPNAT {
+			st.Endpoints = append(st.Endpoints, "behind NAT")
+			continue
+		}
 		st.Endpoints = append(st.Endpoints, netip.AddrPortFrom(ep.Addr, ep.Port).String())
 	}
 	return st, advert
@@ -135,6 +143,10 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	}
 	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer()}
 	for _, ep := range m.Endpoints {
+		if ep.Mode == wgEndpointModeNAT {
+			s.Endpoints = append(s.Endpoints, wgEndpoint{Flags: wgEPNAT, LocalPort: s.Port, Seq: uint64(now.UnixMilli())})
+			continue
+		}
 		addr, _ := netip.ParseAddr(ep.Address)
 		if ep.Address == "" {
 			for _, a := range addresses {
@@ -227,5 +239,6 @@ func (c *cliCtx) showWGMesh() error {
 		}
 		fmt.Fprintf(c.out, "  VRF %s, port %d: %s\n", row.Name, row.Port, msg)
 	}
+	c.showWGEnrollment(st.Enrollment, st.Warnings)
 	return nil
 }

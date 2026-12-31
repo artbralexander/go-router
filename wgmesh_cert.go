@@ -199,6 +199,13 @@ func (t *meshTrust) verifyCert(b []byte, now time.Time) (*wgCert, error) {
 	return c, nil
 }
 
+// holds tells whether a certificate that was verified once is still good: neither the time nor
+// the trusted roots nor the revoked serials have changed that.
+func (t *meshTrust) holds(c *wgCert, now time.Time) bool {
+	return now.Before(c.NotAfter) && !now.Before(c.NotBefore) && !t.Revoked[c.Serial] &&
+		slices.ContainsFunc(t.Roots, func(r ed25519.PublicKey) bool { return rootKeyID(r) == c.RootID })
+}
+
 // acceptSite applies section 18.3 to a received advertisement: valid certificate,
 // matching site ID and key, the site's signature by the certificate's signing key, and
 // every VRF entry allowed by the certificate. A next key needs its own certificate for

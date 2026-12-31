@@ -65,7 +65,7 @@ In `configure terminal`:
   them first. The lines of an interface belong to its VRF if that has `ip multicast-routing vrf
   NAME`, else to the default table.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
-  until both lines are there, like the PPPoE client below.
+  until both lines are there, like the PPPoE client below. With `shared-secret` the first is enough.
 - `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
@@ -4687,16 +4687,21 @@ wireguard mesh
  local-identity key MESH-B            ! names in the key store, never key material
  signing key SIGN-B
  shared-secret key SECRET             ! less secure: all sites share one secret and self-issue certificates;
-                                     ! replaces trust root-key, signing key and certificate
+                                     ! replaces trust root-key, signing key and both certificates
  certificate CERT-B
  site-id 10.255.0.2
  role spoke                           ! or anchor
  tunnel-type 65000                    ! 29-65535, default 65367 (0xFF57)
  container-subtlv 253                 ! 253 or 254
  listen-port 51820                    ! control tunnel wg-ctl
+ enrollment port 51819                ! an anchor's UDP port for enrollment, default 51819
+ enrollment maximum-sites 1000        ! sites an anchor accepts, default 1000
+ automatic-sessions maximum-prefix 20000 ! routes accepted on each automatic session, default 20000
+ discovery-only                       ! sessions with the anchors (or sites) carry sites, no VPN routes
  source-interface Dialer0
  endpoint advertise ipv4 dynamic      ! read from source-interface, re-advertised on change
  endpoint advertise ipv6 static [ADDRESS]
+ endpoint advertise ipv4 nat          ! instead: no public address; this site calls, nobody can call it
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600      ! or: path probe-interval 60 fixed
  keepalive 25
@@ -4710,7 +4715,7 @@ wireguard mesh
  next-certificate CERT-B2
  rotation-delay 300                  ! seconds, default 300
  site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
- anchor 203.0.113.115 port 51820 key BASE64-PUBLIC-KEY
+ anchor 203.0.113.115 port 51820 key BASE64-PUBLIC-KEY   ! and, if not 51819: enrollment-port N
  trust root-key BASE64-ED25519-KEY
  trust revoke serial 17
 ```
@@ -4730,28 +4735,31 @@ needs an export route target. Import-only targets are never advertised.
 - `nat-traversal`;
 - the `hole-punch` and `relay` paths.
 
-v1 assumes every site has a public address.
+Every anchor needs a public address. A site can be behind NAT
+([what works then](wg-mesh.md#a-site-behind-nat)).
 
 **JSON:** `wireguard_mesh` at the top level, and `wireguard_overlay` on a VRF.
 
 ### BGP sessions for the mesh
 
-Configure a public discovery neighbor and a separate VPN neighbor at the
-anchor's site ID. Each command also works on a peer group.
+There is nothing to configure but `router bgp ASN`. An anchor makes a session with every site that
+[enrolled](wg-mesh.md#configure-the-routers), and a site one with every anchor of an `anchor` line. Each runs
+between the two site IDs inside `wg-ctl` and carries the sites and the VPN routes. With
+`direct-peering` sites have sessions with each other, too. Such a session accepts only signed site
+advertisements and VPN routes of verified sites, and at most `automatic-sessions maximum-prefix`
+of them: beyond that it is closed for five minutes.
+
+A `neighbor` at the site ID of an anchor or a site takes the place of the automatic session, and so
+does a listen range over the site IDs on an anchor. It must then say everything itself:
 
 ```
 router bgp 4200000002
- neighbor 192.0.2.1 remote-as external
- neighbor 192.0.2.1 route-server
- neighbor 192.0.2.1 ebgp-multihop 255
  neighbor 10.255.0.1 remote-as external
  neighbor 10.255.0.1 route-server
  neighbor 10.255.0.1 transport overlay
- neighbor 10.255.0.1 update-source Loopback0
- neighbor 10.255.0.1 ebgp-multihop 2
  address-family ipv4 unicast
-  neighbor 192.0.2.1 activate
-  neighbor 192.0.2.1 tunnel-encapsulation wireguard send receive
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 tunnel-encapsulation wireguard send receive
  exit-address-family
  address-family vpnv4
   neighbor 10.255.0.1 activate
@@ -4763,14 +4771,18 @@ router bgp 4200000002
  exit-address-family
 ```
 
-The equivalent JSON neighbor fields are `wireguard_discovery` (an array of
-`ipv4` or `ipv6`), `transport_overlay` (boolean) and `wireguard_next_hop`
-(an array of `ipv4-vpn` or `ipv6-vpn`). Set `families` to the activated
-families as usual. Use the unicast family of the site ID for discovery.
-Mesh sessions require eBGP. Use separate sessions for ordinary routes,
-ADD-PATH, local-as, default origination and inbound soft reconfiguration.
-An overlay lacking either transport or VPN next-hop configuration exchanges
-no customer routes. The overlay uses the configured site ID as its source.
+| Command | JSON field | Meaning |
+|---|---|---|
+| `neighbor X transport overlay` | `transport_overlay` | The session runs inside `wg-ctl`, from this router's site ID. |
+| `neighbor X tunnel-encapsulation wireguard send receive` | `wireguard_discovery` (`ipv4`, `ipv6`) | It carries the sites, in the unicast family of the site IDs. Needs `transport overlay`: without it **no session is made**, because discovery never leaves WireGuard. |
+| `neighbor X next-hop wireguard-overlay` | `wireguard_next_hop` (`ipv4-vpn`, `ipv6-vpn`) | It carries the VPN routes of this family. |
+
+Each works on a peer group as well. Mesh sessions are eBGP, and use sessions of their own: ordinary
+routes, ADD-PATH, local-as, default origination and inbound soft reconfiguration belong on others.
+
+Configurations written when discovery had a separate session outside of WireGuard still load.
+`show wireguard mesh` and the log name each neighbor and listen range that is ignored, and what to
+write instead ([upgrading](upgrades.md#wireguard-mesh-discovery-inside-the-tunnel)).
 
 ## PPPoE
 

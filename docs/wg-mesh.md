@@ -4,10 +4,10 @@ This is the operator guide. For how the mesh works inside (advertisement format,
 checks, route admission, the worker, path selection, security properties) see
 [wg-mesh-internals.md](wg-mesh-internals.md).
 
-Use one ASN and one loopback site ID per site. An anchor distributes signed
-site advertisements over unicast eBGP. Each spoke opens a separate VPN BGP
-session to the anchor inside `wg-ctl`. Customer packets travel directly between
-spokes on one WireGuard device per participating VRF. The anchor can have
+Use one ASN and one site ID (an address) per site. A site enrolls with an anchor in one
+encrypted datagram, and then has one BGP session with it inside the WireGuard tunnel `wg-ctl`.
+That session carries the signed advertisements of the sites and the VPN routes. Customer packets
+travel directly between spokes on one WireGuard device per participating VRF. The anchor can have
 no VRFs.
 
 ## Try the lab first
@@ -25,22 +25,44 @@ source with Go 1.24. It creates a temporary internal network on
 It cleans them up on exit. The kernel needs WireGuard, VRF and nftables.
 No external peers, QEMU image or host network access are required.
 
-The anchor uses dynamic peer groups. Two spokes advertise identical customer
-address spaces in red and blue, each with different RDs, route targets and
+No router has a BGP neighbor in its configuration: the spokes enroll with the
+anchor. Two spokes advertise identical customer address spaces in red and blue, each with different RDs, route targets and
 ports. The test checks VPNv4 and VPNv6 routes and pings, default-table
 separation, blocked control-tunnel ping, BFD withdrawal and recovery in red
-while blue stays up, a WAN address change and a site shutdown. See
+while blue stays up, a WAN address change and a site shutdown. Everything that crosses the
+underlay is recorded, from before the first router starts until the end. The run
+fails if there is any BGP or other port in clear, or a site ID, key or route target
+that can be read. See
 [the configuration generator](../wgmesh_lab_test.go) and
 [the checks](../lab/wgmesh/verify.sh).
 
-The same script takes switches through environment variables:
+One run is one scenario. Pick it with an environment variable, or run the tests above without:
+
+| Variable | Scenario |
+|---|---|
+| none | The checks above, plus: an overlay VRF and `tcp adjust-mss` changed on the running router must reach the nftables table `bgprouter_wg`; a foreign interface in the place of `wg-red` must not disturb blue. |
+| `DUAL=1` | An underlay with IPv4 and IPv6. A packet filter blocks the preferred IPv6 path between two sites, then all IPv6 of one site, then one direction only: traffic must be back over IPv4 within 15 seconds, and return to IPv6 afterwards. |
+| `CACHE=1` | Every anchor is lost without direct peering, and returns. `SHORT=N` sets the lifetime of site 3's certificate (420 s). |
+| `DIRECT=1` | A third spoke and [direct sessions](#direct-sessions-between-sites): no anchor, a restart without one, a revoked site. With `DROP=1` it checks `stale-sites drop-after` instead. With `ONLY=1` the anchor is [for discovery only](#an-anchor-for-discovery-only), and one site is without `direct-peering` for a while. |
+| `ROTATE=1` | Site 3 [rotates its key](#rotating-a-sites-wireguard-key) with the anchor stopped, with direct sessions. The others see the new key in a VRF tunnel first, and must keep the session in `wg-ctl`. In blue, without BFD, only site 2 sends: its pings must arrive again within 6 seconds. |
+| `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The spokes must follow without a change; their `anchor ... key` lines are changed at the end, or before the switch. Both work with `DIRECT=1`. |
+| `RESTART=1` | The anchor restarts, is killed, has the enrollment of a live site cleared, and restarts without `wg-enroll.json`. It measures the time until every session and route is back. With `DIRECT=1` the traffic must not stop. |
+| `NAT=1` | Site 3 is [behind NAT](#a-site-behind-nat). The public address of the NAT router changes, and the BGP sessions must survive it. |
+| `HOSTILE=1` | Another host sends random datagrams, certificates of an unknown root, revoked and expired ones, recorded requests of real sites, and a flood. It must get no answer, and nothing may change; a site that restarts in the flood must get in. |
+
+These change the mesh of any scenario:
 
 | Variable | Effect |
 |---|---|
-| `V6=1` | IPv6 site IDs (`fd00:255::N`), discovered over IPv6 unicast across the IPv4 underlay. |
-| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | Adds an FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor, and checks that it accepts the site routes and keeps the session stable. `V6=1` works with it. |
-| `DEBUG=1` | Runs the routers with `-debug`; the failure dump then shows why each discovery route was rejected. |
+| `V6=1` | IPv6 site IDs (`fd00:255::N`) over the IPv4 underlay. |
+| `SHARED=1` | [Shared-secret mode](#less-secure-a-shared-secret-instead-of-an-offline-root) in place of root, signing keys and certificates. |
+| `UNDERLAY=1` | Every router's underlay is in a [VRF](#underlay-in-a-vrf). |
+| `DEBUG=1` | Runs the routers with `-debug`; the output after a failure then says why enrollments and site routes were refused. |
 | `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
+
+The script prints `PASS` or `FAIL` per check and `passed: N  failed: M` at the end. Scenarios with
+interrupted traffic also print the lost pings and the longest silence. Through the test runner:
+`bash lab/test.sh wgmesh:SHARED+DIRECT`; `wgmesh:all` runs every scenario.
 
 ## Provision each site
 
@@ -107,12 +129,13 @@ wireguard mesh
  shared-secret key SECRET
 ```
 
-`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
-it). The router derives the mesh root from the secret, generates its own signing key on first use
+`shared-secret` replaces `trust root-key`, `signing key`, `certificate` and `next-certificate` (they are refused
+alongside it). The router derives the mesh root from the secret, generates its own signing key on first use
 (`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
 site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
 renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
-`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+For a [key rotation](#rotating-a-sites-wireguard-key) give only `next-identity key`: the certificate
+of the next key is issued automatically. The serial is
 derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
 serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
 need the spokes' `anchor ... key` to bootstrap.
@@ -197,6 +220,22 @@ address then stays while the mesh is off.
 | `anchor ADDR port P key K enrollment-port N` | The same port, as the spoke sees it. |
 | `endpoint advertise ipv4 nat` (or `ipv6`) | The site is behind NAT: see below. |
 | `discovery-only` | The sessions between this router and its anchors, or its sites, carry only sites, no VPN routes. |
+| `enrollment maximum-sites N` | How many sites an anchor accepts (default 1000). |
+| `automatic-sessions maximum-prefix N` | Routes accepted on each automatic session (default 20000). Beyond that the session is closed for five minutes. |
+
+An anchor accepts each site whose certificate is valid: the root key decides who takes part. Keep a
+certificate below about 70 route targets, or it does not fit the enrollment datagram;
+`mesh cert issue` refuses a larger one.
+
+An anchor that restarts knows its enrolled sites from `wg-enroll.json`. If that file is lost, the
+sites notice that their session is gone and enroll again within seconds of its return, also when the anchor still has its
+site cache and so their tunnels. (After a long absence it can take up to half a minute: sites ask at a slower pace then.)
+`clear wireguard mesh enrollment` on a site that works does the same: its session ends and is back within seconds.
+
+**Clocks.** The anchor takes only requests that are newer than the last one of the same site. A site
+remembers the last time it used in its own `wg-enroll.json`, so a clock that goes back does no harm.
+A site that lost that file *and* has a clock behind its earlier one is refused as `replayed`. Correct the
+clock, or run `clear wireguard mesh enrollment SITE-ID` on the anchor.
 
 ### An anchor for discovery only
 
@@ -214,6 +253,9 @@ wireguard mesh
 wireguard mesh
  direct-peering
 ```
+
+A spoke whose anchor passes no routes on and that has no `direct-peering` gets no routes at all. It
+says so once in the log and in `show wireguard mesh`.
 
 An anchor needs no VRF, no interface configuration and no other protocol.
 [What it changes on its host](wg-mesh-internals.md#what-an-anchor-changes-on-its-host) is listed in
@@ -294,20 +336,18 @@ unaffected: they are the inside of the tunnels.
 - The VRF needs a route to the anchors and the other sites' endpoints, usually a
   default route out of the uplink. Its table id must be at most 65535.
 - `show wireguard mesh paths` prints `Underlay vrf internet (fwmark 0x100003e9)`.
-- The discovery sessions to the anchors (the `neighbor ... wireguard-discovery` lines)
-  run over the underlay from the global BGP instance. Give the global table a host route
-  to each anchor through the uplink, for example `ip route 192.0.2.1 255.255.255.255
-  pppoe0 nexthop-vrf internet`; an anchor gives the global table a route to the sites'
-  underlay range the same way. Such a route also turns on `tcp_l3mdev_accept`, so the
-  answers arriving in the VRF reach the BGP socket. The tunnels themselves need no global
-  route: only these sessions do. The VPN sessions run inside `wg-ctl`.
+- Enrollment uses the same VRF: the anchor listens in it, and a site asks from it. The BGP
+  sessions run inside `wg-ctl`. So the global table needs no route to anchors or sites.
 - Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
   router's underlay in a VRF, where sites reach each other only through it.
 
 ## Verify operation
 
-1. Run `show wireguard mesh` to check the local certificate, keys and endpoints.
-2. Run `show bgp summary` for the discovery session, then the VPN families.
+1. Run `show wireguard mesh` to check the local certificate, keys and endpoints. A spoke must
+   show each anchor as `enrolled`, an anchor each of its sites. If not, see
+   [the reasons](operations.md#wireguard-mesh).
+2. Run `show bgp summary`: one session with each anchor, at its site ID. Then check the VPN
+   families.
 3. Run `show wireguard mesh paths` for peer health and AllowedIPs. Each
    control peer should have just its site host prefix. Check the device,
    endpoint and last handshake for each VRF peer.
@@ -333,15 +373,25 @@ for another BGP update.
   an interface-only route after WireGuard accepts that prefix. An ordinary
   MPLS VPN neighbor keeps the existing label-based path.
 - Direct IPv6 is preferred over IPv4 when both sites advertise both families.
-  Initial failure triggers fallback after ten seconds. Preferred-path probes
-  run with jitter and either fixed or exponential backoff. A probe uses a
-  two-second window for fresh handshake or receive activity. The default MTU
+  When BFD of a VRF tunnel goes down, the tunnel changes to the other endpoint at
+  once; the control tunnel and tunnels with `no bfd` follow when BFD is up there.
+  A path that never worked is left after ten seconds. Probes of the preferred path
+  run with jitter and either fixed or exponential backoff, first in the control
+  tunnel; a VRF tunnel follows, and stays only if BFD stays up. See
+  [choosing a path](wg-mesh-internals.md#11-choosing-a-path). The default MTU
   is 1420 for IPv4-only sites and 1400 when advertising IPv6.
-- A handshake expires after 180 seconds. With compatible tunnel addresses,
+- Keep BFD on in at least one VRF per pair of sites. Without it a dead path is noticed
+  only when the handshake expires after 180 seconds. With compatible tunnel addresses,
   BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
   VRF and site, especially when customer prefixes overlap. Linux needs
   `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
-- The worker retries transient failures. A clean shutdown removes its devices.
+- A failure affects only the device, site or file it happens to. The other tunnels
+  keep forwarding, and the worker tries again every second. `show wireguard mesh paths`
+  has a `Problem:` line for each, and the log says it once. The whole mesh stops only when
+  it must: this site's certificate has expired or is revoked, its identity key is gone, or
+  the mesh is no longer configured. See
+  [when something fails](wg-mesh-internals.md#when-something-fails).
+- A clean shutdown removes the devices.
   If devices survive a process crash, peers with the same local identity
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
@@ -362,7 +412,7 @@ wireguard mesh
 Direct sessions are what keep the mesh alive without anchors: an established direct session to a site
 lives as long as the session does, even when every anchor is gone and the site is only known from the cache.
 A stale site whose session is not established (or never came up) is dropped, with its tunnels, after
-`direct-peering stale-sites drop-after` seconds (default 60), and no session is started to it. `stale-sites
+`direct-peering stale-sites drop-after` seconds (default 60) without a session, and then no session is started to it. `stale-sites
 keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
 Both ends must announce a private BGP OPEN capability (default code 249, `direct-peering
@@ -400,10 +450,23 @@ wireguard mesh
 
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
-as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
-loses no pings). This works when the anchors are down, if the announcement reached the sites
+as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
+loses 1 to 7 of 440 to 520 pings, at most 1.2 seconds in a row). A BGP hold time of about 9 seconds is
+too short for this: if the first handshake in `wg-ctl` is lost, WireGuard repeats it after 5 seconds, and in the
+lab the direct session then ended and was back within a second. The default of 90 seconds leaves enough time. This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
-lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+lines.
+
+An anchor rotates in the same way, and its sites follow by themselves: the root has certified the new
+key for the same anchor. Leave the old key in the anchor's key store. For 30 days the anchor answers sites that
+know only the old key and tells them the new one.
+
+`show wireguard mesh` on a spoke names the new key when its `anchor` line still has the old one. Write it
+into the line within those 30 days. You can do so before or after the switch. A spoke that was away for
+longer, or a new one with the old line, gets no answer and needs the new line.
+
+Rotate because of a **stolen** key by revoking its certificate as well (`trust revoke serial N` on every
+site), and delete the key from the anchor's key store.
 
 ## Losing every anchor
 
@@ -412,10 +475,11 @@ them. **A route never outlives its BGP session**: when a session drops, the VPN 
 withdrawn at once.
 
 Each site keeps the verified advertisements it has seen (`wg-site-cache.json`, public data,
-re-verified on every load). When the last discovery session drops, those sites become **stale**. A
+re-verified on every load). When the last session with an anchor drops, those sites become **stale**. A
 stale site is kept only while a direct eBGP session to it is established (see Direct peering). With no
 direct session it is dropped, with its tunnels, after `direct-peering stale-sites drop-after` seconds
-(default 60; a restart gets the same time from its start, so it can dial from the cache). It is also
+(default 60). The time counts from the end of its last direct session, so a session that breaks for a moment
+can come back; a restart gets the same time from its start, so it can dial from the cache. It is also
 dropped when:
 
 - the certificate of a site expires, or it is added to `trust revoke serial`;
@@ -435,14 +499,11 @@ A site whose key changed while you were away cannot be learned until an anchor r
 
 ## Scope
 
-This version uses explicit discovery and VPN neighbors or listen ranges,
-public direct paths and transparent route servers. Each anchor line supplies
-a bootstrap address and public key. Configure the matching BGP sessions
-separately. Pick a common site-ID family. The tested topology uses IPv4
-site IDs for both VPN families. Anchors must be bgprouter: FRR accepts the site routes but drops the
-Tunnel Encapsulation attribute when it passes them on, so it cannot relay
-discovery ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
-NAT traversal, anchor packet relaying,
-RTT-based probe timing, coordinated next-key cutover, TCP-AO and MPLS
-Option B are outside this deployment. The [design history](wg-mesh-design.md)
-includes future and superseded proposals.
+- All anchors must be bgprouter. Another BGP router cannot take part in discovery, which runs
+  inside WireGuard ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
+- All site IDs of a mesh are of one family. Both families of VPN routes run over either.
+- Every anchor needs a public address. Two sites behind NAT have no path between them: there is
+  no hole punching, and anchors relay no packets.
+- RTT-based probe timing, TCP-AO on the mesh's sessions and MPLS option B are not supported.
+
+The [design history](wg-mesh-design.md) includes future and superseded proposals.

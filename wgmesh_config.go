@@ -45,9 +45,11 @@ type WGMeshConfig struct {
 	Role            string           `json:"role,omitempty"`        // spoke (default) or anchor
 	TunnelType      int              `json:"tunnel_type,omitempty"` // default 0xFF57
 	ContainerCode   int              `json:"container_subtlv,omitempty"`
-	ListenPort      int              `json:"listen_port,omitempty"`     // wg-ctl, default 51820
-	EnrollPort      int              `json:"enrollment_port,omitempty"` // UDP, where an anchor takes enrollments (wgmesh_enroll.go), default 51819
-	DiscoveryOnly   bool             `json:"discovery_only,omitempty"`  // the anchor sessions carry sites, no VPN routes
+	ListenPort      int              `json:"listen_port,omitempty"`              // wg-ctl, default 51820
+	EnrollPort      int              `json:"enrollment_port,omitempty"`          // UDP, where an anchor takes enrollments (wgmesh_enroll.go), default 51819
+	DiscoveryOnly   bool             `json:"discovery_only,omitempty"`           // the anchor sessions carry sites, no VPN routes
+	MaxSites        int              `json:"enrollment_maximum_sites,omitempty"` // enrolled at an anchor, default 1000
+	MaxPrefix       int              `json:"automatic_maximum_prefix,omitempty"` // of a session the mesh makes itself, default 20000
 	SourceInterface string           `json:"source_interface,omitempty"`
 	VRF             string           `json:"vrf,omitempty"` // underlay VRF, "" the global table (wg_underlay.go)
 	Endpoints       []WGEndpointConf `json:"endpoints,omitempty"`
@@ -198,6 +200,26 @@ func (m *WGMeshConfig) enrollPort() int {
 }
 
 const (
+	defaultWGMaxSites  = 1000
+	defaultWGMaxPrefix = 20000
+	wgPrefixRestart    = 5 // minutes until a session that sent too many routes may come back
+)
+
+func (m *WGMeshConfig) maxSites() int {
+	if m.MaxSites == 0 {
+		return defaultWGMaxSites
+	}
+	return m.MaxSites
+}
+
+func (m *WGMeshConfig) maxPrefix() int {
+	if m.MaxPrefix == 0 {
+		return defaultWGMaxPrefix
+	}
+	return m.MaxPrefix
+}
+
+const (
 	defaultSiteCacheHold = 24  // hours
 	defaultRotationDelay = 300 // seconds
 )
@@ -287,7 +309,7 @@ func (c *Config) validateWGMesh() error {
 	if m.RotationDelay < 0 || m.RotationDelay > 7*86400 {
 		return e("rotation-delay must be 1-604800 seconds")
 	}
-	if (m.NextIdentityKey == "") != (m.NextCertificate == "") {
+	if (m.NextIdentityKey == "") != (m.NextCertificate == "") && m.SharedSecretKey == "" { // the shared secret issues it
 		return e("next-identity key and next-certificate go together")
 	}
 	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
@@ -317,6 +339,12 @@ func (c *Config) validateWGMesh() error {
 	ports[m.listenPort()] = "wireguard mesh"
 	if m.EnrollPort < 0 || m.EnrollPort > 0xffff {
 		return e("enrollment port out of range")
+	}
+	if m.MaxSites < 0 || m.MaxSites > 65535 {
+		return e("enrollment maximum-sites must be 1-65535")
+	}
+	if m.MaxPrefix < 0 {
+		return e("automatic-sessions maximum-prefix must be positive")
 	}
 	if m.EnrollPort != 0 {
 		// a collision of the default port is no error: a configuration from before it
@@ -418,7 +446,7 @@ func (c *Config) validateWGMesh() error {
 		}
 	}
 	if m.SharedSecretKey != "" && (len(m.TrustRoots) > 0 || m.SigningKey != "" || m.Certificate != "" || m.NextCertificate != "") {
-		return e("shared-secret replaces trust root-key, signing key and certificate: remove them")
+		return e("shared-secret replaces trust root-key, signing key, certificate and next-certificate: remove them")
 	}
 	for _, r := range m.TrustRoots {
 		if !validB64Key(r) {
@@ -546,6 +574,13 @@ func (c *Config) udpPortUsed(port int) string {
 func (c *Config) wgMeshWarnings() (out []string) {
 	if c.BGP == nil {
 		return nil
+	}
+	if c.WGMesh != nil && c.WGMesh.DiscoveryOnly {
+		for _, v := range c.VRFs {
+			if v.WG != nil && v.WG.ListenPort != 0 {
+				out = append(out, "vrf "+v.Name+": this anchor is \"discovery-only\" and exchanges no VPN routes, so the VRF gets none over the mesh. Remove \"discovery-only\" or the VRF's wireguard-overlay")
+			}
+		}
 	}
 	check := func(what string, n NeighborConfig) {
 		switch {
@@ -677,7 +712,12 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
 		kw("enrollment", "How sites join the mesh at an anchor",
 			kw("port", "UDP port an anchor takes enrollments on",
-				param("<1-65535>", "Port (default 51819)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.EnrollPort = atoi(t[2]); return nil })))),
+				param("<1-65535>", "Port (default 51819)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.EnrollPort = atoi(t[2]); return nil }))),
+			kw("maximum-sites", "Sites an anchor lets enroll",
+				param("<1-65535>", "Number (default 1000)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MaxSites = atoi(t[2]); return nil })))),
+		kw("automatic-sessions", "BGP sessions the mesh makes itself",
+			kw("maximum-prefix", "Routes one of them may bring; more end it for five minutes",
+				param("<1-4294967295>", "Number (default 20000)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MaxPrefix = atoi(t[2]); return nil })))),
 		kw("discovery-only", "The sessions between anchor and sites carry sites, no VPN routes (sites need direct-peering)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.DiscoveryOnly = true; return nil })),
 		kw("source-interface", "Underlay (Internet) interface",
 			interfaceParam("Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
@@ -855,6 +895,12 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.EnrollPort != 0 {
 		w(1, "enrollment port %d", m.EnrollPort)
+	}
+	if m.MaxSites != 0 {
+		w(1, "enrollment maximum-sites %d", m.MaxSites)
+	}
+	if m.MaxPrefix != 0 {
+		w(1, "automatic-sessions maximum-prefix %d", m.MaxPrefix)
 	}
 	if m.DiscoveryOnly {
 		w(1, "discovery-only")

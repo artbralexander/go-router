@@ -438,8 +438,8 @@ func (b *BGP) sendEOR(s *session) {
 	}
 	slices.Sort(fams)
 	for _, f := range fams {
-		if s.orf.wait[f] {
-			continue // follows its routes (bgp_orf.go)
+		if s.orf.wait[f] || s.peer.cfg.discovers(f) {
+			continue // follows its routes (bgp_orf.go; the mesh's exchange)
 		}
 		if f == famIPv4 {
 			s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))

@@ -12,8 +12,11 @@ configuration and checks the devices, keys and WAN addresses every second.
 Use `show wireguard mesh paths` or `GET /api/wgmesh/paths` for the current
 site IDs, devices, selected endpoints, key fingerprints, epochs, handshake
 times, byte counters and AllowedIPs. The result includes rejected advertisement
-counts and the last reconciliation error while idle. A path can be waiting
-for its first handshake, stale, down in BFD, or missing a common endpoint.
+counts and what fails at the moment: `Problems` for the mesh, `Problem` at a path. A
+failure of one device, site or file leaves the other tunnels alone. Only an idle mesh
+(`Problem` at the top, `Wireguard mesh idle`) has removed its devices. A path can be waiting
+for its first handshake, stale, down in BFD, missing a common endpoint, in conflict about its
+tunnel address, or on a device outside of its VRF.
 `show wireguard mesh sites` or `GET /api/wgmesh/sites` lists every known site with its ASN, epoch,
 certificate serial and time left, whether it is stale (no anchor vouches for it) and whether a direct
 neighbor exists for it (`show bgp summary` says if that session is established). With `metrics listen ADDRESS:PORT` configured, the same state is served
@@ -21,9 +24,36 @@ as Prometheus text on `/metrics` (handshake age, probe results, rejected adverti
 sites, stale sites, direct sessions, certificate expiry); it is unauthenticated, so bind it to
 loopback or a management address. A certificate within 7 days of expiry logs a daily
 `certificate expires soon` warning.
-Inspect `show bgp summary` for separate unicast discovery and VPN sessions.
+Inspect `show bgp summary` for the one session with each anchor or site: it carries the sites
+(unicast) and the VPN routes.
 Signed discovery prefixes count towards neighbor statistics but do not enter
 the ordinary unicast routing table.
+
+`show wireguard mesh` starts with this site and goes on with [enrollment](wg-mesh.md#configure-the-routers).
+A spoke lists each anchor: `enrolling`, `enrolled` or `enrolling again` (the tunnel or the session was
+lost), the last reason and whether the BGP session is up. An anchor lists its enrolled sites, its
+requests by result, and the last one that it refused. Nothing invalid is ever answered, so a spoke
+only sees `no answer`; the reason is at the anchor.
+
+| Result of a request | Meaning |
+|---|---|
+| `accepted` | The site is a peer of `wg-ctl` and was answered. |
+| `malformed` | Not a request, or made with another anchor key: a wrong `anchor ... key`, or a scan. |
+| `rate-limited` | More than 2 a second (20 at once) from one address or IPv6 /64, or 100 a second in total. |
+| `undecryptable` | Made for this anchor, but damaged or forged. |
+| `certificate` | Expired, revoked, of another root, for another key, AS or site ID family. |
+| `replayed` | Not newer than the site's last request: recorded and sent again, or the site lost its state and its clock is behind. `clear wireguard mesh enrollment SITE-ID` helps the latter. |
+| `clock` | The site's clock is past the end of its certificate. |
+| `duplicate-key` | Another site has the same WireGuard key. |
+| `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
+| `idle` | The anchor's own mesh is not ready. |
+
+A spoke's line `Note: the "anchor" line has the old key` means that the anchor has
+[rotated its key](wg-mesh.md#rotating-a-sites-wireguard-key). The tunnel works; write the key shown there into the
+`anchor` line.
+
+The debug log has every refusal with its reason, except malformed ones. The state is in
+`wg-enroll.json` beside `wg-mesh-state.json`: public data and the time of the newest request of each site.
 
 Run `show wireguard mesh` or request `GET /api/wgmesh/status`. Each request
 checks the running configuration, current interface addresses and named files
@@ -1440,6 +1470,48 @@ give the container `--sysctl net.ipv4.udp_l3mdev_accept=1` as well, because its
 `/proc/sys` is read-only (the command is in the script's header). `UNDERLAY=1 bash
 lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
 
+## WireGuard mesh lab
+
+[lab/wgmesh/verify.sh](../lab/wgmesh/verify.sh) runs an anchor and two or three spokes with the
+kernel's WireGuard; [wgmesh_lab_test.go](../wgmesh_lab_test.go) generates their keys, certificates
+and configurations, and [wgmesh_labtool_test.go](../wgmesh_labtool_test.go) is the hostile host and
+the judge of the recorded packets. The scenarios and switches are listed in
+[wg-mesh.md](wg-mesh.md#try-the-lab-first).
+
+```sh
+bash lab/test.sh wgmesh                 # the base mesh
+bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
+bash lab/test.sh wgmesh:all             # every scenario, about two hours
+```
+
+| Line in the output | Meaning |
+|---|---|
+| `NAME: longest silence: N s` | The longest time without a reply in a stream of five pings a second. It is a measurement; the check after it has the limit. |
+| `NAME: whole again after: N s` | From the moment the anchor was stopped until it has every session and the spokes have every route. |
+| `underlay: ...` | What the recorder counted on the underlay. `BAD ...` names something that must not be there: a port that is not of the mesh, or a site ID, key or route target that can be read. |
+| `the underlay was recorded without a gap` fails | The machine was too slow for the recorder. The result of the capture is then incomplete; run it again. |
+| `INFRASTRUCTURE: ...` (exit 2) | The lab did not start; nothing was tested. |
+
+What the scenarios measured, in one to four runs each, on a virtual machine with 8 cores. The lab has a
+BGP hold time of 9 seconds (30 in `ROTATE`; the router's default is 90) and a WireGuard keepalive of 2
+seconds (25 in blue in `ROTATE`, which is the default), so what depends on these timers takes longer with
+the defaults. The commit is the last one of the router's code in the run.
+
+| Scenario | Commit | Lost pings (five a second) | Longest silence |
+|---|---|---|---|
+| `DUAL=1`, the preferred path blocked in both directions | fac536ff | 8 to 16 | 3.5 s |
+| `DUAL=1`, blocked in one direction | fac536ff | 13 and 22 | 4.7 s |
+| `DUAL=1`, return to the preferred path | fac536ff | 0 | 0.2 s |
+| `RESTART=1`, the anchor restarts | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 9 to 15 | 3.3 s |
+| `RESTART=1`, the anchor is killed and starts after 5 seconds | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 41 to 52 | 10.8 s |
+| `RESTART=1`, a site's enrollment is cleared | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 0 to 2 | 0.6 s |
+| `RESTART=1`, the anchor loses `wg-enroll.json` | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 50 and 51 | 10.7 s |
+| `RESTART=1 DIRECT=1`, all four | cc1bfbe4 | 0 | 0.2 s |
+| `ANCHOR=1`, `ANCHOR=before` | cc1bfbe4 | 0 of about 320 | 0.2 s |
+| `ROTATE=1`, also with `SHARED=1` | cc1bfbe4 | 1 to 7 | 1.2 s |
+| `NAT=1`, another public address, also with `V6=1` | 69711773 and, with `V6=1`, ed7d8b7e | 0 or 1 | 0.4 s |
+| `HOSTILE=1`, with the flood | fac536ff | 0 | 0.2 s |
+
 ## IPsec lab
 
 See [ipsec.md](ipsec.md); start with `show crypto session`. The WSL2 kernel has no XFRM
@@ -1951,7 +2023,7 @@ bash lab/verify.sh                      # main lab: VRF blue (VPNv4/VPNv6 agains
 ```
 
 The relay and the hole punching for mesh sites behind NAT have a bench of their own, about 8
-minutes: `bash lab/test.sh wgmesh:nat`, or `bash lab/wgmesh/nat.sh [CASE...]` for some cases
+minutes: `bash lab/test.sh wgmesh:punch`, or `bash lab/wgmesh/nat.sh [CASE...]` for some cases
 (`eim sym symsym cone cones open double same short blocked switch vrf flood speed`). It ends with
 a table: for each pair of NATs what should happen, what did, and the endpoint or the reason. A line
 `FAIL NAT of a: want ...` means that the bench's NAT does not behave as named, so the result of
@@ -2419,6 +2491,17 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
+| `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json` or `wg-site-cache.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
+| A mesh tunnel stays on the second-choice path (IPv4), or changes between paths | The log has `wireguard mesh: path changed` with the reason, `show wireguard mesh paths` the next probe and its backoff (up to an hour after repeated failures). VRF tunnels go back only after `wg-ctl` has. `the probe failed` on a VRF device while `wg-ctl` is on the preferred path: that VRF's UDP port is blocked there. `no answer` again and again: neither path works. |
+| `wireguard mesh: a part does not work` names `nftables` | Something else deletes or edits the table `inet bgprouter_wg`, often a firewall script with `flush ruleset`. It is loaded again within a second; let the script replace only its own tables. |
+| The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, the configuration is incomplete, or `wg-mesh-state.json` beside the `keys` directory cannot be read. A damaged state file is never replaced by itself: it is what protects against replayed advertisements. Restore it, or remove it knowingly. |
+| `show wireguard mesh` on a spoke: `Anchor ...: enrolling`, `no answer` | The anchor's enrollment port (UDP 51819, `enrollment port`) must be open from here, `anchor ... key` must be the anchor's current public key, and the anchor must accept the certificate: its `show wireguard mesh` counts requests by result and shows the last refusal. No count at all means that no packet arrives. |
+| `show wireguard mesh` on a spoke: `Anchor ...: enrolled, no BGP session` for longer than some seconds | The tunnel works, and the anchor's enrollment was asked: something holds the session. On both ends, `show ip bgp neighbors` for the other's site ID says what: maximum-prefix (`automatic-sessions maximum-prefix`), a session that flapped and waits, a neighbor that is shut down, a firewall on `wg-ctl`. The spoke keeps asking, at most every 5 minutes when the anchor answers, and leaves the tunnel alone. |
+| ... `it answered, but the tunnel does not come up` | The anchor's WireGuard port (UDP 51820) is closed, or the `port` of the `anchor` line is wrong. |
+| `Warning: neighbor X: "tunnel-encapsulation wireguard" without "transport overlay" is ignored` | A configuration from before discovery moved into WireGuard: remove the neighbor ([upgrades.md](upgrades.md#wireguard-mesh-discovery-inside-the-tunnel)). |
+| `Warning: no VPN routes are exchanged: the anchors pass on sites only` | The anchors are `discovery-only`: put `direct-peering` on every spoke. |
+| Mesh path `no direct path: both sites are behind NAT` | There is no relay. One of the two needs a public address or a forwarded port (`endpoint advertise ipv4 static ADDRESS`). |
+| A session of the mesh closes for `maximum-prefix` and returns after 5 minutes | The other side sends more than `automatic-sessions maximum-prefix` routes. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
