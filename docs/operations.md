@@ -1523,9 +1523,12 @@ runs, code of cf36d906; in the rows with a dead path or anchor nothing passes un
 |---|---|---|---|
 | Hole punching works, relay to direct path | 0 | 0.1 s | 0.1 s |
 | A site changes its key on a direct path | 0 or 1 | 0.2 s | 0.2 s |
-| The direct path dies, back to the relay | 9 to 17, 22; within 30 s of a key rotation 38 and 45 in blue | 1.1 to 1.9 s | 2.4 s; within 30 s of a key rotation 4.1 and 4.9 s |
+| The direct path dies, back to the relay | 9 to 17, 21 and 22; within 30 s of a key rotation 38 and 45 in blue | 1.1 to 1.9 s | 2.3 and 2.4 s; within 30 s of a key rotation 4.1 and 4.9 s |
 | The anchor in use dies, to the other one's relay | 24 to 27, 40 to 43 | 2.6 to 2.9 s | 4.3 to 4.6 s |
 | An anchor dies while the path is direct | 0 | 0.1 s | 0.1 s |
+
+The same script checks IPv6 with a firewall in front of each site that lets only answers in: the tunnels were direct 9 seconds after
+both sites advertised their addresses, without an anchor's help; with `endpoint advertise ipv6 nat` they were relayed, then punched.
 
 ## IPsec lab
 

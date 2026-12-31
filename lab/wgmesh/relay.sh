@@ -139,9 +139,6 @@ cable() { # site: between it and its NAT
     sh "$(docker inspect -f '{{.State.Pid}}' "$tag-$1")" "$(docker inspect -f '{{.State.Pid}}' "$tag-nat$1")" "$1" "wr$RANDOM"
 }
 for i in 3 4; do cable $i || infra "no link to NAT $i"; done
-for i in 1 2 nat3 nat4; do for s in 3 4; do
-  [ $i = nat$s ] || docker exec "$tag-$i" ip -6 route add "2001:db8:233:$s::/64" via "2001:db8:233::${s}0" || infra "$i has no IPv6 route to site $s"
-done; done
 
 # ---- helpers ----------------------------------------------------------------------
 run() { local i=$1; shift; docker exec "$tag-$i" "$@"; }
@@ -233,8 +230,8 @@ sites
 wait_for 90 "both VRFs of both sites use a relay" all relay
 wait_for 20 "traffic in both VRFs, both ways" traffic
 check "a line in the log says so" has 'site connected through a relay.*anchor=10\.255\.7\.[12]' docker logs "$tag-3"
-same_anchor() { local o; o=$(state); printf '%s\n' "$o"; [ "$(awk '{ print $4 }' <<<"$o" | sort -u | wc -l)" = 1 ]; }
-wait_for 10 "both sites use the same anchor" same_anchor
+same_anchor() { local o; o=$(state); printf '%s\n' "$o"; [ "$(awk '{ print $2, $4 }' <<<"$o" | sort -u | wc -l)" = 2 ]; } # each tunnel chooses for itself
+wait_for 10 "both ends of each tunnel use the same anchor" same_anchor
 check "show says who sees what" has 'Relayed by anchor 10\.255\.7\.[12] .*its operator sees how much is sent and when, not what' paths 3
 check "the anchor shows its pairs" has '10\.255\.7\.3 port 51901 .*10\.255\.7\.4 port 51901 .*: relaying' cli 1 'show wireguard mesh relay'
 check "wg-ctl needs no relay without direct-peering" has 'nothing needs this one' paths 3
@@ -322,6 +319,13 @@ check "the metrics have the path" has 'bgprouter_wg_nat_path\{device="wg-red",si
 
 section ipv6 "Sites with public IPv6 addresses behind firewalls that let only answers in"
 mapping same
+between pass
+for s in 3 4; do # not before: a restart or a link that goes down takes IPv6 addresses and routes away
+  docker exec "$tag-nat$s" ip -6 addr replace "2001:db8:233:$s::1/64" dev in0 nodad || infra "NAT $s has no IPv6 address"
+  for i in 1 2 nat3 nat4; do
+    [ $i = nat$s ] || docker exec "$tag-$i" ip -6 route replace "2001:db8:233:$s::/64" via "2001:db8:233::${s}0" || infra "$i has no IPv6 route to site $s"
+  done
+done
 reach6() { local i; for i in 3 4; do png $i red $((7 - i)) && png $i blue $((7 - i)) || return 1; done; }
 via6() { # every tunnel uses the other site's IPv6 address, and is up
   local i v o
@@ -331,8 +335,8 @@ via6() { # every tunnel uses the other site's IPv6 address, and is up
 check "nobody outside reaches them" not run 1 ping -c 2 -W 1 2001:db8:233:3::10
 check "they reach the Internet" hush run 3 ping -c 2 -W 1 2001:db8:233::11
 for i in 3 4; do check "site $i advertises its address" typed $i 'configure terminal' 'wireguard mesh' 'endpoint advertise ipv6 dynamic' end; done
-timed "every tunnel is direct over IPv6, with no help" 60 via6
-wait_for 20 "with traffic" reach6
+direct6() { via6 && reach6; }
+timed "every tunnel is direct over IPv6, with traffic and no help" 60 direct6
 check "nothing is relayed or punched" hasnt 'Relayed by|Hole punched' paths 3
 # firewalls that do not even let WireGuard's own handshakes meet need the anchor, which "ipv6 nat" asks for
 between drop
@@ -344,7 +348,7 @@ for i in 3 4; do
     "anchor 2001:db8:233::12 port 51820 key $(run 2 /lab/router mesh key show -dir /run/site/keys WG)" end
 done
 wait_for 90 "every tunnel is on a relay" all relay
-check "over IPv6" has 'wg-red site 10\.255\.7\.4 via \[2001:db8:233::1[12]\]:52[0-9]+ up' paths 3
+wait_for 20 "over IPv6" has 'wg-red site 10\.255\.7\.4 via \[2001:db8:233::1[12]\]:52[0-9]+ up' paths 3
 wait_for 20 "with traffic" reach6
 between pass
 wait_for 200 "the firewalls are punched" all punched

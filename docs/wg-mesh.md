@@ -368,7 +368,8 @@ the pairs with their octets and drops.
 
 **Several anchors with a relay.** Each site registers with all of them. Both use the first one
 that has both of them, the one with the **lowest site ID** when there are several, and the one site follows the
-other should they differ. So both use the same one, and they stay with it as long as it works. When it dies while the pair is relayed, both move to the next one: they notice within
+other should they differ. So both use the same one, and they stay with it as long as it works. Each tunnel (VRF) chooses for itself: two
+VRFs of the same two sites can use different anchors. When it dies while the pair is relayed, both move to the next one: they notice within
 [a few seconds](operations.md#wireguard-mesh-lab). When it dies while the path is direct, nothing happens to
 the traffic. When the first one returns, a relayed pair stays where it is. A pair needs one anchor that
 **both** sites have an `anchor` line for.
