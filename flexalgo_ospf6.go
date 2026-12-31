@@ -620,9 +620,8 @@ func (x *ospf6Flex) asbr(algo uint8, rid uint32) (best flexRoute, ok bool) {
 		}
 		r.rank, r.metric = 1, flexAdd(r.metric, m)
 		best.join(r)
-		ok = true
 	}
-	return best, ok
+	return best, len(best.paths) > 0 // a neighbor that has just gone leaves a way without next hop
 }
 
 // within reports whether a router is in one of our areas other than the backbone.
@@ -695,11 +694,10 @@ func (x *ospf6Flex) forwarding(algo uint8, fwd netip.Addr, nssa *uint32) (best f
 		if q.p == p {
 			if r, is := x.inter(q, algo); is {
 				best.join(r)
-				ok = true
 			}
 		}
 	}
-	return best, ok
+	return best, len(best.paths) > 0
 }
 
 // way is the route to a prefix over the router that advertises it.

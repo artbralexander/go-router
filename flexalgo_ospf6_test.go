@@ -306,12 +306,13 @@ func TestFlexOSPF6OldRouter(t *testing.T) {
 
 // flex6Rig is a router with one neighbor of which every LSA can be written by hand.
 func flex6Rig(t *testing.T, cfg OSPF6Config) (*OSPF6, *flex6Router) {
-	w := &flex6World{asbr: -1, links: []flex6Link{{ends: []flex6End{{0, flexEdge{IGP: 10}}, {1, flexEdge{IGP: 10}}}}}}
 	if cfg.Area == "" {
 		cfg.Area = "0.0.0.0"
 	}
+	area := addrToU32(ip(cfg.Area))
+	w := &flex6World{asbr: -1, links: []flex6Link{{area: area, ends: []flex6End{{0, flexEdge{IGP: 10}}, {1, flexEdge{IGP: 10}}}}}}
 	cfg.SR = &SRIGPConfig{MPLS: true}
-	r := &flex6Router{id: 1, algo: true}
+	r := &flex6Router{id: 1, algo: true, loopArea: area}
 	w.add(t, r, cfg, false)
 	o := r.o
 	o.originateAll()
@@ -503,6 +504,47 @@ func TestFlexOSPF6Forwarding(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("forwarding address %s: %s, want %s", fwd, got, want)
+		}
+	}
+}
+
+// TestFlexOSPF6NeighborGone: SPF runs while the LSAs still have a link whose neighbor has just
+// gone. In a router without a backbone the ways to other areas then lead nowhere.
+func TestFlexOSPF6NeighborGone(t *testing.T) {
+	cfg := OSPF6Config{Area: "0.0.0.1"}
+	cfg.FlexAlgos = []FlexAlgoConfig{{Algorithm: 128, Advertise: true}}
+	o, _ := flex6Rig(t, cfg)
+	put := func(typ uint16, id uint32, n byte, body []byte) {
+		k := lsa6Key{Type: typ, ID: id, Adv: docRID(n)}
+		if typ != lsa6External && typ != lsa6EExternal {
+			k.Scope = 1
+		}
+		o.install(buildLSA6(k, initialSeq, body))
+	}
+	put(lsa6RI, 0, 2, flex6RI([]uint8{0, 128}))
+	put(lsa6Router, 0, 2, encodeRouter6LSA(1, 0x33, []router6Link{{Type: link6P2P, Metric: 10, IfaceID: 10, NbrIfaceID: 10, NbrRouterID: o.rid}}))
+	put(lsa6InterRtr, 1, 2, encodeInterRtr6LSA(0x33, 40, docRID(9)))
+	put(lsa6InterPfx, 1, 2, encodeInterPfx6LSA(30, pfx("2001:db8:70::/48")))
+	plain, fwd := pfx("2001:db8:78::1/128"), pfx("2001:db8:78::2/128")
+	for id, e := range map[uint32][]byte{1: encodeExternal6LSA(plain, 50, true, netip.Addr{}), 2: encodeExternal6LSA(fwd, 50, true, ip("2001:db8:70::9"))} {
+		put(lsa6External, id, 9, e)
+		put(lsa6EExternal, id, 9, flex6Extend(t, lsa6External, e, 877+id))
+	}
+	o.spf()
+	for _, p := range []netip.Prefix{plain, fwd} {
+		if o.srs.flex.best(128, p) == nil {
+			t.Fatalf("no route to %v with the neighbor up", p)
+		}
+	}
+	for _, i := range o.ifaces {
+		for _, n := range i.nbrs {
+			n.state = nbrInit
+		}
+	}
+	o.spf()
+	for _, p := range []netip.Prefix{plain, fwd} {
+		if r := o.srs.flex.best(128, p); r != nil {
+			t.Errorf("%v has a route without a next hop: %+v", p, r)
 		}
 	}
 }
