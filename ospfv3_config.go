@@ -335,7 +335,7 @@ func (c *Config) resolveOSPFv3(p *OSPFv3Process, a *OSPFv3AF) *OSPF6Config {
 		e.GR = &gr
 	}
 	if a.VRF != "" {
-		e.FlexAlgoIGP = FlexAlgoIGP{} // they run in the default table only, whatever the process says
+		e.FlexAlgoIGP = a.FlexAlgoIGP // they run in the default table only: the process's are for its other families
 	}
 	if a.GR != nil {
 		e.GR = a.GR

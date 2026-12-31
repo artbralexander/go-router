@@ -588,7 +588,7 @@ s_rstp() { # rstp:vpc is only the part with a vPC domain
   [ "${2:-}" = vpc ] && { run_each "bash lab/mlag/vm.sh"; return; }
   run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh" "bash lab/rstp/run-trees.sh" "bash lab/mlag/vm.sh"
 }
-s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep flex.sh" "bash lab/srv6/vm.sh --keep evpn.sh" "bash lab/srv6/vm.sh --keep ospf6.sh" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
+s_srv6() { kvm_note; run_each "bash lab/srv6/vm.sh ${keep:+--keep}" "bash lab/srv6/vm.sh --keep flex.sh" "bash lab/srv6/vm.sh --keep flex.sh ospf" "bash lab/srv6/vm.sh --keep evpn.sh" "bash lab/srv6/vm.sh --keep ospf6.sh" "bash lab/srv6/vm.sh --keep --test TestSRv6Kernel"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }
 vm_images() {

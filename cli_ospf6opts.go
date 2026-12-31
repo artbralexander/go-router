@@ -393,7 +393,7 @@ func (c *cliCtx) ospfv3DatabaseDetail(i OSPFv3Instance, adv string, self bool) {
 
 // ospfv3MoreShow are the nodes of this file. show runs a function on each instance.
 func ospfv3MoreShow(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)) func(c *cliCtx, a []string) error) []*cliNode {
-	return append(ospfv3FlexNodes(show), // cli_flexalgo.go
+	return []*cliNode{
 		kw("border-routers", "Border and Boundary Router Information").do(show(func(c *cliCtx, i OSPFv3Instance, _ []string) {
 			c.ospfv3Head(i)
 			printOSPFBorderRouters(c.out, i.BorderRouters)
@@ -423,7 +423,7 @@ func ospfv3MoreShow(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)
 				fmt.Fprintf(c.out, "%% %v\n", err)
 			}
 		})),
-	)
+	}
 }
 
 func ospfv3DatabaseNodes(detail func(f func(c *cliCtx, i OSPFv3Instance, args []string)) func(c *cliCtx, a []string) error) *cliNode {

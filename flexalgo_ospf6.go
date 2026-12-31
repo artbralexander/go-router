@@ -602,6 +602,11 @@ func (x *ospf6Flex) asbr(algo uint8, rid uint32) (best flexRoute, ok bool) {
 		return r, true
 	}
 	area := x.interArea()
+	if area == 0 && x.o.isABR() && !x.area(0).prefixMetric(algo) && x.within(rid) {
+		// Without the metrics of the algorithm the other areas come here for it, because we
+		// advertise that we reach it. Over another border router the packets would come back.
+		return best, false
+	}
 	for k, m := range x.base.asbrs {
 		if k.area != area || k.rid != rid {
 			continue
@@ -618,6 +623,14 @@ func (x *ospf6Flex) asbr(algo uint8, rid uint32) (best flexRoute, ok bool) {
 		ok = true
 	}
 	return best, ok
+}
+
+// within reports whether a router is in one of our areas other than the backbone.
+func (x *ospf6Flex) within(rid uint32) bool {
+	return slices.ContainsFunc(x.ids, func(id uint32) bool {
+		v := x.o.areas[id].tree.v[vkey6{rid: rid}]
+		return id != 0 && v != nil && v.done
+	})
 }
 
 // inter is the way to a prefix over the border router that advertises it.

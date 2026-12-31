@@ -361,11 +361,10 @@ interface lo
 
 func TestSRv6OSPF6Config(t *testing.T) {
 	for name, x := range map[string]struct{ conf, want, note string }{
-		"ipv6 router ospf": {"ipv6 router ospf 1\n segment-routing srv6 locator A\n", " segment-routing srv6 locator A", ""},
-		"flexible algorithm": {"ipv6 router ospf 1\n segment-routing srv6 locator A\n segment-routing srv6 locator F\n", " segment-routing srv6 locator F",
-			"OSPFv3: locator F belongs to algorithm 128"},
-		"address family": {"router ospfv3 1\n address-family ipv6 unicast\n  segment-routing srv6 locator A\n", "  segment-routing srv6 locator A", ""},
-		"ipv4":           {"router ospfv3 1\n address-family ipv4 unicast\n  segment-routing srv6 locator A\n", "  segment-routing srv6 locator A", "OSPFv3 address family ipv4"},
+		"ipv6 router ospf":   {"ipv6 router ospf 1\n segment-routing srv6 locator A\n", " segment-routing srv6 locator A", ""},
+		"flexible algorithm": {"ipv6 router ospf 1\n segment-routing srv6 locator A\n segment-routing srv6 locator F\n", " segment-routing srv6 locator F", ""},
+		"address family":     {"router ospfv3 1\n address-family ipv6 unicast\n  segment-routing srv6 locator A\n", "  segment-routing srv6 locator A", ""},
+		"ipv4":               {"router ospfv3 1\n address-family ipv4 unicast\n  segment-routing srv6 locator A\n", "  segment-routing srv6 locator A", "OSPFv3 address family ipv4"},
 	} {
 		text := srv6OSPF6Conf + x.conf
 		if strings.HasPrefix(x.conf, "router ospfv3") {

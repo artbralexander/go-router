@@ -12,7 +12,7 @@ between only forward IPv6, so an L3VPN needs neither MPLS nor VXLAN.
 | End, End.X, End.DT4, End.DT6, End.DT46, and uN, uA, uDT | RFC 8986, 9800 |
 | VPNv4 and VPNv6 over SRv6, with other vendors' routers | RFC 9252 |
 | IS-IS announces locators, End and End.X SIDs | RFC 9352 |
-| Locators of [flexible algorithms](#flexible-algorithms) in IS-IS | RFC 9350, 9352 |
+| Locators of [flexible algorithms](#flexible-algorithms) in IS-IS and OSPFv3 | RFC 9350, 9352, 9513 |
 | [OSPFv3](#ospfv3) announces locators, End and End.X SIDs | RFC 9513 |
 | [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6): bridge domains, segments, routing, point-to-point services (End.DT2U, End.DT2M, End.DX2, and uDT2U, uDT2M, uDX2) | RFC 9252, 9819 |
 | A closed border of the SR domain | RFC 8754 section 5.1 |
@@ -123,10 +123,9 @@ has a SID per protocol.
 - `extended-lsa only` and `segment-routing mpls` in the same OSPFv3 work together with SRv6.
 - `graceful-restart` keeps SRv6 going, as described [below](#sids-across-restarts).
 
-Not with OSPFv3: locators of flexible algorithms (this router has these algorithms in IS-IS and
-OSPFv2 only; such a locator is not announced, and `show segment-routing srv6 manager` says
-so), the IPv4 address family, and instances in a VRF. What other routers announce for a
-flexible algorithm gets no route, but the border knows it.
+Not with OSPFv3: the IPv4 address family, and instances in a VRF. Locators of
+[flexible algorithms](#flexible-algorithms) are not in ordinary LSAs: only routers that take
+part in the algorithm have a route to them.
 
 ## Flexible algorithms
 
@@ -150,7 +149,7 @@ performance-measurement
   delay-measurement
    advertise-delay 1500
 !
-router isis
+router isis                                    ! or ipv6 router ospf N, router ospfv3 N
  flex-algo 128
   advertise-definition
   metric-type delay
@@ -166,7 +165,8 @@ This sends other routers' packets *to* this router's VRF `voice` over the fast p
 other direction is the choice of the router at the other end.
 
 - Definitions, metrics, affinities and shared risk groups are those of
-  [segment routing with MPLS](segment-routing.md#flexible-algorithms), under `router isis`.
+  [segment routing with MPLS](segment-routing.md#flexible-algorithms), under `router isis`,
+  `ipv6 router ospf N` or `router ospfv3 N`.
   `segment-routing mpls` is not needed; when both run, they share the algorithms.
 - **Every router on the paths needs `flex-algo N` and `segment-routing srv6`**, also without
   a locator. One that takes part has the routes to all locators of the algorithm.
@@ -176,16 +176,21 @@ other direction is the choice of the router at the other end.
   `show segment-routing srv6 manager` says when it is not, and why.
 - It is not announced as an ordinary IPv6 prefix, so routers without SRv6 or without the
   algorithm have no route to it. If another vendor's router announces its own both ways,
-  the ordinary route is used, as RFC 9352 section 5 wants.
+  the ordinary route is used, as RFC 9352 and RFC 9513 want (section 5 of both).
 - **Give each algorithm prefixes of its own.** A prefix that is announced for two algorithms
   gets no route: the routers would not agree about its paths.
 - Between IS-IS levels, a border router passes locators on that it reaches in the algorithm:
   up always, down with `redistribute isis ip level-2 into level-1`, whose route-map applies.
   The metric is the algorithm's own, with or without `prefix-metric`.
+- Between OSPFv3 areas, a border router that takes part passes locators on that it reaches in the
+  algorithm, with the algorithm's metric; it needs no locator of its own. `area N range` does not
+  summarise them, for the summary would belong to no algorithm, but `area N range PREFIX
+  not-advertise` keeps them in. The translator of an NSSA passes external ones on with AS scope.
 - [Fast reroute](routing.md#fast-reroute) has no repair paths for these locators: after a
   failure they wait for the IGP.
 
-`show isis rib flex-algo N` lists the locators with their paths:
+`show isis rib flex-algo N` (`show ipv6 ospf rib flex-algo N`, `show ospfv3 rib flex-algo N`) lists
+the locators with their paths:
 
 ```
 Flex-algo 128, level-2, SRv6 locators
@@ -398,7 +403,7 @@ installs routes to locators also where only MPLS is configured for its own SIDs.
 
 | Missing | Why |
 |---|---|
-| Locators of flexible algorithms in OSPFv3 | OSPFv3 has no flexible algorithms here; use IS-IS |
+| Locators of flexible algorithms in OSPFv3 with another implementation | [none was found](segment-routing.md#flexible-algorithms-in-ospfv3) that has them: tested between bgprouters |
 | OSPFv3 with another implementation of RFC 9513 | tested in one direction only: freeRtr announces locators with their End SID, and this router uses them, but freeRtr, FRR, BIRD and Holo do not read any. End.X SIDs are not tested with another implementation |
 | Global IPv4 and IPv6 unicast over SRv6 | The kernel's End.DT4 needs a VRF device: it cannot deliver into the default table. Put the Internet table in a VRF |
 | `alloc mode per-ce` / End.DX4, End.DX6 | received ones are used, own ones are not given out |

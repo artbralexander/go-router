@@ -786,6 +786,9 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip ospf flex-algo`, `show ip ospf flex-algo <128-255>` | [Flexible algorithms](segment-routing.md#flexible-algorithms): the elected definition and its source, definitions that lost, whether the algorithm runs here and why not |
 | `show ip ospf topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
 | `show ip ospf rib flex-algo <128-255>` | The algorithm's prefix SIDs: metric, index, origin, next hops |
+| `show ipv6 ospf flex-algo`, `show ipv6 ospf flex-algo <128-255>`, `show ospfv3 flex-algo`, `show ospfv3 flex-algo <128-255>` | [Flexible algorithms in OSPFv3](segment-routing.md#flexible-algorithms-in-ospfv3), per area: as `show ip ospf flex-algo`. `show ospfv3` has a heading for each instance, and takes a process and address family like its other commands |
+| `show ipv6 ospf topology flex-algo <128-255>`, `show ospfv3 topology flex-algo <128-255>` | Metric and next hops to the routers that take part |
+| `show ipv6 ospf rib flex-algo <128-255>`, `show ospfv3 rib flex-algo <128-255>` | The algorithm's prefix SIDs and [SRv6 locators](srv6.md#flexible-algorithms), and why a locator has no route |
 | `show ip ospf fast-reroute`, `show ip ospf fast-reroute PREFIX` | Per prefix: metric, next hops, the [repair path](routing.md#fast-reroute) with its router, metric and attributes (what it protects against), or why there is none. With [TI-LFA](routing.md#ti-lfa) also its segments, or why TI-LFA is not in use |
 | `show ip ospf fast-reroute prefix-summary` | Per area: prefixes, how many are protected, with priority high, node-protected, with segments; time of the computation |
 | `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |

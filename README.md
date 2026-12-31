@@ -233,7 +233,7 @@ Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
   explicit paths and make-before-break
 - **[SR-MPLS](docs/segment-routing.md):** in OSPFv2, OSPFv3 and IS-IS, with interworking with LDP and a
   mapping server
-- **[Flexible algorithms](docs/segment-routing.md#flexible-algorithms)** (RFC 9350) in OSPFv2 and IS-IS
+- **[Flexible algorithms](docs/segment-routing.md#flexible-algorithms)** (RFC 9350) in OSPFv2, OSPFv3 and IS-IS
 - **[SR policies](docs/segment-routing.md#policies)** (RFC 9256): explicit and dynamic paths, traffic steered by colour
 - **[SRv6](docs/srv6.md):** locators and micro-SIDs in IS-IS and OSPFv3, layer 3 VPNs (RFC 9252)
 - **[Forwarding](docs/mpls-ebpf.md):** the Linux kernel, or an eBPF fast path (experimental)
