@@ -31,6 +31,10 @@ const (
 	// srv6PolicyHold is how long a policy of the previous process counts that nobody has
 	// told this one about: BGP learns its policies again after a restart.
 	srv6PolicyHold = 5 * time.Minute
+	// srv6PolicySettle is how long after the last IGP has come back a policy of the previous
+	// process stays that looks down now: the IGP tells of the routers first, then its routes
+	// reach the RIB, then SR.Run computes.
+	srv6PolicySettle = 10 * time.Second
 )
 
 // srv6PolicyWant is a policy as SR.Run hands it over.
@@ -170,14 +174,18 @@ func (s *srv6Node) policiesNow() []srv6PolicyWant {
 }
 
 // igpsBack reports whether every IGP that described the domain to the previous process has
-// done so again. Caller holds mu.
+// done so again, and what follows from it has had its time. Caller holds mu.
 func (s *srv6Node) igpsBack() bool {
 	for _, who := range s.polIGPs {
 		if _, ok := s.topo[who]; !ok {
+			s.polBack = time.Time{}
 			return false
 		}
 	}
-	return true
+	if s.polBack.IsZero() {
+		s.polBack = s.now()
+	}
+	return s.now().Sub(s.polBack) >= srv6PolicySettle
 }
 
 // bindingSIDs adds the policies' binding SIDs to the plan.

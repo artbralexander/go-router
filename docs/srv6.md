@@ -313,7 +313,7 @@ border. The runtime keeps the adjacencies and the locators of the other routers 
 `api.sock.srv6-domain` next to the API socket, so that the new process has them before the IGP
 and BGP have learned anything. It keeps these locators in its border for 30 minutes more,
 also when nobody announces them any longer. [Policies](segment-routing.md#policies-over-srv6) that were up are in the file with
-their numbers: they stay as they were until the IGPs are back, one from BGP for up to 5 minutes until its
+their numbers: they stay as they were until 10 seconds after the IGPs are back, one from BGP for up to 5 minutes until its
 controller has sent it again. The file is used after a crash too; a full stop
 removes it, and all of SRv6 from the kernel.
 

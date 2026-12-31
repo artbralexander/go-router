@@ -239,6 +239,7 @@ type srv6Node struct {
 	polTold bool                       // SR.Run has said something
 	polHeld map[srteKey]srv6PolicyWant // of the previous process
 	polIGPs []string                   // the IGPs it had the domain from
+	polBack time.Time                  // since when all of them are back
 	topo    map[string][]srv6TopoNode  // srte_srv6.go
 	onTopo  func()                     // topo has changed; must not block
 

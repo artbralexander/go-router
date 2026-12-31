@@ -253,24 +253,24 @@ section "weights"
 conf r1 "segment-routing traffic-eng" "policy RED" "candidate-paths" "preference 200" "explicit segment-list OVER4 weight 3" "explicit segment-list OVER2 weight 1" >/dev/null
 share() {
   N r4 timeout 7 tcpdump -lni eth3 'ip6 and not icmp6' > /tmp/s4 2>/dev/null & local a=$!; N r2 timeout 7 tcpdump -lni eth3 'ip6 and not icmp6' > /tmp/s2 2>/dev/null & local b=$!
-  sleep 1.5; N a1 bash -c 'for i in $(seq 400); do echo x > /dev/udp/10.3.0.2/7777; done' 2>/dev/null; wait $a $b
+  sleep 1.5; N a1 bash -c 'for i in $(seq 1200); do echo x > /dev/udp/10.3.0.2/7777; done' 2>/dev/null; wait $a $b
   local n4=$(grep -c '\.7777' /tmp/s4) n2=$(grep -c '\.7777' /tmp/s2); echo "over r4 $n4, over r2 $n2"
-  [ $((n4+n2)) -ge 390 ] && [ $n4 -gt $((n2*2)) ] && [ $n4 -lt $((n2*5)) ]
+  [ $((n4+n2)) -ge 1150 ] && [ $((n4*10)) -gt $((n2*24)) ] && [ $((n4*10)) -lt $((n2*37)) ]
 }
 wait_for 20 "both lists are used" polhas RED "OVER2, weight 1"
-check "400 flows, 3 to 1" share; cat /tmp/last
+check "1200 flows, 3 to 1" share; cat /tmp/last
 conf r1 "segment-routing traffic-eng" "policy RED" "candidate-paths" "preference 200" "no explicit segment-list OVER2" >/dev/null
 
 section "failover"
 N a1 ping -i0.02 -W1 -c 700 10.3.0.2 > /tmp/fo 2>&1 & p=$!
-sleep 3; conf r4 "interface eth0" shutdown >/dev/null
+sleep 3; conf r4 "interface eth0" shutdown "interface eth3" shutdown >/dev/null # both, or r3 still leads to it
 wait_for 20 "r4 is gone: the next candidate, dynamic" active RED 100
 check "over r2, to r3's End" seg a1 10.3.0.2 r2 eth3 "> fc00:0:3:1::.*$(srh 1 $S3)"
 wait $p; tail -3 /tmp/fo
 check "less than a second was lost" sh -c "[ \$(awk '/packets transmitted/{print \$1-\$4}' /tmp/fo) -lt 50 ]"
 check "PLAIN says why it is down" polhas PLAIN "fc00:0:4:1::, is not reachable"
 refute "the binding SID of a policy that is down is gone" has r1 "show segment-routing srv6 sid" "fc00:0:1:9::"
-conf r4 "interface eth0" "no shutdown" >/dev/null
+conf r4 "interface eth0" "no shutdown" "interface eth3" "no shutdown" >/dev/null
 wait_for 60 "r4 returns: the explicit path" active RED 200
 wait_for 30 "over r4 again" seg a1 10.3.0.2 r4 eth3 "> $S3"
 wait_for 30 "and the binding SID" png a5 10.3.0.2

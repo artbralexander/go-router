@@ -622,11 +622,32 @@ func TestSRv6PolicyHandover(t *testing.T) {
 	r.round() // SR.Run runs: no IGP, so every policy is down
 	same("while the IGP is away")
 	r.node.setTopology("isis", srv6TopoTest(3, 4, 5))
+	r.node.sync()
+	same("the IGP is back, and nobody has computed a path yet")
 	r.round()
 	same("when the IGP is back")
 	if len(r.node.polHeld) != 0 {
 		t.Errorf("still held: %v", r.node.polHeld)
 	}
+	// one that is really down ends too, once the IGP has had its time
+	r.node.stop(true)
+	r.pol = &fakePol{vals: map[uint32][]byte{}}
+	r.node = newSRv6(r.fk, newSRv6Alloc(""))
+	r.node.log, r.node.now = discardLogger(), func() time.Time { return r.now }
+	r.node.resume(file, &Config{})
+	r.wire(r.node, r.pol)
+	r.node.setTopology("isis", srv6TopoTest(3, 5))
+	r.round()
+	same("one is down now, at first")
+	r.now = r.now.Add(srv6PolicySettle)
+	r.round()
+	if st := r.node.state(); len(st.Policies) != 1 || st.Policies[six].ID != old[six].ID {
+		t.Errorf("a policy that is down stays: %+v", st.Policies)
+	}
+	r.node.setTopology("isis", srv6TopoTest(3, 4, 5))
+	r.round()
+	old = maps.Clone(r.node.state().Policies)
+	was = r.pol.lists(old[six].ID, true)
 	// one that is no longer configured, or that BGP does not send again, ends
 	r.node.saveHandover()
 	r.node.stop(true)
