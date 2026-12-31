@@ -91,15 +91,16 @@ vrf definition blue
 !
 router bgp 420000000$i
  address-family ipv4 vrf red
-  redistribute connected
+  network 10.47.$i.1/32
  exit-address-family
  address-family ipv4 vrf blue
-  redistribute connected
+  network 10.47.$i.1/32
  exit-address-family
 C
 done
 X
 
+natimage=$(printf 'FROM bgplab-gorouter\nRUN apk add --no-cache -q conntrack-tools\n' | docker build -q -) || infra "no image for the NATs"
 for i in 1 2; do
   docker run -d --name "$tag-$i" --network "$net" --ip "172.29.233.1$i" --cap-add NET_ADMIN -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
     [ -d /run/site ] || cp -a "/lab/$1" /run/site
@@ -108,7 +109,7 @@ for i in 1 2; do
 done
 for i in 3 4; do
   # The NAT: the same port for every destination; what nobody inside asked for is dropped.
-  docker run -d --name "$tag-nat$i" --network "$net" --ip "172.29.233.${i}0" --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 --entrypoint sh bgplab-gorouter -ec '
+  docker run -d --name "$tag-nat$i" --network "$net" --ip "172.29.233.${i}0" --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 --entrypoint sh "$natimage" -ec '
     nft -f - <<X
 table ip nat {
   chain post { type nat hook postrouting priority 100; oifname "eth0" masquerade; }
@@ -140,6 +141,10 @@ hush() { local o; o=$("$@" 2>&1); local rc=$?; printf '%s\n' "$o"; return $rc; }
 not() { ! "$@"; }
 has() { local re=$1 o; shift; o=$("$@" 2>&1); printf '%s\n' "$o"; grep -Eq -- "$re" <<<"$o"; }
 hasnt() { local re=$1 o; shift; o=$("$@" 2>&1) || { printf '%s\n' "$o"; return 1; }; printf '%s\n' "$o"; ! grep -Eq -- "$re" <<<"$o"; }
+typed() { # site line...: nothing is refused; the reminder to save is no refusal
+  local o; o=$(cli "$@" 2>&1) || { printf '%s\n' "$o"; return 1; }
+  printf '%s\n' "$o"; ! grep -v 'differs from the saved one' <<<"$o" | grep -q '^%'
+}
 paths() { cli "$1" 'show wireguard mesh paths'; }
 sites() { # vrf...: the customer networks, on the VRF devices
   local i v
@@ -184,13 +189,12 @@ flow_check() {
 }
 between() { # drop|pass: UDP straight between the two NATs
   docker exec "$tag-nat3" nft delete table ip cut 2>/dev/null
-  [ "$1" = pass ] || docker exec "$tag-nat3" nft 'table ip cut { chain f { type filter hook forward priority 0; ip daddr 172.29.233.40 drop; }
-    chain p { type filter hook prerouting priority -300; ip saddr 172.29.233.40 drop; } }'
+  [ "$1" = pass ] || docker exec "$tag-nat3" nft 'table ip cut { chain f { type filter hook forward priority 0; ip daddr 172.29.233.40 drop; }; chain p { type filter hook prerouting priority -300; ip saddr 172.29.233.40 drop; }; }'
 }
 mapping() { # same|changing: how both NATs give out ports; what they know is forgotten
   local i r=masquerade; [ "$1" = same ] || r='masquerade fully-random'
   for i in 3 4; do
-    docker exec "$tag-nat$i" sh -c "nft flush chain ip nat post; nft add rule ip nat post oifname eth0 $r; conntrack -F 2>/dev/null || true"
+    docker exec "$tag-nat$i" sh -c "nft flush chain ip nat post; nft add rule ip nat post oifname eth0 $r; conntrack -F" >/dev/null 2>&1 || infra "NAT $i does not forget its connections"
   done
 }
 diag() {
@@ -232,7 +236,7 @@ check "site 4 announces its next key" hush cli 4 'configure terminal' 'wireguard
 wait_for 40 "site 4 switches" has 'switching to the next key' docker logs "$tag-4"
 sleep 15
 flow_check "key rotation" 6 6
-check "the configuration follows" hasnt '^%' cli 4 'configure terminal' 'wireguard mesh' 'local-identity key WG2' 'certificate SITE2' 'no next-certificate' 'no next-identity key' 'no rotation-delay' end 'write memory'
+check "the configuration follows" typed 4 'configure terminal' 'wireguard mesh' 'local-identity key WG2' 'certificate SITE2' 'no next-certificate' 'no next-identity key' 'no rotation-delay' end 'write memory'
 sleep 5
 check "the paths are direct as before" all punched
 same "direct paths that ended" 0 "$(count 3 'direct path lost')"
@@ -285,7 +289,7 @@ check "the metrics have the path" has 'bgprouter_wg_nat_path\{device="wg-red",si
   '/lab/router cli -c "configure terminal" -c "wireguard mesh" -c "metrics listen 127.0.0.1:9179" -c end >/dev/null; sleep 3; wget -qO- http://127.0.0.1:9179/metrics'
 
 section revoke "An anchor does not relay for a site it does not trust"
-for i in 1 2; do check "anchor $i revokes the certificate of site 4" hasnt '^%' cli $i 'configure terminal' 'wireguard mesh' "trust revoke serial 42" end; done
+for i in 1 2; do check "anchor $i revokes the certificate of site 4" typed $i 'configure terminal' 'wireguard mesh' "trust revoke serial 42" end; done
 wait_for 20 "the traffic ends" not png 3 blue 4 2
 check "the relay has no pair any more" has ' 0 pairs,' cli 1 'show wireguard mesh relay'
 lab_end
