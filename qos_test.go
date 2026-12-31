@@ -363,7 +363,9 @@ func (f *fakeTC) install(t *testing.T) {
 			return errors.New("Cannot find device")
 		}
 		f.batches = append(f.batches, lines)
-		f.roots[dev] = strings.Fields(lines[0])[6]
+		if slices.Contains(strings.Fields(lines[0]), "root") {
+			f.roots[dev] = strings.Fields(lines[0])[6]
+		}
 		return nil
 	}
 }
@@ -391,12 +393,12 @@ func TestQoSUnit(t *testing.T) {
 	if len(f.batches) != 0 || len(f.dels) != 0 {
 		t.Errorf("unchanged: batches %v dels %v", f.batches, f.dels)
 	}
-	// a changed shaper rebuilds that interface only, after removing our tree
+	// a changed shaper changes that interface only, in place
 	c2 := qosCfg(t, strings.Replace(qosText, "shape average 20000000", "shape average 30000000", 1))
 	if err := r.startQoS(c2); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.batches) != 1 || !slices.Equal(f.dels, []string{"eth0"}) {
+	if len(f.batches) != 1 || len(f.dels) != 0 || !strings.HasPrefix(f.batches[0][0], "class replace dev eth0 parent 4242: classid 4242:1 ") {
 		t.Errorf("changed: batches %d dels %v", len(f.batches), f.dels)
 	}
 	// a device that is missing is reported, and the others still work

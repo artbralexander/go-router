@@ -4694,6 +4694,7 @@ wireguard mesh
  tunnel-type 65000                    ! 29-65535, default 65367 (0xFF57)
  container-subtlv 253                 ! 253 or 254
  listen-port 51820                    ! control tunnel wg-ctl
+ qos pre-classify                     ! the uplink's QoS policy sees what is inside the tunnels
  enrollment port 51819                ! an anchor's UDP port for enrollment, default 51819
  enrollment maximum-sites 1000        ! sites an anchor accepts, default 1000
  automatic-sessions maximum-prefix 20000 ! routes accepted on each automatic session, default 20000
@@ -5821,18 +5822,22 @@ a policy-map is attached with `service-policy`.
 | `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
 | `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
 | `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `match [not] protocol tls server-name NAME` | class-map | connections to a server by [name](qos.md#site-names): `host.example.com`, `*.example.com` or `*example.com` |
 | `match input-interface IF`, `match vlan V...`, `match cos V...` | class-map | the port a packet arrived on; VLANs of a trunk (`10 20-29`); the 802.1p priority of received frames |
 | `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
 | `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
 | `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
 | `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
+| `shape average ... account user-defined BYTES [atm]` | policy-map class | [bytes the line adds](qos.md#what-a-packet-costs-on-the-line) to every packet (1-63); `atm` for ADSL cells |
+| `excess-priority N` | policy-map class | [who borrows spare bandwidth first](qos.md#who-gets-spare-bandwidth-first): 1 first, 7 last, 4 without the command |
 | `police [cir] BPS [bc BYTES] [pir BPS] [be BYTES] [conform-action A] [exceed-action A] [violate-action A]` | policy-map class | policer with two or [three colours](qos.md#three-colour-policers); `A`: `transmit`, `drop`, `set-dscp-transmit DSCP`, `set-prec-transmit P` |
 | `police rate N pps [burst N packets] [peak-rate N pps] [peak-burst N packets] [...-action A]` | policy-map class | the same in packets per second |
 | `set dscp V`, `set precedence V`, `set cos V` | policy-map class | marking; `set cos` on sent dot1q frames |
-| `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
+| `fair-queue`, `fair-queue cake [nat] [ISOLATION] [overhead BYTES]` | policy-map class | fq_codel, or cake (extension) with its [options](qos.md#cakes-options): `triple-isolate` (default), `dual-srchost`, `dual-dsthost`, `srchost`, `dsthost`, `hosts`, `flows` |
 | `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
 | `service-policy NAME` | policy-map class | child policy (three levels at most) |
 | `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; an input policy with queues [shapes received traffic](qos.md#shaping-received-traffic) |
+| `qos pre-classify` | WireGuard interface, `wireguard mesh` | the policy of the interface below [chooses the class by what is inside the tunnel](qos.md#wireguard-classes-from-inside-a-tunnel) |
 | `control-plane`, then `service-policy input NAME` | global, control-plane | police [traffic to the router itself](qos.md#control-plane-policing) |
 
 ```

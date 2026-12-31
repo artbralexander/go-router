@@ -84,6 +84,155 @@ The parent shapes the whole interface to 50 Mbit/s (a provider's committed rate 
 faster port); inside it, VOICE is served first and capped at 2 Mbit/s, CRITICAL and
 SCAVENGER share what VOICE leaves 50:5, and everything else shares the rest per flow.
 
+## An uplink that must not be guessed at
+
+A home or branch uplink with a media server, backups and tunnels to other sites, on PPPoE:
+
+```
+class-map match-any MEDIA
+ match protocol tls server-name media.example.com
+class-map match-any BACKUP
+ match access-group name BACKUP
+policy-map LINE
+ class MEDIA
+  bandwidth 6000
+  excess-priority 1
+  fair-queue
+ class BACKUP
+  excess-priority 7
+  fair-queue
+ class class-default
+  fair-queue cake nat dual-srchost
+policy-map WAN
+ class class-default
+  shape average 19000000 account user-defined 26
+  service-policy LINE
+!
+interface pppoe0
+ service-policy output WAN
+interface wg10
+ qos pre-classify
+```
+
+### Who gets spare bandwidth first
+
+`bandwidth` is what a class can count on. What other classes leave unused is shared in
+proportion to the guarantees, unless classes have an order:
+
+- `excess-priority 1` takes spare bandwidth first, `excess-priority 7` last. A class without
+  the command is at 4. Equal levels share.
+- The order is about spare bandwidth only. Every class gets its `bandwidth`, however busy the
+  classes with a better level are. A class at level 7 that must not stop entirely needs a
+  `bandwidth` of its own.
+- As soon as one class of a policy has a level, a class **without** `bandwidth` (also
+  `class-default`) is promised only 1 % of the rate. Without levels, such classes split all that
+  is not promised to others, and that promise would come before any order.
+- It is not `priority`: that is a low-latency queue which never gets more than its rate.
+- In a class with a child policy, the level counts for the child's classes that have none.
+
+IOS has no such command. It is HTB's `prio`.
+
+### What a packet costs on the line
+
+The shaper counts what the interface sees. The line adds headers to each packet, which weigh
+most on small ones: 26 bytes are 2 % of a full packet and 40 % of a TCP acknowledgement. With
+`account user-defined BYTES` every packet counts for that much more, and the rate can be set
+close to the real one.
+
+| Interface with the policy | Line | `BYTES` |
+|---|---|---|
+| PPPoE interface | Ethernet, fibre with an ONT | 26 (PPPoE and PPP 8, Ethernet 14, checksum 4) |
+| PPPoE interface | the same with a VLAN tag | 30 |
+| PPPoE interface | VDSL2 (PTM) with a VLAN tag | 34 or less |
+| PPPoE interface | ADSL (ATM) | 40 `atm` |
+| Ethernet interface | Ethernet | 4 (its 14 bytes header counts already) |
+
+`atm` rounds up to the 53-byte cells of an ADSL line. The setting holds for the class and
+everything below it. When the provider's rate already excludes the headers, leave it out.
+
+The kernel can hold several packets of one TCP connection as one large packet, whose headers
+the shaper then counts once. That is less than 2 % of the rate, in packets that are full anyway.
+`fair-queue cake` splits them and counts each.
+
+### cake's options
+
+`fair-queue cake [nat] [ISOLATION] [overhead BYTES]`, in any order:
+
+| Option | Meaning |
+|---|---|
+| `nat` | Look behind this router's own NAT to tell inside hosts apart. Without it all of them are one host on an uplink with NAT |
+| `triple-isolate` | Fair between hosts on both sides, then between flows; cake's default |
+| `dual-srchost` | Fair between the hosts that send, then between their flows: for upload |
+| `dual-dsthost` | Fair between the hosts that receive, then between their flows: for download |
+| `srchost`, `dsthost`, `hosts`, `flows` | Only between senders, receivers, pairs of hosts, or flows |
+| `overhead BYTES` | Bytes the line adds, counted from the IP packet, as in cake's own manual. With `shape average` in the same class. Use this or `account`, not both |
+
+So one device with a hundred connections gets as much as one with a single connection.
+Packets of a tunnel are all from this router, one host: to be fair between the hosts inside a
+tunnel, put a policy on the tunnel's interface.
+
+### Site names
+
+`match protocol tls server-name NAME` matches connections to a server by its name, whatever
+its address: `media.example.com`, `*.example.com` (the domain and everything below) or
+`*example.com` (every name that ends so). It uses [application recognition](nbar.md): the name is
+read once, when the connection starts, and kept for its whole life, in both directions.
+`match not protocol tls server-name NAME` works too.
+
+- The name is read from TLS, QUIC and plain HTTP. With Encrypted Client Hello nobody on the way can
+  read it, and the connection is in another class.
+- A browser may use one connection for several sites that share an address and a certificate, for
+  example behind one reverse proxy with a wildcard certificate. The connection has the name it
+  was opened with. Give such sites certificates of their own to keep them apart.
+- Only the first packets, until the name has been seen, take the next class that matches.
+- A connection has one application: a name matched here no longer counts as `ssl` or `netflix`. A
+  name that belongs to an `ip nbar custom` application is matched with `match protocol
+  APPLICATION`. Up to 75 names and applications of your own together.
+- As for all applications: forwarded connections only, not in the queues of an input policy, and
+  not for connections that were open before.
+
+## WireGuard: classes from inside a tunnel
+
+Seen from the uplink, a WireGuard tunnel is one UDP flow: its policy cannot tell a call from a
+backup inside. With `qos pre-classify` it can, as with the command of that name on IOS:
+
+```
+interface wg10
+ qos pre-classify
+!
+wireguard mesh
+ qos pre-classify
+```
+
+On `interface wgN` it is for that tunnel, under `wireguard mesh` for all tunnels of the
+[mesh](wg-mesh.md) (`wg-ctl` and one per VRF). The policy itself stays on the interface below,
+the PPPoE or Ethernet port. Each packet is classified before it is encrypted, by all matches a
+class-map has: DSCP, access lists with the inside addresses, applications and site names. Its
+encrypted form then waits in the queue of that class, next to the traffic outside of tunnels.
+
+- **Nothing is visible outside.** The class never leaves the router. The outer packet has no
+  DSCP or other sign of what is in it, and `set dscp` of the uplink's policy is not applied to
+  packets of the tunnel, neither inside nor outside. To mark the inner packets, for the
+  other site, use a policy on the tunnel.
+- `police` of a class counts the packets in tunnels together with the others.
+- fq_codel and cake keep the flows inside the tunnel apart.
+- Several uplinks may have different policies: the class is chosen in each, and the one of the
+  uplink that the packet really leaves through counts. All policies together have room for about
+  15 classes each on 4 uplinks, or 255 on 2; an interface that has no room says so.
+- The tunnel may have a `service-policy output` of its own as well. Both work: the tunnel's
+  shapes first, the uplink's after it.
+- WireGuard's handshakes take the classes of the uplink's policy like any other packet, by their
+  outer addresses. Keepalives go to `class-default`.
+- `wireguard listen-port` must be set: the encrypted packets are recognised by it.
+- The tunnel stays out of the [flowtable](#next-to-a-flowtable).
+- **Received traffic:** an input policy on the uplink sees encrypted packets only. Shape what comes
+  out of a tunnel with an input policy on the tunnel.
+- WireGuard inside WireGuard: only the outermost tunnel's packets get classes.
+
+`show policy-map interface` on the uplink says `Classified before encryption: wg10 (N packets)`.
+When it says that the classifiers cannot be loaded, the encrypted packets are classified by
+their outside, as without the command.
+
 ## Commands
 
 ### class-map
@@ -99,6 +248,7 @@ SCAVENGER share what VOICE leaves 50:5, and everything else shares the rest per 
 | `match access-group name NAME`, `match access-group N` | packets an access list permits: the IPv4 standard or extended list and the IPv6 list of that name (both, when both exist). Entries are evaluated in order; a `deny` entry means "not this class" |
 | `match protocol ip`, `match protocol ipv6` | the IP version |
 | `match protocol APPLICATION` | connections of an application: `netflix`, `ssh`, one of your own (`ip nbar custom`), or `unknown` ([nbar.md](nbar.md)). The first packets of a connection are `unknown`. Not in the queues of an input policy, and not in `control-plane` |
+| `match protocol tls server-name NAME` | connections to a server by its [name](#site-names) |
 | `match packet length [min N] [max N]` | the IP packet length in bytes |
 | `match input-interface IF` | the interface the packet arrived on, also for a member of a VRF and in an output policy (which class of the uplink a LAN gets) |
 | `match vlan V...` | the VLANs of a trunk: numbers and ranges (`10 20-29`) |
@@ -122,6 +272,8 @@ takes everything else and is always last. A class's commands:
 | `bandwidth remaining percent N` | a share of what the priority classes leave | not with absolute `bandwidth` in the same policy |
 | `priority KBPS [BURST]` / `priority percent N [BURST]` | low-latency queue, served before the others, capped at its rate (as IOS polices it under congestion) | `BURST` in bytes |
 | `shape average BPS` / `shape average percent N` | the class's ceiling, in bit/s | in a lone `class-default` it shapes the whole interface |
+| `shape average ... account user-defined BYTES [atm]` | the bytes the line adds to every packet ([below](#what-a-packet-costs-on-the-line)) | 1-63 |
+| `excess-priority N` | who gets spare bandwidth first ([above](#who-gets-spare-bandwidth-first)), extension | 1 first, 7 last, 4 without the command; not with `priority` |
 | `police cir BPS [bc BYTES] [conform-action A] [exceed-action A]` | a policer; `A` is `transmit`, `drop`, `set-dscp-transmit DSCP` or `set-prec-transmit P`. `police BPS` is accepted too | defaults: `conform-action transmit`, `exceed-action drop`, `bc` a quarter second at the CIR (at least 1500 bytes) |
 | `police cir BPS [bc BYTES] [be BYTES] ... violate-action A` | single-rate, three colours ([below](#three-colour-policers)) | `be` defaults to `bc` |
 | `police cir BPS [bc BYTES] pir BPS [be BYTES] ... [violate-action A]` | two rates, three colours | `be` is the peak burst, a quarter second at the PIR; `violate-action` defaults to the exceed action |
@@ -129,7 +281,7 @@ takes everything else and is always last. A class's commands:
 | `set cos V` | the 802.1p priority of the tag on sent frames | output policies, on a dot1q subinterface or its port |
 | `set dscp V` / `set precedence V` | rewrite the DSCP (IPv4 and IPv6); `set precedence P` writes the class selector `csP` | |
 | `fair-queue` | fq_codel in the class | |
-| `fair-queue cake` | cake in the class (extension) | needs the kernel's `sch_cake` |
+| `fair-queue cake [nat] [ISOLATION] [overhead BYTES]` | cake in the class (extension), with [options](#cakes-options) | needs the kernel's `sch_cake` |
 | `random-detect` | RED (adaptive, hard drop) | not with `fair-queue` |
 | `queue-limit N [packets]` | the queue length; with no queue discipline a FIFO of N packets | not with `fair-queue cake` |
 | `service-policy NAME` | a child policy for the packets of this class | three levels at most; a child with queuing needs `shape average` or `bandwidth` in the parent class |
@@ -413,7 +565,7 @@ Queues are an **HTB** tree built with `tc` (iproute2), with the root handle `424
 
 HTB puts a packet whose priority names one of its leaf classes straight into it, so no tc
 filter is needed and the classification stays in one place. Rates: a priority class gets
-its rate as both guarantee and ceiling (HTB priority 0); `bandwidth` is a guarantee with
+its rate as both guarantee and ceiling (HTB priority 0; the others have 1, or their `excess-priority`); `bandwidth` is a guarantee with
 the parent's rate (or the class's shaper) as ceiling; `bandwidth remaining` shares what
 the priority classes leave; classes with neither share what is left equally. Children's
 guarantees never exceed their parent's.
@@ -433,10 +585,29 @@ that no policy wants is removed. A keeper checks every 10 seconds that each poli
 queues are still in place and rebuilds those that are missing: a PPP session that came
 back, a WireGuard or VLAN device recreated, or a device that did not exist yet.
 
-**Changes.** The `qos` unit replaces the nftables table atomically on every change. On
-an interface whose queue plan changed, it removes its own tree and builds the new one
-(a few milliseconds without queuing on that interface); the other interfaces are not
-touched.
+**Changes.** The `qos` unit replaces the nftables table atomically on every change, and writes
+the counters of the old one into the new one. On an interface whose queues change, it changes
+what differs and nothing else ([qos_inplace.go](../qos_inplace.go)): a class keeps its number (`4242:12`), its
+queue with the packets in it, and its counters, when rates change or other classes come and go.
+A class whose queue discipline changes loses what waits in it. The whole tree is built anew,
+with counters from zero and a few milliseconds without queues, when
+
+- another policy-map is attached to the interface,
+- `class-default` gets a child policy or loses it,
+- cake that shapes the whole interface gets or loses an option,
+- or the kernel refuses the change.
+
+Classes keep their numbers until the router restarts; then they are numbered in order.
+
+**Pre-classification** ([qos_preclass.go](../qos_preclass.go)). WireGuard clears a packet's mark and priority
+when it encrypts, but keeps its flow hash, a field of the kernel's that is never sent. The
+chain `pre_N` (on `postrouting`, just before `output`) runs the packets for a tunnel through the
+uplink's policy, whose classes write their number into the low 16 bits of the packet's mark. The
+eBPF program `qos_pre_in` on the tunnel's egress puts them into the low half of the hash. When the
+encrypted packet reaches the uplink, `output` recognises it by source port and message type and
+gives it the priority `4247:1`, and `qos_pre_out` on the uplink's egress turns that and the hash
+into the priority of the class. Each policy has its own bits, because the way a packet will take is
+not known when it enters the tunnel. The upper half of the hash still tells flows apart.
 
 ## Inspecting
 
@@ -463,6 +634,7 @@ router# show policy-map interface eth0
           Queueing (class 4242:11): rate 1 Mbit/s, ceiling 1 Mbit/s
           (queue depth/total drops/overlimits) 0/0/0
           (pkts output/bytes output) 1500/252000
+          (current rate/queue delay/ECN marks) 87.3 kbit/s/0.0 ms/0
         ...
         Class-map: SMALL (match-all)
           10 packets, 1500 bytes
@@ -482,8 +654,14 @@ router# show policy-map interface eth0
   RED dropped early (before the queue was full) and at its hard limit (`random_drops`,
   `tail_drops` in JSON). `% queues not in place: ...` says why the queues are missing (the
   tc error, an unknown link speed).
+- The last line is for tuning. The current rate is that of the last seconds: since the command
+  was given last, or over one second, for which it then waits. The queue delay is measured by cake;
+  for the other disciplines it is estimated, as the time the waiting packets need at the
+  current rate. ECN marks count the packets that fq_codel, cake or RED marked instead of
+  dropping them.
 - `show policy-map [NAME]`, `show class-map [NAME]`: the configuration.
-- `GET /api/qos`: all of it as JSON.
+- `GET /api/qos`: all of it as JSON. `?rate=1` takes a second to measure the current rate when nobody
+  has asked for ten seconds; without it, rates are those since the last request.
 - On the router: `nft list table inet bgprouter_qos`, `tc -s class show dev IF`,
   `tc -s qdisc show dev IF`.
 
@@ -491,7 +669,7 @@ router# show policy-map interface eth0
 
 Under `dataplane vpp`, a port with a `service-policy` is a kernel port, for output queues, ifb
 and 802.1p maps alike: `show dataplane`
-gives the reason `service-policy (QoS)`. VPP's policer and QoS plugins are not
+gives the reason `service-policy (QoS)`. A tunnel with `qos pre-classify` stays with the kernel for the same reason. VPP's policer and QoS plugins are not
 programmed; the kernel's queues and nftables do the work for that port. The control
 plane's policy needs no kernel port ([above](#control-plane-policing)).
 
@@ -509,6 +687,8 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 | `priority KBPS`, `percent`, `BURST` | yes |
 | `priority level 1\|2` | no, one priority level |
 | `shape average BPS`, `percent` | yes, without the `bc` and `be` arguments: HTB chooses its burst |
+| `shape average ... account user-defined N [atm]` | yes, 1 to 63 bytes; not the other forms of `account` and no negative numbers |
+| `qos pre-classify` | on WireGuard interfaces and the mesh; not on GRE and IPsec tunnels |
 | `shape peak` | no |
 | `police cir ... bc ... be`, `pir`, `conform-`, `exceed-`, `violate-action` | yes, on one line (IOS's sub-mode with an action per line is not read) |
 | `police cir percent`, `police rate N bps` | no; `police rate N pps` works everywhere, on IOS only on the control plane |
@@ -535,8 +715,8 @@ plane's policy needs no kernel port ([above](#control-plane-policing)).
 - Locally generated packets are classified too (output), unlike IOS, which sends its own
   control traffic outside the policy. Put routing protocol traffic in a class of its own
   (`match dscp cs6`) if the link is shaped hard.
-- QoS counters reset when the QoS configuration, or an access list it uses, changes (the
-  table is replaced).
+- QoS counters go on when the configuration changes, except for an interface that gets another
+  policy-map. The few packets that pass while the table is replaced are not counted.
 
 ## Testing
 
@@ -544,6 +724,11 @@ Unit tests (`go test -run QoS .`): the grammar and its round trip, validation, t
 nftables script, the rates and the tc commands, the unit against a fake tc (only `4242:`
 roots removed, unchanged interfaces untouched, a missing device reported and rebuilt by
 the keeper), the show output and `configure terminal`, the VPP port mode.
+
+`TestQoSTCChange` changes a policy 400 times at random and checks each change against a model of
+tc; `TestQoSPrePrograms` runs the classifiers of `qos pre-classify` in the interpreter, and
+`TestQoSPreKernel` (root; the command is in [qos_preclass_linux_test.go](../qos_preclass_linux_test.go)) sends calls,
+fragments, TCP and UDP through a real WireGuard tunnel and counts each class.
 
 The policers' colours are compared with RFC 2697 and RFC 2698 on random traffic, with
 the limits taken from the generated rules.

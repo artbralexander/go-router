@@ -137,7 +137,11 @@ func parseQoSMatch(t []string) (QoSMatch, error) {
 	case "access-group":
 		m.AccessGroup = args[len(args)-1]
 	case "protocol":
-		m.Protocol = args[0]
+		if len(args) > 2 {
+			m.ServerName = strings.ToLower(args[2])
+		} else {
+			m.Protocol = args[0]
+		}
 	case "input-interface":
 		m.InputInterface = args[0]
 	case "vlan":
@@ -225,6 +229,9 @@ func addQoSGrammar(g map[string]*cliNode) {
 			kw("protocol", "Match a network protocol",
 				kw("ip", "IPv4").set(addMatch).many(),
 				kw("ipv6", "IPv6").set(addMatch).many(),
+				kw("tls", "Connections to a server by its name",
+					kw("server-name", "The name in TLS or QUIC: host.example.com, *.example.com or *example.com",
+						param("WORD", "Server name").set(addMatch).many())).set(addMatch).many(),
 				param("WORD", "Application (show ip nbar protocol-id)").set(addMatch).many()),
 			kw("packet", "Packet attributes", kw("length", "IP packet length",
 				kw("min", "Smallest length", param("<1-65535>", "Bytes", lenMax).set(addMatch).many()),
@@ -294,15 +301,7 @@ func addQoSGrammar(g map[string]*cliNode) {
 		return nil
 	})
 	burst := func() *cliNode { return param("<32-2000000>", "Burst in bytes").set(priority) }
-	shape := setClass(func(cl *QoSClass, t []string) error {
-		cl.ShapeBps, cl.ShapePercent = 0, 0
-		if t[2] == "percent" {
-			cl.ShapePercent = atoi(t[3])
-		} else {
-			cl.ShapeBps = u64(t[2])
-		}
-		return nil
-	})
+	shape, fairQueue := setClass(parseShape), setClass(parseFairQueue) // qos_tune.go
 	police := setClass(func(cl *QoSClass, t []string) error {
 		p, err := parsePolice(t)
 		if err != nil {
@@ -347,8 +346,8 @@ func addQoSGrammar(g map[string]*cliNode) {
 			kw("percent", "Percent of the available bandwidth", param("<1-100>", "Percent", burst()).set(priority))).key(1),
 		kw("shape", "Traffic shaping",
 			kw("average", "Average rate",
-				param("<8000-100000000000>", "Bits per second").set(shape),
-				kw("percent", "Percent of the available bandwidth", param("<1-100>", "Percent").set(shape)))).key(1),
+				param("<8000-100000000000>", "Bits per second", qosShapeAccount(shape)).set(shape),
+				kw("percent", "Percent of the available bandwidth", param("<1-100>", "Percent", qosShapeAccount(shape)).set(shape)))).key(1),
 		policeNode(police),
 		kw("set", "Mark the packets",
 			kw("dscp", "Set the DSCP", dscpVals...),
@@ -358,15 +357,13 @@ func addQoSGrammar(g map[string]*cliNode) {
 				cl.SetCoS = &v
 				return nil
 			}))).key(2)).key(1),
-		kw("fair-queue", "Flow queuing with fq_codel",
-			kw("cake", "Use cake instead of fq_codel (extension)").set(setClass(func(cl *QoSClass, _ []string) error {
-				cl.FairQueue = "cake"
-				return nil
-			})),
-		).set(setClass(func(cl *QoSClass, _ []string) error {
-			cl.FairQueue = "fq-codel"
-			return nil
-		})).key(1),
+		kw("excess-priority", "Who borrows spare bandwidth first (extension)",
+			param(fmt.Sprintf("<1-%d>", qosExcessLevels), fmt.Sprintf("1 is served first (%d for classes without this command)", qosExcessDefault)).
+				set(setClass(func(cl *QoSClass, t []string) error {
+					cl.ExcessPriority = atoi(t[1])
+					return nil
+				}))).key(1),
+		kw("fair-queue", "Flow queuing with fq_codel", qosCakeNode(fairQueue)).set(fairQueue).key(1),
 		kw("queue-limit", "Queue length",
 			param("<1-65535>", "Packets",
 				kw("packets", "The limit is in packets").set(setClass(func(cl *QoSClass, t []string) error {
@@ -390,16 +387,19 @@ func addQoSGrammar(g map[string]*cliNode) {
 	addControlPlaneGrammar(g) // copp.go
 
 	// interface: service-policy input|output NAME
+	ifaceOf := func(b *iosB) *QoSInterface {
+		q := b.qos()
+		if qi := q.iface(b.iface); qi != nil {
+			return qi
+		}
+		q.Interfaces = append(q.Interfaces, QoSInterface{Name: b.iface})
+		return &q.Interfaces[len(q.Interfaces)-1]
+	}
 	attach := func(b *iosB, t []string) error {
 		if err := validObjName(t[2]); err != nil {
 			return err
 		}
-		q := b.qos()
-		qi := q.iface(b.iface)
-		if qi == nil {
-			q.Interfaces = append(q.Interfaces, QoSInterface{Name: b.iface})
-			qi = &q.Interfaces[len(q.Interfaces)-1]
-		}
+		qi := ifaceOf(b)
 		if t[1] == "input" {
 			qi.Input = t[2]
 		} else {
@@ -408,6 +408,7 @@ func addQoSGrammar(g map[string]*cliNode) {
 		return nil
 	}
 	g[modeIf].children = append(g[modeIf].children,
+		qosPreNode(func(b *iosB, _ []string) error { ifaceOf(b).PreClassify = true; return nil }),
 		kw("service-policy", "Attach a QoS policy-map",
 			kw("input", "Police, mark and shape received packets", param("WORD", "Policy-map name").set(attach)),
 			kw("output", "Queue, shape, police and mark sent packets", param("WORD", "Policy-map name").set(attach))).key(2))
@@ -459,6 +460,8 @@ func qosMatchLine(m QoSMatch) string {
 		}
 	case m.Protocol != "":
 		b.WriteString("protocol " + m.Protocol)
+	case m.ServerName != "":
+		b.WriteString("protocol tls server-name " + m.ServerName)
 	case m.InputInterface != "":
 		b.WriteString("input-interface " + m.InputInterface)
 	case len(m.VLANs) > 0:
@@ -501,10 +504,13 @@ func qosClassLines(cl QoSClass) []string {
 		out = append(out, fmt.Sprintf("bandwidth remaining percent %d", cl.BandwidthRemaining))
 	}
 	if cl.ShapeBps != 0 {
-		out = append(out, fmt.Sprintf("shape average %d", cl.ShapeBps))
+		out = append(out, fmt.Sprintf("shape average %d", cl.ShapeBps)+cl.shapeAccountText())
 	}
 	if cl.ShapePercent != 0 {
-		out = append(out, fmt.Sprintf("shape average percent %d", cl.ShapePercent))
+		out = append(out, fmt.Sprintf("shape average percent %d", cl.ShapePercent)+cl.shapeAccountText())
+	}
+	if cl.ExcessPriority != 0 {
+		out = append(out, fmt.Sprintf("excess-priority %d", cl.ExcessPriority))
 	}
 	if p := cl.Police; p != nil {
 		out = append(out, policeLine(p))
@@ -518,11 +524,8 @@ func qosClassLines(cl QoSClass) []string {
 	if cl.SetCoS != nil {
 		out = append(out, fmt.Sprintf("set cos %d", *cl.SetCoS))
 	}
-	switch cl.FairQueue {
-	case "fq-codel":
-		out = append(out, "fair-queue")
-	case "cake":
-		out = append(out, "fair-queue cake")
+	if cl.FairQueue != "" {
+		out = append(out, cl.fairQueueText())
 	}
 	if cl.RandomDetect {
 		out = append(out, "random-detect")
@@ -579,6 +582,9 @@ func renderQoSInterfaces(q *QoSConfig, add func(iface, line string)) {
 		return
 	}
 	for _, qi := range q.Interfaces {
+		if qi.PreClassify {
+			add(qi.Name, "qos pre-classify")
+		}
 		if qi.Input != "" {
 			add(qi.Name, "service-policy input "+qi.Input)
 		}

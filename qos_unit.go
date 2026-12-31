@@ -29,10 +29,16 @@ type qosRuntime struct {
 	errs    map[string]string     // device -> why its queues are not in place
 	selects map[string]string     // ifb device -> the table that sends packets to it
 	notes   map[string]string     // ifb device -> what of the policy is missing
+	policy  map[string]string     // device -> the policy-map its queues are of
 	cancel  context.CancelFunc    // the keeper and the guard's loop
 	// vlanClean: no VLAN device has a priority map of ours (qos_vlan.go)
 	vlanClean bool
 	guard     map[string]bool // the control plane guard's set elements (copp.go)
+	// qos_inplace.go: the attached policies, and what their classes have
+	policies map[string]string
+	state    *qosState
+	pre      qosPreRT // qos_preclass.go
+	rates    qosRateBook
 }
 
 // Tests replace these.
@@ -113,7 +119,11 @@ func qosDelRoot(dev string) error {
 // applyDev builds a device's queues if they differ from what is there.
 func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 	dev, pm := t.dev, t.pm
-	plan, err := planQueues(q, pm, dev, qosLinkRate(t.iface), t.ids())
+	dir := qosDirOut
+	if t.ingress() {
+		dir = qosDirIn
+	}
+	plan, err := planQueues(pm, rt.state.tree(q, pm, dir, t.iface), dev, qosLinkRate(t.iface), qosLinkHeader(t.iface), t.ids())
 	if err != nil {
 		rt.fail(dev, err)
 		return
@@ -128,6 +138,18 @@ func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 		rt.plans[dev] = plan
 		delete(rt.errs, dev)
 		return
+	}
+	if old := rt.applied[dev]; !force && ours[dev] && old != "" && rt.policy[dev] == pm.Name {
+		if change, ok := qosTCChange(dev, strings.Split(old, "\n"), plan.Batch); ok {
+			err := qosTCBatch(change)
+			if err == nil {
+				rt.applied[dev], rt.plans[dev] = batch, plan
+				delete(rt.errs, dev)
+				slog.Info("qos: queues changed in place", "interface", dev, "policy", pm.Name, "changes", len(change))
+				return
+			}
+			slog.Debug("qos: building the queues anew", "interface", dev, "err", err)
+		}
 	}
 	if ours[dev] {
 		if t.ingress() {
@@ -146,7 +168,7 @@ func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 		_ = qosDelRoot(dev) // no half-built tree
 		return
 	}
-	rt.applied[dev], rt.plans[dev] = batch, plan
+	rt.applied[dev], rt.plans[dev], rt.policy[dev] = batch, plan, pm.Name
 	delete(rt.errs, dev)
 	slog.Info("qos: queues applied", "interface", dev, "policy", pm.Name, "classes", len(plan.Batch)-1)
 }
@@ -166,7 +188,7 @@ func (rt *qosRuntime) sync(c *Config) {
 	defer rt.mu.Unlock()
 	if rt.applied == nil {
 		rt.applied, rt.plans, rt.errs = map[string]string{}, map[string]*qosTCPlan{}, map[string]string{}
-		rt.selects, rt.notes = map[string]string{}, map[string]string{}
+		rt.selects, rt.notes, rt.policy = map[string]string{}, map[string]string{}, map[string]string{}
 	}
 	want := qosTargets(c)
 	if ours, err := qosOurRoots(""); err == nil {
@@ -198,6 +220,16 @@ func (rt *qosRuntime) sync(c *Config) {
 		}
 	}
 	rt.syncVLAN(c)
+	rt.syncPre()
+}
+
+// syncPre brings the classifiers of "qos pre-classify" in line. rt.mu is held.
+func (rt *qosRuntime) syncPre() {
+	if rt.state == nil || rt.state.pre == nil {
+		rt.pre.close()
+		return
+	}
+	rt.pre.sync(rt.state.pre, func(iface, path string) uint32 { return rt.state.minors[qosAttach(qosDirOut, iface)][path] })
 }
 
 // qosRootLeft says whether a listed root is still there (an ifb goes with its own).
@@ -208,6 +240,9 @@ func qosRootLeft(dev string) bool {
 
 // clear removes our table and every queue of ours.
 func (rt *qosRuntime) clear() {
+	rt.mu.Lock()
+	rt.policies, rt.state = nil, nil
+	rt.mu.Unlock()
 	rt.sync(&Config{})
 	if _, err := exec.LookPath("nft"); err == nil {
 		if err := qosNftLoad(qosNftClear); err != nil {
@@ -218,8 +253,7 @@ func (rt *qosRuntime) clear() {
 
 // startQoS is the qos unit; it also serves as its update.
 func (r *Router) startQoS(c *Config) error {
-	script, err := qosNftScript(c)
-	if err != nil {
+	if _, err := qosNftScript(c); err != nil {
 		return fmt.Errorf("qos: %w", err)
 	}
 	rt := &r.qos
@@ -228,9 +262,19 @@ func (r *Router) startQoS(c *Config) error {
 		rt.cancel = nil
 	}
 	delete(r.st.stops, "qos")
-	if script == "" {
+	if len(qosPolicies(c)) == 0 {
 		rt.clear()
 		return nil
+	}
+	rt.mu.Lock()
+	st := rt.next(c) // qos_inplace.go
+	if st.pre = planQoSPre(c); st.pre != nil && len(st.pre.Fields) > 0 && rt.pre.open() != nil {
+		st.pre.Fields = nil // the encrypted packets take the policy as they are
+	}
+	rt.mu.Unlock()
+	script, err := qosNftScriptAt(c, st)
+	if err != nil {
+		return fmt.Errorf("qos: %w", err)
 	}
 	copp := c.QoS.ControlPlane != ""
 	var guard map[string]bool
@@ -241,7 +285,7 @@ func (r *Router) startQoS(c *Config) error {
 	rt.mu.Lock()
 	err = qosNftLoad(script)
 	if err == nil {
-		rt.guard = guard
+		rt.guard, rt.state, rt.policies = guard, st, qosPolicies(c)
 	}
 	rt.mu.Unlock()
 	if err != nil {
@@ -273,6 +317,7 @@ func (rt *qosRuntime) restore(c *Config) {
 		}
 	}
 	rt.syncVLAN(c)
+	rt.syncPre()
 }
 
 // keep reapplies queues that went missing (a device recreated or late).

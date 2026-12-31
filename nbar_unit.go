@@ -52,8 +52,8 @@ func (r *Router) nbarUnit() *unit {
 				return nil
 			}
 			var custom []NBARCustom
-			if c.NBAR != nil {
-				custom = c.NBAR.Custom
+			if nc := c.nbarConfig(); nc != nil {
+				custom = nc.Custom
 			}
 			return struct {
 				Script   string
@@ -97,7 +97,7 @@ func (n *nbarRuntime) start(c *Config) error {
 		return err
 	}
 	// connections keep their labels over a restart of the daemon
-	ids := newNBARTable(c.NBAR).names
+	ids := newNBARTable(c.nbarConfig()).names
 	n.forget(func(id int) bool { _, ok := ids[id]; return id != 0 && !ok })
 	return nil
 }
@@ -125,14 +125,14 @@ func (n *nbarRuntime) update(c *Config) error {
 	}
 	old := map[int]string{}
 	if n.cfg != nil {
-		old = newNBARTable(n.cfg.NBAR).names
+		old = newNBARTable(n.cfg.nbarConfig()).names
 	}
 	if err := n.apply(c); err != nil {
 		n.err = err.Error()
 		return err
 	}
 	n.err = ""
-	now := newNBARTable(c.NBAR).names
+	now := newNBARTable(c.nbarConfig()).names
 	stale := map[int]bool{}
 	for id, name := range old {
 		if now[id] != name {
@@ -461,7 +461,7 @@ func (n *nbarRuntime) status() NBARStatus {
 	}
 	n.count()
 	st.UsedBy = nbarUsers(n.cfg)
-	st.Interfaces = n.stats.list(newNBARTable(n.cfg.NBAR))
+	st.Interfaces = n.stats.list(newNBARTable(n.cfg.nbarConfig()))
 	st.Counters = n.eng.counters()
 	return st
 }
@@ -473,7 +473,7 @@ func (n *nbarRuntime) traffic() []NBARInterface {
 	if !n.on || n.cfg == nil {
 		return nil
 	}
-	return n.stats.list(newNBARTable(n.cfg.NBAR))
+	return n.stats.list(newNBARTable(n.cfg.nbarConfig()))
 }
 
 func nbarApplications(cfg *NBARConfig) []NBARApplication {
@@ -504,7 +504,7 @@ func registerNBARAPI(mux *apiMux, cfg func() *Config) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("GET /api/nbar", func(w http.ResponseWriter, _ *http.Request) { js(w, nbar.status()) })
-	mux.HandleFunc("GET /api/nbar/applications", func(w http.ResponseWriter, _ *http.Request) { js(w, nbarApplications(cfg().NBAR)) })
+	mux.HandleFunc("GET /api/nbar/applications", func(w http.ResponseWriter, _ *http.Request) { js(w, nbarApplications(cfg().nbarConfig())) })
 	mux.HandleFunc("POST /api/nbar/clear", func(w http.ResponseWriter, req *http.Request) {
 		nbar.mu.Lock()
 		defer nbar.mu.Unlock()

@@ -314,7 +314,9 @@ type qosVLANMap struct {
 }
 
 // qosVLANMaps are the maps every policy needs, by device.
-func qosVLANMaps(c *Config) map[string]*qosVLANMap {
+func qosVLANMaps(c *Config) map[string]*qosVLANMap { return qosVLANMapsAt(c, nil) }
+
+func qosVLANMapsAt(c *Config, st *qosState) map[string]*qosVLANMap {
 	out := map[string]*qosVLANMap{}
 	q := c.QoS
 	if q == nil {
@@ -358,7 +360,7 @@ func qosVLANMaps(c *Config) map[string]*qosVLANMap {
 				}
 			}
 		}
-		walk(qosTree(q, pm), nil)
+		walk(st.tree(q, pm, qosDirOut, qi.Name), nil)
 		for _, d := range qosAt(c, pm, qosDirOut, qi.Name).devs {
 			if d.vlan != 0 {
 				for k, v := range want {
@@ -480,7 +482,7 @@ func sortedPrios(m map[uint32]int) []uint32 {
 
 // syncVLAN applies the maps. rt.mu is held.
 func (rt *qosRuntime) syncVLAN(c *Config) {
-	want := qosVLANMaps(c)
+	want := qosVLANMapsAt(c, rt.state)
 	if len(want) == 0 && rt.vlanClean {
 		return
 	}
