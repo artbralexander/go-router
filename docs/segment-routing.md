@@ -6,7 +6,7 @@ it with the prefix, and every router can work out the label its neighbor expects
 no label protocol to run next to the IGP and none to keep in step with it.
 
 bgprouter runs segment routing with the MPLS data plane (RFC 8402, RFC 8660) in IS-IS
-(RFC 8667), OSPFv2 (RFC 8665) and OSPFv3 (RFC 8666). It is off by default. It needs `mpls` forwarding in the
+(RFC 8667), OSPFv2 (RFC 8665), OSPFv3 (RFC 8666) and [BGP](#bgp-prefix-sids) (RFC 8669). It is off by default. It needs `mpls` forwarding in the
 kernel, like [LDP](mpls.md) and [MPLS with BGP labels](mpls-bgp.md).
 
 Use it instead of LDP in a new network, or next to LDP while you migrate. The VPN services
@@ -23,6 +23,7 @@ at once.
 - [How SIDs are advertised and used](#how-sids-are-advertised-and-used)
 - [OSPFv3](#ospfv3)
 - [Flexible algorithms](#flexible-algorithms)
+- [BGP prefix SIDs](#bgp-prefix-sids)
 - [Policies](#policies)
 - [Conflicts](#conflicts)
 - [Forwarding backends](#forwarding-backends)
@@ -391,6 +392,94 @@ OSPFv3 is an instance of its own, with its own election, and takes the SIDs of
   So the link attributes, SIDs and metrics in them are checked by unit tests against the
   formats in the RFCs only, and the paths between bgprouters only.
 
+## BGP prefix SIDs
+
+BGP can carry prefix SIDs in labeled unicast routes (RFC 8669). That gives segment routing to
+networks that have only BGP as routing protocol, such as a data centre with eBGP on every
+link, and takes the SIDs of an IGP across the border of its area or AS. The route carries a
+**label index** in the BGP Prefix-SID attribute, and each router on the way takes the start of
+its global block plus the index as its own label for the prefix, instead of a dynamic one. With
+the same block everywhere the prefix has the same label everywhere, also after a restart.
+
+```
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4
+   203.0.113.1/32 index 1 range 1
+  exit-address-family
+!
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ address-family ipv4 unicast
+  segment-routing mpls                   ! off by default, per address family
+  network 203.0.113.1 mask 255.255.255.255
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 send-label
+  neighbor 192.0.2.2 prefix-sid          ! eBGP: this neighbor is in our domain
+ exit-address-family
+```
+
+No IGP is needed. IPv6 works the same way under `address-family ipv6 unicast`.
+
+**Which index a route gets that starts here** (`network`, `redistribute`), the first that there is:
+
+1. `set label-index N` in the route-map of the `network` or `redistribute` line;
+2. the entry of `connected-prefix-sid-map`, for a prefix of this router;
+3. the index an IGP of this router uses for the prefix, so that `redistribute isis` or
+   `redistribute ospf` passes the IGP's SIDs on.
+
+The attribute also names this router's global block (Originator SRGB). That is information only.
+`set label-index N` in a neighbor's inbound route-map gives a received route an index, or another
+one. A route without an index has a dynamic label as before.
+
+**Received indexes.** The label is used when
+
+- `segment-routing mpls` is on globally and in BGP's address family,
+- the index fits into the global block,
+- no other best path has the same index, and
+- no IGP uses the index for another prefix.
+
+Otherwise the prefix gets a dynamic label and works as without segment routing. The log and the
+show commands name the reason, and the label comes back when the reason is gone. When two
+prefixes have one index, both lose it: which is right cannot be known, and every router must
+decide the same way. The attribute goes on unchanged in all of these cases, because it may fit
+at the next router.
+
+The label sent to neighbors is this router's own; the one put on packets is the one the
+neighbor sent with the route. So routers may have different global blocks. For its own prefix
+a router still sends implicit null (or explicit null), and also accepts packets with the SID's
+label.
+
+**With an IGP beside it.** The IGPs come first: an index they use for another prefix is not
+available to BGP. When both have the prefix with the same index there is one label, which
+follows the IGP's path. When they give one prefix different indexes, both labels work.
+
+**Who may send indexes** (RFC 8669 sections 5 and 8). An index decides about a label of this
+router, so it must not come from strangers:
+
+| Neighbor | Default | |
+|---|---|---|
+| iBGP, confederation | accepted and sent | `neighbor X prefix-sid disable` turns it off |
+| eBGP | neither accepted nor sent | `neighbor X prefix-sid` turns it on |
+
+A route from a neighbor outside of the domain is used, without the attribute, and gets a dynamic
+label; this is logged once and shown by `show ip bgp neighbors`. IOS XE has no such command
+and sends and accepts the attribute wherever labels are exchanged. FRR accepts it from
+everyone. In a network with eBGP on every link each neighbor of the domain needs the line, or
+its peer group. The rule does not depend on `segment-routing mpls`: a
+route reflector without segment routing passes the attribute between its iBGP neighbors.
+
+**Errors.** A labeled unicast route whose attribute has no label index, or one of an impossible
+length, loses the attribute and stays (RFC 8669 section 6). Of several TLVs of one type the
+first counts. Unknown TLVs are passed on. On a route without a label an index has no meaning
+and is taken off; TLVs of [SRv6 services](srv6.md) stay.
+
+**Restarts.** With `bgp graceful-restart` the entries stay in the kernel while the router restarts, and
+the new process gives each prefix the same label again. Labelled packets are forwarded all the
+time. The neighbors must keep their routes too: FRR 10.2.1 dropped its labeled unicast routes
+although graceful restart was on at both ends, and had them back one to two seconds later. With
+[`reload live`](live-upgrade.md) the sessions stay and nothing is lost.
+
 ## Policies
 
 A segment routing policy (RFC 9256) sends chosen traffic another way than the IGP's shortest
@@ -535,6 +624,8 @@ the network. Every router must decide them the same way (RFC 8660 section 2.5):
   use the SID of the nearest advertiser, then the lowest index. In OSPF, several SIDs for one
   prefix in one advertisement of one router are all ignored (RFC 8665 section 5).
 
+For indexes that BGP carries see [BGP prefix SIDs](#bgp-prefix-sids).
+
 Conflicts are logged once and listed by `show segment-routing mpls state` and the
 `connected-prefix-sid-map` command.
 
@@ -564,6 +655,7 @@ uses the SIDs: its neighbors send it labels that it drops.
 - **IS-IS graceful restart** (`nsf ietf`,
   [configuration.md](configuration.md#is-is-graceful-restart)) does the same. Both neighbors of a
   path must be helpers; FRR's isisd is none, so next to it the labels go with the adjacency.
+- **BGP graceful restart** keeps the labels of [BGP prefix SIDs](#bgp-prefix-sids).
 - **FRR 10.7 with OSPF keeps SIDs that were withdrawn**: its `ospfd` ignores the flush of the
   LSAs that carry them. After `no segment-routing mpls` or a removed SID on this
   router, such a neighbor goes on sending the old label, and that traffic is lost. Restart
@@ -581,6 +673,7 @@ uses the SIDs: its neighbors send it labels that it drops.
 | `show isis flex-algo [N]`, `show ip ospf flex-algo [N]`, `show ipv6 ospf flex-algo [N]`, `show ospfv3 flex-algo [N]` | [Flexible algorithms](#flexible-algorithms): definition, who advertises it, whether it runs and why not |
 | `show isis topology flex-algo N`, `show ip ospf topology flex-algo N`, the same with `ipv6 ospf` and `ospfv3` | Paths to the routers that take part |
 | `show isis rib flex-algo N`, `show ip ospf rib flex-algo N`, the same with `ipv6 ospf` and `ospfv3` | The algorithm's prefix SIDs with metric and paths |
+| `show ip bgp PREFIX`, `show bgp ipv6 unicast PREFIX` | A BGP route's label index, this router's label for it or why there is none, the originator's global block |
 | `show segment-routing traffic-eng policy [all]`, `... policy name NAME`, `... policy summary` | [Policies](#policies): state and reason, binding SID, candidate paths with their labels, next hops |
 | `show bgp ipv4\|ipv6 sr-policy` | Policies in BGP, and which are for this router |
 | `show mpls forwarding-table` | The label table; a label that ends here has no next hop |
@@ -594,7 +687,12 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 
 ## Limits
 
-- BGP prefix SIDs (RFC 8669) are not implemented yet.
+- [BGP prefix SIDs](#bgp-prefix-sids): in the default table only; transit follows the best path,
+  without equal-cost paths, as all labeled unicast here; adjacency SIDs of BGP peers (BGP EPE) and
+  the BGP prefix SID of BGP link state (RFC 9085) are not advertised; a policy needs an IGP to
+  run, and can then use labels of BGP prefix SIDs. When a prefix changes between its SID's label
+  and a dynamic one, the old label is freed at once: packets with it are lost until the
+  neighbors have the new one.
 - OSPFv3: extended LSAs are used either beside the others or instead of them in the whole
   instance, not per area (AreaExtendedLSASupport of RFC 8362).
 - The default routing table only, not IGP instances in VRFs (`router ospf 2 vrf red`): a
@@ -622,6 +720,7 @@ do not pop at the penultimate hop, `E` explicit null, `M` from a mapping server.
 | [sr_compute.go](../sr_compute.go) | `srCompute`: views and configuration to label table and labels to push. Pure |
 | [sr.go](../sr.go), [sr_unit.go](../sr_unit.go) | The manager (`SR`), its reconciler unit, the LDP hand-over, status |
 | [sr_rib.go](../sr_rib.go) | How the RIB combines LDP's labels and segment routing's |
+| [bgp_prefixsid.go](../bgp_prefixsid.go) | BGP prefix SIDs: the TLVs, who may send them, which index gives a label, hand-over to `SR` |
 | [ios_sr.go](../ios_sr.go), [cli_sr.go](../cli_sr.go) | Grammar and show commands |
 | [srte_config.go](../srte_config.go), [cli_srte.go](../cli_srte.go) | Policies: model, validation and grammar; show commands and API |
 | [srte.go](../srte.go) | `srteCompute`: configured and received candidate paths and the label table to active paths, pure; the manager's part in `SR.Run`, binding SIDs |
@@ -642,6 +741,15 @@ router's adjacency SIDs with next hop and interface. `SR.view(proto)` returns th
 it never changes once published. SRv6 adds its IS-IS sub-TLVs
 in `capabilityTLVs` and `adjSubTLVs` ([sr_isis.go](../sr_isis.go)), and its commands beside
 `mpls` under the same `segment-routing` keywords (`srv6Keyword`, `srShowNode`).
+
+**BGP prefix SIDs.** BGP decides with its own lock held (`sidJudge`), from the last `srResult`,
+which it reads without a lock, and from its own list of indexes. The label then is a binding of
+[bgp_labels.go](../bgp_labels.go) like a dynamic one, except that it lies in the block that
+`sr-global` holds and is never allocated or freed. The entries go to `SR.setBGP`, and `SR.Run`
+stays the only writer of labels in the global block, so an IGP's SID can never be overwritten.
+When the IGPs' SIDs or the block change, `SR.Run` signals BGP (`bgpTell`), and
+`BGP.SIDReview` decides again in a goroutine of its own. Neither takes the other's lock while it
+holds its own.
 
 **Flexible algorithms.** The attributes of a link are sent as application-specific ones for
 flexible algorithms (RFC 9479 in IS-IS, RFC 9492 in OSPF), never as the older traffic
@@ -686,6 +794,9 @@ through every forwarding backend (kernel, eBPF with XDP and with tc, VPP) and me
 link failure costs with fast reroute; policies have a section there: steering of IPv4 and VPN routes, binding
 SIDs, weights, more labels than the fast path pushes, and a policy that goes down. The labs for
 flexible algorithms and for traffic engineering tunnels have a policy too. See [operations.md](operations.md#segment-routing-lab).
+
+`bash lab/bgpsid/verify.sh` and `bash lab/vpp/verify.sh bgpsid` test BGP prefix SIDs between FRR routers
+without an IGP, see [operations.md](operations.md#bgp-prefix-sid-lab).
 
 `bash lab/flexalgo/run.sh` and `bash lab/flexalgo/verify.sh` do the same for flexible algorithms,
 see [operations.md](operations.md#flexible-algorithms-lab).

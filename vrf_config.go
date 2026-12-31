@@ -50,12 +50,15 @@ type VRFConfig struct {
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.
 type VRFBGPConfig struct {
-	Networks        []string          `json:"networks,omitempty"`
-	Redistribute    []string          `json:"redistribute,omitempty"`
-	Neighbors       []NeighborConfig  `json:"neighbors,omitempty"`
-	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
-	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
-	Distance        *BGPDistance      `json:"distance,omitempty"` // distance bgp in the VRF's address families
+	Networks     []string         `json:"networks,omitempty"`
+	Redistribute []string         `json:"redistribute,omitempty"`
+	Neighbors    []NeighborConfig `json:"neighbors,omitempty"`
+	// the VRF's own peer groups, and neighbors that connect from a prefix (bgp_vrfgroup.go)
+	PeerGroups      map[string]NeighborConfig `json:"peer_groups,omitempty"`
+	ListenRanges    []ListenRange             `json:"listen_ranges,omitempty"`
+	NetworkRouteMap map[string]string         `json:"network_route_maps,omitempty"`
+	RedistRouteMap  map[string]string         `json:"redistribute_route_maps,omitempty"`
+	Distance        *BGPDistance              `json:"distance,omitempty"` // distance bgp in the VRF's address families
 	// options of the VRF's address families and backdoor networks (bgp_afopts.go)
 	AFOptions map[string]BGPAFOptions `json:"af_options,omitempty"`
 	Backdoor  []string                `json:"backdoor_networks,omitempty"`
@@ -220,21 +223,13 @@ func (c *Config) validateVRFs() error {
 			}
 			for j := range b.Neighbors {
 				n := &b.Neighbors[j]
-				if len(n.Families) == 0 && len(n.Deactivated) == 0 {
-					n.Families = []string{"ipv4", "ipv6"}
-				}
-				for k, f := range n.Families {
-					n.Families[k] = canonFamily(f)
-				}
-				for _, f := range n.Deactivated {
-					if f = canonFamily(f); f != "ipv4" && f != "ipv6" || hasFamily(n.Families, f) {
-						return fmt.Errorf("vrf %s: neighbor %s: cannot deactivate %s", v.Name, n.Address, f)
-					}
-				}
-				if _, err := n.key(); err != nil || !n.hasRemoteAS() {
+				if _, err := n.key(); err != nil || !n.hasRemoteAS() && n.PeerGroup == "" && n.InheritSession == "" {
 					return fmt.Errorf("vrf %s: neighbor %q needs an address (or \"neighbor IFNAME interface\") and remote-as", v.Name, n.Address)
 				}
 				where := fmt.Sprintf("vrf %s: neighbor %s", v.Name, n.Address)
+				if err := checkVRFFamilies(where, *n); err != nil {
+					return err
+				}
 				if n.meshPeer() {
 					return fmt.Errorf("%s: mesh transport belongs to global BGP", where)
 				}
@@ -244,14 +239,9 @@ func (c *Config) validateVRFs() error {
 				if err := checkNeighbor(where, *n); err != nil {
 					return err
 				}
-				if err := c.BGP.checkPeerRole(where, c.BGP.resolveAS(*n)); err != nil {
-					return err
-				}
-				for _, f := range n.Families {
-					if f != "ipv4" && f != "ipv6" {
-						return fmt.Errorf("vrf %s: neighbor %s: only ipv4/ipv6 unicast in a vrf", v.Name, n.Address)
-					}
-				}
+			}
+			if err := c.checkVRFGroups(v); err != nil { // with what they inherit (bgp_vrfgroup.go)
+				return err
 			}
 		}
 	}
@@ -319,15 +309,14 @@ func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
 		bc.Distance = b.Distance
 		bc.Backdoor = b.Backdoor
 		bc.AFOptions = b.AFOptions
-		for _, n := range b.Neighbors {
-			n.Families, n.Deactivated = vrfFamilies(n), nil
-			bc.Neighbors = append(bc.Neighbors, n)
-		}
 	}
 	bc.AFOptions = c.vrfAFOptions(bc.AFOptions) // bgp_afopts.go
 	bc.SuppressFIBPending, bc.AIGPIgnore, bc.SlowPeer = c.BGP.SuppressFIBPending, c.BGP.AIGPIgnore, c.BGP.SlowPeer
 	bc.ASPathMultipathRelax = c.BGP.ASPathMultipathRelax
 	off := false
 	bc.DefaultIPv4Unicast = &off // Families is resolved: empty means no family (bgp_af.go)
+	if v.BGP != nil {
+		c.vrfGroupsInto(bc, v.BGP) // neighbors, groups, listen ranges (bgp_vrfgroup.go)
+	}
 	return bc
 }

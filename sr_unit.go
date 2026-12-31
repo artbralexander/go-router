@@ -55,6 +55,7 @@ func (r *Router) srUnit() *unit {
 			}
 		}
 		r.sr.noPush.Store(!r.mplsOn.Load())
+		r.sr.bgpOn.Store(c.bgpSR())
 		p := compileSR(s.C)
 		c.flexParams(p)                     // flexalgo_config.go
 		r.sr.setPolicies(compileSRTE(s.TE)) // srte.go
@@ -151,8 +152,8 @@ func (s *SR) addMPLSStatus(st *MPLSStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	table := maps.Clone(s.res.Load().lfib)
-	for l, e := range s.lfib { // the binding SIDs of policies (srte.go)
-		if e.Proto == labelOwnerSRPolicy {
+	for l, e := range s.lfib { // the binding SIDs of policies (srte.go), and BGP's prefix SIDs
+		if e.Proto == labelOwnerSRPolicy || e.Proto == "bgp" {
 			if table == nil {
 				table = map[uint32]lfibEntry{}
 			}
@@ -216,6 +217,7 @@ type SRStatus struct {
 	Flex        []SRFlexSIDs  `json:"flex_algo_connected,omitempty"` // the same per flexible algorithm
 	SIDs        []srSIDStatus `json:"prefix_sids,omitempty"`
 	IGPs        []SRIGPStatus `json:"igps,omitempty"`
+	BGP         bool          `json:"bgp,omitempty"`           // prefix SIDs in BGP are on (bgp_prefixsid.go)
 	Failed      []string      `json:"not_installed,omitempty"` // labels the kernel refused
 }
 
@@ -239,6 +241,7 @@ func (s *SR) Status() SRStatus {
 		return st
 	}
 	res := s.res.Load()
+	st.BGP = s.bgpOn.Load()
 	st.Global, st.Local = c.Global, c.Local
 	st.GlobalHeld, st.LocalHeld = len(s.waiting) == 0, c.HasLocal && len(s.waitLocal) == 0
 	st.State = "enabled"
@@ -322,6 +325,9 @@ func (r *Router) registerSRAPI(mux *apiMux) {
 		}
 		if r.ospf6 != nil {
 			st.addSRv6Flex(r.ospf6.FlexStatus()) // flexalgo_ospf6.go
+		}
+		if b := r.bgpRef.Load(); b != nil {
+			r.sr.addBGPSIDs(&st, b.SIDStatus()) // bgp_prefixsid.go
 		}
 		names := map[int]string{}
 		for i := range st.SIDs {

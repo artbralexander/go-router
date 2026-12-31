@@ -470,6 +470,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Description != "" {
 			fmt.Fprintf(c.out, " Description: %s\n", n.Description)
 		}
+		if n.PeerGroup != "" {
+			fmt.Fprintf(c.out, " Member of peer-group %s for session parameters\n", n.PeerGroup)
+		}
 		rid := n.RouterID
 		if rid == "" {
 			rid = "0.0.0.0"
@@ -510,6 +513,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		c.showNeighborSlow(n.Slow) // bgp_slowpeer.go
 		if n.Oversize > 0 {
 			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
+		}
+		if n.PrefixSIDIgnored {
+			fmt.Fprintf(c.out, "    Prefix SIDs of this neighbor are ignored: it is outside of the segment routing domain (neighbor %s prefix-sid)\n", n.Address)
 		}
 		if n.LSIgnored > 0 {
 			fmt.Fprintf(c.out, "    Malformed link-state routes ignored: %d\n", n.LSIgnored)
@@ -835,6 +841,11 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.Labels != "" {
 			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)
+		}
+		if r.PrefixSID != nil { // bgp_prefixsid.go
+			for _, l := range r.PrefixSID.lines() {
+				fmt.Fprintf(c.out, "      %s\n", l)
+			}
 		}
 		if r.Gateway != "" {
 			fmt.Fprintf(c.out, "      Gateway in the VRF: %s\n", r.Gateway)

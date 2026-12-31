@@ -249,6 +249,18 @@ func (c *Config) settleAFPolicy() error {
 				return err
 			}
 		}
+		for name, g := range vb.PeerGroups { // bgp_vrfgroup.go: per family, so that none leaks to a member's other family
+			if err := canon("vrf "+c.VRFs[vi].Name+" peer-group "+name, &g, true); err != nil {
+				return err
+			}
+			for _, fam := range vrfBlockFamilies(g) {
+				f, _ := parseFamily(fam)
+				eff := g.familyPolicy(f)
+				g.setPolicy(fam, func(p *NeighborAFPolicy) { *p = eff })
+			}
+			g.setLevelPolicy(NeighborAFPolicy{})
+			vb.PeerGroups[name] = g
+		}
 	}
 	return nil
 }

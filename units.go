@@ -1280,6 +1280,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		// names and port settings are advertised: take them up without saying goodbye
 		update: func(_, c *Config) error { r.lldp.setConfig(c); return nil }})
 
+	add(vrfGroupUnit()) // warnings only (bgp_vrfgroup.go)
 	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
 	add(r.slaResponderUnit())
 	add(r.twampUnit())   // TWAMP server and reflector (twamp_unit.go)

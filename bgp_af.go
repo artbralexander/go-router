@@ -229,13 +229,14 @@ func (bg *BGPConfig) settledCopy() *BGPConfig {
 
 // vrfFamilies is the families of a neighbor in a VRF: active where it is configured
 // ("neighbor X remote-as" in address-family ipv4|ipv6 vrf), unless deactivated there.
-// JSON without either list keeps the old default, both unicast families.
+// JSON without any list keeps the old default, both unicast families. What a member's group
+// deactivates is not known here (vrfGroupsInto).
 func vrfFamilies(n NeighborConfig) []string {
-	if len(n.Families) == 0 && len(n.Deactivated) == 0 {
+	if noVRFFamilies(n) {
 		return []string{"ipv4", "ipv6"}
 	}
 	var out []string
-	for _, f := range n.Families {
+	for _, f := range slices.Concat(n.Families, n.InheritedFamilies) {
 		if !hasFamily(n.Deactivated, f) {
 			out = appendUnique(out, canonFamily(f))
 		}

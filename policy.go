@@ -325,6 +325,8 @@ type RouteMapSet struct {
 	// MPLSLabel is "set mpls-label": the route is advertised to labeled unicast
 	// neighbors (bgp_labels.go)
 	MPLSLabel bool `json:"mpls_label,omitempty"`
+	// LabelIndex is "set label-index": the route's BGP prefix SID (bgp_prefixsid.go)
+	LabelIndex *uint32 `json:"label_index,omitempty"`
 	// protocols area: the tag and external metric type of routes redistributed into OSPF
 	Tag        *uint32 `json:"tag,omitempty"`
 	MetricType string  `json:"metric_type,omitempty"` // type-1 | type-2
@@ -1061,6 +1063,9 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	s.setAIGP(a, r)                  // bgp_aigp.go
 	if s.MPLSLabel {
 		a.mplsLabel = true // bgp_labels.go
+	}
+	if s.LabelIndex != nil {
+		a.setLabelIndex(*s.LabelIndex) // bgp_prefixsid.go
 	}
 	switch s.NextHop {
 	case "peer-address":

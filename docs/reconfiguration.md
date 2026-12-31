@@ -93,7 +93,8 @@ Classes:
 | BGP neighbor added or removed | 2 | Only that neighbor |
 | Neighbor `bfd` with its mode, `strict-mode` and profile, on the neighbor or its peer group, also in VRFs and for neighbors of a listen range | 1 | Nothing: BGP sessions stay up, see [below](#bfd-of-a-running-neighbor) |
 | Neighbor remote AS, password, families, addresses, TTL and other session settings | 2 | Only that session |
-| Peer group | 2 | Neighbors that inherit a changed session setting |
+| Peer group, also of a VRF | 2 | Neighbors that inherit a changed session setting |
+| Listen ranges and limit of a VRF | 3 | BGP and the routes of that VRF |
 | BGP router ID, local AS, listen address, confederation, cluster ID, dampening, listen ranges, graceful restart, default local preference, `neighbor all activate` (mDNS) | 3 | The default instance; VRF BGP, EVPN, the mesh and mDNS follow it |
 | OSPF, OSPFv3 cost, priority, timers, BFD, redistribution, `maximum-paths`; OSPFv2 authentication and keys, area ranges, NSSA options, area authentication, virtual links, `summary-address` | 1 | LSAs are re-originated and SPF runs; adjacencies stay. A hello or dead interval or a key that no longer matches the neighbor drops it when the dead interval ends, as anywhere. |
 | OSPF, OSPFv3 interface added or removed | 1 | Other adjacencies stay |

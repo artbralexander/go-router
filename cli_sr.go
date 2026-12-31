@@ -80,8 +80,17 @@ func (c *cliCtx) showSRState(st SRStatus) {
 	}
 	list("SR label preferred", st.Preferred)
 	list("Explicit null", st.ExplicitNul)
-	if len(st.IGPs) == 0 {
-		fmt.Fprintln(w, "% No IGP runs segment routing (segment-routing mpls in router isis, router ospf or ipv6 router ospf)")
+	if len(st.IGPs) == 0 && !st.BGP {
+		fmt.Fprintln(w, "% Nothing runs segment routing (segment-routing mpls in router isis, router ospf, ipv6 router ospf or an address family of router bgp)")
+	}
+	if st.BGP {
+		n := 0
+		for _, x := range st.SIDs {
+			if x.Proto == "bgp" {
+				n++
+			}
+		}
+		fmt.Fprintf(w, "%-27s: %d prefix SIDs\n", "BGP", n)
 	}
 	for _, g := range st.IGPs {
 		n := 0
@@ -109,7 +118,7 @@ func (c *cliCtx) showSRBlock(b SRBlock, held bool) {
 }
 
 func srProtoName(p string) string {
-	return map[string]string{"isis": "IS-IS", "ospf": "OSPF", "ospf6": "OSPFv3", ospf6IPv4: "OSPFv3 IPv4"}[p]
+	return map[string]string{"isis": "IS-IS", "bgp": "BGP", "ospf": "OSPF", "ospf6": "OSPFv3", ospf6IPv4: "OSPFv3 IPv4"}[p]
 }
 
 func (c *cliCtx) showSRConnected(v6 bool) error {

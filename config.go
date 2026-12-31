@@ -373,6 +373,10 @@ type NeighborConfig struct {
 	// deactivation that overrides the peer group and "bgp default ipv4-unicast"
 	// (bgp_af.go). A family in neither Families nor Deactivated is inherited.
 	Deactivated []string `json:"deactivated_families,omitempty"`
+	// InheritedFamilies are the address families of a VRF in which a peer-group member is
+	// configured without an activation of its own: it is active there unless the group is
+	// not (bgp_vrfgroup.go).
+	InheritedFamilies []string `json:"inherited_families,omitempty"`
 	// MDNS carries mDNS on this session. It is not in Families, so it does not
 	// change which unicast families are on by default.
 	MDNS bool `json:"mdns,omitempty"`
@@ -795,6 +799,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := b.settleActivation(); err != nil { // address-family activation (bgp_af.go)
 			return nil, err
 		}
+	}
+	if err := c.settleVRFGroups(); err != nil { // activation in VRFs (bgp_vrfgroup.go)
+		return nil, err
 	}
 	if err := c.settleAFPolicy(); err != nil { // filters per address family (bgp_afpolicy.go)
 		return nil, err
@@ -1333,6 +1340,11 @@ func (c *Config) validatePolicy() error {
 			for _, n := range v.BGP.Neighbors {
 				w := "vrf " + v.Name + " neighbor " + n.Address
 				if err := checkNeighborFilters(w, n, rm, pl); err != nil {
+					return err
+				}
+			}
+			for _, name := range sortedKeys(v.BGP.PeerGroups) { // bgp_vrfgroup.go
+				if err := checkNeighborFilters("vrf "+v.Name+" peer-group "+name, v.BGP.PeerGroups[name], rm, pl); err != nil {
 					return err
 				}
 			}
