@@ -409,7 +409,9 @@ func TestWGMeshNATOffAndRelayOnly(t *testing.T) {
 	w.wait("traffic again", passes(x, y))
 	// the anchor stops: the path does not need it
 	as[0].change(" relay\n", "")
-	w.wait("no relay", func() bool { return as[0].m.relayConf.Load() == nil && x.m.view.Load().sites[as[0].id].site.Relay == nil })
+	w.wait("no relay", func() bool {
+		return as[0].m.relayConf.Load() == nil && x.m.view.Load().sites[as[0].id].site.Relay == nil
+	})
 	time.Sleep(3 * time.Second)
 	if !bothOn(x, y, "punched")() || !passes(x, y)() {
 		s, p := x.natPath(y, "wg-red")
