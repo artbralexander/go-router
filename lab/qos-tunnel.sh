@@ -33,7 +33,7 @@ $B sysctl -qw net.ipv4.ip_forward=1 net.ipv4.udp_l3mdev_accept=1 net.ipv4.tcp_l3
 ip link add wan type veth peer name under netns peer
 ip link add lan0 type veth peer name host netns lan
 ip link add red0 type veth peer name host netns red
-ip link set wan up
+for d in wan lan0 red0; do ip link set $d up; done
 for n in peer lan red; do ip -n $n link set lo up; done
 ip -n peer link add far type dummy
 ip -n peer link set under up; ip -n peer link set far up
@@ -201,7 +201,10 @@ for t in wg0 wg-ctl wg-red; do
 	check "show names $t" sh -c "bgprouter cli -c 'show policy-map interface wan' | grep 'Classified before encryption: ' | grep -qw -- $t"
 done
 check "the shaper counts 4 more bytes per packet" sh -c 'tc -d class show dev wan | grep "class htb 4242:1 root" | grep -q "overhead 4"'
-if [ $fail -gt 0 ]; then a -c "show wireguard mesh"; tail -n 8 /tmp/a/log /tmp/b/log; tc -s -d class show dev wan; ip -n peer -br a; echo "the setup is not complete: nothing else is tested"; echo "passed: $pass  failed: $fail"; exit 1; fi
+if [ $fail -gt 0 ]; then a -c "show wireguard mesh"; tail -n 8 /tmp/a/log /tmp/b/log; tc -s -d class show dev wan; ip -n peer -br a
+	a -c "show wireguard"; b -c "show wireguard"; ip route; ip -n peer route; ip route get 198.51.100.1 from 10.44.1.10 iif lan0
+	ping -c 2 -W 1 10.9.0.2; ping -c 1 -W 1 -I 10.44.1.1 198.51.100.1; $L ping -c 2 -W 1 10.44.1.1; tc -s filter show dev wg0 egress; nft list table inet bgprouter_qos
+	echo "the setup is not complete: nothing else is tested"; echo "passed: $pass  failed: $fail"; exit 1; fi
 
 echo "== which queue"
 goes() { # name class cmd...: 50 packets go through the queue of a class
