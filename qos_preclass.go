@@ -226,7 +226,7 @@ var qosPreProgs = []tcProg{
 
 // qosPreIn: hash = the flow's upper half, and the mark's lower one.
 func qosPreIn(_ []int) *bpfAsm {
-	a := &bpfAsm{}
+	a := newBPFAsm()
 	a.movX(r6, r1)
 	a.call(fnGetHashRecalc)
 	a.rshK(r0, qosPreBits)
@@ -245,7 +245,7 @@ func qosPreIn(_ []int) *bpfAsm {
 // qosPreOut: the priority of the class in the hash, and a hash that is spread over all bits
 // again: cake takes the low ones.
 func qosPreOut(fds []int) *bpfAsm {
-	a := &bpfAsm{}
+	a := newBPFAsm()
 	a.movX(r6, r1)
 	a.ldx(bpfW, r1, r6, skbPriority)
 	a.jK(bpfJNE, r1, qosPreTag, "pass")

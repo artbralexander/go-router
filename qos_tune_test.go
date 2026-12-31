@@ -253,7 +253,7 @@ func TestQoSCountersSurviveAChange(t *testing.T) {
 		t.Error("a start takes over counters")
 	}
 	// another rate, a new class in front, and another policy-map on eth1
-	text := qosMutate(qosTuneText, "19000000", "18000000", " class MEDIA\n", " class NEW\n  bandwidth 100\n class MEDIA\n", "HOME", "HOUSE")
+	text := qosMutate(qosTuneText, "19000000", "18000000", " class MEDIA\n", " class NEW\n  bandwidth 100\n class MEDIA\n", "HOME", "HOUSE", "50000000", "40000000")
 	f.batches, f.dels = nil, nil
 	if err := r.startQoS(qosCfg(t, "class-map NEW\n match dscp ef\n"+text)); err != nil {
 		t.Fatal(err)

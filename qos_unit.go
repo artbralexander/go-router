@@ -135,7 +135,7 @@ func (rt *qosRuntime) applyDev(q *QoSConfig, t qosTarget, force bool) {
 		return
 	}
 	if !force && ours[dev] && rt.applied[dev] == batch {
-		rt.plans[dev] = plan
+		rt.plans[dev], rt.policy[dev] = plan, pm.Name
 		delete(rt.errs, dev)
 		return
 	}

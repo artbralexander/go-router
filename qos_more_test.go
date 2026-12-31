@@ -546,13 +546,21 @@ func TestQoSIngressRuntime(t *testing.T) {
 	if v := rep.Interfaces[0]; v.Direction != "input" || v.Queues != "htb" || v.Rate != 20000000 || v.Problem != "" || len(v.Notes) != 0 || v.Classes[1].Queue == nil || v.Classes[1].Queue.ClassID != "4246:110" {
 		t.Errorf("report %+v", v)
 	}
-	// another rate: the packets pass by the queues while those are made again
-	f.log = nil
+	// another rate changes the class and nothing else
+	f.log, f.batches = nil, nil
 	if err := r.startQoS(qosCfg(t, strings.Replace(text, "20000000", "25000000", 1))); err != nil {
 		t.Fatal(err)
 	}
+	if len(f.log) != 0 || len(f.batches) != 1 || !strings.Contains(strings.Join(f.batches[0], "\n"), "class change dev ifb-eth0") {
+		t.Errorf("another rate: %v %v", f.log, f.batches)
+	}
+	// without the child policy: the packets pass by the queues while those are made again
+	f.log = nil
+	if err := r.startQoS(qosCfg(t, strings.Replace(text, "  service-policy KIDS\n", "", 1))); err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{"nft-off eth0", "unredirect eth0", "del-root ifb-eth0", "nft-on eth0", "unredirect eth0"}; !slices.Equal(f.log, want) {
-		t.Errorf("another rate: %v, want %v", f.log, want)
+		t.Errorf("other queues: %v, want %v", f.log, want)
 	}
 	if err := r.startQoS(c); err != nil {
 		t.Fatal(err)

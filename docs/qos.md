@@ -592,7 +592,7 @@ queue with the packets in it, and its counters, when rates change or other class
 A class whose queue discipline changes loses what waits in it. The whole tree is built anew,
 with counters from zero and a few milliseconds without queues, when
 
-- another policy-map is attached to the interface,
+- another policy-map with other queues is attached to the interface,
 - `class-default` gets a child policy or loses it,
 - cake that shapes the whole interface gets or loses an option,
 - or the kernel refuses the change.
