@@ -1372,6 +1372,12 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			u.Discarded = append(u.Discarded, attrPrefixSID)
 		}
 	}
+	if r := u.MPReach; r != nil && r.Fam.labeled() && len(a.PrefixSID) > 0 {
+		// RFC 8669 section 6: only the attribute is lost, the route works without it
+		if a.PrefixSID, err = luPrefixSID(a.PrefixSID); err != nil { // bgp_prefixsid.go
+			u.Discarded, err = append(u.Discarded, attrPrefixSID), nil
+		}
+	}
 	// a missing well-known mandatory attribute: treat-as-withdraw (section 3.d)
 	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
 		for _, t := range []uint8{attrOrigin, attrASPath} {

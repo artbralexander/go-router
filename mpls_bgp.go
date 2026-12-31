@@ -359,6 +359,7 @@ type bgpLFIB struct {
 		TransportColor(netip.Addr, uint32) []PathNH
 	}
 	dp   mplsDataplane
+	sr   *SR           // writes the labels of the global block (bgp_prefixsid.go); nil in a test
 	mu   chan struct{} // guards state for Status
 	have map[uint32]*bgpLFIBState
 }
@@ -406,7 +407,16 @@ func (f *bgpLFIB) sync(bindings []bgpLocalLabel) {
 	f.lock()
 	defer f.unlock()
 	want := map[uint32]bool{}
+	sids := map[uint32]lfibEntry{}
 	for _, b := range bindings {
+		if b.SID {
+			if f.sr != nil {
+				if e, ok := sidEntry(f.rib, b, f.sr.lo()); ok {
+					sids[b.Label] = e
+				}
+			}
+			continue
+		}
 		want[b.Label] = true
 		paths := swapPaths(f.rib, b)
 		st := f.have[b.Label]
@@ -439,6 +449,9 @@ func (f *bgpLFIB) sync(bindings []bgpLocalLabel) {
 			}
 			delete(f.have, l)
 		}
+	}
+	if f.sr != nil {
+		f.sr.setBGP(sids)
 	}
 }
 

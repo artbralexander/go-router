@@ -50,7 +50,7 @@ services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
-interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmcast evpnmh evpnrtr evpnsites flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport vrfgroup; interop:NAME runs one
+interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered bgpsid condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmcast evpnmh evpnrtr evpnsites flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport vrfgroup; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 ipsec-vpn|4|vm|5400|IPsec: protected GRE and DMVPN (strongSwan, FRR nhrpd, NAT, VRFs), CRL and OCSP, remote access with EAP and RADIUS, in the VM (lab/ipsec/vpn.sh); ipsec-vpn:SECTION runs one
@@ -544,7 +544,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmcast evpnmh evpnrtr evpnsites flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport vrfgroup}; do
+  for l in ${2:-addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered bgpsid condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmcast evpnmh evpnrtr evpnsites flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport vrfgroup}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")
@@ -559,7 +559,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr" "bash lab/vpp/verify.sh srv6"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services" "bash lab/vpp/verify.sh home" "bash lab/vpp/verify.sh l2" "bash lab/vpp/verify.sh map" "bash lab/vpp/verify.sh lfa" "bash lab/vpp/verify.sh te" "bash lab/vpp/verify.sh sr" "bash lab/vpp/verify.sh bgpsid" "bash lab/vpp/verify.sh srv6"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 -timeout 60m ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden

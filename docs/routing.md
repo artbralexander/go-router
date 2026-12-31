@@ -326,7 +326,9 @@ swaps it for the received label (or pops on implicit null). A VPN or LU next
 hop reached through a labeled unicast route stacks that route's label under
 the transport (inter-AS option C). IPv6 LU over an IPv4 session carries an
 IPv4-mapped next hop (6PE). `set mpls-label` in a route-map limits which
-routes are sent with labels. See [mpls-bgp.md](mpls-bgp.md).
+routes are sent with labels. See [mpls-bgp.md](mpls-bgp.md). With
+[BGP prefix SIDs](segment-routing.md#bgp-prefix-sids) the labels come from the segment
+routing global block.
 
 ### Multicast address families
 

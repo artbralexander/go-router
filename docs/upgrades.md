@@ -806,6 +806,22 @@ differently:
 
 An interface called `srv6` cannot be configured while `segment-routing srv6` is on.
 
+### BGP prefix SIDs with labels
+
+**Changed after 0.9.0.** No configuration changes. [BGP prefix SIDs](segment-routing.md#bgp-prefix-sids)
+for MPLS (RFC 8669) are used only with the new `segment-routing mpls` in a BGP address family. But
+the label index in the Prefix-SID attribute, which was passed on unread, now follows the RFC also
+without it:
+
+- Labeled unicast routes from and to **eBGP** neighbors lose the attribute, unless the
+  neighbor has `neighbor X prefix-sid`. Add it where this router stands between routers that use
+  the index. iBGP neighbors, a route reflector's clients among them, get it as before.
+- An IPv4 or IPv6 unicast route without a label loses a label index and an Originator SRGB. Other
+  parts of the attribute stay.
+
+An older release refuses a configuration with `segment-routing mpls` under BGP, `neighbor X
+prefix-sid` or `set label-index`: remove them before going back.
+
 ### Multicast: learned RPs, asserts and prunes
 
 **Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for

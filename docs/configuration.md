@@ -2025,6 +2025,7 @@ route-map NAME permit|deny SEQ
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
  set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
  set extcommunity color N                        ! for a segment routing policy
+ set label-index N                               ! BGP prefix SID, 0 to 1048560
  set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
@@ -2205,6 +2206,35 @@ In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and 
 (there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### BGP prefix SIDs
+
+```
+route-map LOOPBACK permit 10
+ set label-index 101                    ! 0 to 1048560: the SID's index in the global block
+!
+router bgp 65001
+ address-family ipv4 unicast            ! or ipv6 unicast
+  segment-routing mpls                  ! off by default; needs the global segment-routing mpls
+  network 203.0.113.1 mask 255.255.255.255 route-map LOOPBACK
+  neighbor 192.0.2.2 send-label
+  neighbor 192.0.2.2 prefix-sid         ! accept from and send to this eBGP neighbor
+  neighbor 203.0.113.9 prefix-sid disable   ! an iBGP neighbor outside of the domain
+ exit-address-family
+```
+
+- `segment-routing mpls` in BGP's IPv4 or IPv6 unicast family: labeled unicast routes with a label
+  index get their label from the global block, and this router's own routes are sent with the
+  index of `connected-prefix-sid-map` or `set label-index`. JSON: `"segment_routing_mpls": true`
+  under `bgp.af_options.ipv4` or `.ipv6`.
+- `neighbor X prefix-sid [disable]` also works for a peer group. The
+  default is on for iBGP and confederation neighbors and off for eBGP. JSON: `"prefix_sid": "enable"`
+  or `"disable"` under the neighbor's `af_options`. This command is bgprouter's own.
+- `set label-index N` (JSON `"label_index"` in a route-map's `set`) has the syntax of IOS XR and FRR.
+  It works for `network`, `redistribute` and a neighbor's route-maps.
+
+Changes apply without resetting a session. How labels are chosen, conflicts and the reasons for
+the defaults: [segment-routing.md](segment-routing.md#bgp-prefix-sids).
 
 #### Segment routing policies
 
