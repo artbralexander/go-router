@@ -347,9 +347,9 @@ if section relay "the image as a relay: sites behind NAT, through published port
   [ -z "${topo:-}" ] || drop anchor1
   check "init, certificate" init r1 10.255.9.6 4200000106 172.29.240.1
   relaykey=$key
-  t0=$(date +%s%N)
+  t0=$SECONDS
   docker run -d --name "$tag-relay" --health-interval 2s "${caps[@]}" -v "$tag-r1:/etc/bgprouter" "${published[@]}" "${relayports[@]}" "$img" >/dev/null || infra "the relay does not start"
-  measure "docker run with 66 published UDP ports" "$((($(date +%s%N) - t0) / 1000000))" ms
+  measure "docker run with 66 published UDP ports" $((SECONDS - t0)) s
   read -r n m <<<"$(proxies)"
   measure "Docker's proxies for the relay's 64 ports" "$n" processes
   measure "and their memory" "$((m / 1024))" MB

@@ -191,7 +191,14 @@ with it and whose certificates are valid.
 **What it costs.** No memory worth counting and little CPU, but each relayed octet twice: once in, once out. On a server
 with a monthly traffic limit set `rate-limit total` to what you can spare, or use `rendezvous-only`.
 
-With Docker, see [the published ports](#the-sites-real-addresses).
+**Published ports or the server's own network?** Both work, and with both the relay sees the sites' real addresses and ports, which it
+needs to help them (with the [exceptions above](#the-sites-real-addresses)). But Docker starts a helper program for
+each published port and IP version: 128 for the relay's 64 ports, which took 529 MB of memory in the lab although no packet went through
+them. On a small server do one of these:
+
+- `--network host`, as [above](#the-sites-real-addresses), with nothing published. **The best choice for a relay.**
+- `"userland-proxy": false` in the server's `/etc/docker/daemon.json`, for all of its containers.
+- Fewer ports: `relay port 52000 count 8` and `-p 52000-52007:52000-52007/udp`. A device of a site can then have 8 relayed peers.
 
 ## A site
 
