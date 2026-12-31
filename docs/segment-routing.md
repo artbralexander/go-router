@@ -409,9 +409,11 @@ length, loses the attribute and stays (RFC 8669 section 6). Of several TLVs of o
 first counts. Unknown TLVs are passed on. On a route without a label an index has no meaning
 and is taken off; TLVs of [SRv6 services](srv6.md) stay.
 
-**Restarts.** With `bgp graceful-restart` the entries stay in the kernel and the new process
-gives each prefix the same label again. Without it the neighbors drop the routes for the time of
-the restart, and get the same labels afterwards.
+**Restarts.** With `bgp graceful-restart` the entries stay in the kernel while the router restarts, and
+the new process gives each prefix the same label again. Labelled packets are forwarded all the
+time. The neighbors must keep their routes too: FRR 10.2.1 dropped its labeled unicast routes
+although graceful restart was on at both ends, and had them back one to two seconds later. With
+[`reload live`](live-upgrade.md) the sessions stay and nothing is lost.
 
 ## Policies
 

@@ -1659,14 +1659,15 @@ See [segment-routing.md](segment-routing.md).
 ## BGP prefix SID lab
 
 `bash lab/bgpsid/verify.sh [BACKEND...]` (`bash lab/test.sh interop:bgpsid`), in containers, for the
-backends `linux` and `ebpf-xdp`, and `bash lab/vpp/verify.sh bgpsid` for VPP. A bgprouter stands
-between two FRR routers; eBGP with labeled unicast is the only routing protocol, for IPv4 and
-IPv6, and one FRR router has another global block. The lab checks that neighbors outside of the
-domain give and get no index, the labels and indexes that FRR receives, the labels on the
-wire in both directions, a ping without loss, the router's own SID, two prefixes with one
-index and the way back, a restart with graceful restart (pings lost, same labels), and that nothing
-stays when it is turned off. SKIP without MPLS in the kernel. FRR gives its own prefix a label of its
-block but makes no entry for it in the kernel; the lab adds that.
+backends `linux` and `ebpf-xdp`, and `bash lab/vpp/verify.sh bgpsid` for VPP. A bgprouter is the
+second of four routers in a row, the others are FRR; eBGP with labeled unicast is the only
+routing protocol, for IPv4 and IPv6, and one FRR router has another global block, so that
+bgprouter must swap one label for another. The lab checks that neighbors outside of the domain
+give and get no index, the labels and indexes that FRR receives, the labels on the wire in both
+directions, a ping without loss, the router's own SID, two prefixes with one index and the way
+back, a restart with graceful restart (labelled packets go on, the labels are the same),
+`reload live` without a lost ping, and that nothing stays when it is turned off. SKIP without MPLS in
+the kernel.
 
 ## Flexible algorithms lab
 
