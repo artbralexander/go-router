@@ -140,18 +140,23 @@ func srv6NeighMsg(typ uint16, a netip.Addr, table uint32, gw netip.Addr, oif int
 	return rtattr(b, rtaOif, nlU32(uint32(oif)))
 }
 
-// srv6EncapIP6 is the RTA_ENCAP payload that puts a packet in an IPv6 header to a SID.
-func srv6EncapIP6(src, sid netip.Addr) []byte {
-	b := rtattr(nil, lwtunnelIP6ID, make([]byte, 8))
+// srv6EncapIP6 is the RTA_ENCAP payload that puts a packet in an IPv6 header to a SID. For a
+// path through the device of the SRv6 policies pol is the tunnel ID, which its program
+// reads (srv6_policy_bpf.go), and the SID may be missing.
+func srv6EncapIP6(src, sid netip.Addr, pol uint32) []byte {
+	if !sid.IsValid() {
+		sid = netip.IPv6Unspecified()
+	}
+	b := rtattr(nil, lwtunnelIP6ID, binary.BigEndian.AppendUint64(nil, uint64(pol)))
 	b = rtattr(b, lwtunnelIP6Dst, sid.AsSlice())
 	b = rtattr(b, lwtunnelIP6Src, src.AsSlice())
 	return rtattr(b, lwtunnelIP6HopLimit, []byte{64})
 }
 
 // srv6EncapAttrs appends the encapsulation attributes of a route or of one of its paths.
-func srv6EncapAttrs(b []byte, src, sid netip.Addr) []byte {
+func srv6EncapAttrs(b []byte, src, sid netip.Addr, pol uint32) []byte {
 	b = rtattr(b, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapIP6))
-	return rtattr(b, rtaEncap|nlaFNested, srv6EncapIP6(src, sid))
+	return rtattr(b, rtaEncap|nlaFNested, srv6EncapIP6(src, sid, pol))
 }
 
 // seg6Encap is the RTA_ENCAP payload of the kernel's own encapsulation with a segment

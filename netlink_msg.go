@@ -159,8 +159,8 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
 			}
 		}
-		if r.SID.IsValid() && r.SIDSrc.IsValid() { // srv6_msg.go
-			return srv6EncapAttrs(body, r.SIDSrc, r.SID)
+		if (r.SID.IsValid() || r.pol != 0) && r.SIDSrc.IsValid() { // srv6_msg.go
+			return srv6EncapAttrs(body, r.SIDSrc, r.SID, r.pol)
 		}
 		if len(r.Labels) > 0 {
 			body = rtattr(body, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
@@ -230,8 +230,8 @@ func multipathNHs(r *Route) []byte {
 			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))
 		}
-		if p.SID.IsValid() && r.SIDSrc.IsValid() { // srv6_msg.go
-			attrs = srv6EncapAttrs(attrs, r.SIDSrc, p.SID)
+		if (p.SID.IsValid() || p.pol != 0) && r.SIDSrc.IsValid() { // srv6_msg.go
+			attrs = srv6EncapAttrs(attrs, r.SIDSrc, p.SID, p.pol)
 		}
 		h := make([]byte, 8)
 		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(attrs)))
