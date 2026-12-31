@@ -9,6 +9,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ wg set wg77 listen-port 51820 private-key $dir/a peer $(wg pubkey < $dir/b) endp
 ip netns exec qpB wg set wg0 listen-port 51821 private-key $dir/b peer $(wg pubkey < $dir/a) endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0,::/0
 ip addr add 198.51.100.1/24 dev wg77; ip link set wg77 mtu 1420 up
 ip -n qpB addr add 198.51.100.2/24 dev wg0; ip -n qpB link set wg0 mtu 1420 up
-ip netns exec qpB iperf3 -s -D; sleep 0.5; ping -c1 -W5 198.51.100.2`)
+ip netns exec qpB iperf3 -s -D; ip netns exec qpB iperf3 -s -D -p 5202; sleep 0.5; ping -c1 -W5 198.51.100.2`)
 
 	text := `ip access-list extended MEDIA
  permit tcp any any eq 5201
@@ -112,7 +113,7 @@ interface wg77
 	did("best effort", "class-default", 50, "ping -c50 -i0.01 198.51.100.2")
 	did("EF in fragments", "VOICE", 150, "ping -c50 -i0.01 -s 3000 -Q 0xb8 198.51.100.2")
 	did("TCP, four flows", "MEDIA", 1000, "iperf3 -c 198.51.100.2 -t 3 -P 4 | grep SUM")
-	did("UDP", "VOICE", 300, "iperf3 -c 198.51.100.2 -p 5201 -u -b 4M -l 1000 -t 1 -S 0xb8 --cport 40000 | tail -3")
+	did("UDP", "VOICE", 300, "iperf3 -c 198.51.100.2 -p 5202 -u -b 4M -l 1000 -t 1 -S 0xb8 --cport 40000 | tail -3")
 	sh("wg set wg77 peer $(wg show wg77 peers) endpoint [2001:db8::2]:51821; ping -c1 -W5 198.51.100.2")
 	did("EF over IPv6", "VOICE", 50, "ping -c50 -i0.01 -Q 0xb8 198.51.100.2")
 
@@ -139,13 +140,12 @@ interface wg77
 			t.Errorf("%s: the queue's counter went from %d to %d", cl, was[cl].pkts, now[cl].pkts)
 		}
 	}
-	for i, cl := range v.Classes {
-		for _, old := range v0.Classes {
-			if old.Class == cl.Class && (cl.Packets < old.Packets || cl.Queue.ClassID != old.Queue.ClassID) {
-				t.Errorf("%s: classified %d then %d, class %s then %s", cl.Class, old.Packets, cl.Packets, old.Queue.ClassID, cl.Queue.ClassID)
-			}
+	for _, old := range v0.Classes { // two are called class-default: the numbers tell them apart
+		if !slices.ContainsFunc(v.Classes, func(cl qosClassView) bool {
+			return cl.Class == old.Class && cl.Queue.ClassID == old.Queue.ClassID && cl.Packets >= old.Packets
+		}) {
+			t.Errorf("%s %s, %d packets: lost its number or its counter", old.Class, old.Queue.ClassID, old.Packets)
 		}
-		_ = i
 	}
 	time.Sleep(1200 * time.Millisecond)
 	_, v = look()
