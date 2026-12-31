@@ -137,16 +137,18 @@ lost() { N a1 ping -q -c 300 -i 0.01 -W2 10.3.0.2 | tee /tmp/p | grep " 0% packe
 check "300 pings, none lost" lost
 
 section "a policy with the algorithm"
+# r3 has no policy: only the way there changes. A second SID is in a routing header
+asks() { local r=$1 t; N $r timeout 4 tcpdump -lnvi eth0 'ip6 dst net fc00::/16' > /tmp/asks 2>/dev/null & t=$!; sleep 1; N b1 ping -c3 -i0.2 -W1 10.3.0.2 >/dev/null; wait $t; cat /tmp/asks; grep -q "> 10.3.0.2: ICMP echo request" /tmp/asks; }
 conf r1 "route-map FAST permit 10" "match extcommunity BLUE" "set extcommunity color 10" "route-map FAST permit 20" "bgp extcommunity-list standard BLUE seq 5 permit rt 65000:4" \
   "segment-routing traffic-eng" "policy BLUE" "color 10 end-point ipv6 2001:db8:ffff::3" "srv6" "candidate-paths" "preference 100" "constraints" "segments" "algorithm 128" "dynamic" \
   "router bgp 65000" "address-family vpnv4" "neighbor 2001:db8:ffff::3 route-map FAST in" >/tmp/c 2>&1; cat /tmp/c
 wait_for 30 "blue's policy goes to r3's End SID of algorithm 128" has r1 "show segment-routing traffic-eng policy all" "SIDs: fc00:80:3:1::"
 G r1 "show segment-routing traffic-eng policy all"
-wait_for 20 "blue goes over r4 now, in the ordinary locator's VRF" over b1 10.3.0.2 r4
-refute "and not over r2" over b1 10.3.0.2 r2
+wait_for 20 "blue, which is in the ordinary locator, goes over r4 now" asks r4
+refute "and not over r2" asks r2
 check "both SIDs are on the wire" sh -c "ip netns exec r4 timeout 4 tcpdump -lnvi eth0 -c1 'ip6 dst fc00:80:3:1::' > /tmp/two 2>/dev/null & sleep 1; ip netns exec b1 ping -c3 -i0.2 -W1 10.3.0.2; wait; cat /tmp/two; grep -q 'fc00:80:3:1::.*RT6.*fc00:0:3:' /tmp/two"
 conf r1 "no segment-routing traffic-eng" >/dev/null
-wait_for 20 "without the policy: over r2 again" over b1 10.3.0.2 r2
+wait_for 20 "without the policy: over r2 again" asks r2
 
 section "the border holds for locators of an algorithm"
 S1=$(sid r1 End.DT46 "vrf red"); S3=$(sid r3 End.DT46 "vrf red"); S5=$(sid r5 End.DT46 "vrf red"); X4=$(sid r1 End.X)
