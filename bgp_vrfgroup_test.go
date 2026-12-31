@@ -188,7 +188,8 @@ func TestVRFGroupInheritsLikeTheDefaultInstance(t *testing.T) {
 		"send-community both", "local-role customer", "slow-peer detection", "graceful-restart-disable", "capability extended-nexthop", "route-server-client",
 		"disable-connected-check", "advertise-map RM exist-map RM", "next-hop-unchanged"} {
 		g := "  neighbor G peer-group\n  neighbor G remote-as 65010\n  neighbor G " + line + "\n  neighbor 10.1.0.2 peer-group G\n"
-		c, err := parseIOS("router-id 192.0.2.1\nvrf definition RED\nroute-map RM permit 10\nrouter bgp 65000\n bgp default ipv4-unicast\n" + g + " address-family ipv4 vrf RED\n" + g)
+		c, err := parseIOS("router-id 192.0.2.1\nvrf definition RED\nroute-map RM permit 10\nrouter bgp 65000\n bgp default ipv4-unicast\n" +
+			strings.ReplaceAll(g, "  neighbor", " neighbor") + " address-family ipv4 vrf RED\n" + g)
 		if err != nil {
 			t.Errorf("%s: %v", line, err)
 			continue
@@ -391,7 +392,7 @@ func TestVRFGroupFirewall(t *testing.T) {
 	a := &allowList{c: c, seen: map[string]bool{}}
 	a.bgp()
 	got := strings.Join(a.lines, "\n")
-	for _, want := range []string{"saddr 10.1.0.2 tcp dport 179", "saddr 10.1.0.2 udp dport { 3784, 3785, 4784 }", "saddr 10.2.0.0/24 tcp dport 179"} {
+	for _, want := range []string{"saddr 10.1.0.2/32 tcp dport 179", "saddr 10.1.0.2/32 udp dport { 3784, 3785, 4784 }", "saddr 10.2.0.0/24 tcp dport 179"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}

@@ -224,13 +224,13 @@ func (c *Config) checkVRFGroups(v *VRFConfig) error {
 		if !e.hasRemoteAS() {
 			return fmt.Errorf("%s needs remote-as, its own or that of a peer group of this VRF", where)
 		}
+		if err := bc.checkPeerRole(where, e); err != nil {
+			return err
+		}
 		if n.PeerGroup == "" {
 			continue // its own settings are checked, templates in templateProblem
 		}
 		if err := checkNeighbor(where, e); err != nil {
-			return err
-		}
-		if err := bc.checkPeerRole(where, e); err != nil {
 			return err
 		}
 		if err := validateShutdownMessage(e); err != nil {

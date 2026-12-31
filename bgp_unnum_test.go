@@ -97,6 +97,11 @@ func TestIOSUnnumberedSplitForm(t *testing.T) {
 	if len(c.BGP.Neighbors) != 0 || len(c.BGP.PeerGroups) != 1 {
 		t.Fatalf("%+v", c.BGP)
 	}
+	// and in a VRF
+	c = parseOK(t, "router-id 192.0.2.1\nvrf definition red\nrouter bgp 65001\n address-family ipv4 vrf red\n  neighbor eth1 remote-as external\n")
+	if b := c.VRFs[0].BGP; len(b.Neighbors) != 0 || len(b.PeerGroups) != 1 {
+		t.Fatalf("%+v", b)
+	}
 }
 
 func TestIOSUnnumberedErrors(t *testing.T) {
@@ -109,7 +114,6 @@ func TestIOSUnnumberedErrors(t *testing.T) {
 		" neighbor eth3 interface remote-as 65002\n":                                         "VRF red",
 		" neighbor eth1 interface peer-group NONE\n":                                         "not defined",
 		" address-family ipv4 vrf red\n  neighbor eth1 interface remote-as 65002\n":          "default VRF",
-		" address-family ipv4 vrf red\n  neighbor eth3 remote-as 65002\n":                    "neighbor IFNAME interface",
 	} {
 		if _, err := parseIOS(bgp + lines); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", lines, err, want)
