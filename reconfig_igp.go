@@ -143,7 +143,7 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 func ospf6Circuit(c OSPF6IfaceConf) string {
 	c.Cost, c.Priority, c.BFD, c.MTUIgnore, c.InstanceID = 0, nil, false, false, 0
 	c.RetransmitInterval, c.TransmitDelay, c.PrefixSuppression, c.Neighbors = 0, 0, nil, nil // the instance ID in effect is compared apart
-	c.FRRIface = FRRIface{}
+	c.FRRIface, c.FlexAlgoIface = FRRIface{}, FlexAlgoIface{}
 	return marshal(c)
 }
 

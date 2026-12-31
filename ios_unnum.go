@@ -61,7 +61,7 @@ func interfaceNeighborNode() *cliNode {
 // came first were taken for a peer group.
 func (b *iosB) interfaceNeighbor(name string) *NeighborConfig {
 	bg := b.c.BGP
-	if b.bgpVRF == "" && !slices.ContainsFunc(bg.Neighbors, func(n NeighborConfig) bool { return n.Address == name }) {
+	if !slices.ContainsFunc(bg.Neighbors, func(n NeighborConfig) bool { return n.Address == name }) {
 		n := NeighborConfig{}
 		if g := b.groups[name]; g != nil {
 			n = *g
@@ -75,8 +75,7 @@ func (b *iosB) interfaceNeighbor(name string) *NeighborConfig {
 	return n
 }
 
-// interfaceNeighborLines prints the lines that create the neighbor. In a VRF there are no
-// peer groups.
+// interfaceNeighborLines prints the lines that create the neighbor.
 func interfaceNeighborLines(n NeighborConfig) []string {
 	l := "neighbor " + n.Address + " interface"
 	if n.V6Only {

@@ -183,7 +183,7 @@ func renderOSPF6Options(w func(depth int, f string, a ...any), o *OSPF6Options) 
 	for _, n := range o.SRv6Locators { // srv6_ospf6.go
 		w(1, "segment-routing srv6 locator %s", n)
 	}
-	for _, l := range srIGPLines(o.SR) { // ios_sr.go
+	for _, l := range append(srIGPLines(o.SR), o.FlexAlgoIGP.lines(true)...) { // ios_sr.go, flexalgo_config.go
 		w(1, "%s", l)
 	}
 }

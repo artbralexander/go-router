@@ -1656,6 +1656,19 @@ with OSPFv2.
 
 See [segment-routing.md](segment-routing.md).
 
+## BGP prefix SID lab
+
+`bash lab/bgpsid/verify.sh [BACKEND...]` (`bash lab/test.sh interop:bgpsid`), in containers, for the
+backends `linux` and `ebpf-xdp`, and `bash lab/vpp/verify.sh bgpsid` for VPP. A bgprouter is the
+second of four routers in a row, the others are FRR; eBGP with labeled unicast is the only
+routing protocol, for IPv4 and IPv6, and one FRR router has another global block, so that
+bgprouter must swap one label for another. The lab checks that neighbors outside of the domain
+give and get no index, the labels and indexes that FRR receives, the labels on the wire in both
+directions, a ping without loss, the router's own SID, two prefixes with one index and the way
+back, a restart with graceful restart (labelled packets go on, the labels are the same),
+`reload live` without a lost ping, and that nothing stays when it is turned off. SKIP without MPLS in
+the kernel.
+
 ## Flexible algorithms lab
 
 The square of the segment routing lab in `lab/flexalgo/vm/test.sh`, with one algorithm that
@@ -1664,7 +1677,10 @@ minimises the delay and one that stays off a coloured link.
 - `bash lab/flexalgo/verify.sh` (`bash lab/test.sh interop:flexalgo`), in a container: with
   IS-IS between bgprouter and FRR, each electing the other's definition; with OSPFv2 between
   four bgprouters in two areas and an FRR border router that takes no part, and Wireshark's
-  dissector as the second reader of the LSAs (FRR and freeRtr have no definitions in OSPF).
+  dissector as the second reader of the LSAs (FRR and freeRtr have no definitions in OSPF); and
+  the same network with OSPFv3, for IPv6 and IPv4. `IGPS=ospf6` in the environment runs one
+  protocol only (`isis`, `ospf`, `ospf6`). `lab/ospf6sr` checks what freeRtr says about flexible
+  algorithms in OSPFv3 (only that it takes part).
 - `bash lab/flexalgo/run.sh` (`bash lab/test.sh vmkernel:flexalgo-vm`), in the VM: the same
   with labelled packets on the algorithms' paths, before and after changes and failures.
 
@@ -1702,7 +1718,7 @@ SIDs in the middle and FRR 10.2, each in a network namespace: IS-IS and L3VPN bo
 packets on the wire, MTU, ECMP, routing headers, micro-SIDs, multi-topology, a graceful restart with
 measured loss, the attempts to get into a VRF
 from outside, changes, a crash and a clean stop. Then `lab/srv6/flex.sh` (alone:
-`bash lab/srv6/vm.sh flex.sh`) has five bgprouters with
+`bash lab/srv6/vm.sh flex.sh`, and `flex.sh ospf` for OSPFv3 in two areas) has five bgprouters with
 [locators of a flexible algorithm](srv6.md#flexible-algorithms): which way the packets of each VRF
 take, two IS-IS levels, failures, and the border. `lab/srv6/evpn.sh` has
 [EVPN over SRv6](evpn-mpls.md#evpn-over-srv6) between three PEs: it counts broadcasts at every host of an
@@ -1824,6 +1840,12 @@ neighbor address in the default table and in two VRFs, IPv4 and IPv6, each with 
 key, first with FRR opening every session and then this router; wrong keys, another VRF's
 key and no key; live password changes in one VRF; a listen range; and two unnumbered links
 with one link-local address and two keys. `KEEP=1` leaves the containers up.
+
+`bash lab/vrfgroup/verify.sh` (about 4 minutes) checks [peer groups in
+VRFs](routing.md#peer-groups-in-a-vrf): FRR neighbors in two VRFs whose password, timers, BFD and filters
+per address family come only from a group of the same name in each VRF; live changes of the
+group's filters (no reset) and password; a listen range; the group's activation; saving and a
+restart; and the group's removal.
 
 `bash lab/bgp-keys/ao-vm.sh` (run inside the private daemon) boots a kernel with
 TCP-AO under QEMU and runs the socket tests with TCP-AO and MD5 on it. The same tests with
@@ -2132,9 +2154,13 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | `... has no effect on a traffic engineering tunnel` (`proto=te`) | An access group, service policy or `tcp adjust-mss` on `TunnelN`: no packet passes that device. Configure it on the physical interfaces. |
 | Segment routing is configured and `show segment-routing mpls state` says `WAITING` | Something holds labels of the global or local block; the command and the log (`proto=sr`) name it. Choose another `global-block`, set `mpls label range` outside it, or restart the router: segment routing takes its block first at boot. |
 | A prefix has no SID although its router is configured for one | `show isis segment-routing`, `show ip ospf segment-routing` or `show ipv6 ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| A labeled unicast route has a dynamic label although it should have one of the global block | `show ip bgp PREFIX`. No `sr-label index`: the neighbor sent none, or it is outside of the domain (`show ip bgp neighbors X`: `Prefix SIDs of this neighbor are ignored`; eBGP needs `neighbor X prefix-sid`). `Label index not used`: the reason follows. `segment-routing mpls` is needed globally and in BGP's address family ([segment-routing.md](segment-routing.md#bgp-prefix-sids)) |
+| `prefix SID not used, the prefix gets a dynamic label` (`proto=bgp`) | `reason` says what: the index is outside of the global block, another BGP prefix has it too, or many have (all of them then have dynamic labels), or an IGP uses it. Traffic goes on. Correct the index at the router that originates the prefix; the label then returns by itself. The same conflict is logged once an hour at most |
+| `prefix SIDs from a neighbor outside of the segment routing domain are ignored` | An eBGP neighbor sends label indexes. Expected at the border of the network; inside of it, add `neighbor X prefix-sid` in the address family |
 | OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
-| `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
+| `show isis flex-algo`, `show ip ospf flex-algo` or `show ipv6 ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
+| In OSPFv3 an external prefix has no path in a flexible algorithm, but its router is in `show ipv6 ospf topology flex-algo N` | It has a forwarding address (`show ipv6 ospf database detail`, always so from an NSSA) that is on a LAN. Give the AS boundary router a loopback in the area. With `prefix-metric` and a router in another area, every border router on the way needs `flex-algo N`. See [segment-routing.md](segment-routing.md#flexible-algorithms-in-ospfv3) |
 | A route with a colour does not take its policy | `show segment-routing traffic-eng policy`: down with a reason, or no policy with this colour **and** the route's next hop as end point (`show ip bgp PREFIX`: `Color:N` and the next hop; `next-hop-self` on the way changes it). IPv6 without a VPN label does not take a policy with an IPv4 end point |
 | A policy is up and its traffic is lost | A label behind the first one is wrong or gone: only the first segment is checked. Compare the list with `show segment-routing mpls connected-prefix-sid-map ipv4`; adjacency SIDs given as labels change with a restart, name the link with `mpls adjacency` |
 | A policy from BGP is in `show bgp ipv4 sr-policy` and not in use | `For this router: no`: the controller must send a route target `ROUTER-ID:0`, or `NO_ADVERTISE` and no route target. With `yes`, the policy's candidate path has a reason |
@@ -2146,7 +2172,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | VPN routes over SRv6 are missing in the VRF's table | `show segment-routing srv6 manager` says whether packets can be encapsulated and lists problems; the log line `their SID cannot be reached` has the reason: no route but a default one, or a route that leaves the SR domain (`segment-routing srv6` is missing on a core interface). See [srv6.md](srv6.md#when-a-vpn-route-is-not-installed) |
 | A policy over SRv6 is up, but unicast routes with its colour take the ordinary path, or it has no binding SID | `show segment-routing traffic-eng policy` says that the last segment does not decapsulate. Unicast packets and those to a binding SID need a list that ends in an End.DT4, DT6, DT46 or an End with USD; End SIDs of Linux routers have none. VPN routes need nothing of the kind. See [segment-routing.md](segment-routing.md#policies-over-srv6) |
 | Traffic in a policy over SRv6 is lost on the way | `Packets` and `dropped` of the policy count what this router sent. Each router of the list must have its SID (`show segment-routing srv6 sid` counts there) and take packets from the domain on the interface they arrive on; a Linux router also needs `rp_filter` 0 on the VRF device. A list with `no topology-check` stays up when a SID behind the first one is gone |
-| A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
+| A locator with `algorithm N` has no route on other routers, or a VRF with it is cut off | `show segment-routing srv6 manager` on its router says whether the locator is announced; `show isis rib flex-algo N` (`show ipv6 ospf rib flex-algo N`) elsewhere shows it and why it has no route, `show isis topology flex-algo N` who is reached. Every router on the way needs `flex-algo N` and `segment-routing srv6`; there is no fallback to the shortest path. See [srv6.md](srv6.md#flexible-algorithms) |
 | An EVPN instance over SRv6 is up, but a PE is missing or gets no frames | `show l2vpn evpn evi N detail`: no PE at all means that `encapsulation-type srv6` is missing for the neighbor in `address-family l2vpn evpn`, or the route targets differ; a reason beside the PE is about the way to its SID. If only large frames are lost, the core MTU is below 1554. Spanning tree and CDP frames never cross. See [evpn-mpls.md](evpn-mpls.md#evpn-over-srv6) |
 | Traffic to a SID is lost at one router | `nft list table inet bgprouter_srv6` counts what the border drops: `from-outside` rises when the packets arrive on an interface without `segment-routing srv6` |
 | MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
@@ -2878,6 +2904,8 @@ its users, for `timers` or `password`), so change session templates in a mainten
 
 | Symptom | Check | Action |
 |---|---|---|
+| Log: `bgp peer group or template without effect`, `neighbor X names peer-group G, which is not defined in this VRF` | `show bgp vrf NAME peer-group` | Define the group inside the VRF: `neighbor G peer-group` in `address-family ipv4\|ipv6 vrf NAME`. The default instance's group of that name does not count. |
+| `neighbor X needs remote-as, its own or that of a peer group of this VRF` | the neighbor's and the group's `remote-as` | The group is missing in the VRF, was just removed, or has no `remote-as`. |
 | The configuration is refused: `a peer-group member cannot inherit templates` | the neighbor's lines | Use one or the other, as on IOS. |
 | `inheritance loop through T`, or `more than 7 levels of inheritance` | `show ip bgp template ...` | Flatten the chain. |
 | `X is not a session setting` / `not a policy setting` | the template kind | Session commands go in `peer-session`, policy commands in `peer-policy`. |

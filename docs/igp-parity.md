@@ -116,6 +116,7 @@ have unit tests only.
 | Interface activation | `ipv6 ospf6 area A` | `ipv6 ospf N area A` | yes |
 | Instance ID | `ipv6 ospf6 instance-id` | `ipv6 ospf N area A instance I` | yes |
 | Segment routing (MPLS, RFC 8666), extended LSAs (RFC 8362) | - | [`segment-routing mpls`](segment-routing.md#ospfv3), `extended-lsa only` | more than FRR |
+| Flexible algorithms (RFC 9350), for MPLS and SRv6 | - | [`flex-algo N`, `affinity-map`](segment-routing.md#flexible-algorithms-in-ospfv3) | more than FRR |
 | Address families (RFC 5838), OSPFv3 for IPv4 | - | `router ospfv3 N`, `address-family ipv4\|ipv6 unicast [vrf NAME]` | more than FRR; [configuration](configuration.md#ospfv3-address-families) |
 | Network types | broadcast, point-to-point, point-to-multipoint | broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | yes (NBMA is more than FRR) |
 | Configured neighbors | `ipv6 ospf6 neighbor X` | `ipv6 ospf neighbor X [priority\|poll-interval\|cost]` | yes |

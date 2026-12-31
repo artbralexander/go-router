@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -204,7 +205,7 @@ func (o *OSPF6) lsaText(l *lsa6) (out []string) {
 		t, id, adv, ps := decodeIntraPfx6LSA(b)
 		p("Referenced LSA Type: 0x%04x, Link State ID: %d, Advertising Router: %s", t, id, u32ToAddr(adv))
 		pfxs(ps)
-	case lsa6RI:
+	case lsa6RI, lsa6RIAS:
 		out = append(out, ospfRIText(b)...)
 	case lsa6Locator, lsa6LocatorAS:
 		out = append(out, ospf6LocatorText(b)...)
@@ -246,6 +247,18 @@ func ospfRIText(b []byte) (out []string) {
 	if i.Algos != nil {
 		p("Algorithms: %s", strings.Trim(fmt.Sprint(i.Algos), "[]"))
 	}
+	for _, d := range i.Defs {
+		s := d.status("", "", nil)
+		p("Flex-Algo Definition: %d, Priority: %d, Metric Type: %s%s", d.Algo, d.Priority, s.MetricType, map[bool]string{true: ", Prefix Metric"}[d.PrefixMetric])
+		for _, r := range []struct {
+			name string
+			l    []string
+		}{{"Exclude-any", s.ExcludeAny}, {"Include-any", s.IncludeAny}, {"Include-all", s.IncludeAll}, {"Exclude SRLG", strings.Fields(strings.Trim(fmt.Sprint(s.ExcludeSRLG), "[]"))}, {"Unknown", strings.Fields(s.Unsupported)}} {
+			if len(r.l) > 0 {
+				p("  %s: %s", r.name, strings.Join(r.l, map[bool]string{true: " ", false: ", "}[r.name == "Unknown"]))
+			}
+		}
+	}
 	if i.SRv6 {
 		p("SRv6: supported")
 	}
@@ -270,6 +283,23 @@ func (o *OSPF6) extendedText(l *lsa6) (out []string) {
 					p("Adjacency SID: label %d, Local Interface ID: %d, Neighbor Router ID: %s", s.Label, k.IfaceID, u32ToAddr(k.NbrRouterID))
 				}
 			}
+			if subs, _ := flexChoose(k.ASLA); len(subs) > 0 { // flexalgo_ospf6.go
+				a := ospf6AttrTypes.decode(subs)
+				var l []string
+				if len(a.Group) > 0 {
+					l = append(l, "Affinity bits: "+strings.Trim(fmt.Sprint(a.Group.bits()), "[]"))
+				}
+				if a.HasTE {
+					l = append(l, fmt.Sprintf("TE Metric: %d", a.TE))
+				}
+				if a.HasDelay {
+					l = append(l, fmt.Sprintf("Min Delay: %d", a.Delay))
+				}
+				if len(a.SRLG) > 0 {
+					l = append(l, "SRLG: "+strings.Trim(fmt.Sprint(a.SRLG), "[]"))
+				}
+				p("Flex-Algo link attributes: %s, Local Interface ID: %d, Neighbor Router ID: %s", strings.Join(l, ", "), k.IfaceID, u32ToAddr(k.NbrRouterID))
+			}
 			for _, s := range k.SRv6 {
 				p("SRv6 adjacency SID: %s %s, Local Interface ID: %d, Neighbor Router ID: %s", s.SID, s.Name, k.IfaceID, s.Neighbor)
 			}
@@ -280,6 +310,15 @@ func (o *OSPF6) extendedText(l *lsa6) (out []string) {
 				if sid, is := decodeOSPF6PrefixSID(s.v); ok && is && s.t == e6SubPrefixSID {
 					sid.Node = e.Opts&ospf6PfxN != 0
 					p("Prefix SID: %s, Index: %d, Algorithm: %d, Flags: %s", x, sid.Index, sid.Algo, orDash(srFlagText(sid)))
+				}
+				if m, is := decodeOSPFPrefixMetric(s.v); ok && is && s.t == ospf6SubFAPM {
+					p("Flex-Algo Prefix Metric: %s, Algorithm: %d, Metric: %d%s", x, m.Algo, m.Metric, map[bool]string{true: ", Metric Type: 2"}[m.E2])
+				}
+			}
+		case e6InterRtr:
+			if rid, ms, ok := decodeE6ASBR(t.v); ok {
+				for _, a := range slices.Sorted(maps.Keys(ms)) {
+					p("Flex-Algo ASBR Metric: %s, Algorithm: %d, Metric: %d", u32ToAddr(rid), a, ms[a])
 				}
 			}
 		case e6PrefixRange:

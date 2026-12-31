@@ -285,7 +285,7 @@ func ospfv3ShowNode() *cliNode {
 			return show(func(c *cliCtx, i OSPFv3Instance, a []string) { c.ospfv3Neighbors(i, strings.Join(a, ""), detail) })
 		}
 		detail := func() *cliNode { return kw("detail", "Detail of the neighbors").do(nbr(true)) }
-		return append(ospfv3MoreShow(show), // cli_ospf6opts.go
+		return append(append(ospfv3MoreShow(show), ospfv3FlexNodes(show)...), // cli_ospf6opts.go, cli_flexalgo.go
 			frrShowNode(func(a []string) (url.Values, []string) { // igp_frr_show.go
 				v, rest := q(a)
 				v.Set("protocol", "ospf6")

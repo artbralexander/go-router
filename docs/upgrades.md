@@ -807,6 +807,22 @@ differently:
 An interface called `srv6` cannot be configured while `segment-routing srv6` is on. A device `srv6pol`
 that is not the router's keeps [policies over SRv6](segment-routing.md#policies-over-srv6) down, with the reason in the show command.
 
+### BGP prefix SIDs with labels
+
+**Changed after 0.9.0.** No configuration changes. [BGP prefix SIDs](segment-routing.md#bgp-prefix-sids)
+for MPLS (RFC 8669) are used only with the new `segment-routing mpls` in a BGP address family. But
+the label index in the Prefix-SID attribute, which was passed on unread, now follows the RFC also
+without it:
+
+- Labeled unicast routes from and to **eBGP** neighbors lose the attribute, unless the
+  neighbor has `neighbor X prefix-sid`. Add it where this router stands between routers that use
+  the index. iBGP neighbors, a route reflector's clients among them, get it as before.
+- An IPv4 or IPv6 unicast route without a label loses a label index and an Originator SRGB. Other
+  parts of the attribute stay.
+
+An older release refuses a configuration with `segment-routing mpls` under BGP, `neighbor X
+prefix-sid` or `set label-index`: remove them before going back.
+
 ### Multicast: learned RPs, asserts and prunes
 
 **Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
@@ -927,3 +943,26 @@ An ordinary neighbor of an anchor no longer gets the site routes.
 needs. It did so for OSPF only on interfaces with an `ip ospf N area` line. Interfaces that a `network` statement
 selects are included now, so an adjacency that the firewall kept down can come up after the upgrade. Use
 `passive-interface` where you do not want one.
+
+### Peer groups in VRFs
+
+**New in 0.10.0.** Earlier releases accepted `neighbor ADDRESS peer-group NAME` under `address-family
+ipv4|ipv6 vrf NAME`, ignored it, and lost the line when they saved. They refused the lines that define a
+group there, so an old configuration names at most a group that its VRF does not have.
+
+Such a configuration loads, and the neighbor runs on its own settings, as before, also when the default
+instance has a group of that name: groups [belong to a VRF](routing.md#peer-groups-in-a-vrf). Now the line stays
+in the configuration, and the log says once per start or change `bgp peer group or template without
+effect` with the neighbor and the group. **As soon as you define the group in the VRF, those
+neighbors inherit from it**: a password, a filter or a timer they did without until then. Look for the
+warning first, and remove memberships that you do not want.
+
+Also changed for neighbors in a VRF:
+
+- A setting typed in one address family of the VRF that the neighbor also has in the other one (`password`,
+  `timers`, `description`, ...) replaces it in both. Before, the value in the block read last won, and a change
+  in the other one had no effect.
+- `inherit peer-session` and `inherit peer-policy` work there. In JSON, `inherit_peer_session` and
+  `inherit_peer_policy` of a neighbor in a VRF were accepted and ignored; now they apply if the template exists
+  and fits, and are named in the same warning if not.
+- Under `input-policy drop`, the BFD rules of a neighbor in a VRF no longer follow a peer group of the default instance.

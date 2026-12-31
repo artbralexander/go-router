@@ -46,6 +46,7 @@ type SR struct {
 	clients   map[string]func() // an IGP's "the parameters changed"
 	adjs      map[srAdjKey]*srAdjLabel
 	lfib      map[uint32]lfibEntry // as ordered
+	bgp       map[uint32]lfibEntry // what BGP wants in the global block (bgp_prefixsid.go)
 	failed    map[uint32]string    // labels the kernel refused, and why
 	warned    map[string]bool      // conflicts already logged
 	swept     bool
@@ -62,6 +63,10 @@ type SR struct {
 	has6     atomic.Bool                           // there are some
 	first6   atomic.Pointer[map[netip.Addr]string] // their segments, and why packets cannot get there
 	routes   <-chan struct{}                       // changes of the RIB
+
+	bgpTell  chan struct{} // signalled when BGP must look at its prefix SIDs again
+	bgpOn    atomic.Bool   // it is configured to have some
+	bgpWaits func() bool   // it is restarting: its routes are not complete yet
 }
 
 type srStrays struct {
@@ -83,7 +88,7 @@ type srAdjLabel struct {
 }
 
 func newSR(labels *labelSpace, mrib *MainRIB, dp mplsDataplane) *SR {
-	s := &SR{labels: labels, mrib: mrib, dp: dp, log: slog.With("proto", "sr"), kicked: make(chan struct{}, 1),
+	s := &SR{labels: labels, mrib: mrib, dp: dp, log: slog.With("proto", "sr"), kicked: make(chan struct{}, 1), bgpTell: make(chan struct{}, 1),
 		views: map[string]*srView{}, clients: map[string]func(){}, adjs: map[srAdjKey]*srAdjLabel{},
 		lfib: map[uint32]lfibEntry{}, failed: map[uint32]string{}, warned: map[string]bool{},
 		lo: lateLoopback(), stray: mplsKernelLabels,
@@ -368,6 +373,8 @@ func (s *SR) Run(ctx context.Context) error {
 	defer tick.Stop()
 	var told *srResult
 	var toldParams *srParams
+	var judged *srResult // what BGP has been told of, with judgedBy
+	var judgedBy *srParams
 	known := map[string]bool{} // the clients that have seen toldParams
 	on := false
 	var prefer [2]bool
@@ -401,11 +408,13 @@ func (s *SR) Run(ctx context.Context) error {
 			}
 		}
 		active := ps != nil && len(s.views) > 0 && !s.noPush.Load()
-		table, steer := s.runPolicies(res.repaired(dead), v6) // srte.go
+		table, steer := s.runPolicies(s.withBGP(res, res.repaired(dead)), v6) // srte.go, bgp_prefixsid.go
 		want6 := s.pol.v6
 		free := s.pol.free
 		s.pol.free = nil
 		s.mu.Unlock()
+		s.tellBGP(ps, judgedBy, res, judged)
+		judged, judgedBy = res, ps
 		s.srv6.Load().setPolicies(want6)
 		s.syncLFIB(table)
 		s.freeBindings(free)
@@ -461,7 +470,7 @@ func (s *SR) finish() {
 	if grExiting.Load() {
 		if ps := s.params.Load(); ps != nil {
 			for l, e := range s.lfib {
-				if l >= ps.Global.Lo && l <= ps.Global.Hi && slices.ContainsFunc(slices.Collect(maps.Keys(s.views)), func(name string) bool {
+				if e.Proto == "bgp" && grKeepsProto("bgp") || l >= ps.Global.Lo && l <= ps.Global.Hi && slices.ContainsFunc(slices.Collect(maps.Keys(s.views)), func(name string) bool {
 					v := s.views[name]
 					return grKeepsProto(name) && (v.Prefixes[e.FEC] != nil || e.Algo != 0 && v.Flex[e.Algo][e.FEC] != nil)
 				}) {
@@ -498,6 +507,7 @@ func (s *SR) shut() {
 	s.mu.Lock()
 	tell := slices.Collect(maps.Values(s.clients))
 	s.mu.Unlock()
+	s.tellBGP(nil, nil, nil, nil)
 	for _, f := range tell {
 		f()
 	}
@@ -531,7 +541,7 @@ func (s *SR) sweep() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		ps := s.params.Load()
-		if s.swept || ps == nil || s.stray == nil || len(s.clients) == 0 || time.Since(s.started) < 5*time.Second {
+		if s.swept || ps == nil || s.stray == nil || len(s.clients) == 0 && !s.bgpOn.Load() || time.Since(s.started) < 5*time.Second || !s.bgpSettled(time.Since(s.started)) {
 			return nil
 		}
 		for n := range s.clients {

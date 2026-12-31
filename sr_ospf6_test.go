@@ -116,8 +116,13 @@ func TestOSPF6SIDBytes(t *testing.T) {
 }
 
 func ext6Seeds() (out [][]byte) {
-	s := e6Subs{link: func(router6Link) []byte { return ospf6AdjSID(srAdjSID{Label: 15001}) },
-		pfx: func(netip.Prefix) (uint8, []byte) { return ospf6PfxN, ospf6PrefixSID(srPrefixSID{Index: 7}) }}
+	s := e6Subs{link: func(router6Link) []byte {
+		return append(ospf6AdjSID(srAdjSID{Label: 15001}), ospf6ASLA(flexAttr{Group: flexGroup{1, 2}, SRLG: []uint32{7}, TE: 5, HasTE: true, Delay: 9, HasDelay: true})...)
+	},
+		rtr: func(uint32) []byte { return ospf6ASBRMetric(128, 9) },
+		pfx: func(netip.Prefix) (uint8, []byte) {
+			return ospf6PfxN, slices.Concat(ospf6PrefixSID(srPrefixSID{Index: 7}), ospf6PrefixSID(srPrefixSID{Index: 8, Algo: 128}), ospf6PrefixMetric(ospfFAPM{Algo: 128, Metric: 3}))
+		}}
 	add := func(t uint16, b []byte, more ...byte) {
 		b, _ = extendLSA6(t, b, false, false, s)
 		out = append(out, append(b, more...))
@@ -125,6 +130,7 @@ func ext6Seeds() (out [][]byte) {
 	p := pfx("2001:db8:1::/64")
 	add(lsa6Router, encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}}))
 	add(lsa6InterPfx, encodeInterPfx6LSA(1, p))
+	add(lsa6InterRtr, encodeInterRtr6LSA(0x13, 1, 5))
 	add(lsa6External, tagExternal6(encodeExternal6LSA(p, 1, true, ip("2001:db8::1")), 5))
 	add(lsa6IntraPfx, encodeIntraPfx6LSA(lsa6Router, 0, 1, []pfx6{{Prefix: p}}), ospf6Range(srMapping{Prefix: p, Range: 9})...)
 	return out
@@ -136,11 +142,19 @@ func parseExtended6(b []byte) {
 			o := &OSPF6{cfg: &OSPF6Config{v4: v4}, v4: v4, rid: 1, log: discardLogger()}
 			o.cfg.ExtendedOnly = true
 			k := lsa6Key{Type: t, Adv: 2}
-			ri := lsa6Key{Type: lsa6RI, Adv: 2}
-			o.lsdb = map[lsa6Key]*lsa6{k: buildLSA6(k, 1, b), ri: buildLSA6(ri, 1, b)}
+			ri, as := lsa6Key{Type: lsa6RI, Adv: 2}, lsa6Key{Type: lsa6RIAS, Adv: 2}
+			o.lsdb = map[lsa6Key]*lsa6{k: buildLSA6(k, 1, b), ri: buildLSA6(ri, 1, b), as: buildLSA6(as, 1, b)}
 			o.view()
-			o.srReadLSDB()
-			o.lsaText(o.lsdb[k])
+			for _, ls := range o.srReadLSDB().links {
+				for _, l := range ls {
+					subs, _ := flexChoose(l.ASLA)
+					ospf6AttrTypes.decode(subs)
+				}
+			}
+			o.flexReadBase()
+			for _, l := range o.lsdb {
+				o.lsaText(l)
+			}
 			extendLSA6(lsa6BaseType(t), b, v4, false, e6Subs{})
 		}
 	}

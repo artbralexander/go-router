@@ -69,6 +69,7 @@ type iosB struct {
 	groups    map[string]*NeighborConfig // BGP peer groups
 	tmpl      iosTmpl                    // BGP peer templates (bgp_template.go)
 	listenLim int                        // bgp listen limit
+	vrfLimits map[vrfLimitKey]int        // the same in the VRFs (bgp_vrfgroup.go)
 	vrfAF     string                     // current "address-family" of a "vrf definition" (mvpn_config.go)
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
@@ -388,16 +389,17 @@ func (b *iosB) neighbor(addr string) *NeighborConfig {
 	if t := b.tmplNeighbor(addr); t != nil { // template mode (bgp_template.go)
 		return t
 	}
-	// a name is an interface neighbor (bgp_unnum.go) if there is one, else a peer group;
-	// a VRF has no groups, so there it can only be the former
+	// a name is an interface neighbor (bgp_unnum.go) if there is one, else a peer group:
+	// one of the VRF in its address families (bgp_vrfgroup.go)
 	isIface := func(n NeighborConfig) bool { return n.Interface && n.Address == addr }
-	if _, err := netip.ParseAddr(addr); err != nil && b.bgpVRF == "" && !slices.ContainsFunc(b.c.BGP.Neighbors, isIface) {
+	if _, err := netip.ParseAddr(addr); err != nil && !slices.ContainsFunc(b.c.BGP.Neighbors, isIface) {
 		if b.groups == nil {
 			b.groups = map[string]*NeighborConfig{}
 		}
 		if b.groups[addr] == nil {
 			b.groups[addr] = &NeighborConfig{}
 		}
+		b.inVRFBlock(b.groups[addr])
 		return b.groups[addr]
 	}
 	bg := b.c.BGP
@@ -411,11 +413,9 @@ func (b *iosB) neighbor(addr string) *NeighborConfig {
 		bg.Neighbors = append(bg.Neighbors, NeighborConfig{Address: addr})
 		n = &bg.Neighbors[len(bg.Neighbors)-1]
 	}
-	if b.bgpVRF != "" && !hasFamily(n.Deactivated, b.bgpAF) {
-		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is
-		// configured, unless "no neighbor X activate" says otherwise (bgp_af.go)
-		n.Families = appendUnique(n.Families, b.bgpAF)
-	}
+	// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is
+	// configured, unless "no neighbor X activate" says otherwise (bgp_af.go)
+	b.inVRFBlock(n)
 	return n
 }
 
@@ -1275,12 +1275,12 @@ func buildIOSGrammar() map[string]*cliNode {
 		if no {
 			// an explicit deactivation: it overrides the peer group and the IPv4 default
 			n := b.neighbor(t[1])
-			n.Families = withoutFamily(n.Families, fam)
+			n.Families, n.InheritedFamilies = withoutFamily(n.Families, fam), withoutFamily(n.InheritedFamilies, fam)
 			n.Deactivated = appendUnique(n.Deactivated, fam)
 			return nil
 		}
 		n := b.neighbor(t[1])
-		n.Deactivated = withoutFamily(n.Deactivated, fam)
+		n.Deactivated, n.InheritedFamilies = withoutFamily(n.Deactivated, fam), withoutFamily(n.InheritedFamilies, fam)
 		n.Families = appendUnique(n.Families, fam)
 		return nil
 	}
@@ -1517,7 +1517,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
 	g[modeBGPVRF] = kw("", "",
 		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, append(neighborCmds(), afNeighbor...)...),
-			interfaceNameParam("Interface of an unnumbered neighbor", append(append(neighborCmds(), afNeighbor...), interfaceNeighborNode())...))...),
+			neighborNameParam(groupOrIface, append(append(neighborCmds(), afNeighbor...), interfaceNeighborNode())...))...),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			kw("connected", "Connected routes").set(func(b *iosB, _ []string) error {
 				b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, "connected")
@@ -1984,6 +1984,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	bgpAFOptionsGrammar(g)   // bgp_afopts.go
 	addSRv6Grammar(g)        // segment-routing srv6 (srv6_config.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
+	addVRFGroupGrammar(g)    // bgp listen in a VRF (bgp_vrfgroup.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addRIPGrammar(g)         // router rip, ipv6 router rip (ios_rip.go)
 	addEIGRPGrammar(g)       // router eigrp (ios_eigrp.go)
@@ -2287,7 +2288,8 @@ func (b *iosB) inVRFBGP(f func() error) error {
 		v.BGP = &VRFBGPConfig{}
 	}
 	vb, save := v.BGP, b.c.BGP
-	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
+	done := b.vrfGroups(vb) // bgp_vrfgroup.go
+	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors, ListenRanges: vb.ListenRanges,
 		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance,
 		AFOptions: vb.AFOptions, Backdoor: vb.Backdoor}
 	err := f()
@@ -2296,6 +2298,8 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
 	vb.Distance = t.Distance
 	vb.AFOptions, vb.Backdoor = t.AFOptions, t.Backdoor // bgp_afopts.go
+	vb.ListenRanges = t.ListenRanges
+	done()
 	b.c.BGP = save
 	return err
 }
@@ -2320,6 +2324,7 @@ func (b *iosB) finish() error {
 			c.BGP.ListenRanges[i].Limit = b.listenLim
 		}
 		b.finishTemplates() // bgp_template.go
+		b.finishVRFGroups() // bgp_vrfgroup.go
 	}
 	b.settleSTP() // ios_stp.go
 	if c.L2 != nil {
@@ -2758,6 +2763,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				for _, l := range i.OSPF6IfaceOpts.lines() { // ospf6_ifopts.go
 					add(i.Name, "ipv6 ospf "+l)
+				}
+				for _, l := range i.FlexAlgoIface.lines("ipv6 ospf") { // flexalgo_config.go
+					add(i.Name, l)
 				}
 				if a := i.Auth; a != nil && a.KeyChain != "" {
 					add(i.Name, "ipv6 ospf authentication key-chain "+a.KeyChain)
@@ -3592,25 +3600,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 			continue
 		}
 		for _, fam := range []string{"ipv4", "ipv6"} {
-			var lines []string
+			lines := vrfGroupLines(vb, fam) // bgp_vrfgroup.go
 			for _, n := range vb.Neighbors {
-				active := hasFamily(vrfFamilies(n), fam)
-				if !active && !hasFamily(n.Deactivated, fam) {
-					continue
-				}
-				if n.Interface {
-					lines = append(lines, interfaceNeighborLines(n)...)
-				} else {
-					lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
-				}
-				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
-				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)           // bgp_afpolicy.go
-				lines = append(lines, renderNeighborAFOptions(n.Address, n.AFOptions[fam])...) // bgp_afopts.go
-				if active {
-					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
-				} else {
-					lines = append(lines, fmt.Sprintf("no neighbor %s activate", n.Address)) // bgp_af.go
-				}
+				lines = append(lines, vrfNeighborLines(n, fam)...)
 			}
 			for _, nw := range vb.Networks {
 				p := netip.MustParsePrefix(nw)

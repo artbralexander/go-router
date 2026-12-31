@@ -252,6 +252,9 @@ func (o *OSPF6) grExit(reason string) {
 			o.flush(k)
 		}
 	}
+	if o.cfg.ExtendedOnly && o.flexOn() != nil {
+		o.spf() // the LSAs that replace those from before the restart have the algorithms' SIDs in them
+	}
 	o.originateAll()
 	o.spfDirty = false
 	o.spf()

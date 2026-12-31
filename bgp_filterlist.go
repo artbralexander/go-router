@@ -51,6 +51,11 @@ func (c *Config) validateFilterLists(p *routePolicy) error {
 				return err
 			}
 		}
+		for _, name := range sortedKeys(v.BGP.PeerGroups) {
+			if err := check("vrf "+v.Name+" peer-group "+name, v.BGP.PeerGroups[name]); err != nil {
+				return err
+			}
+		}
 	}
 	if c.BGP == nil {
 		return nil
@@ -167,9 +172,10 @@ func bgpPolicyShowFilters(fam string) []*cliNode {
 		f("route-map", "Display routes matching the route-map (with its set actions applied)", "route_map"),
 	}
 	if fam == "ipv4-unicast" {
-		out = append(out, rpkiShowNode())        // bgp_rpki_multi.go
-		out = append(out, bgpLeaksShowNode())    // aspa.go
-		out = append(out, bgpTemplateShowNode()) // bgp_template.go
+		out = append(out, rpkiShowNode())         // bgp_rpki_multi.go
+		out = append(out, bgpLeaksShowNode())     // aspa.go
+		out = append(out, bgpTemplateShowNode())  // bgp_template.go
+		out = append(out, bgpPeerGroupShowNode()) // bgp_vrfgroup.go
 	}
 	return out
 }

@@ -21,7 +21,7 @@ package main
 // its policy template (and what that inherits), then from its session template chain.
 // Precedence, as on IOS: the neighbor's own lines, then the template it names directly, then
 // the inherited templates (for policy templates, a higher sequence number wins over a lower
-// one). A neighbor cannot be both in a peer group and inherit templates (IOS refuses it).
+// one). The templates also serve the neighbors of VRFs (vrfGroupsInto). A neighbor cannot be both in a peer group and inherit templates (IOS refuses it).
 
 import (
 	"fmt"
@@ -428,7 +428,7 @@ func addBGPTemplateGrammar(g map[string]*cliNode) {
 		}
 		return kw("inherit", "Inherit a template", ch...)
 	}
-	for mode, policyOnly := range map[string]bool{modeBGP: false, modeBGPAF: true} {
+	for mode, policyOnly := range map[string]bool{modeBGP: false, modeBGPAF: true, modeBGPVRF: false} {
 		for _, p := range childNamed(g[mode], "neighbor").children {
 			if p.word == "A.B.C.D" || p.word == "X:X::X" {
 				p.children = append(p.children, inherit(policyOnly))

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/netip"
-	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -942,19 +941,16 @@ func needBFD(c *Config) bool {
 		return true
 	}
 	if c.BGP != nil {
-		for _, n := range c.BGP.Neighbors {
-			if c.BGP.effective(n).BFD { // also from its peer group
-				return true
+		for _, bg := range append(c.vrfInstances(), c.BGP) {
+			for _, n := range bg.Neighbors {
+				if bg.effective(n).BFD { // also from its peer group
+					return true
+				}
 			}
-		}
-		for _, lr := range c.BGP.ListenRanges { // neighbors that will be created on demand
-			if c.BGP.effective(NeighborConfig{PeerGroup: lr.PeerGroup}).BFD {
-				return true
-			}
-		}
-		for _, v := range c.VRFs {
-			if v.BGP != nil && slices.ContainsFunc(v.BGP.Neighbors, func(n NeighborConfig) bool { return n.BFD }) {
-				return true
+			for _, lr := range bg.ListenRanges { // neighbors that will be created on demand
+				if bg.effective(NeighborConfig{PeerGroup: lr.PeerGroup}).BFD {
+					return true
+				}
 			}
 		}
 	}

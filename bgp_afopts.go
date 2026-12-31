@@ -48,6 +48,8 @@ type BGPAFOptions struct {
 	ImportVPNv6  bool   `json:"import_vpnv6,omitempty"`
 	Domain       string `json:"domain_identifier,omitempty"`
 	DomainRemote string `json:"domain_identifier_remote,omitempty"` // of l2vpn evpn
+	// of ipv4 and ipv6 of the default instance: labels by prefix SID (bgp_prefixsid.go)
+	SegmentRoutingMPLS bool `json:"segment_routing_mpls,omitempty"`
 }
 
 // NeighborAFOptions is what "address-family ..." sets for a neighbor or peer group.
@@ -60,6 +62,9 @@ type NeighborAFOptions struct {
 	UnsuppressMap string `json:"unsuppress_map,omitempty"`
 	SRv6          bool   `json:"encapsulation_srv6,omitempty"` // encapsulation-type srv6 (srv6_bgp.go)
 	PeerType      string `json:"peer_type,omitempty"`          // of l2vpn evpn: fabric-external (evpn_border.go)
+	// PrefixSID is whether labeled unicast prefix SIDs are exchanged with it: "enable",
+	// "disable", or "" for the default, with internal neighbors only (bgp_prefixsid.go)
+	PrefixSID string `json:"prefix_sid,omitempty"`
 }
 
 func (o NeighborAFOptions) empty() bool { return o == NeighborAFOptions{} }
@@ -74,6 +79,9 @@ func (o NeighborAFOptions) merge(g NeighborAFOptions) NeighborAFOptions {
 	}
 	if o.PeerType == "" {
 		o.PeerType = g.PeerType
+	}
+	if o.PrefixSID == "" {
+		o.PrefixSID = g.PrefixSID
 	}
 	o.AIGP = o.AIGP || g.AIGP
 	o.AIGPSendMED = o.AIGPSendMED || g.AIGPSendMED
@@ -211,6 +219,9 @@ func (c *Config) settleBGPAFOptions() error {
 			if o.MaximumPathsEBGP < 0 || o.MaximumPathsEBGP > 64 || o.MaximumPathsIBGP < 0 || o.MaximumPathsIBGP > 64 {
 				return nil, fmt.Errorf("%smaximum-paths must be 1-64", where)
 			}
+			if o.SegmentRoutingMPLS && (vrf || !slices.Contains(afoRouteFams, fam)) {
+				return nil, fmt.Errorf("%saf_options: segment_routing_mpls belongs to address families ipv4 and ipv6 of the default instance", where)
+			}
 			if !vrf && (o.AdvertiseEVPN || o.ExportGatewayIP) {
 				return nil, fmt.Errorf("%saf_options: advertise_l2vpn_evpn and export_gateway_ip belong to the address families of a VRF", where)
 			}
@@ -245,6 +256,14 @@ func (c *Config) settleBGPAFOptions() error {
 			}
 			if !slices.Contains(afoRouteFams, fam) && (o.ORF != "" || o.DMZLinkBW || o.UnsuppressMap != "") {
 				return fmt.Errorf("%s: capability orf, dmzlink-bw and unsuppress-map apply to IPv4 and IPv6 unicast", where)
+			}
+			switch o.PrefixSID {
+			case "", "enable", "disable":
+			default:
+				return fmt.Errorf("%s: prefix_sid must be enable or disable", where)
+			}
+			if o.PrefixSID != "" && (vrf || !slices.Contains(afoRouteFams, fam)) {
+				return fmt.Errorf("%s: prefix-sid applies to IPv4 and IPv6 of the default instance", where)
 			}
 			if o.SRv6 && slices.Contains(afoRouteFams, fam) {
 				return fmt.Errorf("%s: encapsulation-type srv6 applies to VPNv4, VPNv6 and EVPN", where)
@@ -301,9 +320,8 @@ func (c *Config) settleBGPAFOptions() error {
 		if err := backdoor(where, vb.Backdoor); err != nil {
 			return err
 		}
-		for i := range vb.Neighbors {
-			n := &vb.Neighbors[i]
-			if err := neighbor(where+"neighbor "+n.Address, n, true); err != nil {
+		each := func(who string, n *NeighborConfig) error {
+			if err := neighbor(where+who, n, true); err != nil {
 				return err
 			}
 			// a family the neighbor has no block for has no line to stand on
@@ -311,6 +329,18 @@ func (c *Config) settleBGPAFOptions() error {
 				maps.DeleteFunc(n.AFOptions, func(fam string, _ NeighborAFOptions) bool { return !slices.Contains(fams, fam) })
 				n.AFOptions = dropEmpty(n.AFOptions)
 			}
+			return nil
+		}
+		for i := range vb.Neighbors {
+			if err := each("neighbor "+vb.Neighbors[i].Address, &vb.Neighbors[i]); err != nil {
+				return err
+			}
+		}
+		for name, g := range vb.PeerGroups { // bgp_vrfgroup.go
+			if err := each("peer-group "+name, &g); err != nil {
+				return err
+			}
+			vb.PeerGroups[name] = g
 		}
 	}
 	return nil
@@ -358,6 +388,11 @@ func (c *Config) checkAFOptionMaps(rm func(where, name string) error) error {
 		}
 		for _, n := range v.BGP.Neighbors {
 			if err := neighbor("vrf "+v.Name+" neighbor "+n.Address, n); err != nil {
+				return err
+			}
+		}
+		for _, name := range sortedKeys(v.BGP.PeerGroups) {
+			if err := neighbor("vrf "+v.Name+" peer-group "+name, v.BGP.PeerGroups[name]); err != nil {
 				return err
 			}
 		}
@@ -446,6 +481,13 @@ func bgpAFOptionsGrammar(g map[string]*cliNode) {
 		}
 	}
 	addBorderGrammar(g, opt, nopt) // evpn_border.go
+	mergeNodes(g[modeBGPAF], []*cliNode{kw("segment-routing", "Segment routing",
+		kw("mpls", "Give labeled unicast routes the label of their prefix SID (RFC 8669)").set(opt(func(o *BGPAFOptions, _ []string) { o.SegmentRoutingMPLS = true })))})
+	for _, p := range childNamed(g[modeBGPAF], "neighbor").children {
+		mergeNodes(p, []*cliNode{kw("prefix-sid", "Exchange BGP prefix SIDs of labeled unicast routes with an external neighbor",
+			kw("disable", "Do not exchange them, not with an internal neighbor either").set(nopt(func(o *NeighborAFOptions, _ []string) { o.PrefixSID = "disable" })).key(2)).
+			set(nopt(func(o *NeighborAFOptions, _ []string) { o.PrefixSID = "enable" })).key(2)})
+	}
 	// a VRF's multipath limits; the default instance has them under router bgp
 	mergeNodes(g[modeBGPVRF], []*cliNode{kw("maximum-paths", "Forward packets over multiple paths",
 		param("<1-64>", "Number of paths").set(opt(func(o *BGPAFOptions, t []string) { o.MaximumPathsEBGP = atoi(t[1]) })),
@@ -541,7 +583,7 @@ func renderBGPAFOptions(o BGPAFOptions) []string {
 	}{{o.SelectBackup, "bgp additional-paths select backup"}, {o.SelectBestExternal, "bgp additional-paths select best-external"},
 		{o.Install, "bgp additional-paths install"}, {o.DMZLinkBW, "bgp dmzlink-bw"},
 		{o.AdvertiseEVPN, "advertise l2vpn evpn"}, {o.ExportGatewayIP, "export-gateway-ip"},
-		{o.ResolveOverlayIndex, "enable-resolve-overlay-index"}} {
+		{o.ResolveOverlayIndex, "enable-resolve-overlay-index"}, {o.SegmentRoutingMPLS, "segment-routing mpls"}} {
 		if l.on {
 			out = append(out, l.text)
 		}
@@ -577,6 +619,8 @@ func renderNeighborAFOptions(name string, o NeighborAFOptions) []string {
 	add(o.PeerType != "", "peer-type "+o.PeerType)
 	add(o.UnsuppressMap != "", "unsuppress-map "+o.UnsuppressMap)
 	add(o.SRv6, "encapsulation-type srv6")
+	add(o.PrefixSID == "enable", "prefix-sid")
+	add(o.PrefixSID == "disable", "prefix-sid disable")
 	return out
 }
 
@@ -653,6 +697,9 @@ func (b *BGP) extrasChanged(old, cfg *BGPConfig) {
 			}
 		}
 		b.offerVPNBackup(n, d) // bgp_pic.go
+	}
+	if old.afOptions(famIPv4).SegmentRoutingMPLS != cfg.afOptions(famIPv4).SegmentRoutingMPLS || old.afOptions(famIPv6).SegmentRoutingMPLS != cfg.afOptions(famIPv6).SegmentRoutingMPLS {
+		b.sidScan() // bgp_prefixsid.go
 	}
 	for f := range b.families(old, cfg) {
 		if old.afOptions(f).DMZLinkBW != cfg.afOptions(f).DMZLinkBW { // the sum of the bandwidths is sent

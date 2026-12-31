@@ -216,7 +216,9 @@ type srResult struct {
 	lfib      map[uint32]lfibEntry
 	labels    ldpLabels // prefix -> next hop (srNH) -> label to push
 	used      map[srUseKey]srUse
-	guard     map[uint32]*lfibPath // labels under fast reroute, with their repair path or nil
+	owner     map[uint32]srSIDKey     // what each index stands for in the IGPs
+	index     map[netip.Prefix]uint32 // the index packets for a prefix go by
+	guard     map[uint32]*lfibPath    // labels under fast reroute, with their repair path or nil
 	sids      []srSIDStatus
 	conflicts []string
 }
@@ -320,6 +322,7 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 			a.p.Addr().Compare(b.p.Addr()), cmp.Compare(a.algo, b.algo), cmp.Compare(a.rank, b.rank))
 	})
 	owner := map[uint32]srSIDKey{}
+	res.owner, res.index = owner, map[netip.Prefix]uint32{}
 	used := map[srSIDKey]uint32{}
 	for _, c := range cands {
 		i := c.ad.Index
@@ -402,6 +405,11 @@ func srCompute(ps *srParams, views []*srView, ldp func(netip.Prefix, netip.Addr)
 			res.lfib[e.Label] = e
 		}
 		res.sids = append(res.sids, st)
+	}
+	for k, i := range used {
+		if k.algo == 0 {
+			res.index[k.p] = i
+		}
 	}
 	for _, v := range views {
 		for _, a := range v.Adjs {

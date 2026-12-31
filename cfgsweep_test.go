@@ -440,7 +440,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-pw-class: (encapsulation mpls|protocol l2tpv3)$`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-vpdn: l2tp tunnel authentication$`, "the default"},
-	{`^ACCEPTED-INVISIBLE config-(isis|ospf)-flex-algo: metric-type (igp|igp-metric)$`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(isis|ospf|ospfv3)-flex-algo: metric-type (igp|igp-metric)$`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-(router-(ospf|isis|ospfv3|ospfv3-af)|rtr): segment-routing prefix-sid-map receive$`, "the default"},
 	{`^NO-LEAVES crypto-map-fail-close: activate`, "no activate is a setting of its own: traffic passes in clear without a key"},
 	{`^NO-LEAVES config-macro: LINE`, "the lines of a macro are text, also one that begins with no; macro name NAME enters all of them again"},
@@ -454,6 +454,9 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
 	{`^NO-LEAVES config-router-(babel|ospf(v3|v3-af)?|rip[a-z-]*|eigrp[a-z-]*): passive-interface|^NO-LEAVES config-rtr-eigrp: passive-interface`, "\"no passive-interface\" is a setting of its own"},
 	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): log-adjacency-changes`, "\"no log-adjacency-changes\" is a setting of its own"},
+	// gap of the sweep: its sample AS is not sweepBase's, so "router bgp" is refused and no command
+	// of a BGP mode is really swept; the lines go to global mode
+	{`^REFUSED-BUT-CHANGED config-router-af: segment-routing mpls:`, "reaches global mode, where it is a command, too; with sweepBase's AS nothing deviates"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},

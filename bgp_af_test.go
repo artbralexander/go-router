@@ -251,7 +251,8 @@ func TestBGPAFOldConfigurationsNegotiateTheSame(t *testing.T) {
 	}
 	checked := 0
 	for _, f := range files {
-		if strings.HasSuffix(f, ".expected") || strings.Contains(f, "-small-anchor") { // the small anchor is younger than activation states
+		if strings.HasSuffix(f, ".expected") || strings.Contains(f, "-small-anchor") || strings.Contains(f, "-bgp-prefix-sid") || // all are younger than activation states
+			strings.Contains(f, "vrfgroup") || strings.Contains(f, "-vrf-peer-groups") || strings.Contains(f, "-vrf-group-undefined") {
 			continue
 		}
 		data, err := os.ReadFile(f)

@@ -154,6 +154,26 @@ wait_for 60 "and back" "is \"\$(sid pe1 2001:db8::5/128)\" '5 192.0.2.5 17005@et
 configure pe2 "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv6" "no 2001:db8::4/128 index 4 range 1" "2001:db8::4/128 index 44 range 1" >/dev/null
 wait_for 20 "a new index" "is \"\$(sid pe1 2001:db8::4/128)\" '44 192.0.2.4 17044@eth1'"
 [ $PEER = freertr ] && wait_for 20 "which it follows" "rtr 'show mpls forwarding' | grep -E '^17044 .*ethernet2 .* 3 '"
+if [ $PEER = freertr ]; then
+  # Flexible algorithms: freeRtr says that it takes part. It has no definitions, no link
+  # attributes and no SIDs of an algorithm (Holo has nothing of all that), so it would drop
+  # labelled packets of the algorithm: a metric that its links do not have keeps them away.
+  echo "== $PEER: flexible algorithms"
+  rtr "configure terminal" "vrf definition v2" exit "router ospf6 1" "flexalgo 128 v2" end >/tmp/flex.out
+  for r in pe1 p2 pe2; do
+    configure $r "router ospfv3 1" "flex-algo 128" >>/tmp/flex.out
+    for i in eth1 eth2; do [ $r-$i = pe1-eth1 ] || [ $r-$i = pe2-eth1 ] || configure $r "interface $i" "ospfv3 1 ipv6 te-metric flex-algo 7" >>/tmp/flex.out; done
+  done
+  configure pe2 "segment-routing mpls" "connected-prefix-sid-map" "address-family ipv6 algorithm 128" "2001:db8::4/128 index 804 range 1" >>/tmp/flex.out
+  configure pe1 "router ospfv3 1" "flex-algo 128" advertise-definition >>/tmp/flex.out
+  wait_for 30 "it takes part in algorithm 128, by our reading of its LSA" "cli pe1 'show ospfv3 ipv6 topology flex-algo 128' | grep '^192.0.2.2 .*eth1'"
+  wait_for 0 "its adjacencies stay, with our definition in the area" "cli pe1 'show ospfv3 ipv6 neighbor' | grep '^192.0.2.2 .*FULL' && rtr 'show ipv6 route v1' | grep -i '2001:db8::4/128'"
+  configure pe1 "router ospfv3 1" "flex-algo 128" "metric-type te-metric" >>/tmp/flex.out
+  wait_for 30 "with a metric that its links do not have, the algorithm goes around it" "cli pe1 'show ospfv3 ipv6 rib flex-algo 128' | grep '^2001:db8::4/128 .*eth2'"
+  wait_for 0 "and the ordinary path does not" "is \"\$(sid pe1 2001:db8::5/128)\" '5 192.0.2.5 17005@eth1'"
+  for r in pe1 p2 pe2; do configure $r "router ospfv3 1" "no flex-algo 128" >>/tmp/flex.out; done
+  wait_for 20 "no algorithm is left" "! cli pe1 'show ospfv3 ipv6 rib flex-algo 128' | grep 2001:db8"
+fi
 if [ $PEER = freertr ]; then # SRv6 (RFC 9513): it announces a locator, and does not read those of others
   echo "== $PEER: SRv6"
   loc() { api pe1 /api/ospf6/srv6 | jq -ec '.[] | select(.router == "192.0.2.2") | .locators[] | select(.prefix == "2001:db8:f2::/64") | '"$1"; }

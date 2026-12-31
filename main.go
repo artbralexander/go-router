@@ -21,7 +21,7 @@ import (
 )
 
 // version is raised by every merge into main (AGENTS.md, "Raise the version").
-var version = "0.9.0"
+var version = "0.10.0"
 
 type Router struct {
 	anchor bool       // only a mesh anchor (wg_anchor.go)
@@ -492,6 +492,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
+	r.sr.bgpWaits = r.gr.waits // bgp_prefixsid.go
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
 	r.te.attachRIB(r.mrib)
 	r.mrib.SetPolicies(r.sr.policyPaths) // srte.go

@@ -1,0 +1,39 @@
+name: vglab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  entrypoint: ["/bin/sh", "/setup.sh"]
+  sysctls: &sysctls ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.default.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+  volumes: &frrvol ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "../vtysh.conf:/etc/frr/vtysh.conf", "./frr.conf:/frr.conf:ro"]
+services:
+  go:
+    image: bgplab-gorouter
+    privileged: true
+    container_name: vg-go
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    sysctls: *sysctls
+    command: ["go", "na=eth0", "nb=eth1"]
+    volumes: ["./setup.sh:/setup.sh:ro", "./go.cfg:/go.cfg:ro"]
+    networks: {na: {ipv4_address: "10.89.11.2"}, nb: {ipv4_address: "10.89.12.2"}}
+  fa:
+    <<: *frr
+    container_name: vg-a
+    command: ["frr", "na=eth0"]
+    environment: {NAME: a, ID: "198.51.100.10", HOST: "2", AS: "65010", KEY: red-key}
+    networks: {na: {ipv4_address: "10.89.11.3"}}
+  fb:
+    <<: *frr
+    container_name: vg-b
+    command: ["frr", "na=eth0"]
+    environment: {NAME: b, ID: "198.51.100.20", HOST: "3", AS: "65011", KEY: red-key}
+    networks: {na: {ipv4_address: "10.89.11.4"}}
+  fc:
+    <<: *frr
+    container_name: vg-c
+    command: ["frr", "nb=eth0"]
+    environment: {NAME: c, ID: "198.51.100.30", HOST: "2", AS: "65020", KEY: blue-key}
+    networks: {nb: {ipv4_address: "10.89.12.3"}}
+# setup.sh removes Docker's addresses (enable_ipv6: see lab/bgp-keys/compose.yml)
+networks:
+  na: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.11.0/24"}, {subnet: "2001:db8:89:11::/64"}]}}
+  nb: {enable_ipv6: true, ipam: {config: [{subnet: "10.89.12.0/24"}, {subnet: "2001:db8:89:12::/64"}]}}

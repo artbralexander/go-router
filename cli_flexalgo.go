@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// show isis | ip ospf flex-algo [N], topology flex-algo N and rib flex-algo N, in the
+// show isis | ip ospf | ipv6 ospf | ospfv3 flex-algo [N], topology flex-algo N and rib flex-algo N, in the
 // layout of IOS XE. All of it comes from /api/segment-routing.
 
 // flexShowNodes adds the commands to the show nodes of an IGP.
@@ -31,6 +31,39 @@ func flexShowNodes(proto string, nodes []*cliNode) []*cliNode {
 		param("<128-255>", "Algorithm").do(func(c *cliCtx, t []string) error {
 			return c.showFlex(proto, atoi(t[len(t)-1]), (*cliCtx).showFlexAlgo)
 		})).do(func(c *cliCtx, _ []string) error { return c.showFlex(proto, 0, (*cliCtx).showFlexAlgo) }))
+}
+
+// ospfv3FlexNodes are the same commands under "show ospfv3", for the instances that its
+// scope selects.
+func ospfv3FlexNodes(show func(f func(c *cliCtx, i OSPFv3Instance, args []string)) func(c *cliCtx, a []string) error) []*cliNode {
+	of := func(f func(c *cliCtx, w flexShown)) func(c *cliCtx, a []string) error {
+		return show(func(c *cliCtx, i OSPFv3Instance, a []string) {
+			c.ospfv3Head(i)
+			if i.VRF != "" {
+				fmt.Fprintln(c.out, "% Flexible algorithms run in the default table only")
+				return
+			}
+			proto, algo := "ospf6", 0
+			if i.Family == "ipv4" {
+				proto = ospf6IPv4
+			}
+			if len(a) > 0 {
+				algo = atoi(a[0])
+			}
+			if err := c.showFlex(proto, algo, f); err != nil {
+				fmt.Fprintf(c.out, "%% %v\n", err)
+			}
+		})
+	}
+	algo := func(f func(c *cliCtx, w flexShown)) *cliNode {
+		return kw("flex-algo", "In a flexible algorithm", param("<128-255>", "Algorithm").do(of(f)))
+	}
+	return []*cliNode{
+		kw("topology", "Paths to the routers", algo((*cliCtx).showFlexTopology)),
+		kw("rib", "Prefixes and their paths", algo((*cliCtx).showFlexRIB)),
+		kw("flex-algo", "Flexible algorithms: definitions and participation", param("<128-255>", "Algorithm").do(of((*cliCtx).showFlexAlgo))).
+			do(of((*cliCtx).showFlexAlgo)),
+	}
 }
 
 // flexShown is what the commands print: an algorithm in the areas it is configured in.
@@ -231,7 +264,11 @@ func (c *cliCtx) showFlexRIB(w flexShown) {
 		}
 	}
 	for _, s := range w.sids {
-		if s.Proto == w.proto && s.Algo == w.algo && s.Problem != "" {
+		mine := s.Proto == w.proto
+		if w.proto == "ospf6" || w.proto == ospf6IPv4 { // the SIDs of both are OSPFv3's
+			mine = s.Proto == "ospf6" && s.Prefix.Addr().Is4() == (w.proto == ospf6IPv4)
+		}
+		if mine && s.Algo == w.algo && s.Problem != "" {
 			fmt.Fprintf(c.out, "%% %s index %d: unused: %s\n", s.Prefix, s.Index, s.Problem)
 		}
 	}

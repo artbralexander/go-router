@@ -55,8 +55,8 @@ kept and does nothing; `show mpls traffic-eng tunnels` says what is missing.
   bookkeeping, as on IOS. Use [QoS](qos.md) to enforce it.
 - `administrative-weight` is the metric tunnels use instead of the IGP's; `attribute-flags` are the
   link's colours. [Flexible algorithms](segment-routing.md#flexible-algorithms) do not use
-  either: they have their own per interface (`isis|ip ospf affinity flex-algo`, `te-metric
-  flex-algo`), as on IOS XE. Set both if both features should see the same link.
+  either: they have their own per interface (`isis|ip ospf|ipv6 ospf affinity
+  flex-algo`, `te-metric flex-algo`), as on IOS XE. Set both if both features should see the same link.
 
 IS-IS needs an IPv4 address on both ends of a link, and so does OSPF: tunnels do not use unnumbered
 links.

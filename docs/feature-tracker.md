@@ -36,8 +36,6 @@ like multi-WAN with its labs.
 | Multicast VPN with GRE (draft-rosen); with BGP and MPLS [it is done](mvpn.md) | `mdt default A.B.C.D` | M | - |
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
 | EVPN over SRv6 in [SR policies](segment-routing.md#policies-over-srv6); VPNs and unicast are done | `set extcommunity color` | M | - |
-| BGP prefix SIDs for SR-MPLS (RFC 8669) | `segment-routing mpls` | M | - |
-| Flexible algorithms in OSPFv3, for MPLS and SRv6; use IS-IS | `flex-algo N` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
 
 ### Intrusion detection
@@ -88,8 +86,9 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [RIP](rip.md) | triggered RIP (RFC 2091), `metric transparent`, SHA authentication (RFC 4822), several RIPng processes per table |
 | [EIGRP](eigrp.md) | nonstop forwarding, leak maps, `traffic-share`, `ip bandwidth-percent eigrp`, distance per source, several processes per table, `distribute-list gateway`; type 7 passwords, which no part of the router reads |
 | [Babel](babel.md) | source-specific routing (RFC 9079): the routing table and VPP's are keyed by destination alone |
-| [Flexible algorithms](segment-routing.md#flexible-algorithms) | fast reroute per algorithm, measured delay, ASBR metric (FAAM) |
+| [Flexible algorithms](segment-routing.md#flexible-algorithms) | fast reroute per algorithm, measured delay, ASBR metric (FAAM) and forwarding addresses in OSPFv2; OSPFv3 has both |
 | [SR policies](segment-routing.md#policies) | originating them in BGP, null end point, `steering invalid drop`, segment types other than labels and SRv6 SIDs; over SRv6 also fast reroute and compressed SID lists |
+| [BGP prefix SIDs](segment-routing.md#bgp-prefix-sids) | equal-cost paths in transit, policies without an IGP, the prefix SID of BGP in BGP link state (RFC 9085), VRFs |
 | [OSPF multi-area adjacencies](configuration.md#ospf-multi-area-adjacency) | adjacency SIDs, traffic engineering attributes and fast reroute on these links; OSPFv3 |
 | [BGP link state](routing.md#bgp-link-state) | application-specific link attributes (RFC 9294), such as a link's colours and delay for flexible algorithms; egress peer engineering (RFC 9086) |
 | [SRv6](srv6.md#what-is-missing) | see its list |

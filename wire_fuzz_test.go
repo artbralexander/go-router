@@ -48,7 +48,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"bgp orf": {encodeORF(famIPv4, []orfEntry{{Seq: 5, Prefix: v4[0], LE: 24}, {Seq: 10, Deny: true, Prefix: v4[1]}})[1][bgpHeaderLen+4:],
 			encodeORF(famIPv6, []orfEntry{{Seq: 5, Prefix: v6[0].Prefix, GE: 56, LE: 64}})[1][bgpHeaderLen+4:],
 			appendORFCap(nil, map[afiSafi]uint8{famIPv4: 3, famIPv6: 1})[2:]},
-		"bgp prefix-sid": {encodeSRv6L3(srv6Service{SID: ip("fc00:0:2::"), Behavior: sidEndDT46, Block: 32, Node: 16, Func: 16, TransLen: 16, TransOff: 48}), {1, 0, 7, 0, 0, 0, 0, 0, 0, 1}},
+		"bgp prefix-sid": {encodeSRv6L3(srv6Service{SID: ip("fc00:0:2::"), Behavior: sidEndDT46, Block: 32, Node: 16, Func: 16, TransLen: 16, TransOff: 48}), slices.Concat(encodeLabelIndex(1), encodeOriginatorSRGB(SRBlock{16000, 23999}, SRBlock{100, 199}))},
 		"isis srv6": {append([]byte{0, 0}, isisLocatorEntry(srv6Loc{Prefix: pfx("fc00:0:1::/48")}, &srv6SID{SID: ip("fc00:0:1:1::"), Behavior: sidEnd, Block: 32, Node: 16, Func: 16})...), isisRouterCap(ip("10.255.0.1"), 0, isisSRv6Caps()...)[2:],
 			appendISReach(nil, [7]byte{1}, 10, [][]byte{isisEndXSub(srv6SID{SID: ip("fc00:0:1:41::"), Behavior: sidEndX}, nil), isisEndXSub(srv6SID{SID: ip("fc00:0:1:41::"), Behavior: sidEndX}, &sysID{2})})[0]},
 		"ospf3 srv6": {encodeOSPF6Locator(ospf6Locator{Prefix: pfx("fc00:0:1::/48"), Type: 1, Tag: 3}, &srv6SID{SID: ip("fc00:0:1:1::"), Behavior: sidEnd, Block: 32, Node: 16, Func: 16}),

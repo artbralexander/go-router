@@ -71,7 +71,7 @@ async function refreshStatus() {
       ["Addresses", "", r => esc((r.addrs || []).join("  "))]], ifs);
   }
   $("#bgp-card").hidden = !bgp;
-  if (bgp) table($("#bgp"), [["Neighbor", "address"], ["AS", "remote_as"], ["State", "", r => statePill(r.state)], ["Up/Down", "uptime"],
+  if (bgp) table($("#bgp"), [["Neighbor", "address"], ["Peer group", "peer_group"], ["AS", "remote_as"], ["State", "", r => statePill(r.state)], ["Up/Down", "uptime"],
     ["Prefixes received", "", r => esc(Object.entries(r.prefixes_received || {}).map(([k, v]) => k + " " + v).join(", "))],
     ["Description", "description"]], bgp);
   const used = accel && (accel.flowtable || accel.xdp || (accel.interfaces || []).length);

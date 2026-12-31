@@ -99,6 +99,9 @@ func (r *Router) registerSRv6API(mux *apiMux) {
 		if r.isis != nil && st.Enabled {
 			st.Problems = append(slices.Clone(st.Problems), r.isis.srv6LocatorProblems()...) // srv6_flex.go
 		}
+		if r.ospf6 != nil && st.Enabled {
+			st.Problems = append(slices.Clone(st.Problems), r.ospf6.srv6LocatorProblems()...) // flexalgo_ospf6.go
+		}
 		reply(w, st)
 	})
 	mux.HandleFunc("GET /api/isis/srv6", func(w http.ResponseWriter, _ *http.Request) {
