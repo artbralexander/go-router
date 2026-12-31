@@ -372,7 +372,8 @@ ospf6() {
   sleep 2; vty x "clear ipv6 ospf6 process" >/dev/null; sleep 15; kill -TERM $_c; wait $_c 2>/dev/null
   tshark -r /tmp/ospf6.pcap -V > /tmp/ospf6.txt 2>/dev/null
   check "definition: algorithm, delay, M flag" "grep -iE 'Flexible Algorithm Definition|Flex-Algo.* Definition' /tmp/ospf6.txt && grep -iE 'Metric.Type.*(Delay|1)' /tmp/ospf6.txt"
-  check "nothing malformed" "! grep -iE 'malformed|expert info .(error|warning)' /tmp/ospf6.txt"
+  # Wireshark 4.4 does not know extended LSAs (types 33 to 41): only the unit tests read them
+  check "nothing malformed" "! grep -iE 'malformed|expert info .(error|warning)' /tmp/ospf6.txt | grep -v 'Unknown LSA Type'"
   grep -iE 'flex|algorithm|delay|LS Type|sub-tlv|unknown' /tmp/ospf6.txt | sed 's/^ *//' | sort | uniq -c | sort -rn | head -60 | sed 's/^/    /'
 }
 

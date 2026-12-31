@@ -1666,7 +1666,8 @@ minimises the delay and one that stays off a coloured link.
   four bgprouters in two areas and an FRR border router that takes no part, and Wireshark's
   dissector as the second reader of the LSAs (FRR and freeRtr have no definitions in OSPF); and
   the same network with OSPFv3, for IPv6 and IPv4. `IGPS=ospf6` in the environment runs one
-  protocol only (`isis`, `ospf`, `ospf6`).
+  protocol only (`isis`, `ospf`, `ospf6`). `lab/ospf6sr` checks what freeRtr says about flexible
+  algorithms in OSPFv3 (only that it takes part).
 - `bash lab/flexalgo/run.sh` (`bash lab/test.sh vmkernel:flexalgo-vm`), in the VM: the same
   with labelled packets on the algorithms' paths, before and after changes and failures.
 

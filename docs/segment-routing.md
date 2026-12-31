@@ -386,8 +386,10 @@ OSPFv3 is an instance of its own, with its own election, and takes the SIDs of
 - **Other implementations.** None was found that has definitions or SIDs of flexible algorithms
   in OSPFv3 and could be tested: Holo 0.9 has no flexible algorithms, FRR's ospf6d has no segment
   routing, and freeRtr says which algorithms it takes part in without definitions, link attributes
-  or SIDs for them. The LSAs are checked against the formats in the RFCs, by unit tests, and
-  with Wireshark's dissector as far as it knows them; the paths between bgprouters only.
+  or SIDs for them. It would drop the labelled packets of an algorithm: do not let it take part.
+  Wireshark 4.4 reads the definition and the list of algorithms, and does not know extended LSAs.
+  So the link attributes, SIDs and metrics in them are checked by unit tests against the
+  formats in the RFCs only, and the paths between bgprouters only.
 
 ## Policies
 
