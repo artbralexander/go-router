@@ -125,4 +125,22 @@ func TestSRv6PolicyKernel(t *testing.T) {
 	if b := x.Stats(srv6PolKey(5, true)); b[0] < 12 || b[2] != 0 {
 		t.Errorf("counters %v", b)
 	}
+	// the device is recognized, by the next process too, and somebody else's is left alone
+	if again, err := x.Device(1290); err != nil || again != idx || !strings.Contains(sh("ip link show srv6pol"), "mtu 1290") {
+		t.Errorf("the second time: %d %v, was %d", again, err, idx)
+	}
+	left := srv6PolicyLeft()
+	if left == nil {
+		t.Fatal("the next process does not find the device")
+	}
+	if err := left.RemoveDevice(); err != nil {
+		t.Error(err)
+	}
+	if out, err := try("ip link show srv6pol"); err == nil {
+		t.Errorf("still there: %s", out)
+	}
+	sh("ip link add srv6pol type dummy")
+	if _, err := x.Device(1300); err == nil || !strings.Contains(err.Error(), "another device") || srv6PolicyLeft() != nil {
+		t.Errorf("somebody else's device: %v", err)
+	}
 }

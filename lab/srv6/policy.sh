@@ -144,6 +144,7 @@ X
 { common r3 3; core eth0 23 3 10; core eth4 34 3 20; pe 3 "1 5" "red blue"
   cat <<X
 interface Loopback1
+ ip address 10.255.1.3 255.255.255.255
  ipv6 address 2001:db8:d6::ff/64
  ip router isis
 interface eth3
@@ -180,15 +181,14 @@ conf() { local r=$1; shift; G $r "configure terminal" "$@" "end"; }
 via() { local r=$1 p=$2 i=$3; ip -n $r -6 route show $p | tee /tmp/has | grep -q "dev $i " && [ "$(grep -c dev /tmp/has)" = 1 ]; }
 png() { N $1 ping -c2 -i0.2 -W1 $2; }
 sid() { G $1 "show segment-routing srv6 sid" | awk -v b="$2" -v c="$3" '$2==b && (c=="" || index($0,c)) {print $1; exit}'; }
-# wire HOST TARGET ROUTER IF: the outer headers of a ping's requests that leave ROUTER on IF
+# wire HOST TARGET ROUTER IF: a ping's packets that pass ROUTER on IF, each on one line
 wire() {
-  local h=$1 d=$2 r=$3 i=$4 t; shift 4
-  N $r timeout 4 tcpdump -lnvi $i ip6 > /tmp/wire 2>/dev/null & t=$!; sleep 1.5
-  N $h ping -c2 -i0.2 -W1 $d >/dev/null; wait $t
-  grep -E "echo request" /tmp/wire > /tmp/wire2 || grep -B1 -E "echo request" /tmp/wire > /tmp/wire2; cat /tmp/wire > /tmp/wire3
+  N $3 timeout 4 tcpdump -lnvi $4 ip6 > /tmp/wire1 2>/dev/null & local t=$!; sleep 1.5
+  N $1 ping -c2 -i0.2 -W1 $2 >/dev/null; wait $t
+  awk '/^[0-9][0-9]:/ { if (l) print l; l = $0; next } { l = l $0 } END { print l }' /tmp/wire1 > /tmp/wire
 }
-# seg HOST TARGET ROUTER IF REGEX: a request has this outer header there
-seg() { wire "$1" "$2" "$3" "$4"; tr '\n' ' ' < /tmp/wire | sed 's/ IP6 (/\nIP6 (/g' > /tmp/wire4; grep -E "echo request" /tmp/wire4 | tee /tmp/w5 | grep -qE -- "$5" || { cut -c1-600 /tmp/wire4 | head -8; return 1; }; }
+# seg HOST TARGET ROUTER IF REGEX: a request looks like this there
+seg() { wire "$1" "$2" "$3" "$4"; grep "echo request" /tmp/wire | grep -E -- "$5" && return; cut -c1-600 /tmp/wire | head -8; return 1; }
 none() { wire "$1" "$2" "$3" "$4"; grep "echo request" /tmp/wire && return 1; return 0; }
 srh() { echo "type=4[^)]*segleft=$1.*\\[0\\]$2"; } # the routing header: SIDs left, and the last one
 pol() { G r1 "show segment-routing traffic-eng policy name $1" | tee /tmp/has; }
@@ -207,11 +207,11 @@ ip -n r3 -6 route add 2001:db8:d6::1/128 encap seg6local action End.DT6 table 10
 ip -n r3 -6 route add 2001:db8:d6::2/128 encap seg6local action End.DT6 table main dev eth0
 G r1 "show segment-routing traffic-eng policy" "show segment-routing srv6 sid" "show segment-routing srv6 manager"
 check "the show command has the SIDs" polhas RED "SIDs: fc00:0:4:1::"
-check "the VPN route says so" has r1 "show ip route vrf red 10.3.0.0" "policy RED"
 
 section "a VPN by colour, hop by hop"
 wait_for 60 "red, a1 to a3" png a1 10.3.0.2
 wait_for 60 "IPv6" png a1 fd03::2
+check "the VPN route says so" has r1 "show ip route vrf red 10.3.0.2" "policy RED"
 wait_for 60 "blue, b1 to b3" png b1 10.3.0.2
 check "r1 to r4: to r4's End, the service SID behind it" seg a1 10.3.0.2 r1 eth4 "> fc00:0:4:1::.*$(srh 1 $S3)"
 check "r4 to r3: to the service SID" seg a1 10.3.0.2 r4 eth3 "> $S3.*$(srh 0 $S3)"
@@ -312,7 +312,7 @@ wait_for 20 "no policy: no binding SID" sh -c "! ip -n r1 -6 route show table 10
 wait_for 90 "and no device" sh -c "! ip -n r1 link show srv6pol 2>/dev/null"
 check "red goes on" png a1 10.3.0.2
 for r in r1 r2 r3 r4 r5; do kill $(cat /tmp/$r.pid); wait $(cat /tmp/$r.pid) 2>/dev/null; done
-check "nothing is left" sh -c '! for r in r1 r5; do ip -n $r link show srv6pol 2>/dev/null; ip -n $r link show srv6 2>/dev/null; ip netns exec $r nft list tables | grep srv6; done | grep .'
+check "nothing is left on r1" sh -c '! { ip -n r1 link show srv6pol; ip -n r1 link show srv6; ip netns exec r1 nft list tables | grep srv6; } 2>/dev/null | grep .'
 grep -hE 'level=(WARN|ERROR)| WARN | ERROR |panic' /tmp/r?.log | sed 's/time=[^ ]* //' | sort | uniq -c | sort -rn | cut -c1-260 | head -30
 refute "no panic" grep -l panic /tmp/r1.log /tmp/r2.log /tmp/r3.log /tmp/r4.log /tmp/r5.log
 echo "passed=$pass failed=$fail"

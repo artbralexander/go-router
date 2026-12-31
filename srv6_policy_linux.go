@@ -83,7 +83,12 @@ func (k *srv6PolicyKernel) Device(mtu int) (int, error) {
 		return 0, err
 	}
 	if !have {
-		if _, err := srv6IP("link", "add", srv6PolicyDevice, "alias", srv6PolAlias, "arp", "off", "multicast", "off", "type", "dummy"); err != nil {
+		if _, err := srv6IP("link", "add", srv6PolicyDevice, "arp", "off", "multicast", "off", "type", "dummy"); err != nil {
+			return 0, err
+		}
+		// the kernel does not take an alias when it makes a device
+		if _, err := srv6IP("link", "set", "dev", srv6PolicyDevice, "alias", srv6PolAlias); err != nil {
+			_, _ = srv6IP("link", "del", "dev", srv6PolicyDevice)
 			return 0, err
 		}
 		k.attached, k.mtu = 0, 0
