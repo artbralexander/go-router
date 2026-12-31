@@ -47,6 +47,8 @@ func hiddenText() string { return strings.Replace(meshSpokeText, "ipv4 dynamic",
 
 // useNAT puts the sites that have "endpoint advertise ipv4 nat" behind NATs of that kind.
 func (w *meshWorld) useNAT(kind simNATKind) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.net, w.natKind = newNATSim(1), kind
 	w.net.now, w.net.delay = time.Now(), 5*time.Millisecond
 }

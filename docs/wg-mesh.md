@@ -369,8 +369,9 @@ that tunnel, and `show` says so.
 until the site is heard again.
 
 Direct-path failures are noticed soonest with [BFD](#forwarding-and-failure-handling), which is on unless a VRF
-has `no bfd`: about a second. Without it, 1.5 seconds of silence under traffic start a check, and the relay is
-used after about 3.5 seconds.
+has `no bfd`: the relay is used after one to two seconds. Without it, 1.5 seconds of silence under traffic start a
+check, and the relay is used after three to four seconds; sooner when BFD in another VRF notices. In the 30
+seconds after a key rotation a silent path gets more time, and it can take five seconds.
 
 ### Explicit neighbors
 

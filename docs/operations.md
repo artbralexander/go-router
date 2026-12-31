@@ -1512,6 +1512,17 @@ the defaults. The commit is the last one of the router's code in the run.
 | `NAT=1`, another public address, also with `V6=1` | 69711773 and, with `V6=1`, ed7d8b7e | 0 or 1 | 0.4 s |
 | `HOSTILE=1`, with the flood | fac536ff | 0 | 0.2 s |
 
+`lab/wgmesh/relay.sh`, two sites behind NAT, sends ten pings a second. Red has BFD, blue has not. Three to four
+runs, code of cf36d906; in the rows with a dead path or anchor nothing passes until the sites notice:
+
+| What happens | Lost pings, red and blue | Longest silence, red | Longest silence, blue |
+|---|---|---|---|
+| Hole punching works, relay to direct path | 0 | 0.1 s | 0.1 s |
+| A site changes its key on a direct path | 0 or 1 | 0.2 s | 0.2 s |
+| The direct path dies, back to the relay | 9 to 17, 22 | 1.1 to 1.9 s | 2.4 s; 4.9 s within 30 s of a key rotation |
+| The anchor in use dies, to the other one's relay | 24 to 27, 40 to 43 | 2.6 to 2.9 s | 4.3 to 4.6 s |
+| An anchor dies while the path is direct | 0 | 0.1 s | 0.1 s |
+
 ## IPsec lab
 
 See [ipsec.md](ipsec.md); start with `show crypto session`. The WSL2 kernel has no XFRM

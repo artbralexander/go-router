@@ -922,9 +922,9 @@ Results on kernel 6.12. Each pair ended with traffic in both directions on both 
 | UDP between the sites blocked | | relay; punched by the second attempt after the block ended | no answer: a firewall or NAT between the sites drops UDP |
 | port-restricted, underlay in a VRF | port-restricted | punched | 25 ms |
 
-- Change from the relay to the direct path: 1 of 5084 pings lost, at 100 a second.
+- Change from the relay to the direct path: 1 of about 5000 pings lost in each of two runs, at 100 a second.
 - A flood of 120000 packets a second that look like the messages, sent to a site by a stranger: the
-  direct path stays, the daemon uses 0.4% of a CPU, 5 of 400 pings are lost.
+  direct path stays, the daemon uses less than 1% of a CPU, and 5 and 31 of 400 pings were lost in two runs.
 
 The same pairs run in `wgmesh_punch_test.go` in simulated time, with loss, reordering, restarts and
 failures (`LAB_FULL=1` for more seeds).
