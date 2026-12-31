@@ -23,6 +23,11 @@ func qosNoOffload(c *Config) map[string]string {
 	if q == nil {
 		return out
 	}
+	if p := planQoSPre(c); p != nil {
+		for _, t := range p.Tunnels {
+			out[t.Dev] = "qos pre-classify: offloaded packets would not be classified"
+		}
+	}
 	for _, qi := range q.Interfaces {
 		for _, x := range []struct{ dir, name, line string }{{qosDirIn, qi.Input, "input"}, {qosDirOut, qi.Output, "output"}} {
 			pm := q.policyMap(x.name)

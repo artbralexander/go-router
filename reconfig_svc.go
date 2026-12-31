@@ -16,27 +16,37 @@ func (r *Router) bgpUnit() *unit {
 		B   *BGPConfig
 		Pol *PolicyConfig
 		ID  netip.Addr
+		// where a small anchor listens (wg_anchor.go)
+		Listen string `json:",omitempty"`
 	}
 	u := &unit{name: "bgp", class: classProtocol,
 		spec: func(c *Config) any {
 			if c.BGP == nil {
 				return nil
 			}
-			return spec{c.BGP, c.Policy, c.routerID}
+			return spec{c.BGP, c.Policy, c.routerID, r.anchorListen(c)}
 		},
 		restart: func(old, new *Config) string {
 			if old.routerID != new.routerID {
 				return "the router ID changed"
+			}
+			if r.anchorListen(old) != r.anchorListen(new) {
+				return "the site ID changed"
 			}
 			return bgpRestartReason(old.BGP, new.BGP)
 		},
 		start: func(c *Config) error {
 			// the speaker changes its configuration in place, so it gets its own copy
 			cfg := *c.BGP
+			listen := r.anchorListen(c)
+			if listen != "" {
+				cfg.Listen = listen
+			}
 			b, err := newBGP(&cfg, c.routerID, r.mrib)
 			if err != nil {
 				return err
 			}
+			b.socks.early = listen != ""
 			if needBFD(c) {
 				r.ensureBFD(c)
 			}

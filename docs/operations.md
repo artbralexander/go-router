@@ -1207,7 +1207,7 @@ QoS ([qos.md](qos.md)) needs `tc` (iproute2), nftables, and the kernel's `sch_ht
 `sch_fq_codel`, `sch_red`, `sch_pfifo` and, for `fair-queue cake`, `sch_cake`. The `qos`
 unit loads the table `inet bgprouter_qos` and builds each output policy's HTB tree (root
 handle `4242:`); it logs `qos: queues applied interface=IF policy=P classes=N` when it
-builds a tree and `qos: queues not applied interface=IF err=...` (once per new error) when
+builds a tree, `qos: queues changed in place interface=IF policy=P changes=N` when it changes one, and `qos: queues not applied interface=IF err=...` (once per new error) when
 it cannot. A keeper rebuilds missing trees every 10 seconds, so a PPP or WireGuard device
 that comes back gets its queues again without a configuration change. Shutdown removes the
 table and every `4242:` root; other root qdiscs are never removed.
@@ -1228,7 +1228,10 @@ script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks).
 policers, VLAN tags and 802.1p, shaping of received traffic, three levels, and control plane
 policing under a flood with BGP and OSPF up. `lab/qos-ingress.sh` (`network:qos-ingress`, and
 `vmkernel:qos-ingress` with the VM image's kernel) counts received packets per class queue, for
-every kind of match, and runs again as a kernel without nftables' `fwd`. To run the first lab by hand:
+every kind of match, and runs again as a kernel without nftables' `fwd`. `lab/qos-tunnel.sh`
+(`network:qos-tunnel`) has two routers with a plain WireGuard tunnel and the mesh over one shaped uplink: the queue of
+calls inside tunnels, their delay under load, the order for spare bandwidth, changes under traffic, and that the outer
+packets show nothing. To run the first lab by hand:
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
@@ -1482,6 +1485,7 @@ the judge of the recorded packets. The scenarios and switches are listed in
 bash lab/test.sh wgmesh                 # the base mesh
 bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
 bash lab/test.sh wgmesh:all             # every scenario, about two hours
+bash lab/test.sh anchor                 # the small anchor (docs/wg-anchor.md): image, systemd, its host
 ```
 
 | Line in the output | Meaning |
@@ -2506,6 +2510,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json` or `wg-site-cache.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
 | A mesh tunnel stays on the second-choice path (IPv4), or changes between paths | The log has `wireguard mesh: path changed` with the reason, `show wireguard mesh paths` the next probe and its backoff (up to an hour after repeated failures). VRF tunnels go back only after `wg-ctl` has. `the probe failed` on a VRF device while `wg-ctl` is on the preferred path: that VRF's UDP port is blocked there. `no answer` again and again: neither path works. |
 | `wireguard mesh: a part does not work` names `nftables` | Something else deletes or edits the table `inet bgprouter_wg`, often a firewall script with `flush ruleset`. It is loaded again within a second; let the script replace only its own tables. |
+| `the small anchor does not run: ...`, exit status 78 | `bgprouter anchor` got a configuration with lines for a router. More on it: [wg-anchor.md](wg-anchor.md#troubleshooting). |
 | The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, the configuration is incomplete, or `wg-mesh-state.json` beside the `keys` directory cannot be read. A damaged state file is never replaced by itself: it is what protects against replayed advertisements. Restore it, or remove it knowingly. |
 | `show wireguard mesh` on a spoke: `Anchor ...: enrolling`, `no answer` | The anchor's enrollment port (UDP 51819, `enrollment port`) must be open from here, `anchor ... key` must be the anchor's current public key, and the anchor must accept the certificate: its `show wireguard mesh` counts requests by result and shows the last refusal. No count at all means that no packet arrives. |
 | `show wireguard mesh` on a spoke: `Anchor ...: enrolled, no BGP session` for longer than some seconds | The tunnel works, and the anchor's enrollment was asked: something holds the session. On both ends, `show ip bgp neighbors` for the other's site ID says what: maximum-prefix (`automatic-sessions maximum-prefix`), a session that flapped and waits, a neighbor that is shut down, a firewall on `wg-ctl`. The spoke keeps asking, at most every 5 minutes when the anchor answers, and leaves the tunnel alone. |
@@ -2555,7 +2560,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. Nothing to do for an interface that comes later: the agent looks every second and starts sampling when it appears, also after it was deleted and created again. |
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
-| `show ip nbar statistics` says *not active* | Nothing uses applications: it needs `ip nbar protocol-discovery` on an interface, an applied service-policy whose class-map has `match protocol APPLICATION`, or an applied policy route-map with it ([nbar.md](nbar.md)) |
+| Packets of a WireGuard tunnel are all in `class-default` of the uplink | `show policy-map interface UPLINK`: it must say `Classified before encryption: wgN (N packets)` with a number that grows. No such line: `qos pre-classify` is missing on the tunnel, or the uplink's policy has one queue only. A line `needs a wireguard listen-port`: set one. `the classifiers cannot be loaded`: the reason follows ([qos.md](qos.md#wireguard-classes-from-inside-a-tunnel)) |
+| A site matched by `server-name` is in another class | `monitor ip nbar` shows the name its connections really carry. No name: Encrypted Client Hello, or the connection was open before. Another site's name: the browser shares one connection ([qos.md](qos.md#site-names)) |
+| `show ip nbar statistics` says *not active* | Nothing uses applications: it needs `ip nbar protocol-discovery` on an interface, an applied service-policy whose class-map has `match protocol APPLICATION` or `match protocol tls server-name`, or an applied policy route-map with it ([nbar.md](nbar.md)) |
 | `application recognition: ...` (WARN) names a class-map or route-map | That line can never match: the control plane, `ip local policy` and the queues of an input policy cannot see applications |
 | Much traffic is `unknown` | Connections from before recognition was turned on, VPNs, or connections without a server name. `show ip nbar statistics`: *over the limit* means that hosts open more connections than are looked at. `monitor ip nbar host A` shows what one host's new connections are taken for |
 | An application is `ssl` | Its server name is not in the table: find it with `monitor ip nbar host A`, add `ip nbar custom NAME composite server-name ...` |

@@ -69,6 +69,8 @@ class-map match-any streaming
  match protocol netflix
 class-map match-any backups
  match protocol backup
+class-map match-any site
+ match protocol tls server-name media.example.net
 class-map match-any lost
  match protocol unknown
 policy-map mark
@@ -76,6 +78,8 @@ policy-map mark
   set dscp af41
  class backups
   set dscp cs1
+ class site
+  set dscp af31
  class lost
   set dscp cs2
 !
@@ -170,6 +174,14 @@ wait $!
 check "packets of netflix leave with DSCP af41 (tos 0x88)" sh -c '[ "$(grep -c "tos 0x88" /tmp/dscp.txt)" -ge 3 ]'
 check "the first ones, not yet recognised, are in the class of unknown (0x40)" grep -q "tos 0x40" /tmp/dscp.txt
 check "show policy-map counts the class" sh -c 'bgprouter cli -c "show policy-map interface eth2" | grep -A1 "Class-map: streaming" | grep -qE "[1-9][0-9]* packets"'
+
+ip netns exec srv timeout 6 tcpdump -nv -i wan1 'ip and tcp and src host 10.2.0.1' >/tmp/site.txt 2>/dev/null &
+sleep 1
+get $(to media.example.net 80) https://media.example.net/300000
+get $(to other.example.net 80) https://other.example.net/300000
+wait $!
+check "a class by server name alone: media.example.net leaves with af31 (tos 0x68)" sh -c '[ "$(grep -c "tos 0x68" /tmp/site.txt)" -ge 3 ]'
+check "another name at the same address is not in it" sh -c '[ "$(grep -c "tos 0x0" /tmp/site.txt)" -ge 3 ]'
 
 echo "== names stay private =="
 bgprouter cli -c "monitor ip nbar seconds 4" >/tmp/names.txt 2>&1 &

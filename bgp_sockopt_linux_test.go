@@ -15,7 +15,7 @@ import (
 // A listener with an MD5 key for 127.0.0.2 accepts only a client that signs its
 // segments with the same key.
 func TestTCPMD5Live(t *testing.T) {
-	ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, nil) // not MPTCP
+	ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, false, nil) // not MPTCP
 	if err != nil {
 		t.Skip(err)
 	}

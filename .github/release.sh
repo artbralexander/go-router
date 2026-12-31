@@ -4,6 +4,7 @@
 #                        name it, and warns when main was not given a new version
 #   release.sh notes     prints the release text
 #   release.sh publish   creates the release (needs gh and GH_TOKEN)
+#   release.sh image     pushes the small anchor's image to ghcr.io (needs docker and GH_TOKEN)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 src=$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)
@@ -11,6 +12,8 @@ ref=${GITHUB_REF:-refs/heads/main}
 tag=main-latest; case $ref in refs/tags/*) tag=${ref#refs/tags/} ;; esac
 url=https://github.com/${GITHUB_REPOSITORY:-OWNER/REPO}
 docs=$tag; [ $tag != main-latest ] || docs=main
+owner=${GITHUB_REPOSITORY:-OWNER/REPO}; owner=${owner%%/*}
+image=ghcr.io/${owner,,}/bgprouter-anchor
 
 # tag_commit TAG: the commit it names, nothing when there is no such tag. An annotated tag has
 # a second line for the commit.
@@ -67,17 +70,22 @@ reload
 
 **New installation:** write \`bgprouter.iso\` to a USB stick or attach it as a DVD ([guide]($url/blob/$docs/docs/vm.md#install-on-hardware)). Change the default passwords.
 
+**Only an anchor for a WireGuard mesh** on a small server: \`bgprouter-linux-amd64\` or \`bgprouter-linux-arm64\` with \`bgprouter-anchor.service\`$([ $tag = main-latest ] || echo ", or the image \`$image:$VERSION\`") ([guide]($url/blob/$docs/docs/wg-anchor.md)).
+
 SHA-256:
 
 \`\`\`
-$(cat vm/out/bgprouter.iso.sha256 vm/out/bgprouter.upg.sha256)
+$(cat vm/out/bgprouter.iso.sha256 vm/out/bgprouter.upg.sha256 anchor/out/bgprouter-linux-amd64.sha256 anchor/out/bgprouter-linux-arm64.sha256)
 \`\`\`
 T
     ;;
   publish)
     (cd vm/out && sha256sum -c bgprouter.iso.sha256 bgprouter.upg.sha256)
+    (cd anchor/out && sha256sum -c bgprouter-linux-amd64.sha256 bgprouter-linux-arm64.sha256)
     notes=$(mktemp); bash "$0" notes > "$notes"
-    files=(vm/out/bgprouter.iso vm/out/bgprouter.iso.sha256 vm/out/bgprouter.upg vm/out/bgprouter.upg.sha256)
+    files=(vm/out/bgprouter.iso vm/out/bgprouter.iso.sha256 vm/out/bgprouter.upg vm/out/bgprouter.upg.sha256
+      anchor/out/bgprouter-linux-amd64 anchor/out/bgprouter-linux-amd64.sha256
+      anchor/out/bgprouter-linux-arm64 anchor/out/bgprouter-linux-arm64.sha256 anchor/out/bgprouter-anchor.service)
     opts=(--notes-file "$notes")
     if [ $tag = main-latest ]; then
       # a version not released before gets its permanent release; the tag is made with it. A
@@ -98,5 +106,20 @@ T
       case $tag in *-*) opts+=(--prerelease) ;; esac # v0.4.0-rc1
       permanent "$tag" "${opts[@]}"
     fi ;;
-  *) echo "usage: release.sh version|notes|publish" >&2; exit 2 ;;
+  image)
+    v=v$src; [ $tag = main-latest ] || v=$tag
+    if [ "$(tag_commit "$v")" != "$GITHUB_SHA" ]; then
+      echo "this commit is not the release $v: no image"; exit 0
+    fi
+    (cd anchor/out && sha256sum -c bgprouter-linux-amd64.sha256 bgprouter-linux-arm64.sha256)
+    tags=(-t "$image:${v#v}")
+    # "latest" is the highest numbered release, also when an old run is repeated
+    newest=$(git ls-remote --tags origin 'v*' | sed -nE 's|.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -n 1)
+    [ "$newest" != "$v" ] || tags+=(-t "$image:latest")
+    echo "$GH_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR:-github}" --password-stdin
+    docker buildx create --use >/dev/null
+    docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --push -f anchor/Dockerfile \
+      --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=${v#v}" \
+      --label "org.opencontainers.image.revision=$GITHUB_SHA" "${tags[@]}" anchor/out ;;
+  *) echo "usage: release.sh version|notes|publish|image" >&2; exit 2 ;;
 esac

@@ -73,6 +73,7 @@ type WGMeshConfig struct {
 	NextIdentityKey string `json:"next_identity_key,omitempty"`
 	NextCertificate string `json:"next_certificate,omitempty"`
 	RotationDelay   int    `json:"rotation_delay,omitempty"`
+	QoSPreClassify  bool   `json:"qos_pre_classify,omitempty"` // qos_preclass.go
 }
 
 // WGDirectConf is "direct-peering": automatic eBGP sessions between sites that offer them.
@@ -717,6 +718,7 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("<29-65535>", "Unassigned type code (default 65367)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.TunnelType = atoi(t[1]); return nil }))),
 		kw("container-subtlv", "Experimental sub-TLV code for the WireGuard data",
 			param("<253-254>", "Sub-TLV code (default 253)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ContainerCode = atoi(t[1]); return nil }))),
+		qosPreNode(meshSet(func(m *WGMeshConfig, _ []string) error { m.QoSPreClassify = true; return nil })),
 		kw("listen-port", "Control tunnel (wg-ctl) UDP port",
 			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
 		kw("enrollment", "How sites join the mesh at an anchor",
@@ -905,6 +907,9 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.ContainerCode != 0 {
 		w(1, "container-subtlv %d", m.ContainerCode)
+	}
+	if m.QoSPreClassify {
+		w(1, "qos pre-classify")
 	}
 	if m.ListenPort != 0 {
 		w(1, "listen-port %d", m.ListenPort)

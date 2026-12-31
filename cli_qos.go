@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type qosPoliceView struct {
@@ -46,6 +47,12 @@ type qosQueueView struct {
 	// was full); TailDrops: those it dropped at its hard limit
 	RandomDrops uint64 `json:"random_drops,omitempty"`
 	TailDrops   uint64 `json:"tail_drops,omitempty"`
+	// qos_rate.go
+	CurrentBps  uint64  `json:"current_bps"`                // sent, over the last current_seconds
+	CurrentOver float64 `json:"current_seconds"`            // 0: not known yet
+	DelayMs     float64 `json:"queue_delay_ms"`             // how long a packet waits
+	DelayFrom   string  `json:"queue_delay_from,omitempty"` // measured (cake), or estimated from the backlog
+	ECNMarks    uint64  `json:"ecn_marks"`
 }
 
 type qosClassView struct {
@@ -70,6 +77,9 @@ type qosIfView struct {
 	Problem   string         `json:"problem,omitempty"`
 	Notes     []string       `json:"notes,omitempty"` // what of it cannot be done, or not on this kernel
 	Classes   []qosClassView `json:"classes"`
+	// Tunnels are those with "qos pre-classify", TunnelPackets what they sent here
+	Tunnels       []string `json:"pre_classified_tunnels,omitempty"`
+	TunnelPackets uint64   `json:"pre_classified_packets,omitempty"`
 }
 
 type qosReport struct {
@@ -100,19 +110,22 @@ func parseQoSCounters(out string) map[string]qosCounter {
 
 // qosTCStats are a device's classes and qdiscs as "tc -s -j" lists them.
 type qosTCStat struct {
-	Kind   string `json:"kind"`
-	Class  string `json:"class"`
-	Handle string `json:"handle"`
-	Parent string `json:"parent"`
-	Root   bool   `json:"root"`
-	Bytes  uint64 `json:"bytes"`
-	Pkts   uint64 `json:"packets"`
-	Drops  uint64 `json:"drops"`
-	Over   uint64 `json:"overlimits"`
-	Back   uint64 `json:"backlog"`
-	QLen   uint64 `json:"qlen"`
-	Early  uint64 `json:"early"` // red: early (random) drops
-	PDrop  uint64 `json:"pdrop"` // red: drops at the hard limit
+	Kind   string       `json:"kind"`
+	Class  string       `json:"class"`
+	Handle string       `json:"handle"`
+	Parent string       `json:"parent"`
+	Root   bool         `json:"root"`
+	Bytes  uint64       `json:"bytes"`
+	Pkts   uint64       `json:"packets"`
+	Drops  uint64       `json:"drops"`
+	Over   uint64       `json:"overlimits"`
+	Back   uint64       `json:"backlog"`
+	QLen   uint64       `json:"qlen"`
+	Early  uint64       `json:"early"`    // red: early (random) drops
+	PDrop  uint64       `json:"pdrop"`    // red: drops at the hard limit
+	Marked uint64       `json:"marked"`   // red
+	ECN    uint64       `json:"ecn_mark"` // fq_codel
+	Tins   []qosCakeTin `json:"tins"`     // cake
 	Stats  *struct {
 		Bytes uint64 `json:"bytes"`
 		Pkts  uint64 `json:"packets"`
@@ -203,6 +216,23 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 					v.Notes = append(v.Notes, n)
 				}
 			}
+			if d.dir == "output" && rt.state != nil && rt.state.pre.field(qi.Name) != nil {
+				for _, t := range rt.state.pre.Tunnels {
+					v.Tunnels = append(v.Tunnels, t.Dev)
+				}
+				v.TunnelPackets = counters[qosDirOut+"|"+qi.Name+"|tunnels|tagged"].pkts
+			}
+			if d.dir == "output" && v.Queues == "htb" && rt.state != nil {
+				v.Notes = append(v.Notes, qosPreNotes(c, rt.state.pre, qi.Name)...)
+				if rt.pre.err != "" {
+					v.Notes = append(v.Notes, rt.pre.err)
+				}
+			}
+			var rates map[string]uint64
+			var over time.Duration
+			if v.Queues != "" && v.Rate != 0 {
+				rates, over = rt.rates.look(dev, time.Now(), qosSentBytes(classes, qdiscs))
+			}
 			var walk func(nodes []*qosNode, depth int)
 			walk = func(nodes []*qosNode, depth int) {
 				for _, nd := range nodes {
@@ -215,20 +245,24 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 								qv.SentBytes, qv.SentPkts, qv.Drops, qv.Overlimits, qv.Backlog, qv.QLen = s.Bytes, s.Pkts, s.Drops, s.Over, s.Back, s.QLen
 							}
 						}
-						for _, s := range qdiscs {
+						var leaf *qosTCStat
+						for i, s := range qdiscs {
 							if s.Parent == id {
+								leaf = &qdiscs[i]
 								qv.Leaf = s.Kind
 								qv.Drops += s.Drops
 								qv.RandomDrops, qv.TailDrops = s.Early, s.PDrop
 							}
 						}
+						qv.fill(id, rates, over, leaf)
 						cv.Queue = qv
 					}
 					if v.Queues == "cake" {
 						qv := &qosQueueView{ClassID: ids.handle(), Rate: nd.Rate, Ceil: nd.Ceil, Leaf: "cake"}
-						for _, s := range qdiscs {
+						for i, s := range qdiscs {
 							if s.Root {
 								qv.SentBytes, qv.SentPkts, qv.Drops, qv.Overlimits, qv.Backlog, qv.QLen = s.Bytes, s.Pkts, s.Drops, s.Over, s.Back, s.QLen
+								qv.fill(ids.handle(), rates, over, &qdiscs[i])
 							}
 						}
 						cv.Queue = qv
@@ -271,9 +305,14 @@ func qosClassViewOf(nd *qosNode, depth int, dir, iface string, counters map[stri
 }
 
 func (r *Router) registerQoSAPI(mux *apiMux) {
-	mux.HandleFunc("GET /api/qos", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/qos", func(w http.ResponseWriter, req *http.Request) {
+		report := r.qos.report
+		if req.URL.Query().Get("rate") != "" {
+			report = r.qos.reportNow // qos_rate.go
+		}
+		rep := report(r.config())
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(r.qos.report(r.config()))
+		_ = json.NewEncoder(w).Encode(rep)
 	})
 }
 
@@ -353,7 +392,7 @@ func (c *cliCtx) showPolicyMaps(name string) error {
 
 func (c *cliCtx) showPolicyMapIf(iface string) error {
 	var rep qosReport
-	if err := c.get("/api/qos", &rep); err != nil {
+	if err := c.get("/api/qos?rate=1", &rep); err != nil {
 		return err
 	}
 	if rep.Problem != "" {
@@ -382,6 +421,9 @@ func (c *cliCtx) showPolicyMapIf(iface string) error {
 		}
 		if v.Rate != 0 && v.Queues != "" {
 			fmt.Fprintf(c.out, "    Queueing: %s, rate %s\n", v.Queues, qosBits(v.Rate))
+		}
+		if len(v.Tunnels) > 0 {
+			fmt.Fprintf(c.out, "    Classified before encryption: %s (%d packets)\n", strings.Join(v.Tunnels, ", "), v.TunnelPackets)
 		}
 		for _, cl := range v.Classes {
 			c.showQoSClass(cl)
@@ -440,6 +482,13 @@ func (c *cliCtx) showQoSClass(cl qosClassView) {
 			fmt.Fprintf(c.out, "%s  (random drops/tail drops) %d/%d\n", ind, q.RandomDrops, q.TailDrops)
 		}
 		fmt.Fprintf(c.out, "%s  (pkts output/bytes output) %d/%d\n", ind, q.SentPkts, q.SentBytes)
+		if q.CurrentOver > 0 {
+			delay := fmt.Sprintf("%.1f ms", q.DelayMs)
+			if q.DelayFrom == "estimated" {
+				delay += " (estimated)"
+			}
+			fmt.Fprintf(c.out, "%s  (current rate/queue delay/ECN marks) %s/%s/%d\n", ind, qosBits(q.CurrentBps), delay, q.ECNMarks)
+		}
 	}
 }
 

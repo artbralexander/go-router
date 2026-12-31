@@ -180,8 +180,9 @@ func (l *bgpListener) listening() bool {
 // allows it when both have SO_REUSEPORT. They have it only while another one is opened,
 // so that the port stays protected from a second router on the host.
 type openSockets struct {
-	mu  sync.Mutex
-	lns map[net.Listener]bool
+	mu    sync.Mutex
+	lns   map[net.Listener]bool
+	early bool // the address may come later (listenBGP)
 }
 
 func (o *openSockets) listen(ctx context.Context, addr, device string, keys func(keySetter)) (net.Listener, error) {
@@ -196,7 +197,7 @@ func (o *openSockets) listen(ctx context.Context, addr, device string, keys func
 	}
 	share(true)
 	defer func() { share(false) }()
-	ln, err := listenBGP(ctx, addr, device, len(o.lns) > 0, keys)
+	ln, err := listenBGP(ctx, addr, device, len(o.lns) > 0, o.early, keys)
 	if err != nil {
 		return nil, err
 	}

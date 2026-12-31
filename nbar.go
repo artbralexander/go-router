@@ -155,7 +155,7 @@ func (g *nbarEngine) configure(c *Config) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	old := g.table
-	g.table = newNBARTable(c.NBAR)
+	g.table = newNBARTable(c.nbarConfig())
 	g.learns = map[int]bool{}
 	for _, id := range nbarIDsOf(c, nbarPBRApps(c)) {
 		g.learns[id] = true
@@ -589,7 +589,7 @@ func (s *nbarStats) loaded(c *Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ifs = slices.Clone(c.NBAR.discovery())
-	s.name = newNBARTable(c.NBAR).names
+	s.name = newNBARTable(c.nbarConfig()).names
 	s.last = map[string][2]uint64{}
 	if s.sum == nil {
 		s.sum = map[nbarStatKey]*nbarStat{}

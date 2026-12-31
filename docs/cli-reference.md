@@ -85,6 +85,7 @@ from the `linux` shell:
 
 | Shell command | Description |
 |---|---|
+| `bgprouter anchor [init\|check\|health]` | Run only the [anchor of a WireGuard mesh](wg-anchor.md#commands); make its keys and configuration; check a configuration; can sites enroll? |
 | `bgprouter system install [DISK] [--yes]` | Write the router onto a disk; without `DISK`, list the disks and ask |
 
 ## Interfaces and layer 2
@@ -1080,7 +1081,7 @@ See [lisp.md](lisp.md).
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
 | `show policy-map control-plane` | The [control plane's policy](qos.md#control-plane-policing): the sessions and neighbors accepted before it, and each class's counters |
-| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed, exceeded and violated counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops); `% queues not in place: REASON` when the queues could not be built, `% no effect: REASON` when nothing carries a VLAN tag |
+| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed, exceeded and violated counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops; the current rate, queue delay and ECN marks); the tunnels classified before encryption; `% queues not in place: REASON` when the queues could not be built, `% no effect: REASON` when nothing carries a VLAN tag |
 | `show policy-map interface WORD` | The same for one interface |
 | `show class-map` | QoS class-maps and their match lines |
 | `show class-map WORD` | One QoS class-map |
@@ -1448,7 +1449,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
-| `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`) |
+| `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics and the control plane's policy (`show policy-map`, `show class-map`, `show policy-map interface`, `show policy-map control-plane`). `?rate=1` waits a second for the current rates when they are older than ten seconds |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/nat64/map` | MAP domains, and the state of the `map-e` and `nat64 map-t` interfaces (`show nat64 map-e`, `show nat64 map-t`); `inactive`: rules that lack a line, with `mode`, `domain`, `rule` (0: the basic rule) and `reason` |
 | `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |

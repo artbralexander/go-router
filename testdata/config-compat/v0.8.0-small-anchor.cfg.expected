@@ -1,0 +1,48 @@
+archive
+ maximum 20
+router-id 10.255.0.1
+logging buffered 65536 informational
+logging host 192.0.2.50
+service timestamps log datetime msec
+!
+!
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.1
+ role anchor
+ enrollment port 51819
+ enrollment maximum-sites 50
+ automatic-sessions maximum-prefix 500
+ discovery-only
+ endpoint advertise ipv4 static 192.0.2.1
+ endpoint advertise ipv6 static 2001:db8::1
+ anchor 198.51.100.1 port 51820 key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+ trust root-key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+ trust revoke serial 7
+!
+router bgp 4200000001
+ no bgp default ipv4-unicast
+ timers bgp 10 30
+ neighbor SPECIAL peer-group
+ neighbor SPECIAL remote-as 4200000009
+ neighbor SPECIAL transport overlay
+ neighbor 10.255.0.9 peer-group SPECIAL
+ neighbor 10.255.0.9 description a site with settings of its own
+!
+bfd
+ profile SLOW
+  detect-multiplier 5
+  receive-interval 1000
+  transmit-interval 1000
+!
+ip prefix-list SITES seq 5 permit 10.0.0.0/8 le 32
+bgp community-list standard MINE seq 5 permit 65000:1
+!
+route-map FROM-SITES permit 10
+ match ip address prefix-list SITES
+ match community MINE
+ set local-preference 200
+!
+end

@@ -262,6 +262,9 @@ func runningText(c *Config) string {
 
 func (cm *cfgManager) change(r *Router, cfg *Config, body []byte, m changeMeta) (changeOutcome, error) {
 	cm.router.Store(r)
+	if err := admitConfig(cfg); err != nil {
+		return changeOutcome{}, err
+	}
 	old := r.config()
 	oldText := runningText(old)
 	if err := cm.admit(m, oldText); err != nil {
