@@ -1,0 +1,56 @@
+hostname r1
+router-id 10.255.0.1
+!
+!
+segment-routing srv6
+ encapsulation source-address 2001:db8:ffff::1
+ locators
+  locator MAIN
+   prefix 2001:db8:a1::/48 block-len 32 node-len 16
+!
+segment-routing traffic-eng
+ segment-list name FAR
+  no topology-check
+  index 10 srv6 sid 2001:db8:b2:1::
+ segment-list name NEAR
+  index 10 srv6 sid 2001:db8:a2:1::
+  index 20 srv6 sid 2001:db8:a3:1::
+ policy GOLD
+  color 10 end-point ipv6 2001:db8:ffff::4
+  binding-sid srv6 2001:db8:a1:9::
+  candidate-paths
+   preference 200
+    explicit segment-list FAR
+    explicit segment-list NEAR weight 3
+   preference 100
+    dynamic
+ policy PLAIN
+  color 30 end-point ipv6 2001:db8:ffff::4
+  srv6
+  candidate-paths
+   preference 100
+    dynamic
+ policy SILVER
+  color 20 end-point ipv4 192.0.2.4
+  srv6
+   locator MAIN binding-sid dynamic
+  candidate-paths
+   preference 100
+    dynamic
+!
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+ ipv6 address 2001:db8:ffff::1/128
+ ip router isis
+!
+interface eth0
+ ip address 10.0.1.1 255.255.255.0
+ ipv6 address 2001:db8:1::1/64
+ ip router isis
+ segment-routing srv6
+!
+router isis
+ net 49.0001.0000.0000.0001.00
+ segment-routing srv6 locator MAIN
+!
+end

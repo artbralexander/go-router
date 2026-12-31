@@ -54,7 +54,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/srv6.md](docs/srv6.md) | Segment routing over IPv6: locators, SIDs and micro-SIDs, L3VPN over SRv6, IS-IS and OSPFv3, the border of the SR domain |
 | [docs/mpls-bgp.md](docs/mpls-bgp.md) | MPLS with BGP labels: inter-AS options B and C, transit labels, BGP-only MPLS without LDP or IGP |
 | [docs/mpls-te.md](docs/mpls-te.md) | MPLS traffic engineering: RSVP-TE tunnels, the TE database in OSPF and IS-IS, fast reroute, limits |
-| [docs/segment-routing.md](docs/segment-routing.md) | Segment routing with MPLS (IS-IS, OSPFv2, OSPFv3): SIDs, label blocks, how it meets LDP, mapping server, flexible algorithms, policies, limits |
+| [docs/segment-routing.md](docs/segment-routing.md) | Segment routing with MPLS (IS-IS, OSPFv2, OSPFv3): SIDs, label blocks, how it meets LDP, mapping server, flexible algorithms, policies (also over SRv6), limits |
 | [docs/l2vpn.md](docs/l2vpn.md) | Ethernet pseudowires (EoMPLS) and VPLS: signalling, label blocks, the eBPF dataplane, limits |
 | [docs/l2tp.md](docs/l2tp.md) | L2TP version 2: remote access server (LNS), PPPoE sessions forwarded to another one (LAC), with IPsec |
 | [docs/l2vpn-interop.md](docs/l2vpn-interop.md) | L2VPN test results against Cisco IOS XE and between bgprouter PEs |
@@ -234,7 +234,7 @@ Details: [docs/vrf-vpn.md](docs/vrf-vpn.md).
 - **[SR-MPLS](docs/segment-routing.md):** in OSPFv2, OSPFv3 and IS-IS, with interworking with LDP and a
   mapping server
 - **[Flexible algorithms](docs/segment-routing.md#flexible-algorithms)** (RFC 9350) in OSPFv2 and IS-IS
-- **[SR policies](docs/segment-routing.md#policies)** (RFC 9256): explicit and dynamic paths, traffic steered by colour
+- **[SR policies](docs/segment-routing.md#policies)** (RFC 9256): explicit and dynamic paths over labels or SRv6 SIDs, traffic steered by colour
 - **[SRv6](docs/srv6.md):** locators and micro-SIDs in IS-IS and OSPFv3, layer 3 VPNs (RFC 9252)
 - **[Forwarding](docs/mpls-ebpf.md):** the Linux kernel, or an eBPF fast path (experimental)
 
