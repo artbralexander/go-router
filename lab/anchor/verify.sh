@@ -89,9 +89,9 @@ if section image "the image, with only NET_ADMIN"; then
   check "a line that it runs is taken and saved" has 'maximum-sites 7' cli one "configure terminal" "wireguard mesh" "enrollment maximum-sites 7" end "write memory" "show startup-config"
   check "reload is refused" has 'small anchor' docker exec "$tag-one" bgprouter api post /api/reload
   t0=$SECONDS
-  docker stop -t 20 "$tag-one" >/dev/null
+  docker stop "$tag-one" >/dev/null # Docker kills after 10 seconds
   check "it stops by itself, without an error" has '^0$' docker inspect -f '{{.State.ExitCode}}' "$tag-one"
-  t0=$((SECONDS - t0)); check "within 15 seconds ($t0)" [ $t0 -lt 15 ]
+  t0=$((SECONDS - t0)); check "within Docker's 10 seconds ($t0)" [ $t0 -lt 10 ]
   drop one
 
   docker create --name "$tag-bad" "${caps[@]}" -v "$tag-a1:/etc/bgprouter" "$img" >/dev/null
@@ -205,6 +205,7 @@ topology() {
 }
 est() { cli "$1" "show bgp summary" | grep -E "^ *10\.255\.9\.$2 " | grep -vE 'Idle|Active|Connect|OpenSent|OpenConfirm' | grep .; }
 png() { docker exec "$tag-s12" ping -c 2 -W 2 -I red -I 10.44.12.1 10.44.13.1 2>&1 && docker exec "$tag-s13" ping -c 2 -W 2 -I red -I 10.44.13.1 10.44.12.1 2>&1; }
+gone() { not est s12 "$1" && not est s13 "$1"; }
 joined() { est s12 "$1" && est s13 "$1"; }
 
 if section join "sites join through the image"; then
@@ -240,8 +241,10 @@ if section replace "a new container is the same anchor"; then
   topology
   quiet_wait 90 joined 1
   id=$(docker inspect -f '{{.Id}}' "$tag-anchor1")
-  docker stop -t 20 "$tag-anchor1" >/dev/null; drop anchor1
-  wait_for 30 "the sessions end" not joined 1
+  docker stop "$tag-anchor1" >/dev/null
+  wait_for 3 "docker stop tells the sites: both sessions end at once" gone 1
+  check "it was not killed" has '^0$' docker inspect -f '{{.State.ExitCode}}' "$tag-anchor1"
+  drop anchor1
   check "the sites work without it" png
   start anchor1 t1 --network "$tag-net" "${published[@]}"
   check "it is another container" not [ "$id" = "$(docker inspect -f '{{.Id}}' "$tag-anchor1")" ]
@@ -335,7 +338,11 @@ if section systemd "under systemd, and nothing else of the server changes"; then
     docker exec "$tag-server" systemctl start bgprouter-anchor
     quiet_wait 30 docker exec "$tag-server" bgprouter anchor health
     docker exec "$tag-server" systemctl kill -s KILL bgprouter-anchor
-    wait_for 40 "killed, it is started again" hush docker exec "$tag-server" bgprouter anchor health
+    check "killed, its tunnel is still there" hush ns server ip link show wg-ctl
+    wait_for 40 "it is started again and takes over what it left" hush docker exec "$tag-server" bgprouter anchor health
+    snap server "$LAB_OUT/while2"
+    check "nothing else was touched" others "$LAB_OUT/before" "$LAB_OUT/while2"
+    same "it has the same objects as before the kill" "$(grep -E "$own" "$LAB_OUT/while")" "$(grep -E "$own" "$LAB_OUT/while2")"
     docker exec "$tag-server" systemctl stop bgprouter-anchor
     snap server "$LAB_OUT/after2"
     check "and leaves nothing behind then" diff "$LAB_OUT/before" "$LAB_OUT/after2"
