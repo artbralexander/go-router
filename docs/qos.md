@@ -210,8 +210,8 @@ the PPPoE or Ethernet port. Each packet is classified before it is encrypted, by
 class-map has: DSCP, access lists with the inside addresses, applications and site names. Its
 encrypted form then waits in the queue of that class, next to the traffic outside of tunnels.
 
-- **Nothing is visible outside.** The class never leaves the router. The outer packet has no
-  DSCP or other sign of what is in it, and `set dscp` of the uplink's policy is not applied to
+- **The class is not visible outside.** It never leaves the router. The outer packet has no
+  DSCP that tells what is in it (WireGuard gives its handshakes AF41, always, and copies only the ECN bits), and `set dscp` of the uplink's policy is not applied to
   packets of the tunnel, neither inside nor outside. To mark the inner packets, for the
   other site, use a policy on the tunnel.
 - `police` of a class counts the packets in tunnels together with the others.

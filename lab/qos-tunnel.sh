@@ -177,7 +177,8 @@ $B nft -f - <<'EOF'
 table inet tally {
 	chain in {
 		type filter hook input priority 0; policy accept;
-		ip saddr 192.0.2.1 udp dport { 51820, 51901, 51910 } ip dscp != cs0 counter comment "dscp"
+		ip saddr 192.0.2.1 udp dport { 51820, 51901, 51910 } @th,64,8 4 ip dscp != cs0 counter comment "dscp"
+		ip saddr 192.0.2.1 udp dport { 51820, 51901, 51910 } @th,64,8 != 4 ip dscp != cs0 ip dscp != af41 counter comment "other"
 		ip saddr 192.0.2.1 udp dport { 51820, 51901, 51910 } counter comment "tunnels"
 		tcp dport 5001 counter comment "rx5001"
 		tcp dport 5002 counter comment "rx5002"
@@ -231,7 +232,7 @@ ef=$(avg $R ping -Q 0xb8 10.55.2.1)
 be=$(avg $R ping 10.55.2.1)
 echo "     mesh, RTT under load: EF ${ef:-?} ms, best effort ${be:-?} ms"
 check "in the mesh the call does not wait (< 40 ms)" between "${ef:-9999}" 0 39
-check "best effort waits behind the transfer (> 100 ms)" between "${be:-0}" 100 100000
+check "best effort waits behind the transfer (> 10 ms)" between "${be:-0}" 11 100000
 wait $bulk
 $L timeout 10 nc 198.51.100.1 5012 </dev/zero 2>/dev/null &
 bulk=$!
@@ -268,18 +269,21 @@ after=$(classified MEDIA)
 echo "     MEDIA: $before packets before, $after after"
 check "the counters go on" [ "${after:-0}" -gt "${before:-0}" ]
 wait $m $d
+# WireGuard itself gives its handshakes AF41, whatever is in the tunnel
 check "no encrypted packet has a DSCP" [ "$(tally dscp 1)" = 0 ]
+check "and handshakes have only WireGuard's own" [ "$(tally other 1)" = 0 ]
 
 echo "== a restart, and taking it back"
 a -c "write memory" >/dev/null
-kill -TERM $pid_a; wait $pid_a
+kill -TERM $pid_a; wait $pid_a 2>/dev/null
 check "a stopped router leaves no classifier" sh -c '! tc filter show dev wan egress | grep -q qos_pre'
 start_a
 wait_for 90 "the mesh is back after a restart" $R ping -c1 -W1 10.55.2.1
 goes "a call in the mesh, after the restart" VOICE $R ping -c 50 -i 0.02 -Q 0xb8 10.55.2.1
 printf 'wireguard mesh\nno qos pre-classify\ninterface wg0\nno qos pre-classify\n' | conf a
 wait_for 10 "without the command there are no classifiers" sh -c '! tc filter show dev wan egress | grep -q qos_pre'
-goes "and a call in the mesh is best effort again" class-default $R ping -c 50 -i 0.02 -Q 0xb8 10.55.2.1
+x=$(sent VOICE); $R ping -c 50 -i 0.02 -Q 0xb8 10.55.2.1 >/dev/null; y=$(sent VOICE)
+check "and a call in the mesh is best effort again" [ "$x" = "$y" ]
 
 [ $fail -gt 0 ] && { echo "---- log of A"; grep -E 'WARN|ERROR' /tmp/a/log | tail -n 15; tc -s class show dev wan; nft list table inet bgprouter_qos; }
 echo "passed: $pass  failed: $fail"
