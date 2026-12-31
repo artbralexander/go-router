@@ -307,7 +307,7 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 				fmt.Fprintf(c.out, "    %s\n", b)
 			}
 			if e.Selected && e.Color != 0 {
-				fmt.Fprintf(c.out, "    %s\n", c.colorText(e.Color, e.NextHop)) // cli_srte.go
+				fmt.Fprintf(c.out, "    %s\n", c.colorText(e.Color, e.NextHop, e.SID)) // cli_srte.go
 			}
 			fmt.Fprintln(c.out)
 		}

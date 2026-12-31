@@ -60,6 +60,7 @@ type srv6SID struct {
 	Func     int          `json:"func_len"`
 	Arg      int          `json:"arg_len"`
 	ArgVal   uint32       `json:"argument,omitempty"`  // of an ethernet segment (End.DT2M)
+	Policy   string       `json:"policy,omitempty"`    // a binding SID (srv6_policy.go)
 	Algo     uint8        `json:"algorithm,omitempty"` // the flexible algorithm of its locator
 
 	Installed bool   `json:"installed"`
@@ -69,6 +70,7 @@ type srv6SID struct {
 	Errors    uint64 `json:"errors"`
 
 	table uint32
+	lists string // the segment lists of a policy
 }
 
 func (s srv6SID) service() srv6Service {
@@ -172,7 +174,7 @@ type srv6Dataplane interface {
 	Device(mtu int) (ifindex int, err error)
 	StrictMode(on bool) error
 	PathMTU(to []netip.Prefix) int                 // srv6_mtu.go
-	TooBig(ports []string, ifindex, mtu int) error // srv6_mtu.go; no ports: none any more
+	TooBig(ports []string, devs map[int]int) error // srv6_mtu.go: devices with their MTUs; no ports: none any more
 	Links() map[string]srv6Link
 	// Routes are the destinations in the SID table with their counters.
 	Routes() (map[netip.Prefix][3]uint64, error)
@@ -198,6 +200,11 @@ type srv6State struct {
 	Border   []netip.Prefix
 	Problems []string
 	Links    flexLinks // for flexible algorithms without segment routing with MPLS
+
+	Policies      map[srteKey]srv6PolicyState // that routes may use (srv6_policy.go)
+	PolicyIfindex int                         // device srv6pol
+	PolicyMTU     int
+	PolicyWhy     string // why there can be none
 }
 
 // service is the SID of a VRF for one address family.
@@ -228,6 +235,13 @@ type srv6Node struct {
 	nsub    int
 	stopped bool
 
+	pols    []srv6PolicyWant           // srv6_policy.go
+	polTold bool                       // SR.Run has said something
+	polHeld map[srteKey]srv6PolicyWant // of the previous process
+	polIGPs []string                   // the IGPs it had the domain from
+	topo    map[string][]srv6TopoNode  // srte_srv6.go
+	onTopo  func()                     // topo has changed; must not block
+
 	kick chan struct{}
 	st   atomic.Pointer[srv6State]
 
@@ -241,6 +255,14 @@ type srv6Node struct {
 	pmtuAt  time.Time
 	now     func() time.Time
 
+	openPolicies func() (srv6PolicyDP, error)
+	pdp          srv6PolicyDP // while there are policies
+	polIDs       map[srteKey]*srv6PolEntry
+	polNow       []srv6PolicyWant // as the last pass had them
+	polBind      bool             // the source address of binding SIDs is set
+	polLeft      bool             // an earlier process may have left the device
+	onPolicies   func()           // the policies that routes may use have changed
+
 	restart  time.Time // when what the previous process knew is forgotten (srv6_gr.go)
 	handover string    // file for the next process
 	handed   []byte    // what is in it
@@ -249,7 +271,8 @@ type srv6Node struct {
 func newSRv6(dp srv6Dataplane, alloc *srv6Alloc) *srv6Node {
 	return &srv6Node{dp: dp, alloc: alloc, log: slog.With("proto", "srv6"), kick: make(chan struct{}, 1),
 		l2: map[string][]srv6L2{}, adjs: map[string][]srv6Adj{}, adjLoc: map[string][]string{}, remote: map[string]map[netip.Prefix]struct{}{},
-		subs: map[int]func(){}, written: map[netip.Prefix]srv6Route{}, owners: map[srv6AllocKey]bool{}, noted: map[string]bool{}, now: time.Now}
+		subs: map[int]func(){}, written: map[netip.Prefix]srv6Route{}, owners: map[srv6AllocKey]bool{}, noted: map[string]bool{}, now: time.Now,
+		topo: map[string][]srv6TopoNode{}, polHeld: map[srteKey]srv6PolicyWant{}, polIDs: map[srteKey]*srv6PolEntry{}, openPolicies: openSRv6PolicyDP}
 }
 
 func (s *srv6Node) wake() {
@@ -360,7 +383,7 @@ func (s *srv6Node) Run(ctx context.Context) error {
 }
 
 // plan works out the local SIDs.
-func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string][]string, l2 map[string][]srv6L2) (out []srv6SID, problems []string) {
+func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string][]string, l2 map[string][]srv6L2, pols []srv6PolicyWant) (out []srv6SID, problems []string) {
 	owners := map[srv6AllocKey]bool{}
 	missing := map[string]bool{}
 	loc := func(name, who string) (srv6Loc, bool) {
@@ -375,6 +398,8 @@ func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string
 		var a netip.Addr
 		if owner == "end" {
 			a, behavior = l.end()
+		} else if x.SID.IsValid() { // set by hand
+			a = x.SID
 		} else {
 			var err error
 			if a, err = s.alloc.get(l, owner); err != nil {
@@ -444,6 +469,7 @@ func (s *srv6Node) plan(w srv6Want, adjs map[string][]srv6Adj, adjLoc map[string
 			}
 		}
 	}
+	s.bindingSIDs(pols, loc, w.Locators, add)
 	for k := range s.owners {
 		if !owners[k] {
 			s.alloc.release(k.loc, k.owner)
@@ -476,6 +502,8 @@ func (s srv6SID) routes(links map[string]srv6Link, dev int) ([]srv6Route, error)
 			r.Act.Block, r.Act.NodeFn = s.Block, s.Node+s.Func
 		}
 		return []srv6Route{{Dst: netip.PrefixFrom(s.endXVia(), 128), Oif: l.Index, Gateway: s.Neighbor}, r}, nil
+	case sidEndB6:
+		r.Act = srv6Action{Action: seg6ActEndB6Encap, Lists: s.lists}
 	case sidEndDX2, sidEndDT2U, sidEndDT2M, sidUDX2, sidUDT2U, sidUDT2M:
 		// Out of a device whose other end is the bridge or the customer's port. One that is
 		// down drops the frames.
@@ -514,6 +542,7 @@ func (s *srv6Node) sync() {
 	s.endRestart()
 	w := s.want
 	adjs, adjLoc, l2 := maps.Clone(s.adjs), maps.Clone(s.adjLoc), maps.Clone(s.l2)
+	pols := s.policiesNow()
 	var border []netip.Prefix
 	for _, m := range s.remote {
 		border = slices.AppendSeq(border, maps.Keys(m))
@@ -522,7 +551,7 @@ func (s *srv6Node) sync() {
 
 	links := s.dp.Links()
 	st := &srv6State{Source: w.Source, Locators: w.Locators, Domain: map[int]string{}, Links: w.Links}
-	st.SIDs, st.Problems = s.plan(w, adjs, adjLoc, l2)
+	st.SIDs, st.Problems = s.plan(w, adjs, adjLoc, l2, pols)
 	st.Problems = append(slices.Clone(w.Notes), st.Problems...)
 	mtu := 0
 	for _, n := range w.Domain {
@@ -544,16 +573,23 @@ func (s *srv6Node) sync() {
 			}
 		}
 	}
+	for _, p := range pols {
+		for _, l := range p.Lists {
+			for _, a := range l.Segs {
+				border = append(border, netip.PrefixFrom(a, 128))
+			}
+		}
+	}
 	st.Border = coverPrefixes(border)
 	if p := s.pathMTU(st.Border); p > 0 && p < mtu {
 		mtu, st.PathMTU = p, p
 	}
 	st.MTU = max(mtu-srv6Overhead, ip6MinMTU)
-	s.apply(w, st, links)
+	s.apply(w, st, links, pols, mtu)
 	s.publish(st)
 }
 
-func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
+func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link, pols []srv6PolicyWant, mtu int) {
 	fail := func(what string, err error) {
 		st.Why = fmt.Sprintf("%s: %v", what, err)
 		st.Problems = append(st.Problems, st.Why)
@@ -563,7 +599,12 @@ func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
 			}
 		}
 	}
-	script := srv6Border{Domain: w.Domain, VRFPorts: w.VRFPorts, SIDs: st.Border}.script()
+	domain := w.Domain
+	if s.usesPolicies(pols) {
+		// the packets the policies' device has given their headers arrive on it
+		domain = append(slices.Clone(domain), srv6PolicyDevice)
+	}
+	script := srv6Border{Domain: domain, VRFPorts: w.VRFPorts, SIDs: st.Border}.script()
 	if script != s.guard {
 		if err := s.dp.Guard(script); err != nil {
 			// The old table, if there is one, does not know the new interfaces or SIDs:
@@ -572,7 +613,7 @@ func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
 			if s.guard == "" {
 				s.closeSIDs(nil)
 			} else {
-				s.closeSIDs(w.Domain)
+				s.closeSIDs(domain)
 			}
 			return
 		}
@@ -635,13 +676,13 @@ func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
 		return
 	}
 	for _, n := range rules {
-		if !slices.Contains(w.Domain, n) {
+		if !slices.Contains(domain, n) {
 			if err := s.dp.SetRule(n, false); err != nil {
 				st.Problems = append(st.Problems, fmt.Sprintf("interface %s still accepts SIDs: %v", n, err))
 			}
 		}
 	}
-	for _, n := range w.Domain {
+	for _, n := range domain {
 		if !slices.Contains(rules, n) {
 			if err := s.dp.SetRule(n, true); err != nil {
 				st.Problems = append(st.Problems, fmt.Sprintf("interface %s does not accept SIDs: %v", n, err))
@@ -657,12 +698,17 @@ func (s *srv6Node) apply(w srv6Want, st *srv6State, links map[string]srv6Link) {
 		st.Problems = append(st.Problems, st.Why)
 	default:
 		st.Ready = true
+		s.syncPolicies(st, pols, mtu)
 	}
 	var ports []string
 	if st.Ready {
 		ports = w.Ports
 	}
-	if err := s.dp.TooBig(ports, dev, st.MTU); err != nil {
+	devs := map[int]int{dev: st.MTU}
+	if st.PolicyIfindex != 0 {
+		devs[st.PolicyIfindex] = st.PolicyMTU
+	}
+	if err := s.dp.TooBig(ports, devs); err != nil {
 		st.Problems = append(st.Problems, fmt.Sprintf("IPv6 senders are not told about packets that are too big: %v", err))
 	}
 }
@@ -693,7 +739,10 @@ func (s *srv6Node) publish(st *srv6State) {
 		}
 	}
 	s.noted = now
-	if old != nil && old.Ready == st.Ready && old.Ifindex == st.Ifindex && old.Source == st.Source && maps.Equal(old.Domain, st.Domain) && old.Links.equal(st.Links) &&
+	if s.onPolicies != nil && !st.samePolicies(old) {
+		defer s.onPolicies()
+	}
+	if old != nil && st.samePolicies(old) && old.PolicyWhy == st.PolicyWhy && old.Ready == st.Ready && old.Ifindex == st.Ifindex && old.Source == st.Source && maps.Equal(old.Domain, st.Domain) && old.Links.equal(st.Links) &&
 		slices.Equal(old.Locators, st.Locators) && slices.EqualFunc(old.SIDs, st.SIDs, func(a, b srv6SID) bool {
 		a.Packets, a.Bytes, a.Errors, b.Packets, b.Bytes, b.Errors = 0, 0, 0, 0, 0, 0
 		return a == b
@@ -715,10 +764,14 @@ func (s *srv6Node) stop(keep bool) {
 	s.stopped = true
 	s.mu.Unlock()
 	s.st.Store(nil)
-	_ = s.dp.TooBig(nil, 0, 0)
+	_ = s.dp.TooBig(nil, nil)
 	if keep {
 		s.saveHandover()
+		if s.pdp != nil {
+			_ = s.pdp.Close() // the filter on the device keeps the program and the maps
+		}
 	} else {
+		s.closePolicies()
 		if s.handover != "" {
 			_ = os.Remove(s.handover)
 		}
@@ -769,13 +822,20 @@ func (r *Router) srv6Unit(deps []string) *unit {
 			s := newSRv6(dp, newSRv6Alloc(path))
 			s.configure(srv6WantOf(c))
 			s.resume(c.API+".srv6-domain", c)
+			s.polLeft = srv6PolicyLeft() != nil
+			s.onTopo, s.onPolicies = r.sr.kick, r.mrib.Relabel
 			s.sync() // the SIDs are there when BGP and IS-IS start
 			s.subscribe(r.srv6Changed)
 			r.srv6.Store(s)
+			r.sr.srv6.Store(s) // policies (srv6_policy.go)
 			r.srv6Locators(nil, s.want.Locators)
 			r.srv6Changed()
 			r.onStop("srv6", func() {
 				r.srv6.Store(nil)
+				r.sr.srv6.Store(nil)
+				if !grExiting.Load() {
+					r.mrib.Relabel() // no route uses a policy any more
+				}
 				r.srv6Changed() // the VRFs withdraw the SIDs and routes over them
 				if !grExiting.Load() {
 					r.srv6Locators(s.want.Locators, nil)
@@ -814,6 +874,7 @@ func (r *Router) srv6Changed() {
 		o.srv6Changed()
 	}
 	r.srv6EVPN.Load().wake()
+	r.sr.kick()
 }
 
 // srv6Locators keeps the locators' own routes in the main table.

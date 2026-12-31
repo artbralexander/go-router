@@ -94,6 +94,8 @@ func (c *cliCtx) showSRPolicySummary() error {
 		bsid := "-"
 		if p.BindingSID != 0 {
 			bsid = fmt.Sprint(p.BindingSID)
+		} else if p.SRv6 != nil && p.SRv6.BindingSID.IsValid() {
+			bsid = p.SRv6.BindingSID.String()
 		}
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", p.Name, p.Color, end, srPolicyState(p), bsid, orDash(p.Since))
 	}
@@ -120,6 +122,11 @@ func (c *cliCtx) showSRPolicy(p SRPolicyStatus) {
 		fmt.Fprintf(w, "  Binding SID: none (%s)\n", p.BindingProblem)
 	case p.BindingSID != 0:
 		fmt.Fprintf(w, "  Binding SID: %d\n", p.BindingSID)
+	case p.SRv6 != nil && p.SRv6.BindingSID.IsValid():
+		fmt.Fprintf(w, "  Binding SID: %s\n", p.SRv6.BindingSID)
+	}
+	if p.Dataplane == "srv6" {
+		fmt.Fprintln(w, "  Data plane: SRv6")
 	}
 	if len(p.Candidates) > 0 {
 		fmt.Fprintln(w, "  Candidate-paths:")
@@ -159,10 +166,16 @@ func (c *cliCtx) showSRPolicy(p SRPolicyStatus) {
 			if len(l.Labels) > 0 {
 				fmt.Fprintf(w, "        Labels: %s\n", srLabels(l.Labels))
 			}
+			if len(l.SIDs) > 0 {
+				fmt.Fprintf(w, "        SIDs: %s\n", srSIDs(l.SIDs))
+			}
 			if l.Problem != "" && l.Problem != x.Problem {
 				fmt.Fprintf(w, "        Not used: %s\n", l.Problem)
 			}
 		}
+	}
+	if p.SRv6 != nil {
+		c.showSRv6Policy(p.SRv6)
 	}
 	if len(p.Paths) == 0 {
 		return
@@ -179,7 +192,7 @@ func (c *cliCtx) showSRPolicy(p SRPolicyStatus) {
 }
 
 // colorText says what the colour of a route does: where its packets go.
-func (c *cliCtx) colorText(color uint32, nh netip.Addr) string {
+func (c *cliCtx) colorText(color uint32, nh, sid netip.Addr) string {
 	var st SRPoliciesStatus
 	if err := c.get("/api/segment-routing/policies", &st); err != nil {
 		return fmt.Sprintf("Color %d", color)
@@ -188,10 +201,57 @@ func (c *cliCtx) colorText(color uint32, nh netip.Addr) string {
 		if p.Color != color || p.Endpoint != nh {
 			continue
 		}
+		if why := srPolicyRefuses(p, sid); p.Up && why != "" {
+			return fmt.Sprintf("Color %d, not over segment routing policy %s (%s): IGP path", color, p.Name, why)
+		}
 		if p.Up {
 			return fmt.Sprintf("Color %d, segment routing policy %s", color, p.Name)
 		}
 		return fmt.Sprintf("Color %d, segment routing policy %s is down: IGP path", color, p.Name)
 	}
 	return fmt.Sprintf("Color %d, no segment routing policy: IGP path", color)
+}
+
+// srPolicyRefuses says why a policy that is up does not carry a route's packets: sid is the
+// route's service SID.
+func srPolicyRefuses(p SRPolicyStatus, sid netip.Addr) string {
+	switch {
+	case p.SRv6 == nil && sid.IsValid():
+		return "it is one of MPLS, and the route has an SRv6 SID"
+	case p.SRv6 == nil:
+		return ""
+	case !p.SRv6.Installed:
+		return p.SRv6.Problem
+	case !sid.IsValid():
+		return p.SRv6.Plain
+	}
+	return ""
+}
+
+func srSIDs(l []netip.Addr) string {
+	var out []string
+	for _, a := range l {
+		out = append(out, a.String())
+	}
+	return strings.Join(out, ", ")
+}
+
+// showSRv6Policy is the forwarding part of a policy over SRv6.
+func (c *cliCtx) showSRv6Policy(x *SRv6PolicyStatus) {
+	fmt.Fprintln(c.out, "  Forwarding: H.Encaps.Red")
+	for _, l := range x.Lists {
+		fmt.Fprintf(c.out, "    segment list %s", srSIDs(l.SIDs))
+		if len(x.Lists) > 1 {
+			fmt.Fprintf(c.out, ", weight %d", l.Weight)
+		}
+		fmt.Fprintln(c.out)
+	}
+	if x.Installed {
+		fmt.Fprintf(c.out, "    Packets: %d, bytes: %d, dropped: %d\n", x.Packets, x.Bytes, x.Dropped)
+	} else {
+		fmt.Fprintf(c.out, "    Not installed: %s\n", x.Problem)
+	}
+	if x.Plain != "" {
+		fmt.Fprintf(c.out, "    Only for routes with a service SID: %s\n", x.Plain)
+	}
 }

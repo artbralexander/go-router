@@ -21,10 +21,22 @@ func encodeSRPolicyAttr(p *srPolicyAttr) []byte {
 		}
 		subs = append(subs, tunnelSubTLV{srpSubBindingSID, v})
 	}
+	if b := p.Bind6; b.wanted() {
+		if b.Any {
+			b.SID = netip.IPv6Unspecified()
+		}
+		v := append([]byte{byte(b2i(p.NeedID))<<7 | 0x20, 0}, b.SID.AsSlice()...)
+		v = append(binary.BigEndian.AppendUint16(v, sidEndB6), 0, 0, 32, 16, 16, 0)
+		subs = append(subs, tunnelSubTLV{srpSubSRv6BSID, v})
+	}
 	for _, l := range p.Lists {
 		v := []byte{0, srpSegWeight, 6}
 		v = append(v, word(l.Weight)...)
 		for _, s := range l.Segs {
+			if s.isSID() {
+				v = append(append(v, srpSegSID, 18, byte(b2i(!l.Trust))<<7, 0), s.SID.AsSlice()...)
+				continue
+			}
 			v = append(append(v, srpSegLabel, 6), word(s.Label<<12)...)
 		}
 		subs = append(subs, tunnelSubTLV{srpSubList, v})
@@ -50,6 +62,13 @@ func srpAttrs(p *srPolicyAttr, targets ...string) *pathAttrs {
 		a.ExtCommunities = append(a.ExtCommunities, ecTransIPv4RT<<48|uint64(addrToU32(ip(id)))<<16)
 	}
 	return a
+}
+
+// srpTestPolicy6 is a policy over SRv6.
+func srpTestPolicy6() *srPolicyAttr {
+	seg := func(s string) srteSeg { return srteSeg{SID: ip(s)} }
+	return &srPolicyAttr{Pref: 200, Bind6: srte6Bind{SID: ip("fc00:0:1:9::")}, NeedID: true, PathNm: "six",
+		Lists: []srteList{{Weight: 2, Trust: true, Segs: []srteSeg{seg("fc00:0:3:1::"), seg("fc00:0:5:1::")}}, {Weight: 1, Segs: []srteSeg{seg("fc00:0:5:1::")}}}}
 }
 
 func srpTestPolicy() *srPolicyAttr {
@@ -96,6 +115,49 @@ func TestSRPolicyWire(t *testing.T) {
 	}
 }
 
+func TestSRPolicyWireSRv6(t *testing.T) {
+	// binding SID with its behavior, and a list with a SID to be verified
+	attr := srHex(t, strings.Join(strings.Fields(`00 0f 00 3c
+		14 1a a0 00 20 01 0d b8 00 01 00 0f 00 00 00 00 00 00 00 00 00 0e 00 00 20 10 10 00
+		80 00 1d 00
+		   09 06 00 00 00 00 00 03
+		   0d 12 80 00 20 01 0d b8 00 03 00 01 00 00 00 00 00 00 00 00`), ""))
+	w, err := decodeSRPolicyAttr(attr)
+	if err != nil || w.Bind6.SID != ip("2001:db8:1:f::") || !w.NeedID || len(w.Lists) != 1 || w.Lists[0].Weight != 3 || w.Lists[0].Trust || w.Lists[0].Segs[0].SID != ip("2001:db8:3:1::") {
+		t.Fatalf("%+v %v", w, err)
+	}
+	p := srpTestPolicy6()
+	got, err := decodeSRPolicyAttr(encodeSRPolicyAttr(p))
+	if err != nil || fmt.Sprint(*got) != fmt.Sprint(*p) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	p.Bind6 = srte6Bind{Any: true}
+	if got, err = decodeSRPolicyAttr(encodeSRPolicyAttr(p)); err != nil || got.Bind6 != p.Bind6 {
+		t.Errorf("no SID, a behavior only: %+v %v", got, err)
+	}
+	sid := ip("2001:db8:1:f::").AsSlice()
+	sub := func(typ uint8, flags byte, more ...byte) tunnelSubTLV {
+		return tunnelSubTLV{typ, append(append([]byte{flags, 0}, sid...), more...)}
+	}
+	for name, tc := range map[string]struct {
+		subs []tunnelSubTLV
+		need bool
+		bad  string
+	}{
+		"the older form":          {[]tunnelSubTLV{sub(srpSubBindingSID, 0x80)}, true, ""},
+		"both":                    {[]tunnelSubTLV{sub(srpSubBindingSID, 0), sub(srpSubSRv6BSID, 0x80)}, true, ""},
+		"End.B6.Encaps.Red":       {[]tunnelSubTLV{sub(srpSubSRv6BSID, 0x20, 0, 27, 0, 0, 32, 16, 16, 0)}, false, ""},
+		"a behavior of another":   {[]tunnelSubTLV{sub(srpSubSRv6BSID, 0x20, 0, 5, 0, 0, 32, 16, 16, 0)}, false, "behavior End.X"},
+		"the first of two counts": {[]tunnelSubTLV{sub(srpSubSRv6BSID, 0), sub(srpSubSRv6BSID, 0xa0, 0, 5, 0, 0, 0, 0, 0, 0)}, false, ""},
+	} {
+		b, _ := encodeTunnelEncap([]tunnelTLV{{Type: tunnelSRPolicy, Sub: tc.subs}})
+		p, err := decodeSRPolicyAttr(b)
+		if err != nil || p.Bind6.SID != ip("2001:db8:1:f::") || p.NeedID != tc.need || (tc.bad == "") != (p.Bind6.Problem == "") || !strings.Contains(p.Bind6.Problem, tc.bad) {
+			t.Errorf("%s: %+v %v", name, p, err)
+		}
+	}
+}
+
 // Section 5 of RFC 9830: what is malformed is a withdrawal, never a reset; what is only
 // unknown makes its segment list useless.
 func TestSRPolicyErrors(t *testing.T) {
@@ -132,7 +194,12 @@ func TestSRPolicyErrors(t *testing.T) {
 		"segment length":            {attr: tlv(tunnelSubTLV{srpSubList, []byte{0, 1, 5, 0, 0, 0, 0, 0}}), targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"weight length":             {attr: tlv(tunnelSubTLV{srpSubList, []byte{0, 9, 2, 0, 0}}), targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"two weights":               {attr: tlv(tunnelSubTLV{srpSubList, slices.Repeat([]byte{9, 6, 0, 0, 0, 0, 0, 1}, 2)}), targets: []string{"10.255.0.1:0"}, withdraw: true},
-		"segment of type B (SRv6)":  {attr: tlv(tunnelSubTLV{srpSubList, append([]byte{0, 13, 18}, make([]byte, 18)...)}), targets: []string{"10.255.0.1:0"}, list: "segment type 13 is not supported, only labels (type A)"},
+		"segment of type B, no SID": {attr: tlv(tunnelSubTLV{srpSubList, append([]byte{0, 13, 18}, make([]byte, 18)...)}), targets: []string{"10.255.0.1:0"}, list: "segment 1, ::, cannot be a SID"},
+		"segment of type B, length": {attr: tlv(tunnelSubTLV{srpSubList, append([]byte{0, 13, 20}, make([]byte, 20)...)}), targets: []string{"10.255.0.1:0"}, withdraw: true},
+		"type B, B flag, 18 long":   {attr: tlv(tunnelSubTLV{srpSubList, append([]byte{0, 13, 18, 0x10}, make([]byte, 17)...)}), targets: []string{"10.255.0.1:0"}, withdraw: true},
+		"BSID 26 long, no B flag":   {attr: tlv(tunnelSubTLV{srpSubSRv6BSID, make([]byte, 26)}), targets: []string{"10.255.0.1:0"}, withdraw: true},
+		"segment of type C":         {attr: tlv(tunnelSubTLV{srpSubList, append([]byte{0, 3, 6}, make([]byte, 6)...)}), targets: []string{"10.255.0.1:0"}, list: "segment type 3 is not supported, only labels (type A) and SRv6 SIDs (type B)"},
+		"SRv6 binding SID, length":  {attr: tlv(tunnelSubTLV{srpSubSRv6BSID, make([]byte, 20)}), targets: []string{"10.255.0.1:0"}, withdraw: true},
 		"weight 0":                  {attr: tlv(tunnelSubTLV{srpSubList, []byte{0, 9, 6, 0, 0, 0, 0, 0, 0}}), targets: []string{"10.255.0.1:0"}, list: "its weight is 0"},
 		"reserved label":            {attr: tlv(tunnelSubTLV{srpSubList, []byte{0, 1, 6, 0, 0, 0, 0, 0x30, 0}}), targets: []string{"10.255.0.1:0"}, list: "segment 1 is the reserved label 3"},
 		"sub-TLVs nobody knows":     {attr: tlv(tunnelSubTLV{99, []byte{1}}, tunnelSubTLV{srpSubList, []byte{0, 1, 6, 0, 0, 3, 0xe8, 0x30, 0}}), targets: []string{"10.255.0.1:0"}},

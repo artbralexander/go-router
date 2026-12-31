@@ -69,6 +69,14 @@ func srv6PolOwn() (bool, error) {
 	return err == nil, err
 }
 
+// srv6PolicyLeft is the device an earlier process left, or nil.
+func srv6PolicyLeft() srv6PolicyDP {
+	if have, err := srv6PolOwn(); !have || err != nil {
+		return nil
+	}
+	return &srv6PolicyKernel{pol: -1, stats: -1, prog: -1}
+}
+
 func (k *srv6PolicyKernel) Device(mtu int) (int, error) {
 	have, err := srv6PolOwn()
 	if err != nil {

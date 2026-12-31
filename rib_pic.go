@@ -116,7 +116,7 @@ func (m *MainRIB) pathForwards(r *Route, h PathNH) bool {
 	case "wireguard":
 		return true
 	case "srv6": // srv6_vrf.go
-		return m.reachSID == nil || m.reachSID(h.SID)
+		return m.reachSID == nil || m.reachSID(h)
 	}
 	if h.Ifindex != 0 && (m.deadIf[h.Ifindex] || m.teDown(h)) {
 		return false
@@ -202,7 +202,7 @@ func (m *MainRIB) livePaths(r *Route) *Route {
 	}
 	cp := *r
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Color, cp.from, cp.end, cp.Alt = live[0].Addr, live[0].Ifindex, live[0].Labels, live[0].Weight, live[0].Color, live[0].from, live[0].end, live[1:]
-	cp.SID = live[0].SID
+	cp.SID, cp.pol = live[0].SID, live[0].pol
 	return &cp
 }
 

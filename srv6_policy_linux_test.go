@@ -39,7 +39,7 @@ func TestSRv6PolicyKernel(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = try("for n in cust p1 pe2; do ip netns del $n; done; ip link del red; ip link del srv6pol")
 	})
-	sh("sysctl -qw net.ipv6.conf.all.forwarding=1 net.ipv6.conf.default.accept_dad=0 net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0")
+	sh("sysctl -qw net.ipv6.conf.all.forwarding=1 net.ipv6.conf.default.accept_dad=0 net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.conf.red.rp_filter=0")
 	sh("ip link add tcust type veth peer name e0 netns cust && ip link set tcust master red && ip link set tcust up && ip addr add 10.1.0.1/24 dev tcust && ip addr add fd01::1/64 dev tcust")
 	sh("ip -n cust link set e0 up && ip -n cust addr add 10.1.0.2/24 dev e0 && ip -n cust addr add fd01::2/64 dev e0 && ip -n cust route add default via 10.1.0.1 && ip -n cust route add default via fd01::1")
 	sh("ip link add tcore type veth peer name e0 netns p1 && ip link set tcore up && ip addr add fc01::1/64 dev tcore && ip -n p1 link set e0 up && ip -n p1 addr add fc01::2/64 dev e0")
@@ -93,8 +93,7 @@ func TestSRv6PolicyKernel(t *testing.T) {
 		time.Sleep(700 * time.Millisecond)
 		for _, d := range []string{"10.2.0.1", "fd02::1"} {
 			if o, err := try("ip netns exec cust ping -c2 -i0.2 -W1 " + d); err != nil {
-				d, _ := try("nstat -az | grep -iv ' 0  '; tc -s filter show dev srv6pol egress; ip -s link show srv6pol")
-				t.Errorf("%v: %s\n%s", c.segs, o, d)
+				t.Errorf("%v: %s", c.segs, o)
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -106,8 +105,16 @@ func TestSRv6PolicyKernel(t *testing.T) {
 		}
 	}
 	// offloaded TCP: every segment on the wire must have the headers
-	sh("ip netns exec pe2 sysctl -qw net.ipv4.tcp_l3mdev_accept=1; ip -n cust link set e0 mtu 1300; ip netns exec pe2 iperf3 -s -D; sleep 1")
+	_, noIperf := exec.LookPath("iperf3") // the VM of lab/srv6 has none
+	if noIperf != nil {
+		t.Log("no iperf3: TCP is not tested")
+	} else {
+		sh("ip netns exec pe2 sysctl -qw net.ipv4.tcp_l3mdev_accept=1; ip -n cust link set e0 mtu 1300; ip netns exec pe2 iperf3 -s -D; sleep 1")
+	}
 	for _, d := range []string{"-4 -c 10.2.0.1", "-6 -c fd02::1"} {
+		if noIperf != nil {
+			break
+		}
 		out, err := try("ip netns exec cust timeout 20 iperf3 -t2 " + d)
 		t.Log(out)
 		if err != nil || strings.Contains(out, " 0.00 bits/sec") {

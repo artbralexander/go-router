@@ -24,33 +24,36 @@ import (
 
 // Endpoint behaviors: the numbers of IANA's "SRv6 Endpoint Behaviors" registry.
 const (
-	sidEnd     uint16 = 1
-	sidEndX    uint16 = 5
-	sidEndDX6  uint16 = 16
-	sidEndDX4  uint16 = 17
-	sidEndDT6  uint16 = 18
-	sidEndDT4  uint16 = 19
-	sidEndDT46 uint16 = 20
-	sidEndDX2  uint16 = 21
-	sidEndDX2V uint16 = 22
-	sidEndDT2U uint16 = 23
-	sidEndDT2M uint16 = 24
-	sidUN      uint16 = 43 // End with NEXT-CSID
-	sidUNPSP   uint16 = 44
-	sidUA      uint16 = 52 // End.X with NEXT-CSID
-	sidUDX6    uint16 = 60
-	sidUDX4    uint16 = 61
-	sidUDT6    uint16 = 62
-	sidUDT4    uint16 = 63
-	sidUDT46   uint16 = 64
-	sidUDX2    uint16 = 65
-	sidUDX2V   uint16 = 66
-	sidUDT2U   uint16 = 67
-	sidUDT2M   uint16 = 68
-	sidOpaque  uint16 = 0xffff
+	sidEnd      uint16 = 1
+	sidEndX     uint16 = 5
+	sidEndDX6   uint16 = 16
+	sidEndDX4   uint16 = 17
+	sidEndDT6   uint16 = 18
+	sidEndDT4   uint16 = 19
+	sidEndDT46  uint16 = 20
+	sidEndDX2   uint16 = 21
+	sidEndDX2V  uint16 = 22
+	sidEndDT2U  uint16 = 23
+	sidEndDT2M  uint16 = 24
+	sidEndB6    uint16 = 14 // End.B6.Encaps, the binding SID of a policy (srv6_policy.go)
+	sidEndB6Red uint16 = 27
+	sidUN       uint16 = 43 // End with NEXT-CSID
+	sidUNPSP    uint16 = 44
+	sidUA       uint16 = 52 // End.X with NEXT-CSID
+	sidUDX6     uint16 = 60
+	sidUDX4     uint16 = 61
+	sidUDT6     uint16 = 62
+	sidUDT4     uint16 = 63
+	sidUDT46    uint16 = 64
+	sidUDX2     uint16 = 65
+	sidUDX2V    uint16 = 66
+	sidUDT2U    uint16 = 67
+	sidUDT2M    uint16 = 68
+	sidOpaque   uint16 = 0xffff
 )
 
 var sidNames = map[uint16]string{
+	sidEndB6: "End.B6.Encaps", sidEndB6Red: "End.B6.Encaps.Red",
 	sidEnd: "End", 2: "End (PSP)", 3: "End (USP)", 4: "End (PSP, USP)",
 	sidEndX: "End.X", 6: "End.X (PSP)", 7: "End.X (USP)", 8: "End.X (PSP, USP)",
 	sidEndDX6: "End.DX6", sidEndDX4: "End.DX4", sidEndDT6: "End.DT6", sidEndDT4: "End.DT4", sidEndDT46: "End.DT46",
@@ -77,6 +80,7 @@ const (
 	sidFuncEnd     = 1
 	sidFuncDynamic = 0x40
 	sidFuncUSID    = 0xe000
+	sidFuncUSIDSet = 0xfe00 // and of that, from here on by hand
 )
 
 // sid is the locator with a function.
@@ -96,6 +100,9 @@ func (l srv6Loc) end() (netip.Addr, uint16) {
 
 func (l srv6Loc) dynamic() (lo, hi uint32) {
 	if l.USID {
+		if l.Func == 16 {
+			return sidFuncUSID, sidFuncUSIDSet - 1
+		}
 		return sidFuncUSID, 1<<l.Func - 1
 	}
 	return sidFuncDynamic, 1<<l.Func - 1

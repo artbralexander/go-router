@@ -1057,7 +1057,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		} else if v.VNI != 0 {
 			r.Encap, r.VNI, r.Ifindex, r.Onlink = "vxlan", v.VNI, v.Ifindex, true
 		} else if v.SID.IsValid() {
-			r.Encap, r.SID = "srv6", v.SID // srv6_vrf.go
+			r.Encap, r.SID, r.Color = "srv6", v.SID, routeColor(best.Attrs.ExtCommunities) // srv6_vrf.go
 		} else {
 			r.Encap, r.Labels, r.Color = "mpls", v.Labels, routeColor(best.Attrs.ExtCommunities)
 		}

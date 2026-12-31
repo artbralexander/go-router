@@ -30,7 +30,10 @@ type srSpec struct {
 func (r *Router) srSpec(c *Config) any {
 	m := c.srMPLS()
 	if m == nil {
-		return nil
+		if !c.srte6On() {
+			return nil
+		}
+		return srSpec{TE: c.srTE()} // policies over SRv6 only (srv6_policy.go)
 	}
 	vrfs := map[string]uint32{}
 	for i := range c.VRFs {
@@ -43,6 +46,7 @@ func (r *Router) srSpec(c *Config) any {
 // srUnit runs segment routing. Everything about it changes in place: the IGPs send new
 // SIDs, adjacencies stay.
 func (r *Router) srUnit() *unit {
+	loSet, ttl := false, false
 	apply := func(c *Config) {
 		s := r.srSpec(c).(srSpec)
 		if s.Wanted && r.mplsOn.Load() {
@@ -53,38 +57,53 @@ func (r *Router) srUnit() *unit {
 					slog.Warn("sysctl", "key", k[0], "err", err)
 				}
 			}
+			loSet = true
 		}
 		r.sr.noPush.Store(!r.mplsOn.Load())
-		p := compileSR(s.C)
-		c.flexParams(p)                     // flexalgo_config.go
+		var p *srParams // none: only policies over SRv6
+		if s.C != nil {
+			p = compileSR(s.C)
+			c.flexParams(p) // flexalgo_config.go
+		}
 		r.sr.setPolicies(compileSRTE(s.TE)) // srte.go
 		r.sr.configure(p, s.Global, s.Local)
+	}
+	// what labelled packets need, from when "segment-routing mpls" is there
+	labelled := func(c *Config) {
+		if ttl || c.srMPLS() == nil || !r.mplsOn.Load() {
+			return
+		}
+		ttl = true
+		// traceroute shows this hop; with LDP on the interface, LDP's responder answers
+		takes := func(n string) bool {
+			m := r.config().MPLS
+			return slices.Contains(r.sr.ifaces(), n) && (m == nil || !slices.Contains(m.Interfaces, n))
+		}
+		if stop, err := startTTLResponder(takes, c.routerID, r.labelInstalled, nil, &r.ttlReplies); err != nil {
+			slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "sr", "err", err)
+		} else {
+			r.onStop("segment-routing", stop)
+		}
 	}
 	return &unit{name: "segment-routing", class: classUpdate, deps: []string{"mpls-kernel"}, spec: r.srSpec,
 		start: func(c *Config) error {
 			apply(c)
 			r.onStop("segment-routing", func() {
 				r.sr.shut()
-				if t := r.target; r.mplsOn.Load() && (t == nil || t.MPLS == nil || !t.MPLS.ExplicitNull) && !grExiting.Load() {
+				if t := r.target; loSet && r.mplsOn.Load() && (t == nil || t.MPLS == nil || !t.MPLS.ExplicitNull) && !grExiting.Load() {
 					_ = writeSysctl("net/mpls/conf/lo/input", "0")
 				}
 			})
-			if r.mplsOn.Load() {
-				// traceroute shows this hop; with LDP on the interface, LDP's responder answers
-				takes := func(n string) bool {
-					m := r.config().MPLS
-					return slices.Contains(r.sr.ifaces(), n) && (m == nil || !slices.Contains(m.Interfaces, n))
-				}
-				if stop, err := startTTLResponder(takes, c.routerID, r.labelInstalled, nil, &r.ttlReplies); err != nil {
-					slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "sr", "err", err)
-				} else {
-					r.onStop("segment-routing", stop)
-				}
-			}
+			ttl = false
+			labelled(c)
 			r.launch("segment-routing", "segment routing", r.sr.Run)
 			return nil
 		},
-		update: func(_, c *Config) error { apply(c); return nil }}
+		update: func(_, c *Config) error {
+			apply(c)
+			labelled(c)
+			return nil
+		}}
 }
 
 // labelInstalled finds who a label received on the wire belongs to, for the replies to

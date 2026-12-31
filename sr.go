@@ -56,8 +56,12 @@ type SR struct {
 	adjKeep time.Duration
 	started time.Time
 
-	refusals srRefusals  // sr_late.go
-	pol      srteManager // policies (srte.go)
+	refusals srRefusals                            // sr_late.go
+	pol      srteManager                           // policies (srte.go)
+	srv6     atomic.Pointer[srv6Node]              // for policies over SRv6 (srv6_policy.go)
+	has6     atomic.Bool                           // there are some
+	first6   atomic.Pointer[map[netip.Addr]string] // their segments, and why packets cannot get there
+	routes   <-chan struct{}                       // changes of the RIB
 }
 
 type srStrays struct {
@@ -369,7 +373,11 @@ func (s *SR) Run(ctx context.Context) error {
 	var prefer [2]bool
 	s.mrib.OnFailure(s.kick)
 	defer s.mrib.OnFailure(nil)
+	if s.routes == nil {
+		s.routes = s.mrib.Subscribe() // the way to the SIDs of policies over SRv6
+	}
 	for {
+		v6 := s.net6()
 		dead := s.mrib.failures() // before s.mu: what fails later kicks again
 		s.mu.Lock()
 		if s.conf != nil && len(s.waiting)+len(s.waitLocal) > 0 && s.takeBlocks() {
@@ -393,10 +401,12 @@ func (s *SR) Run(ctx context.Context) error {
 			}
 		}
 		active := ps != nil && len(s.views) > 0 && !s.noPush.Load()
-		table, steer := s.runPolicies(res.repaired(dead)) // srte.go
+		table, steer := s.runPolicies(res.repaired(dead), v6) // srte.go
+		want6 := s.pol.v6
 		free := s.pol.free
 		s.pol.free = nil
 		s.mu.Unlock()
+		s.srv6.Load().setPolicies(want6)
 		s.syncLFIB(table)
 		s.freeBindings(free)
 
@@ -427,12 +437,18 @@ func (s *SR) Run(ctx context.Context) error {
 			f()
 		}
 		s.sweep()
-		select {
-		case <-ctx.Done():
-			s.finish()
-			return nil
-		case <-s.kicked:
-		case <-tick.C:
+		for wait := true; wait; {
+			select {
+			case <-ctx.Done():
+				s.finish()
+				return nil
+			case <-s.routes:
+				wait = !s.moved6()
+			case <-s.kicked:
+				wait = false
+			case <-tick.C:
+				wait = false
+			}
 		}
 	}
 }
@@ -461,6 +477,7 @@ func (s *SR) finish() {
 	free := slices.Collect(maps.Values(s.pol.ids))
 	s.pol.ids, s.pol.dynamic, s.pol.up, s.pol.since = nil, nil, nil, nil
 	s.mu.Unlock()
+	s.srv6.Load().setPolicies(nil)
 	s.syncLFIB(nil)
 	s.freeBindings(free)
 	s.dpw.flush() // the labels are free for others when Run returns

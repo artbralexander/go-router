@@ -169,10 +169,12 @@ type MainRIB struct {
 	// way to the prefixes with a candidate that needed it, so they are selected
 	// again when the route to it changes; resCache memoizes resolutions per
 	// generation; watch is the sorted set of the addresses in either.
-	deps     map[netip.Addr]map[netip.Prefix]struct{}
-	resGen   uint64
-	resCache map[resKey]*resolved
-	watch    []netip.Addr
+	deps map[netip.Addr]map[netip.Prefix]struct{}
+	// policies6 finds the segment routing policy over SRv6 for a route to p (srte_rib.go)
+	policies6 func(p netip.Prefix, color uint32, end netip.Addr) (PathNH, bool)
+	resGen    uint64
+	resCache  map[resKey]*resolved
+	watch     []netip.Addr
 
 	// failed holds the prefixes whose selected route the kernel refused; they are
 	// tried again by RetryFailed (see fibwatch.go). quietFIB mutes the log there.
@@ -198,7 +200,7 @@ type MainRIB struct {
 	gone     atomic.Pointer[failedPaths]
 	onFail   func()
 	reach    func(pe netip.Addr, mpls bool) bool
-	reachSID func(sid netip.Addr) bool // srv6_vrf.go
+	reachSID func(h PathNH) bool // srv6_vrf.go
 
 	replaced  map[netip.Prefix][]*Route // see noteReplaced (fib_late.go)
 	nreplaced atomic.Int32              // its length, to be read without mu

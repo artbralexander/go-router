@@ -72,6 +72,22 @@ func (m *MainRIB) steered(p netip.Prefix, h PathNH) []PathNH {
 	return m.policyPaths(h.Color, h.Addr)
 }
 
+// SetPolicies6 installs the lookup of the policies over SRv6; f must not block.
+func (m *MainRIB) SetPolicies6(f func(p netip.Prefix, color uint32, end netip.Addr) (PathNH, bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.policies6 = f
+}
+
+// steered6 is steered for a policy over SRv6: its last segment takes the outer header off,
+// so that packets of either family can take it, but none that needs a label under it.
+func (m *MainRIB) steered6(p netip.Prefix, r *Route, h PathNH) (PathNH, bool) {
+	if h.Color == 0 || m.policies6 == nil || r.lu || r.Encap != "" || len(h.Labels) > 0 || !h.Addr.IsValid() {
+		return PathNH{}, false
+	}
+	return m.policies6(p, h.Color, h.Addr.Unmap())
+}
+
 // TransportColor is Transport for a route with a colour.
 func (m *MainRIB) TransportColor(nexthop netip.Addr, color uint32) []PathNH {
 	m.mu.Lock()

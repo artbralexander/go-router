@@ -358,6 +358,7 @@ func TestSRv6GuardScript(t *testing.T) {
 // ---------------------------------------------------------------- the runtime
 
 type fakeSRv6 struct {
+	bigPol  int // MTU of the policies device, as TooBig got it
 	guard   string
 	dev     int
 	strict  bool
@@ -396,8 +397,15 @@ func (f *fakeSRv6) Device(mtu int) (int, error) {
 	return 20, f.note("device")
 }
 func (f *fakeSRv6) PathMTU([]netip.Prefix) int { return f.pmtu }
-func (f *fakeSRv6) TooBig(ports []string, dev, mtu int) error {
-	f.big = fmt.Sprint(ports, dev, mtu)
+func (f *fakeSRv6) TooBig(ports []string, devs map[int]int) error {
+	f.big = fmt.Sprint(ports, 0, 0)
+	for _, d := range slices.Sorted(maps.Keys(devs)) {
+		if d == f.dev || len(devs) == 1 {
+			f.big = fmt.Sprint(ports, d, devs[d])
+		} else {
+			f.bigPol = devs[d]
+		}
+	}
 	return f.failing["toobig"]
 }
 func (f *fakeSRv6) RemoveDevice() error        { f.dev = 0; return f.note("nodevice") }

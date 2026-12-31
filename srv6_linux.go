@@ -198,6 +198,10 @@ func srv6CleanupStale(c *Config) {
 	}
 	k := &srv6Kernel{}
 	rules, err := k.Rules()
+	if pdp := srv6PolicyLeft(); pdp != nil {
+		_ = pdp.Source(netip.Addr{})
+		_ = pdp.RemoveDevice()
+	}
 	if _, no := net.InterfaceByName(srv6Device); no != nil && (err != nil || len(rules) == 0) {
 		return
 	}

@@ -33,12 +33,14 @@ const (
 	srpSubBindingSID = 13
 	srpSubENLP       = 14
 	srpSubPriority   = 15
+	srpSubSRv6BSID   = 20
 	srpSubList       = 128
 	srpSubPathName   = 129
 	srpSubPolicyName = 130
 
 	srpSegLabel  = 1 // type A
 	srpSegWeight = 9
+	srpSegSID    = 13 // type B
 
 	srpDefaultPreference = 100
 )
@@ -98,6 +100,7 @@ func appendSRPolicyNLRI(b []byte, n nlri) []byte {
 type srPolicyAttr struct {
 	Pref               uint32
 	BSID               uint32
+	Bind6              srte6Bind
 	NeedID             bool
 	PolicyName, PathNm string
 	Lists              []srteList
@@ -126,6 +129,7 @@ func decodeSRPolicyAttr(v []byte) (_ *srPolicyAttr, err error) {
 	}
 	p := &srPolicyAttr{Pref: srpDefaultPreference}
 	seen := map[uint8]bool{}
+	need6 := false
 	for _, s := range subs {
 		x := s.Value
 		if s.Type != srpSubList {
@@ -147,7 +151,15 @@ func decodeSRPolicyAttr(v []byte) (_ *srPolicyAttr, err error) {
 			p.NeedID = x[0]&0x80 != 0 && len(x) > 2
 			if len(x) == 6 {
 				p.BSID = binary.BigEndian.Uint32(x[2:]) >> 12
+			} else if len(x) == 18 && !seen[srpSubSRv6BSID] {
+				p.Bind6 = srpBind6(x[2:])
 			}
+		case srpSubSRv6BSID: // section 2.4.3; it says more than the one above and counts instead
+			if !srpSIDLen(x, 0x20) {
+				return nil, errSRPolicy
+			}
+			need6 = x[0]&0x80 != 0
+			p.Bind6 = srpBind6(x[2:])
 		case srpSubPathName, srpSubPolicyName:
 			if len(x) < 1 {
 				return nil, errSRPolicy
@@ -178,7 +190,34 @@ func decodeSRPolicyAttr(v []byte) (_ *srPolicyAttr, err error) {
 			p.Problem = cmp.Or(p.Problem, fmt.Sprintf("sub-TLV %d is not supported", s.Type))
 		}
 	}
+	p.NeedID = p.NeedID || need6
 	return p, nil
+}
+
+// srpSIDLen checks the length of a value with an SRv6 SID: 18, or 26 with the behavior and
+// the structure of the SID, whose presence a flag tells (sections 2.4.3 and 2.4.4.2.2).
+func srpSIDLen(v []byte, flag byte) bool {
+	return len(v) == 18 && v[0]&flag == 0 || len(v) == 26 && v[0]&flag != 0
+}
+
+// srpBind6 is an SRv6 binding SID, with its behavior and structure if they are there. A SID
+// of zeros leaves the choice to this router.
+func srpBind6(x []byte) srte6Bind {
+	a, _ := netip.AddrFromSlice(x[:16])
+	b := srte6Bind{SID: a}
+	if a.IsUnspecified() {
+		b = srte6Bind{Any: true}
+	} else if !sidAddr(a) {
+		b.Problem = fmt.Sprintf("binding SID %s cannot be a SID", a)
+	}
+	if len(x) == 24 {
+		switch v := binary.BigEndian.Uint16(x[16:]); v {
+		case 0, sidEndB6, sidEndB6Red, sidOpaque:
+		default:
+			b.Problem = cmp.Or(b.Problem, fmt.Sprintf("binding SID %s: behavior %s is not supported", a, sidBehaviorName(v)))
+		}
+	}
+	return b
 }
 
 // srpName is a name from outside, fit for a terminal.
@@ -200,6 +239,7 @@ func decodeSRPolicyList(x []byte) (l srteList, err error) {
 		return l, err
 	}
 	l.Weight = 1
+	verify := false // the V flag: this router must check that the SID exists
 	bad := func(f string, a ...any) { l.Problem = cmp.Or(l.Problem, fmt.Sprintf(f, a...)) }
 	weighed := false
 	for _, s := range subs {
@@ -222,11 +262,22 @@ func decodeSRPolicyList(x []byte) (l srteList, err error) {
 				bad("segment %d is the reserved label %d", len(l.Segs)+1, label)
 			}
 			l.Segs = append(l.Segs, srteSeg{Label: label})
+		case srpSegSID: // the behavior and structure of the SID change nothing here
+			if !srpSIDLen(v, 0x10) {
+				return l, errSRPolicy
+			}
+			a, _ := netip.AddrFromSlice(v[2:18])
+			if !sidAddr(a) {
+				bad("segment %d, %s, cannot be a SID", len(l.Segs)+1, a)
+			}
+			verify = verify || v[0]&0x80 != 0
+			l.Segs = append(l.Segs, srteSeg{SID: a})
 		default:
 			// a segment that is left out would make another path of it
-			bad("segment type %d is not supported, only labels (type A)", s.Type)
+			bad("segment type %d is not supported, only labels (type A) and SRv6 SIDs (type B)", s.Type)
 		}
 	}
+	l.Trust = len(l.Segs) > 0 && l.Segs[0].isSID() && !verify
 	return l, nil
 }
 
@@ -272,7 +323,7 @@ func (b *BGP) srPolicyCandidate(n nlri, best *bgpPath) *srteBGPCand {
 		return nil
 	}
 	c := &srteBGPCand{srteKey: k, srteCand: srteCand{Pref: p.Pref, Origin: srteFromBGP, Disc: disc, Name: cmp.Or(p.PathNm, p.PolicyName),
-		BSID: p.BSID, NeedID: p.NeedID, Lists: p.Lists, Problem: p.Problem}}
+		BSID: p.BSID, Bind6: p.Bind6, NeedID: p.NeedID, Lists: p.Lists, Problem: p.Problem}}
 	c.Node = srteNode{b.cfg.ASN, best.src.remoteID}
 	if o := best.Attrs.OriginatorID; o.IsValid() {
 		c.Node.ID = o

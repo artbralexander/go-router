@@ -244,7 +244,12 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	v.mrib = newMainRIB(fib)
 	v.mrib.name = name
 	v.mrib.reach = r.mrib.Reaches // rib_pic.go
-	v.mrib.reachSID = func(sid netip.Addr) bool { return r.mrib.Reaches(sid, false) }
+	v.mrib.reachSID = func(h PathNH) bool {
+		if _, ok := r.srv6.Load().state().policy(h.Color, h.Addr, h.SID); ok {
+			return true
+		}
+		return r.mrib.Reaches(h.SID, false)
+	}
 	v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 	vctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})

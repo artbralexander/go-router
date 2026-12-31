@@ -20,13 +20,16 @@ type SRTEConfig struct {
 type SRTESegmentList struct {
 	Name     string        `json:"name"`
 	Segments []SRTESegment `json:"segments,omitempty"`
+	// NoTopologyCheck: SIDs of no locator that this router knows are used all the same
+	NoTopologyCheck bool `json:"no_topology_check,omitempty"`
 }
 
-// SRTESegment is a label, or the link to the neighbor with an address.
+// SRTESegment is a label, the link to the neighbor with an address, or an SRv6 SID.
 type SRTESegment struct {
 	Index     int    `json:"index"`
 	Label     uint32 `json:"label,omitempty"`
 	Adjacency string `json:"adjacency,omitempty"`
+	SID       string `json:"sid,omitempty"`
 }
 
 // SRTEPolicy is "policy NAME".
@@ -36,8 +39,17 @@ type SRTEPolicy struct {
 	Color      uint32 `json:"color,omitempty"`
 	Endpoint   string `json:"end_point,omitempty"`
 	BindingSID uint32 `json:"binding_sid,omitempty"` // 0: a dynamic label
+	// BindingSID6 is the binding SID of a policy over SRv6
+	BindingSID6 string `json:"binding_sid_srv6,omitempty"`
+	// SRv6 makes it a policy over SRv6 whatever its segments are ("srv6")
+	SRv6 *SRTEPolicySRv6 `json:"srv6,omitempty"`
 	// Paths are the candidate paths, the highest preference first.
 	Paths []SRTEPath `json:"candidate_paths,omitempty"`
+}
+
+// SRTEPolicySRv6 is the block "srv6" of a policy.
+type SRTEPolicySRv6 struct {
+	Locator string `json:"locator,omitempty"` // of a dynamic binding SID
 }
 
 // SRTEPath is "preference N": explicit segment lists, or a dynamic path.
@@ -93,8 +105,14 @@ func (t *SRTEConfig) validate() error {
 				return fmt.Errorf("%s: index %d: want 1-65535, in order and each once", what, s.Index)
 			}
 			last = s.Index
+			if a, err := netip.ParseAddr(s.SID); s.SID != "" {
+				if err != nil || !sidAddr(a) || s.Adjacency != "" || s.Label != 0 {
+					return fmt.Errorf("%s: index %d: %q cannot be an SRv6 SID", what, s.Index, s.SID)
+				}
+				continue
+			}
 			if (s.Adjacency != "") == (s.Label != 0) || s.Label > mplsLabelMax || s.Label != 0 && s.Label < mplsLabelMin {
-				return fmt.Errorf("%s: index %d: want a label of %d-%d or an adjacency", what, s.Index, mplsLabelMin, mplsLabelMax)
+				return fmt.Errorf("%s: index %d: want a label of %d-%d, an adjacency or an SRv6 SID", what, s.Index, mplsLabelMin, mplsLabelMax)
 			}
 			if a, err := netip.ParseAddr(s.Adjacency); s.Adjacency != "" && (err != nil || a.Zone() != "" || a.Is4In6()) {
 				return fmt.Errorf("%s: index %d: %q is not an address", what, s.Index, s.Adjacency)
@@ -135,6 +153,20 @@ func (t *SRTEConfig) validate() error {
 			}
 			ends[k] = p.Name
 		}
+		if p.BindingSID6 != "" {
+			a, err := netip.ParseAddr(p.BindingSID6)
+			if err != nil || !sidAddr(a) {
+				return fmt.Errorf("%s: binding-sid srv6: %q cannot be a SID", what, p.BindingSID6)
+			}
+			k := fmt.Sprint("binding-sid srv6 ", a)
+			if o := ends[k]; o != "" {
+				return fmt.Errorf("%s: policy %s has %s already", what, o, k)
+			}
+			ends[k] = p.Name
+		}
+		if p.SRv6 != nil && p.SRv6.Locator != "" && validObjName(p.SRv6.Locator) != nil {
+			return fmt.Errorf("%s: srv6: bad locator name %q", what, p.SRv6.Locator)
+		}
 		prefs := map[uint32]bool{}
 		for _, c := range p.Paths {
 			what := fmt.Sprintf("%s preference %d", what, c.Preference)
@@ -169,6 +201,9 @@ func (t *SRTEConfig) validate() error {
 //	 segment-list name VIA-P2
 //	  index 10 mpls label 16004
 //	  index 20 mpls adjacency 192.0.2.9
+//	 segment-list name OVER-P3
+//	  no topology-check
+//	  index 10 srv6 sid 2001:db8:3:1::
 //	 policy TO-PE2
 //	  color 10 end-point ipv4 203.0.113.2
 //	  binding-sid mpls 15001
@@ -182,11 +217,17 @@ func (t *SRTEConfig) validate() error {
 //	    dynamic
 //	     metric
 //	      type igp
+//	 policy TO-PE3
+//	  color 20 end-point ipv6 2001:db8::3
+//	  binding-sid srv6 2001:db8:1:f::
+//	  srv6
+//	   locator MAIN binding-sid dynamic
 
 const (
 	modeSRTE       = "config-srte"
 	modeSRTEList   = "config-srte-sl"
 	modeSRTEPol    = "config-srte-policy"
+	modeSRTESRv6   = "config-srte-policy-srv6"
 	modeSRTEPaths  = "config-srte-policy-path"
 	modeSRTEPref   = "config-srte-policy-path-pref"
 	modeSRTEDyn    = "config-srte-policy-path-pref-dyn"
@@ -230,6 +271,14 @@ func (b *iosB) srtePolicy() *SRTEPolicy {
 		slices.SortStableFunc(t.Policies, func(x, y SRTEPolicy) int { return cmp.Compare(x.Name, y.Name) })
 	}
 	return &t.Policies[at()]
+}
+
+func (b *iosB) srtePolicySRv6() *SRTEPolicySRv6 {
+	p := b.srtePolicy()
+	if p.SRv6 == nil {
+		p.SRv6 = &SRTEPolicySRv6{}
+	}
+	return p.SRv6
 }
 
 func (b *iosB) srtePath() *SRTEPath {
@@ -279,7 +328,18 @@ func addSRTEGrammar(g map[string]*cliNode) {
 				return fmt.Errorf("%q is not an address", t[4])
 			}
 			return seg(b, SRTESegment{Index: atoi(t[1]), Adjacency: a.String()})
-		}).key(2))))))
+		}).key(2))),
+		kw("srv6", "SRv6 data plane", kw("sid", "A SID of any router", param("X:X::X", "SID").set(func(b *iosB, t []string) error {
+			a, err := netip.ParseAddr(t[4])
+			if err != nil {
+				return fmt.Errorf("%q is not an IPv6 address", t[4])
+			}
+			return seg(b, SRTESegment{Index: atoi(t[1]), SID: a.String()})
+		}).key(2))))),
+		kw("topology-check", "SRv6 SIDs must be in a locator that this router knows (the default)").negatable().set(func(b *iosB, t []string) error {
+			b.srteList().NoTopologyCheck = t[0] == "no"
+			return nil
+		}))
 	end := func(v6 bool) *cliNode {
 		word, name := "ipv4", "A.B.C.D"
 		if v6 {
@@ -297,12 +357,28 @@ func addSRTEGrammar(g map[string]*cliNode) {
 	}
 	g[modeSRTEPol] = kw("", "",
 		kw("color", "Which routes the policy is for", param("<1-4294967295>", "The routes' colour community", kw("end-point", "And their next hop", end(false), end(true)))),
-		kw("binding-sid", "A label that stands for the policy", kw("mpls", "MPLS data plane", param("<16-1048575>", "Label (default: a dynamic one)").set(func(b *iosB, t []string) error {
+		kw("binding-sid", "A label or SID that stands for the policy", kw("mpls", "MPLS data plane", param("<16-1048575>", "Label (default: a dynamic one)").set(func(b *iosB, t []string) error {
 			b.srtePolicy().BindingSID = uint32(atoi(t[2]))
 			return nil
+		}).key(2)), kw("srv6", "SRv6 data plane", param("X:X::X", "SID in a locator of this router").set(func(b *iosB, t []string) error {
+			a, err := netip.ParseAddr(t[2])
+			if err != nil {
+				return fmt.Errorf("%q is not an IPv6 address", t[2])
+			}
+			b.srtePolicy().BindingSID6 = a.String()
+			return nil
 		}).key(2))),
+		kw("srv6", "The policy's segments are SRv6 SIDs").enter(modeSRTESRv6).set(func(b *iosB, _ []string) error {
+			b.srtePolicySRv6()
+			return nil
+		}),
 		kw("shutdown", "Take the policy out of use").set(func(b *iosB, _ []string) error { b.srtePolicy().Shutdown = true; return nil }),
 		kw("candidate-paths", "The paths to choose from").enter(modeSRTEPaths).set(nop))
+	g[modeSRTESRv6] = kw("", "", kw("locator", "Where the policy's binding SID comes from", param("WORD", "Locator name",
+		kw("binding-sid", "A SID that stands for the policy", kw("dynamic", "One that the router chooses").set(func(b *iosB, t []string) error {
+			b.srtePolicySRv6().Locator = t[1]
+			return nil
+		}).key(1)))))
 	g[modeSRTEPaths] = kw("", "", kw("preference", "A candidate path", param("<1-65535>", "The valid path with the highest preference is used").enter(modeSRTEPref).set(func(b *iosB, t []string) error {
 		b.srtest.pref = uint32(atoi(t[1]))
 		b.srtePath()
@@ -337,7 +413,7 @@ func addSRTEGrammar(g map[string]*cliNode) {
 		b.srtePath().Algorithm = uint8(atoi(t[1]))
 		return nil
 	}).key(1)))
-	for _, m := range []string{modeSRTE, modeSRTEList, modeSRTEPol, modeSRTEPaths, modeSRTEPref, modeSRTEDyn, modeSRTEMetric, modeSRTECons, modeSRTESeg} {
+	for _, m := range []string{modeSRTE, modeSRTEList, modeSRTEPol, modeSRTESRv6, modeSRTEPaths, modeSRTEPref, modeSRTEDyn, modeSRTEMetric, modeSRTECons, modeSRTESeg} {
 		modePrompt[m] = m
 	}
 }
@@ -346,8 +422,13 @@ func renderSRTE(w func(int, string, ...any), t *SRTEConfig) {
 	w(0, "segment-routing traffic-eng")
 	for _, l := range t.SegmentLists {
 		w(1, "segment-list name %s", l.Name)
+		if l.NoTopologyCheck {
+			w(2, "no topology-check")
+		}
 		for _, s := range l.Segments {
-			if s.Adjacency != "" {
+			if s.SID != "" {
+				w(2, "index %d srv6 sid %s", s.Index, s.SID)
+			} else if s.Adjacency != "" {
 				w(2, "index %d mpls adjacency %s", s.Index, s.Adjacency)
 			} else {
 				w(2, "index %d mpls label %d", s.Index, s.Label)
@@ -368,6 +449,15 @@ func renderSRTE(w func(int, string, ...any), t *SRTEConfig) {
 		}
 		if p.BindingSID != 0 {
 			w(2, "binding-sid mpls %d", p.BindingSID)
+		}
+		if p.BindingSID6 != "" {
+			w(2, "binding-sid srv6 %s", p.BindingSID6)
+		}
+		if p.SRv6 != nil {
+			w(2, "srv6")
+			if p.SRv6.Locator != "" {
+				w(3, "locator %s binding-sid dynamic", p.SRv6.Locator)
+			}
 		}
 		if len(p.Paths) > 0 {
 			w(2, "candidate-paths")

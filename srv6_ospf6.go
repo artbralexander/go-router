@@ -530,6 +530,49 @@ func (o *OSPF6) srv6Routes(tbl map[netip.Prefix]*route6, rtrs map[uint32]*route6
 		o.srs.dirty = true // what a border router passes on may change
 	}
 	node.setRemote(srv6OSPF6Name, slices.Collect(maps.Keys(nets)))
+	node.setTopology(srv6OSPF6Name, o.srv6Topology(ns))
+}
+
+// srv6Topology is what policies need to know of the other routers of the areas
+// (srte_srv6.go).
+func (o *OSPF6) srv6Topology(ns []*ospf6SRv6Node) (out []srv6TopoNode) {
+	hosts := map[ospfSRScope]map[netip.Addr]uint32{}
+	for k, l := range o.view() {
+		if k.Type != lsa6IntraPfx || k.Adv == o.rid || l.Age() >= ospf6MaxLSAAge {
+			continue
+		}
+		ref, _, adv, ps := decodeIntraPfx6LSA(l.body())
+		if ref != lsa6Router || adv != k.Adv {
+			continue
+		}
+		sc := ospfSRScope{area: k.Scope, adv: k.Adv}
+		for _, p := range ps {
+			if p.Prefix.IsSingleIP() {
+				if hosts[sc] == nil {
+					hosts[sc] = map[netip.Addr]uint32{}
+				}
+				hosts[sc][p.Prefix.Addr()] = uint32(p.Metric)
+			}
+		}
+	}
+	for _, n := range ns {
+		if n.Self || n.scope.as || len(n.Locators) == 0 {
+			continue
+		}
+		x := srv6TopoNode{ID: n.Router, Hosts: hosts[n.scope]}
+		for _, l := range n.Locators {
+			t := srv6TopoLoc{Prefix: l.Prefix, Algo: l.Algo}
+			if len(l.SIDs) > 0 {
+				t.End = srv6TopoSID{l.SIDs[0].SID, l.SIDs[0].Behavior}
+			}
+			x.Locs = append(x.Locs, t)
+		}
+		for _, a := range n.Adj {
+			x.Adj = append(x.Adj, srv6TopoSID{a.SID, a.Behavior})
+		}
+		out = append(out, x)
+	}
+	return out
 }
 
 // srv6Changed: the runtime has other SIDs or locators now.
@@ -547,6 +590,7 @@ func (o *OSPF6) srv6Drop() {
 	n := o.srv6Node()
 	n.setAdjacencies(srv6OSPF6Name, nil, nil)
 	n.setRemote(srv6OSPF6Name, nil)
+	n.dropTopology(srv6OSPF6Name)
 }
 
 // ---------------------------------------------------------------- configuration

@@ -76,7 +76,7 @@ func (m *MainRIB) repairLabels(p netip.Prefix, h PathNH) (PathNH, bool) {
 func (m *MainRIB) Relabel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.tunnels != nil {
+	if m.tunnels != nil || m.policies6 != nil {
 		m.resGen++ // a tail's labels decide what may use its tunnel (te_rib.go)
 	}
 	for p, e := range m.table {

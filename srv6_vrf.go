@@ -66,10 +66,8 @@ func (m *VRFs) srv6ImportEVPN(n nlri, best *bgpPath, field uint32, v6 bool) (sid
 
 // srv6Reach says why packets cannot be sent to a SID ("" when they can).
 func srv6Reach(global *MainRIB, st *srv6State, sid netip.Addr) string {
-	for _, l := range st.Locators {
-		if l.Prefix.Contains(sid) {
-			return "it is in this router's locator " + l.Name
-		}
+	if n, own := st.ownLocator(sid); own {
+		return "it is in this router's locator " + n
 	}
 	r, ok := global.Lookup(sid)
 	switch {
@@ -120,6 +118,14 @@ func (f *vrfFIB) prepSRv6(r *Route) (*Route, error) {
 	last := "no SID"
 	for _, h := range r.paths() {
 		key := "sid " + h.SID.String()
+		if x, ok := st.policy(h.Color, h.Addr, h.SID); ok { // srv6_policy.go
+			if _, own := st.ownLocator(h.SID); !own && len(paths) < maxNextHops {
+				x.Weight = h.Weight
+				paths = append(paths, x)
+				delete(f.warned, key)
+				continue
+			}
+		}
 		if last = srv6Reach(f.global, st, h.SID); last != "" {
 			f.noteOnce(slog.LevelInfo, key, "VPN routes are not installed: their SID cannot be reached", "sid", h.SID, "reason", last)
 			continue
@@ -139,7 +145,8 @@ func (f *vrfFIB) prepSRv6(r *Route) (*Route, error) {
 			paths[i].Addr = srv6GW
 		}
 	}
-	cp.NextHop, cp.Ifindex, cp.SID, cp.SIDSrc, cp.Weight, cp.Labels, cp.Alt = paths[0].Addr, st.Ifindex, paths[0].SID, st.Source, paths[0].Weight, nil, nil
+	cp.pol, cp.Color = paths[0].pol, 0
+	cp.NextHop, cp.Ifindex, cp.SID, cp.SIDSrc, cp.Weight, cp.Labels, cp.Alt = paths[0].Addr, paths[0].Ifindex, paths[0].SID, st.Source, paths[0].Weight, nil, nil
 	if len(paths) > 1 {
 		cp.Alt = paths[1:]
 	}
