@@ -1627,26 +1627,24 @@ type BGPRouteStatus struct {
 	ASPA        string `json:"aspa,omitempty"` // AS path validation (aspa.go)
 	SID         string `json:"sid,omitempty"`  // SRv6 SID (srv6_bgp.go)
 	SIDBehavior string `json:"sid_behavior,omitempty"`
-	// PrefixSID is the label index of labeled unicast (bgp_prefixsid.go)
-	PrefixSID *BGPRouteSID `json:"prefix_sid,omitempty"`
-	OTC       uint32       `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
-	Family    string       `json:"family"`
-	Prefix    string       `json:"prefix"`
-	Best      bool         `json:"best"`
-	Internal  bool         `json:"internal,omitempty"`
-	PeerID    string       `json:"peer_router_id,omitempty"`
-	Age       string       `json:"age,omitempty"`
-	NextHop   string       `json:"next_hop"`
-	From      string       `json:"from"`
-	ASPath    string       `json:"as_path"`
-	Origin    string       `json:"origin"`
-	MED       string       `json:"med"`
-	LocalPref string       `json:"local_pref"`
-	ExtComm   string       `json:"ext_communities,omitempty"`
-	Labels    string       `json:"labels,omitempty"`
-	Weight    uint32       `json:"weight"`
-	Comm      string       `json:"communities,omitempty"`
-	LargeComm string       `json:"large_communities,omitempty"`
+	OTC         uint32 `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
+	Family      string `json:"family"`
+	Prefix      string `json:"prefix"`
+	Best        bool   `json:"best"`
+	Internal    bool   `json:"internal,omitempty"`
+	PeerID      string `json:"peer_router_id,omitempty"`
+	Age         string `json:"age,omitempty"`
+	NextHop     string `json:"next_hop"`
+	From        string `json:"from"`
+	ASPath      string `json:"as_path"`
+	Origin      string `json:"origin"`
+	MED         string `json:"med"`
+	LocalPref   string `json:"local_pref"`
+	ExtComm     string `json:"ext_communities,omitempty"`
+	Labels      string `json:"labels,omitempty"`
+	Weight      uint32 `json:"weight"`
+	Comm        string `json:"communities,omitempty"`
+	LargeComm   string `json:"large_communities,omitempty"`
 	// Inaccessible: the next hop is unreachable, so the path takes no part in best
 	// path selection. IGPMetric is the metric of the route to the next hop.
 	Inaccessible bool   `json:"inaccessible,omitempty"`
@@ -1670,6 +1668,9 @@ type BGPRouteStatus struct {
 	DomainPath   string  `json:"domain_path,omitempty"`    // D-PATH: the domains it has left (evpn_border.go)
 	SRPolicy     bool    `json:"sr_policy_used,omitempty"` // a policy that is for this router (bgp_srpolicy.go)
 	FIB          string  `json:"fib_suppress,omitempty"`   // "pending" or "failed": not advertised (bgp_fibpending.go)
+
+	// PrefixSID is the label index of labeled unicast (bgp_prefixsid.go)
+	PrefixSID *BGPRouteSID `json:"prefix_sid,omitempty"`
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {

@@ -103,7 +103,7 @@ func newSIDRig(t *testing.T, change func(c *BGPConfig)) *sidRig {
 	for _, s := range []*session{sa, sb, si} {
 		s.peer.cfg.SendLabel = map[string]string{"ipv4": "send-label", "ipv6": "send-label"}
 		s.peer.cfg.NextHopSelf = true
-		s.local6 = netip.AddrFrom16(s.local4.As16())
+		s.as4, s.local6 = true, netip.AddrFrom16(s.local4.As16())
 		r.got[s], r.attr[s] = map[nlri]sentRoute{}, map[nlri][]byte{}
 	}
 	b.cfg.AFOptions = map[string]BGPAFOptions{"ipv4": {SegmentRoutingMPLS: true}, "ipv6": {SegmentRoutingMPLS: true}}
@@ -716,15 +716,15 @@ func TestBGPPrefixSIDConfig(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
-		`{"bgp":{"asn":64500,"router_id":"1.1.1.1","af_options":{"ipv4-vpn":{"segment_routing_mpls":true}}}}`,
-		`{"bgp":{"asn":64500,"router_id":"1.1.1.1","neighbors":[{"address":"192.0.2.2","remote_as":1,"af_options":{"ipv4":{"prefix_sid":"yes"}}}]}}`,
-		`{"bgp":{"asn":64500,"router_id":"1.1.1.1","neighbors":[{"address":"192.0.2.2","remote_as":1,"af_options":{"ipv4-vpn":{"prefix_sid":"enable"}}}]}}`,
+		`{"router_id":"1.1.1.1","bgp":{"asn":64500,"af_options":{"ipv4-vpn":{"segment_routing_mpls":true}}}}`,
+		`{"router_id":"1.1.1.1","bgp":{"asn":64500,"neighbors":[{"address":"192.0.2.2","remote_as":1,"af_options":{"ipv4":{"prefix_sid":"yes"}}}]}}`,
+		`{"router_id":"1.1.1.1","bgp":{"asn":64500,"neighbors":[{"address":"192.0.2.2","remote_as":1,"af_options":{"ipv4-vpn":{"prefix_sid":"enable"}}}]}}`,
 	} {
 		if _, err := parseConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), "prefix") && !strings.Contains(err.Error(), "segment_routing") {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
-	if c, err := parseIOS("router bgp 64500\n address-family ipv4\n  segment-routing mpls\n"); err != nil || c.srWanted() {
+	if c, err := parseIOS("router-id 1.1.1.1\nrouter bgp 64500\n address-family ipv4\n  segment-routing mpls\n"); err != nil || c.srWanted() {
 		t.Errorf("without the global segment-routing mpls: %v", err) // idle, not an error
 	}
 }

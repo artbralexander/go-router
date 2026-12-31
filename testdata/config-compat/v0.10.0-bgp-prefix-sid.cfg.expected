@@ -1,0 +1,52 @@
+hostname r
+router-id 203.0.113.1
+!
+!
+segment-routing mpls
+ connected-prefix-sid-map
+  address-family ipv4
+   203.0.113.1/32 index 1 range 1
+  exit-address-family
+!
+interface Loopback0
+ ip address 203.0.113.1 255.255.255.255
+ ipv6 address 2001:db8:d::1/128
+!
+interface eth0
+ ip address 192.0.2.1 255.255.255.240
+ ipv6 address 2001:db8:12::1/64
+!
+router bgp 65001
+ no bgp default ipv4-unicast
+ bgp graceful-restart
+ neighbor FABRIC peer-group
+ neighbor FABRIC remote-as 65002
+ neighbor 192.0.2.2 peer-group FABRIC
+ neighbor 203.0.113.9 remote-as 65001
+ neighbor 203.0.113.9 update-source Loopback0
+ neighbor 2001:db8:12::2 remote-as 65002
+ !
+ address-family ipv4 unicast
+  neighbor FABRIC send-label
+  neighbor FABRIC activate
+  neighbor FABRIC prefix-sid
+  neighbor 192.0.2.2 activate
+  neighbor 203.0.113.9 send-label
+  neighbor 203.0.113.9 activate
+  neighbor 203.0.113.9 prefix-sid disable
+  network 203.0.113.1 mask 255.255.255.255
+  segment-routing mpls
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8:12::2 send-label
+  neighbor 2001:db8:12::2 activate
+  neighbor 2001:db8:12::2 prefix-sid
+  network 2001:db8:d::1/128 route-map SIDS
+  segment-routing mpls
+ exit-address-family
+!
+route-map SIDS permit 10
+ set label-index 101
+!
+end
