@@ -45,6 +45,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping; Ethernet over GRE, standalone VXLAN and GENEVE as bridge ports; GRE keepalives and host-name destinations |
 | [docs/dmvpn.md](docs/dmvpn.md) | DMVPN: multipoint GRE and NHRP (phases 1 to 3), hubs and spokes, interoperability with IOS and FRR nhrpd |
 | [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, encrypted enrollment, anchors, sites behind NAT, per-VRF tunnels and the three-site lab |
+| [docs/wg-anchor.md](docs/wg-anchor.md) | A small anchor for the WireGuard mesh on a rented server (`bgprouter anchor`): setup with systemd or Docker, what it changes on its host |
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: enrollment, wire format, trust and admission rules, worker, path selection, security |
 | [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
@@ -306,7 +307,7 @@ Details: [docs/tunnels.md](docs/tunnels.md).
 ### VPNs and encryption
 
 - **[WireGuard](docs/wireguard.md)** interfaces, and a [WireGuard mesh](docs/wg-mesh.md) that carries VRFs between sites
-  and finds its peers with BGP
+  and finds its peers with BGP; its anchor also runs alone, on a [small server or in Docker](docs/wg-anchor.md)
 - **[IPsec with IKEv2](docs/ipsec.md):** route-based tunnels, [protected GRE and DMVPN](docs/ipsec.md#gre-and-dmvpn),
   [crypto maps](docs/ipsec.md#crypto-maps), pre-shared keys or certificates. It has had no external security review
 - **[Remote access](docs/ipsec.md#remote-access)** with IKEv2 and EAP for laptops and phones, MOBIKE, accounting

@@ -103,8 +103,7 @@ func TestAnchorRefusesTheRest(t *testing.T) {
 	}
 }
 
-// The lab's anchor, which a full router runs, is no secret exception: the mesh's own state
-// decides, and an old router configuration is told what to leave out.
+// Somebody who moves an anchor from a router to a small one is told which lines to leave out.
 func TestAnchorNamesTheLinesOfARouter(t *testing.T) {
 	asAnchor(t)
 	c, err := loadConfig("testdata/config-compat/v0.5.0-wg-mesh-anchor.cfg")

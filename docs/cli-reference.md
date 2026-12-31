@@ -85,6 +85,7 @@ from the `linux` shell:
 
 | Shell command | Description |
 |---|---|
+| `bgprouter anchor [init\|check\|health]` | Run only the [anchor of a WireGuard mesh](wg-anchor.md#commands); make its keys and configuration; check a configuration; can sites enroll? |
 | `bgprouter system install [DISK] [--yes]` | Write the router onto a disk; without `DISK`, list the disks and ask |
 
 ## Interfaces and layer 2

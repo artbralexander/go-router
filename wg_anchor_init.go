@@ -136,7 +136,7 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 			"   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial %d -site %s -role anchor -asn %d -wg %s -sign %s -valid 8760h > anchor.b64\n\n"+
 			"2. Import it here, then start the anchor:\n\n   bgprouter mesh cert import -dir %s SITE < anchor.b64\n\n", now.Unix(), id, *asn, wg, sign, ks.dir)
 	}
-	fmt.Fprintf(out, "Open the UDP ports %d (WireGuard) and %d (enrollment). Each site needs:\n\n   wireguard mesh\n", defaultWGListenPort, defaultWGEnrollPort)
+	fmt.Fprintf(out, "Open the UDP ports %d (WireGuard) and %d (enrollment), and, when this host has a packet filter,\nTCP port 179 on the interface wg-ctl. Each site needs:\n\n   wireguard mesh\n", defaultWGListenPort, defaultWGEnrollPort)
 	for _, a := range addrs {
 		fmt.Fprintf(out, "    anchor %s port %d key %s\n", a, defaultWGListenPort, wg)
 	}

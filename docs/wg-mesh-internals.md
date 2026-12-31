@@ -284,7 +284,7 @@ An anchor needs neither VRFs nor other protocols. With `role anchor` and no over
 | A host route per enrolled site: `SITE-ID dev wg-ctl proto 196 metric 196`, table main | always |
 | Table `inet bgprouter_wg` | always |
 | UDP ports 51819 (enrollment) and 51820 (WireGuard) | always, or as configured |
-| TCP port 179 | as with every BGP speaker |
+| TCP port 179 | on every address, as with every BGP speaker; a [small anchor](wg-anchor.md#what-it-changes-on-the-server) listens on the site ID only |
 | An ip rule at preference 970 and `net.ipv4.udp_l3mdev_accept` | only with `vrf NAME` |
 | `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | beside its configuration |
 

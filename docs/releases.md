@@ -1,7 +1,7 @@
 # Automatic builds and releases
 
-GitHub Actions builds the installer ISO and the upgrade package, tests them in virtual
-machines and publishes them as a release. The workflow is
+GitHub Actions builds the installer ISO, the upgrade package and the [small anchor](wg-anchor.md) for the
+WireGuard mesh, tests them and publishes them as a release. The workflow is
 [.github/workflows/release.yml](../.github/workflows/release.yml), its commands are in
 [.github/release.sh](../.github/release.sh).
 
@@ -15,6 +15,12 @@ Each release has `bgprouter.iso` ([install on hardware](vm.md#install-on-hardwar
 `bgprouter.upg` ([upgrade](upgrades.md)) and a `.sha256` file for each. The disk images for
 Hyper-V and QEMU are not published; build them with `bash vm/build.sh`.
 
+For the small anchor a release has the static programs `bgprouter-linux-amd64` and `bgprouter-linux-arm64`, each with a
+`.sha256` file, and `bgprouter-anchor.service`. A numbered release also publishes the image
+`ghcr.io/OWNER/bgprouter-anchor` for both platforms with the tag `X.Y.Z`; `latest` is the highest released number
+without a suffix. A push to `main` that releases no new version publishes no image. The first
+time, GitHub makes the package private: open it on the owner's "Packages" page and set its visibility to public.
+
 ## What is tested first
 
 1. The router's image build runs `go vet` and `go test`.
@@ -22,6 +28,9 @@ Hyper-V and QEMU are not published; build them with `bash vm/build.sh`.
 3. `lab/install/vm.sh` installs from the ISO in nine jobs at once: DVD and USB stick, BIOS and
    UEFI, SATA and NVMe, and the cases the installer must refuse. Each installed router must
    boot, show the version of this build, and upgrade itself with the package.
+
+4. The small anchor's image must start with only `NET_ADMIN`, become healthy, refuse what it does not run and notice an
+   expired certificate (`lab/anchor/verify.sh --section image`, x86-64 only; the ARM64 program is cross-compiled from the same source).
 
 If anything fails nothing is published, and `main-latest` stays as it was. The FRR and VPP
 labs are not part of this; run them before merging into `main`.
@@ -67,7 +76,7 @@ a DNS server and the right time for `https`. Read
   ([signed images](upgrades.md#signed-images)) refuses them unless `install ... unverified` is
   given. To publish a signed one, download the package of a numbered release, compare its
   SHA-256, sign it with `vm/sign.sh` where the key is, and replace both files of the release.
-- Only the job that publishes may write to the repository. It uses GitHub's token for the
+- Only the job that publishes may write to the repository, and only the job `image` to the packages. They use GitHub's token for the
   run; no other secret is needed.
 
 ## Troubleshooting
@@ -77,6 +86,7 @@ a DNS server and the right time for `https`. Read
 | `tag ... does not match version ... in main.go` | Change `version` first, then delete the tag and set it again. |
 | `tag ... names commit ..., not ...` | The tag was moved after the run began. Run the workflow of the tag again. |
 | The build fails in `go test`, but not on your machine | Read the test's name in the log. A timing test can fail on a busy runner: use "Re-run failed jobs". |
+| `docker pull` of the anchor says `denied` | The package is still private (see above), or the job `image` failed: use "Re-run failed jobs". |
 | `main-latest` is missing for a moment | It is deleted and made again at the end of a run. If the run stopped just then, use "Re-run failed jobs". |
 | `main-latest` is older than `main` | The run for the newer commit failed or still waits, or the commit changed `.md` files only. |
 | A re-run of an old workflow put an old build into `main-latest` | Every run publishes its own commit. Use "Run workflow" on `main`. |
