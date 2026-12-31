@@ -39,6 +39,7 @@ type srv6BigPort struct {
 	index   int
 	devs    map[int]int
 	in, out *sockFD
+	looks   tokens // route lookups
 }
 
 func (p *srv6BigPort) close() { p.in.Close(); p.out.Close() }
@@ -114,7 +115,7 @@ func openSRv6BigPort(name string, index int, devs map[int]int) (*srv6BigPort, er
 		syscall.Close(out)
 		return fail("icmpv6 socket", err)
 	}
-	p := &srv6BigPort{index: index, devs: devs}
+	p := &srv6BigPort{index: index, devs: devs, looks: tokens{n: srv6TooBigLooks}}
 	if p.in, err = newSockFD(fd); err != nil {
 		syscall.Close(out)
 		return nil, err
@@ -174,7 +175,11 @@ func (p *srv6BigPort) answer(nl *nlSock, limit *tokens, b []byte, ll *syscall.So
 	if msg == nil {
 		return
 	}
-	// only what the VRF routes into SRv6
+	// only what the VRF routes into SRv6; large packets to anywhere else come here too, and
+	// must not keep the kernel busy
+	if !p.looks.take(time.Now()) {
+		return
+	}
 	r, err := nl.query(syscall.RTM_GETROUTE, routeGetMsg(routeGetReq{Dst: dst, Src: src, IIF: p.index}))
 	if err != nil || len(r) < 12 {
 		return
