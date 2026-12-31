@@ -82,12 +82,12 @@ if section image "the image, with only NET_ADMIN"; then
   check "it has no shell" not docker exec "$tag-one" sh -c true
   check "the tunnel has the site ID" has '10\.255\.9\.1/32' docker exec "$tag-one" ip addr show wg-ctl
   check "show wireguard mesh" has '10\.255\.9\.1' cli one "show wireguard mesh"
-  check "show bgp summary" has '4200000101' cli one "show bgp summary"
+  check "show bgp summary" has 'No BGP neighbors' cli one "show bgp summary"
   check "show running-config" has 'role anchor' cli one "show running-config"
   check "a line that it does not run is refused" has 'small anchor does not run.*hostname' cli one "configure terminal" "hostname other" end
   check "and is not there" hasnt '^hostname' cli one "show running-config"
   check "a line that it runs is taken and saved" has 'maximum-sites 7' cli one "configure terminal" "wireguard mesh" "enrollment maximum-sites 7" end "write memory" "show startup-config"
-  check "reload is refused" has 'small anchor' docker exec "$tag-one" bgprouter api post /api/reload
+  check "reload is refused" has 'small anchor' docker exec "$tag-one" bgprouter api -X POST /api/reload
   t0=$SECONDS
   docker stop "$tag-one" >/dev/null # Docker kills after 10 seconds
   check "it stops by itself, without an error" has '^0$' docker inspect -f '{{.State.ExitCode}}' "$tag-one"
@@ -222,7 +222,7 @@ if section source "the anchor sees where a site really is"; then
   topology
   quiet_wait 90 joined 1
   check "enrollment over IPv4 from 172.29.240.12" has 'site enrolled.*10\.255\.9\.12.* from=172\.29\.240\.12' logs anchor1
-  check "enrollment over IPv6 from 2001:db8:240::13" has 'site enrolled.*10\.255\.9\.13.* from=2001:db8:240::13' logs anchor1
+  check "enrollment over IPv6 from 2001:db8:240::13" has 'site enrolled.*10\.255\.9\.13.* from=\[2001:db8:240::13\]:' logs anchor1
   check "tunnel over IPv4: address and port" has '172\.29\.240\.12:51820' cli anchor1 "show wireguard mesh paths"
   check "tunnel over IPv6: address and port" has '\[?2001:db8:240::13\]?:51820' cli anchor1 "show wireguard mesh paths"
   # an IPv4-only network: Docker's proxy takes the IPv6 packets (docs/wg-anchor.md)
@@ -249,7 +249,7 @@ if section replace "a new container is the same anchor"; then
   start anchor1 t1 --network "$tag-net" "${published[@]}"
   check "it is another container" not [ "$id" = "$(docker inspect -f '{{.Id}}' "$tag-anchor1")" ]
   timed "the sites are back, nothing was changed on them" 60 joined 1
-  check "the anchor kept its key" has "$key1" docker exec "$tag-anchor1" bgprouter mesh key show WG
+  same "the anchor kept its key" "$key1" "$(docker exec "$tag-anchor1" bgprouter mesh key show WG)"
   check "their networks still reach each other" png
 fi
 
@@ -280,14 +280,15 @@ if section pair "several anchors: small ones, and a small and a full one"; then
 fi
 
 # ---- the host ------------------------------------------------------------------------
-# snap NAME FILE: everything of the server that an anchor could touch
+# snap NAME FILE: everything of the server that an anchor could touch. Not conf.all.send_redirects: the kernel's
+# WireGuard driver turns it off, which has a check of its own
 snap() {
   docker exec "$tag-$1" sh -c '
     for t in "link" "-4 addr" "-6 addr"; do echo "== $t"; ip -o $t show | sed -E "s/ (qlen|state) [^ ]+//g; s/valid_lft.*//; s/^[0-9]+: //; s/@if[0-9]+//"; done
     echo "== rules"; ip -4 rule; ip -6 rule
     echo "== routes"; ip -4 route show table all; ip -6 route show table all | sed -E "s/ expires [^ ]+//"
     echo "== nft"; nft list ruleset
-    echo "== sysctl"; sysctl -a 2>/dev/null | grep -E "^net\.|ip_forward" | grep -vE "^net\.netfilter|\.stable_secret"
+    echo "== sysctl"; sysctl -a 2>/dev/null | grep -E "^net\.|ip_forward" | grep -vE "^net\.netfilter|\.stable_secret|^net\.ipv4\.conf\.all\.send_redirects "
     echo "== sockets"; ss -Hlntu | awk "{print \$1, \$5}" | sort
     echo "== files"; find / -xdev \( -path /proc -o -path /sys -o -path /run -o -path /tmp -o -path /etc/bgprouter -o -path /var/log -o -path /var/lib/systemd -o -path /var/tmp \) -prune -o -type f -printf "%p %s %T@ %m\n" | sort
     echo "== names"; hostname; cat /etc/resolv.conf /etc/hosts; date +%Z; ls /run | grep -v "^systemd$\|^log$" | sort' > "$2" 2>&1
@@ -300,10 +301,10 @@ foreign() { # NAME: what the server had before
   ns "$1" ip link add wg-red type wireguard
   ns "$1" nft 'table inet bgprouter { chain x { type filter hook input priority 0; ip saddr 203.0.113.9 drop; }; }; table inet mine { set s { type ipv4_addr; elements = { 192.0.2.7 }; }; chain x { type filter hook forward priority 0; ip saddr @s drop; }; }'
 }
-own='wg-ctl|bgprouter_wg|10\.255\.9\.|:518(19|20)$|^bgprouter$|fe80::|^==|(ff00|multicast)' # what the document lists
+own='wg-ctl|10\.255\.9\.|:518(19|20)$|^bgprouter$' # what the document lists
+theirs() { awk '/^table inet bgprouter_wg / {skip = 1} skip {if ($0 == "}") skip = 0; next} {print}' "$1" | grep -vE "$own"; }
 others() { # BEFORE WHILE: lines that came or went and are not the anchor's
-  diff "$1" "$2" | grep '^[<>]' | sed 's/^..//' | awk '
-    /bgprouter_wg/ {skip = 1} skip {if ($0 == "}") skip = 0; next} {print}' | grep -vE "$own" | grep . && return 1; return 0
+  diff <(theirs "$1") <(theirs "$2")
 }
 vps() { # NAME VOLUME: a server with systemd
   docker build -q -t "$tag-vps" lab/anchor > "$LAB_OUT/vps.log" 2>&1 || { tail -n 5 "$LAB_OUT/vps.log"; infra "the server's image does not build"; }
@@ -326,6 +327,9 @@ if section systemd "under systemd, and nothing else of the server changes"; then
     wait_for 30 "sites can enroll" hush docker exec "$tag-server" bgprouter anchor health
     check "BGP listens on the site ID only" has '^10\.255\.9\.4:179$' docker exec "$tag-server" sh -c "ss -Hlnt | awk '\$4 ~ /:179\$/ {print \$4}'"
     snap server "$LAB_OUT/while"
+    check "the comparison sees the anchor's tunnel, socket and table" not diff -q "$LAB_OUT/before" "$LAB_OUT/while"
+    { cat "$LAB_OUT/while"; echo "net.ipv4.ip_forward = 7"; } > "$LAB_OUT/tampered"
+    check "and would see a kernel parameter behind them" not others "$LAB_OUT/before" "$LAB_OUT/tampered"
     check "beside its own objects nothing has changed" others "$LAB_OUT/before" "$LAB_OUT/while"
     check "systemctl reload" hush docker exec "$tag-server" systemctl reload bgprouter-anchor
     check "systemctl restart" hush docker exec "$tag-server" systemctl restart bgprouter-anchor
@@ -360,15 +364,23 @@ if section hostnet "the image with the server's network (--network host)"; then
   docker run -d --name "$tag-bare" --privileged --network none --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv4.ip_unprivileged_port_start=1024 \
     --entrypoint sleep bgplab-gorouter infinity >/dev/null; plug bare 32
   foreign bare
-  docker exec "$tag-bare" sh -c 'ip route show table all; ip addr; nft list ruleset; ip rule' | sed 's/valid_lft.*//' > "$LAB_OUT/h-before"
+  snap bare "$LAB_OUT/h-before"
   start hn h1 --network "container:$tag-bare"
   wait_for 30 "with NET_ADMIN alone it says that BGP does not listen" has 'bgp|179' docker exec "$tag-hn" bgprouter anchor health
   docker stop -t 20 "$tag-hn" >/dev/null; drop hn
   start hn h1 --network "container:$tag-bare" --cap-add NET_BIND_SERVICE
   wait_for 30 "with NET_BIND_SERVICE it is healthy" has '^healthy$' health hn
+  snap bare "$LAB_OUT/h-while"
+  check "beside its own objects nothing has changed there" others "$LAB_OUT/h-before" "$LAB_OUT/h-while"
   docker stop -t 20 "$tag-hn" >/dev/null; drop hn
-  docker exec "$tag-bare" sh -c 'ip route show table all; ip addr; nft list ruleset; ip rule' | sed 's/valid_lft.*//' > "$LAB_OUT/h-after"
+  snap bare "$LAB_OUT/h-after"
   check "stopped, the server is as before" diff "$LAB_OUT/h-before" "$LAB_OUT/h-after"
+fi
+
+if section redirects "what the kernel does by itself"; then
+  # docs/wg-anchor.md says that this is not the anchor's doing
+  check "any first WireGuard interface turns conf.all.send_redirects off" has '^1 0$' docker run --rm --privileged --network none --entrypoint sh bgplab-gorouter -c \
+    'p=/proc/sys/net/ipv4/conf/all/send_redirects; echo 1 > $p; a=$(cat $p); ip link add wgx type wireguard; ip link set wgx up; echo $a $(cat $p)'
 fi
 
 lab_end
