@@ -61,7 +61,7 @@ func TestAnchorRefusesTheRest(t *testing.T) {
 		}
 		return c
 	}
-	if err := admitConfig(load("hostname r1\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n")); err != nil {
+	if err := admitConfig(load("router-id 10.0.0.1\nhostname r1\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n")); err != nil {
 		t.Fatal("a router refuses:", err)
 	}
 	asAnchor(t)
@@ -255,7 +255,7 @@ func TestAnchorInit(t *testing.T) {
 	if again, code := anchor("", args...); code != 0 || again[strings.Index(again, "Open"):] != out[strings.Index(out, "Open"):] {
 		t.Error("other keys:", again)
 	}
-	if err := os.WriteFile(path, []byte("hostname x\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("router-id 10.0.0.1\nhostname x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := anchor("", "check", "-config", path); code != exitConfig || !strings.Contains(out, "hostname x") {

@@ -60,7 +60,7 @@ var anchorLines = map[string][]string{
 	"logging level":                nil,
 	"logging trap":                 nil,
 	"logging facility":             nil,
-	"bfd":                          nil,
+	"bfd":                          {"profile"},
 	"ip prefix-list":               nil,
 	"ipv6 prefix-list":             nil,
 	"bgp community-list":           nil,
@@ -104,8 +104,8 @@ func anchorRefuses(c *Config) (out []string) {
 			if !anyWords(x.text, inside) {
 				out = append(out, fmt.Sprintf("%q under %q", x.text, l.text))
 			}
-			for _, y := range x.children { // address families
-				if !anyWords(y.text, []string{"neighbor"}) {
+			for _, y := range x.children { // address families, BFD profiles
+				if !anyWords(y.text, []string{"neighbor", "detect-multiplier", "receive-interval", "transmit-interval", "passive-mode", "shutdown"}) {
 					out = append(out, fmt.Sprintf("%q under %q", y.text, x.text))
 				}
 			}

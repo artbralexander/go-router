@@ -220,7 +220,7 @@ that dropped `interface`, `firewall` or `ip route` lines would leave you with a 
 | `logging` to console, buffer and servers | `logging persistent`, servers in a VRF |
 | `wireguard mesh` with `role anchor` and everything that belongs to an anchor | `role spoke`, `direct-peering`, `vrf`, `endpoint advertise ... nat` |
 | `router bgp` with timers, `neighbor`, `bgp listen range` and address families; each neighbor and range needs `transport overlay` (the sites' sessions need none of this: they are made by themselves) | `network`, `redistribute`, `bgp listen ADDRESS`, `bgp graceful-restart`, neighbors outside the mesh |
-| `bfd`, prefix lists, community and AS path lists, `route-map` | `interface`, `vrf`, `ip route`, `ip routing`, `firewall`, every other protocol and service |
+| `bfd` with profiles, prefix lists, community and AS path lists, `route-map` | `interface`, `vrf`, `ip route`, `ip routing`, `firewall`, every other protocol and service |
 
 A configuration that one release of the small anchor accepts is accepted by later ones, too. It also runs on a full
 router with the same meaning, so an anchor can move from one to the other with its configuration and `keys`.
