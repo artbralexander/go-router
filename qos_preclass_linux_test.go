@@ -31,20 +31,20 @@ func TestQoSPreKernel(t *testing.T) {
 		}
 		return string(out)
 	}
-	if out, err := exec.Command("ip", "link", "add", "qpwg0", "type", "wireguard").CombinedOutput(); err != nil {
+	if out, err := exec.Command("ip", "link", "add", "wg77", "type", "wireguard").CombinedOutput(); err != nil {
 		t.Skipf("no WireGuard: %s", out)
 	}
 	t.Cleanup(func() {
-		_ = exec.Command("sh", "-c", "ip link del qpwg0; ip link del qpa0; ip netns pids qpB | xargs -r kill; ip netns del qpB").Run()
+		_ = exec.Command("sh", "-c", "ip link del wg77; ip link del qpa0; ip netns pids qpB | xargs -r kill; ip netns del qpB").Run()
 	})
 	sh(`ip netns add qpB; dir=$(mktemp -d)
 ip link add qpa0 type veth peer name qpb0 netns qpB
 ip addr add 192.0.2.1/24 dev qpa0; ip addr add 2001:db8::1/64 dev qpa0 nodad; ip link set qpa0 up
 ip -n qpB addr add 192.0.2.2/24 dev qpb0; ip -n qpB addr add 2001:db8::2/64 dev qpb0 nodad; ip -n qpB link set qpb0 up; ip -n qpB link set lo up
 wg genkey > $dir/a; wg genkey > $dir/b; ip -n qpB link add wg0 type wireguard
-wg set qpwg0 listen-port 51820 private-key $dir/a peer $(wg pubkey < $dir/b) endpoint 192.0.2.2:51821 allowed-ips 0.0.0.0/0,::/0
+wg set wg77 listen-port 51820 private-key $dir/a peer $(wg pubkey < $dir/b) endpoint 192.0.2.2:51821 allowed-ips 0.0.0.0/0,::/0
 ip netns exec qpB wg set wg0 listen-port 51821 private-key $dir/b peer $(wg pubkey < $dir/a) endpoint 192.0.2.1:51820 allowed-ips 0.0.0.0/0,::/0
-ip addr add 198.51.100.1/24 dev qpwg0; ip link set qpwg0 mtu 1420 up
+ip addr add 198.51.100.1/24 dev wg77; ip link set wg77 mtu 1420 up
 ip -n qpB addr add 198.51.100.2/24 dev wg0; ip -n qpB link set wg0 mtu 1420 up
 ip netns exec qpB iperf3 -s -D; sleep 0.5; ping -c1 -W5 198.51.100.2`)
 
@@ -69,7 +69,7 @@ policy-map WAN
   service-policy LINE
 interface qpa0
  service-policy output WAN
-interface qpwg0
+interface wg77
  wireguard private-key K
  wireguard listen-port 51820
  qos pre-classify
@@ -113,7 +113,7 @@ interface qpwg0
 	did("EF in fragments", "VOICE", 150, "ping -c50 -i0.01 -s 3000 -Q 0xb8 198.51.100.2")
 	did("TCP, four flows", "MEDIA", 1000, "iperf3 -c 198.51.100.2 -t 3 -P 4 | grep SUM")
 	did("UDP", "VOICE", 300, "iperf3 -c 198.51.100.2 -p 5201 -u -b 4M -l 1000 -t 1 -S 0xb8 --cport 40000 | tail -3")
-	sh("wg set qpwg0 peer $(wg show qpwg0 peers) endpoint [2001:db8::2]:51821; ping -c1 -W5 198.51.100.2")
+	sh("wg set wg77 peer $(wg show wg77 peers) endpoint [2001:db8::2]:51821; ping -c1 -W5 198.51.100.2")
 	did("EF over IPv6", "VOICE", 50, "ping -c50 -i0.01 -Q 0xb8 198.51.100.2")
 
 	// nothing of the class is visible outside
@@ -158,10 +158,10 @@ interface qpwg0
 	if err := bg.Wait(); err != nil {
 		t.Errorf("the transfer did not survive the change: %v", err)
 	}
-	t.Log(sh("tc -s class show dev qpa0; tc -s qdisc show dev qpa0; tc filter show dev qpa0 egress; tc filter show dev qpwg0 egress"))
+	t.Log(sh("tc -s class show dev qpa0; tc -s qdisc show dev qpa0; tc filter show dev qpa0 egress; tc filter show dev wg77 egress"))
 	// and nothing stays behind
 	r.stopUnit("qos")
-	if out := sh("tc filter show dev qpa0 egress; tc filter show dev qpwg0 egress; tc qdisc show dev qpa0 root; nft list tables"); strings.Contains(out, "qos_pre") || strings.Contains(out, "4242:") || strings.Contains(out, "bgprouter_qos") {
+	if out := sh("tc filter show dev qpa0 egress; tc filter show dev wg77 egress; tc qdisc show dev qpa0 root; nft list tables"); strings.Contains(out, "qos_pre") || strings.Contains(out, "4242:") || strings.Contains(out, "bgprouter_qos") {
 		t.Errorf("left behind:\n%s", out)
 	}
 }
