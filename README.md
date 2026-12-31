@@ -347,7 +347,12 @@ Details: [docs/qos.md](docs/qos.md).
 
 - Class-maps and policy-maps: shaping, a priority class, bandwidth shares, two- and three-colour policing,
   DSCP and 802.1p marking
-- Queue disciplines fq_codel and cake
+- Queue disciplines fq_codel and [cake](docs/qos.md#cakes-options), fair between hosts also behind NAT
+- [An order for spare bandwidth](docs/qos.md#who-gets-spare-bandwidth-first), and shapers that
+  [count what the line adds](docs/qos.md#what-a-packet-costs-on-the-line) to a packet
+- [Classes for traffic inside WireGuard tunnels](docs/qos.md#wireguard-classes-from-inside-a-tunnel) and the mesh, without a trace outside
+- [Matching by site name](docs/qos.md#site-names)
+- Changes in place: queues and counters stay
 - [Shaping of received traffic](docs/qos.md#shaping-received-traffic)
 - [Speed per user](docs/qos.md#speed-of-single-users) from RADIUS
 - [Control plane policing](docs/qos.md#control-plane-policing)

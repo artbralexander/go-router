@@ -397,6 +397,12 @@ for another BGP update.
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
 
+## Quality of service
+
+With `qos pre-classify` under `wireguard mesh`, the QoS policy of the uplink sorts the packets
+of all mesh tunnels by what is inside them. The class stays in the router: neither the
+provider nor anybody on the way sees it. See [qos.md](qos.md#wireguard-classes-from-inside-a-tunnel).
+
 ## Direct sessions between sites
 
 Add `direct-peering` and sites that offer it and share a route target with you open eBGP sessions

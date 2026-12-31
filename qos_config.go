@@ -51,6 +51,7 @@ type QoSMatch struct {
 	Precedence  []int  `json:"precedence,omitempty"`
 	AccessGroup string `json:"access_group,omitempty"` // an IPv4 and/or IPv6 access list
 	Protocol    string `json:"protocol,omitempty"`     // ip, ipv6 or an application (nbar_config.go)
+	ServerName  string `json:"server_name,omitempty"`  // "match protocol tls server-name NAME" (qos_tune.go)
 	LengthMin   int    `json:"length_min,omitempty"`   // "match packet length min N max M"
 	LengthMax   int    `json:"length_max,omitempty"`
 	// qos_vlan.go
@@ -79,8 +80,14 @@ type QoSClass struct {
 	PriorityBurst      uint64     `json:"priority_burst,omitempty"`      // bytes
 	ShapeBps           uint64     `json:"shape_bps,omitempty"`           // shape average N
 	ShapePercent       int        `json:"shape_percent,omitempty"`       // shape average percent N
+	ShapeOverhead      int        `json:"shape_overhead,omitempty"`      // ... account user-defined N (qos_tune.go)
+	ShapeATM           bool       `json:"shape_atm,omitempty"`           // ... atm
+	ExcessPriority     int        `json:"excess_priority,omitempty"`     // 1 borrows first ... 7 last
 	FairQueue          string     `json:"fair_queue,omitempty"`          // fq-codel ("fair-queue") or cake
-	QueueLimit         int        `json:"queue_limit,omitempty"`         // packets
+	CakeNAT            bool       `json:"cake_nat,omitempty"`
+	CakeHosts          string     `json:"cake_hosts,omitempty"`    // dual-srchost ...; "" is cake's default
+	CakeOverhead       int        `json:"cake_overhead,omitempty"` // bytes, from the IP packet
+	QueueLimit         int        `json:"queue_limit,omitempty"`   // packets
 	RandomDetect       bool       `json:"random_detect,omitempty"`
 	Police             *QoSPolice `json:"police,omitempty"`
 	SetDSCP            *int       `json:"set_dscp,omitempty"`
@@ -115,6 +122,8 @@ type QoSInterface struct {
 	Name   string `json:"name"`
 	Input  string `json:"input,omitempty"`
 	Output string `json:"output,omitempty"`
+	// PreClassify is "qos pre-classify" on a WireGuard interface (qos_preclass.go)
+	PreClassify bool `json:"pre_classify,omitempty"`
 }
 
 const qosClassDefault = "class-default"
@@ -165,7 +174,7 @@ func (pm *QoSPolicyMap) all() []QoSClass {
 func (cl *QoSClass) queuing() bool {
 	return cl.BandwidthKbps != 0 || cl.BandwidthPercent != 0 || cl.BandwidthRemaining != 0 ||
 		cl.PriorityKbps != 0 || cl.PriorityPercent != 0 || cl.ShapeBps != 0 || cl.ShapePercent != 0 ||
-		cl.FairQueue != "" || cl.QueueLimit != 0 || cl.RandomDetect
+		cl.FairQueue != "" || cl.QueueLimit != 0 || cl.RandomDetect || cl.ExcessPriority != 0
 }
 
 // queuing says whether a policy (with its children) needs queues on the interface.
@@ -207,7 +216,7 @@ func validatePoliceAction(what, a string, dscp int) error {
 
 func validateQoSMatch(c *Config, cm *QoSClassMap, m QoSMatch) error {
 	n := 0
-	for _, set := range []bool{m.Any, len(m.DSCP) > 0, len(m.Precedence) > 0, m.AccessGroup != "", m.Protocol != "", m.LengthMin != 0 || m.LengthMax != 0,
+	for _, set := range []bool{m.Any, len(m.DSCP) > 0, len(m.Precedence) > 0, m.AccessGroup != "", m.Protocol != "", m.ServerName != "", m.LengthMin != 0 || m.LengthMax != 0,
 		m.InputInterface != "", len(m.VLANs) > 0, len(m.CoS) > 0} {
 		if set {
 			n++
@@ -233,6 +242,11 @@ func validateQoSMatch(c *Config, cm *QoSClassMap, m QoSMatch) error {
 	case "", "ip", "ipv6":
 	default: // an application (nbar_config.go)
 		if err := nbarKnown(c, m.Protocol); err != nil {
+			return err
+		}
+	}
+	if m.ServerName != "" {
+		if err := validNBARPattern(m.ServerName); err != nil {
 			return err
 		}
 	}
@@ -301,6 +315,9 @@ func validateQoSClass(q *QoSConfig, pm *QoSPolicyMap, cl QoSClass) error {
 	}
 	if cl.FairQueue != "" && cl.RandomDetect {
 		return fmt.Errorf("%s: fair-queue and random-detect exclude each other", where)
+	}
+	if err := validateQoSTuning(&cl); err != nil { // qos_tune.go
+		return fmt.Errorf("%s: %w", where, err)
 	}
 	if cl.FairQueue == "cake" && cl.QueueLimit != 0 {
 		return fmt.Errorf("%s: cake has no queue-limit in packets", where)
@@ -516,7 +533,10 @@ func validateQoS(c *Config) error {
 			return fmt.Errorf("service-policy: interface %s appears twice", qi.Name)
 		}
 		seen[qi.Name] = true
-		if qi.Input == "" && qi.Output == "" {
+		if err := q.validatePre(c, qi); err != nil {
+			return err
+		}
+		if qi.Input == "" && qi.Output == "" && !qi.PreClassify {
 			return fmt.Errorf("interface %s: service-policy without a policy", qi.Name)
 		}
 		for _, p := range []string{qi.Input, qi.Output} {
@@ -541,6 +561,10 @@ func qosVPPModes(c *Config, set func(name, why string)) {
 		return
 	}
 	for _, qi := range c.QoS.Interfaces {
+		if qi.Input == "" && qi.Output == "" {
+			set(qi.Name, "qos pre-classify")
+			continue
+		}
 		set(qi.Name, "service-policy (QoS)")
 	}
 }

@@ -354,7 +354,7 @@ func TestQoSIngressScript(t *testing.T) {
 	if len(tg) != 2 || !ok || in.iface != "eth0" || !in.ingress() || tg["eth1"].ingress() {
 		t.Fatalf("targets %+v", tg)
 	}
-	s, err := qosIFBScript(c, in)
+	s, err := qosIFBScript(c, in, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,17 +369,17 @@ func TestQoSIngressScript(t *testing.T) {
 	}
 	// one queue: nothing to choose
 	c = qosCfg(t, "policy-map P\n class class-default\n  shape average 1000000\ninterface eth0\n service-policy input P\n")
-	if s, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"]); err != nil || strings.Contains(s, "jump") || !strings.Contains(s, "accept;\n    fwd to \"ifb-eth0\"") {
+	if s, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"], nil); err != nil || strings.Contains(s, "jump") || !strings.Contains(s, "accept;\n    fwd to \"ifb-eth0\"") {
 		t.Errorf("%q %v", s, err)
 	}
 	// a tagged frame still has its tag on the port's ifb, not on a subinterface's
 	c = qosCfg(t, qosMoreIfaces+"class-map V\n match vlan 20\n match cos 5\npolicy-map P\n class V\n  priority 100\n class class-default\n  fair-queue\ninterface eth1\n service-policy input P\ninterface eth1.20\n service-policy input P\n")
 	tg = qosTargets(c)
-	if s, err = qosIFBScript(c, tg["ifb-eth1"]); err != nil {
+	if s, err = qosIFBScript(c, tg["ifb-eth1"], nil); err != nil {
 		t.Fatal(err)
 	}
 	wantAll(t, "port", s, "vlan id { 20 } vlan pcp { 5 } goto")
-	if s, err = qosIFBScript(c, tg["ifb-eth1.20"]); err != nil {
+	if s, err = qosIFBScript(c, tg["ifb-eth1.20"], nil); err != nil {
 		t.Fatal(err)
 	}
 	wantAll(t, "subinterface", s, "meta priority 4245:60 goto")
@@ -546,13 +546,21 @@ func TestQoSIngressRuntime(t *testing.T) {
 	if v := rep.Interfaces[0]; v.Direction != "input" || v.Queues != "htb" || v.Rate != 20000000 || v.Problem != "" || len(v.Notes) != 0 || v.Classes[1].Queue == nil || v.Classes[1].Queue.ClassID != "4246:110" {
 		t.Errorf("report %+v", v)
 	}
-	// another rate: the packets pass by the queues while those are made again
-	f.log = nil
+	// another rate changes the class and nothing else
+	f.log, f.batches = nil, nil
 	if err := r.startQoS(qosCfg(t, strings.Replace(text, "20000000", "25000000", 1))); err != nil {
 		t.Fatal(err)
 	}
+	if len(f.log) != 0 || len(f.batches) != 1 || !strings.Contains(strings.Join(f.batches[0], "\n"), "class replace dev ifb-eth0") {
+		t.Errorf("another rate: %v %v", f.log, f.batches)
+	}
+	// without the child policy: the packets pass by the queues while those are made again
+	f.log = nil
+	if err := r.startQoS(qosCfg(t, strings.Replace(text, "  service-policy KIDS\n", "", 1))); err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{"nft-off eth0", "unredirect eth0", "del-root ifb-eth0", "nft-on eth0", "unredirect eth0"}; !slices.Equal(f.log, want) {
-		t.Errorf("another rate: %v, want %v", f.log, want)
+		t.Errorf("other queues: %v, want %v", f.log, want)
 	}
 	if err := r.startQoS(c); err != nil {
 		t.Fatal(err)
@@ -634,7 +642,7 @@ func TestIngressHookOrder(t *testing.T) {
 		return atoiSigned(m[1])
 	}
 	c := qosCfg(t, "policy-map IN\n class class-default\n  shape average 1000000\npolicy-map POL\n class class-default\n  police cir 1000000\ninterface eth0\n service-policy input IN\n")
-	queues, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"])
+	queues, err := qosIFBScript(c, qosTargets(c)["ifb-eth0"], nil)
 	if err != nil {
 		t.Fatal(err)
 	}

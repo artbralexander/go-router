@@ -53,6 +53,7 @@ interface eth1
 | `ip nbar custom NAME composite server-name PATTERN` | global | An application by the name of its servers. `host.example.com` is that name; `*.example.com` the domain and every name below it; `*example.com` every name with that ending. Repeat the line for more names (64) |
 | `ip nbar custom NAME tcp\|udp PORT`, `... range A B` | global | An application by the port of its server. 16 lines per application, 1024 ports per range |
 | `match [not] protocol NAME` | class-map | Connections of an application. `ip` and `ipv6` mean the IP version, as before |
+| `match [not] protocol tls server-name PATTERN` | class-map | Connections to servers with this name, without an application of its own to configure ([qos.md](qos.md#site-names)). Shown as `site:PATTERN` |
 | `match protocol NAME ...` | route-map | Connections of any of these applications, for `ip policy route-map` and `ipv6 policy route-map`. IOS XE has this only in class-maps |
 
 Up to 64 applications of your own. They win over the built-in table: for a server name in

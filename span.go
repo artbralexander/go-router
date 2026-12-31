@@ -919,6 +919,9 @@ func tcStalePrograms(c *Config) []tcProg {
 	if len(subPorts(c)) == 0 {
 		out = append(out, subPrograms(0)...)
 	}
+	if planQoSPre(c) == nil {
+		out = append(out, qosPreProgs...)
+	}
 	if !c.L2.hasPrivate() {
 		out = append(out, pvlanProgs...)
 	}

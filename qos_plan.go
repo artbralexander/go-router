@@ -126,7 +126,7 @@ func (w *qosNftWriter) qosMatchConds(m QoSMatch, at *qosWhere) []qosCond {
 			v = "{ " + strings.Join(parts, ", ") + " }"
 		}
 		return []qosCond{{"4", "ip dscp " + neg + v}, {"6", "ip6 dscp " + neg + v}}
-	case nbarIsApp(m.Protocol):
+	case m.app() != "":
 		return w.nbarConds(m, at) // nbar_config.go
 	case m.Protocol != "":
 		fam := map[string]string{"ip": "4", "ipv6": "6"}[m.Protocol]
@@ -253,6 +253,7 @@ type qosNftWriter struct {
 	chains []qosNftChain
 	stash  []string // input interfaces the forward chain notes (qos_vlan.go)
 	err    error
+	st     *qosState // qos_inplace.go
 }
 
 func (w *qosNftWriter) add(name string, rules []string) {
@@ -391,22 +392,35 @@ func qosCakeRoot(pm *QoSPolicyMap) bool {
 }
 
 // qosNftScript replaces table inet bgprouter_qos; "" when no interface has a policy.
-func qosNftScript(c *Config) (string, error) {
+func qosNftScript(c *Config) (string, error) { return qosNftScriptAt(c, nil) }
+
+// qosNftScriptAt is the script for a router whose classes have numbers and counters already.
+func qosNftScriptAt(c *Config, st *qosState) (string, error) {
 	q := c.QoS
-	if q == nil || len(q.Interfaces) == 0 && q.ControlPlane == "" {
+	if q == nil || len(qosPolicies(c)) == 0 && q.ControlPlane == "" {
 		return "", nil
 	}
-	w := &qosNftWriter{c: c}
+	if st == nil {
+		st = &qosState{pre: planQoSPre(c)}
+	}
+	w := &qosNftWriter{c: c, st: st}
 	var in, out []string
+	var pre [][2]string // the tunnels' packets: a port, the chain of its policy
 	for i, qi := range q.Interfaces {
 		if pm := q.policyMap(qi.Input); pm != nil {
 			at := qosAt(c, pm, qosDirIn, qi.Name)
-			ch := w.policyChain(fmt.Sprintf("i%d", i), at, qosTree(q, pm), false)
+			ch := w.policyChain(fmt.Sprintf("i%d", i), at, st.tree(q, pm, qosDirIn, qi.Name), false)
 			in = append(in, "iifname "+at.set()+" jump "+ch)
 		}
 		if pm := q.policyMap(qi.Output); pm != nil {
 			at := qosAt(c, pm, qosDirOut, qi.Name)
-			ch := w.policyChain(fmt.Sprintf("o%d", i), at, qosTree(q, pm), qosQueued(q, pm))
+			nodes, from := st.tree(q, pm, qosDirOut, qi.Name), len(w.chains)
+			ch := w.policyChain(fmt.Sprintf("o%d", i), at, nodes, qosQueued(q, pm))
+			if f := st.pre.field(qi.Name); f != nil {
+				w.preRules(from, f, nodes) // qos_preclass.go
+				out = append(out, st.pre.tagRule(at.set(), qi.Name))
+				pre = append(pre, [2]string{fmt.Sprintf("pre_%d", i), ch})
+			}
 			out = append(out, "oifname "+at.set()+" jump "+ch)
 		}
 	}
@@ -443,8 +457,13 @@ func qosNftScript(c *Config) (string, error) {
 		}
 		b.WriteString("  }\n")
 	}
+	// each policy in a chain of its own, so that its "accept" does not end the others. Before
+	// "output": a policy of the tunnel's own may set a DSCP, and its choice of a queue stays
+	for _, p := range pre {
+		fmt.Fprintf(&b, "  chain %s {\n    type filter hook postrouting priority mangle - 1; policy accept;\n    oifname %s jump %s\n  }\n", p[0], st.pre.devs(), p[1])
+	}
 	b.WriteString("}\n")
-	return b.String(), nil
+	return st.startCounters(b.String()), nil
 }
 
 const qosNftClear = "table inet " + qosTable + "\ndelete table inet " + qosTable + "\n"
@@ -488,6 +507,9 @@ func qosRates(nodes []*qosNode, parent, ceil uint64) {
 			assigned += nd.Rate
 		}
 	}
+	// with an order of borrowing, what no class was promised is promised to nobody: a class
+	// without a rate would hold it against those that come first
+	excess := slices.ContainsFunc(nodes, func(nd *qosNode) bool { return nd.Class.ExcessPriority != 0 })
 	var none []*qosNode
 	for _, nd := range nodes {
 		if nd.Rate == 0 {
@@ -501,6 +523,9 @@ func qosRates(nodes []*qosNode, parent, ceil uint64) {
 		}
 		for _, nd := range none {
 			nd.Rate = spare / uint64(len(none))
+			if excess {
+				nd.Rate = min(nd.Rate, parent/100)
+			}
 		}
 	}
 	for _, nd := range nodes {
@@ -539,7 +564,7 @@ func qosLeaf(cl QoSClass, rate uint64) string {
 	case cl.FairQueue == "fq-codel":
 		return "fq_codel"
 	case cl.FairQueue == "cake":
-		return "cake unlimited"
+		return "cake unlimited" + cl.cakeOptions()
 	case cl.RandomDetect:
 		limit := 64
 		if cl.QueueLimit != 0 {
@@ -572,11 +597,11 @@ type qosTCPlan struct {
 // in bit/s (0: unknown); it is the root rate unless class-default shapes the
 // whole policy, and what percentages at the top level are of.
 func planQoSTC(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64) (*qosTCPlan, error) {
-	return planQueues(q, pm, dev, linkRate, qosOutIDs)
+	return planQueues(pm, qosTree(q, pm), dev, linkRate, 0, qosOutIDs)
 }
 
-func planQueues(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64, ids qosIDs) (*qosTCPlan, error) {
-	nodes := qosTree(q, pm)
+// planQueues: header is the length of the link header in the size of the device's packets.
+func planQueues(pm *QoSPolicyMap, nodes []*qosNode, dev string, linkRate uint64, header int, ids qosIDs) (*qosTCPlan, error) {
 	root := linkRate
 	if root == 0 {
 		for _, cl := range pm.all() {
@@ -594,11 +619,15 @@ func planQueues(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64, ids
 			rate = root / 100 * uint64(d.Class.ShapePercent)
 		}
 		d.Rate, d.Ceil, plan.Rate = rate, rate, rate
-		plan.Batch = []string{fmt.Sprintf("qdisc replace dev %s root handle %x: cake bandwidth %dbit", dev, ids.major, rate)}
+		plan.Batch = []string{fmt.Sprintf("qdisc replace dev %s root handle %x: cake bandwidth %dbit%s", dev, ids.major, rate, d.Class.cakeOptions()+d.Class.cakeOverhead(header))}
 		return plan, nil
 	}
 	// a shaper in a lone class-default shapes the whole interface
+	var top qosCost
 	if len(pm.Classes) == 0 {
+		if pm.Default != nil {
+			top = pm.Default.cost(top, header)
+		}
 		switch d := pm.Default; {
 		case d != nil && d.ShapeBps != 0:
 			root = min(root, d.ShapeBps)
@@ -610,12 +639,20 @@ func planQueues(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64, ids
 	plan.Rate = root
 	b := []string{
 		fmt.Sprintf("qdisc replace dev %s root handle %x: htb default %x", dev, ids.major, ids.minor(qosDefaultLeaf(nodes))),
-		fmt.Sprintf("class replace dev %s parent %x: classid %x:1 htb rate %dbit ceil %dbit quantum %d", dev, ids.major, ids.major, root, root, qosQuantum(root)),
+		fmt.Sprintf("class replace dev %s parent %x: classid %x:1 htb rate %dbit ceil %dbit quantum %d", dev, ids.major, ids.major, root, root, qosQuantum(root)) + top.htb(),
 	}
-	var walk func(nodes []*qosNode, parent uint32)
-	walk = func(nodes []*qosNode, parent uint32) {
+	level := 1
+	if qosHasExcess(nodes) {
+		level = qosExcessDefault
+	}
+	var walk func(nodes []*qosNode, parent uint32, cost qosCost, level int)
+	walk = func(nodes []*qosNode, parent uint32, cost qosCost, level int) {
 		for _, nd := range nodes {
-			prio := 1
+			cost, prio := nd.Class.cost(cost, header), level
+			if nd.Class.ExcessPriority != 0 {
+				prio = nd.Class.ExcessPriority
+			}
+			below := prio
 			if nd.Class.PriorityKbps != 0 || nd.Class.PriorityPercent != 0 {
 				prio = 0
 			}
@@ -624,15 +661,15 @@ func planQueues(q *QoSConfig, pm *QoSPolicyMap, dev string, linkRate uint64, ids
 			if nd.Class.PriorityBurst != 0 {
 				line += fmt.Sprintf(" burst %d", nd.Class.PriorityBurst)
 			}
-			b = append(b, line)
+			b = append(b, line+cost.htb())
 			if len(nd.Children) > 0 {
-				walk(nd.Children, ids.minor(nd))
+				walk(nd.Children, ids.minor(nd), cost, below)
 			} else if l := qosLeaf(nd.Class, nd.Rate); l != "" {
 				b = append(b, fmt.Sprintf("qdisc replace dev %s parent %x:%x handle %x: %s", dev, ids.major, ids.minor(nd), ids.minor(nd), l))
 			}
 		}
 	}
-	walk(nodes, 1)
+	walk(nodes, 1, top, level)
 	plan.Batch = b
 	return plan, nil
 }
