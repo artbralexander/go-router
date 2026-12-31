@@ -85,7 +85,7 @@ a DNS server and the right time for `https`. Read
 |---|---|
 | `tag ... does not match version ... in main.go` | Change `version` first, then delete the tag and set it again. |
 | `tag ... names commit ..., not ...` | The tag was moved after the run began. Run the workflow of the tag again. |
-| The build fails in `go test`, but not on your machine | Read the test's name in the log. A timing test can fail on a busy runner: use "Re-run failed jobs". |
+| The build fails in `go test`, but not on your machine | The run's page names the test, without a login; its output is in the log. A timing test can fail on a busy runner: use "Re-run failed jobs". |
 | `docker pull` of the anchor says `denied` | The package is still private (see above), or the job `image` failed: use "Re-run failed jobs". |
 | `main-latest` is missing for a moment | It is deleted and made again at the end of a run. If the run stopped just then, use "Re-run failed jobs". |
 | `main-latest` is older than `main` | The run for the newer commit failed or still waits, or the commit changed `.md` files only. |

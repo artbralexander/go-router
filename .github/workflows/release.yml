@@ -29,7 +29,7 @@ jobs:
       - id: version
         run: bash .github/release.sh version >> "$GITHUB_OUTPUT"
       # the image build runs go vet and go test
-      - run: docker build -t bgplab-gorouter .
+      - run: bash .github/release.sh build
       - run: bash vm/build.sh
         env:
           VERSION: ${{ steps.version.outputs.version }}

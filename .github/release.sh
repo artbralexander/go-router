@@ -2,6 +2,8 @@
 # The parts of .github/workflows/release.yml that are more than one command.
 #   release.sh version   prints version=X.Y.Z from main.go; refuses a tag that does not
 #                        name it, and warns when main was not given a new version
+#   release.sh build     builds the image; a failed test's name becomes an annotation of the
+#                        run, which everybody can read (the log needs a login)
 #   release.sh notes     prints the release text
 #   release.sh publish   creates the release (needs gh and GH_TOKEN)
 #   release.sh image     pushes the small anchor's image to ghcr.io (needs docker and GH_TOKEN)
@@ -51,6 +53,12 @@ case ${1:-} in
       echo "::warning::version $src is released already: raise it in main.go to release this change" >&2
     fi
     echo "version=$v" ;;
+  build)
+    log=$(mktemp)
+    docker build -t bgplab-gorouter . 2>&1 | tee "$log" && exit 0
+    # GitHub shows at most 10 annotations of a step; docker prints the end of the log twice
+    sed -nE 's/^.*(--- FAIL: [^ ]+|panic: .*)/\1/p' "$log" | awk '!seen[$0]++' | head -n 10 | sed 's/^/::error::/'
+    exit 1 ;;
   notes)
     if [ $tag = main-latest ]; then
       echo "The newest \`main\`, replaced at every change. For a version that stays, use a numbered release."
@@ -121,5 +129,5 @@ T
     docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --push -f anchor/Dockerfile \
       --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=${v#v}" \
       --label "org.opencontainers.image.revision=$GITHUB_SHA" "${tags[@]}" anchor/out ;;
-  *) echo "usage: release.sh version|notes|publish|image" >&2; exit 2 ;;
+  *) echo "usage: release.sh version|build|notes|publish|image" >&2; exit 2 ;;
 esac
