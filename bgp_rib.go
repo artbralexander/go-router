@@ -1604,7 +1604,8 @@ type BGPNeighborStatus struct {
 	RouteRefresh   bool              `json:"route_refresh,omitempty"`
 	AddPath        map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
 	// GR is the graceful restart state with this neighbor (bgp_grrestart.go)
-	GR *BGPNeighborGR `json:"graceful_restart,omitempty"`
+	GR        *BGPNeighborGR `json:"graceful_restart,omitempty"`
+	PeerGroup string         `json:"peer_group,omitempty"`
 	// peer templates the neighbor inherits (bgp_template.go)
 	InheritSession string `json:"inherit_peer_session,omitempty"`
 	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
@@ -1766,6 +1767,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		st.GR = grs[p]
 		st.Role = p.roleStatus(leaks[p.est])                                            // bgp_role.go
 		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
+		st.PeerGroup = p.cfg.PeerGroup
 		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
 			st.GR = &BGPNeighborGR{Advertised: true, RestartTime: orInt(b.cfg.RestartTime, 120)}
 		}

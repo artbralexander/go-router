@@ -470,6 +470,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Description != "" {
 			fmt.Fprintf(c.out, " Description: %s\n", n.Description)
 		}
+		if n.PeerGroup != "" {
+			fmt.Fprintf(c.out, " Member of peer-group %s for session parameters\n", n.PeerGroup)
+		}
 		rid := n.RouterID
 		if rid == "" {
 			rid = "0.0.0.0"

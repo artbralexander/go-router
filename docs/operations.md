@@ -1822,6 +1822,12 @@ key, first with FRR opening every session and then this router; wrong keys, anot
 key and no key; live password changes in one VRF; a listen range; and two unnumbered links
 with one link-local address and two keys. `KEEP=1` leaves the containers up.
 
+`bash lab/vrfgroup/verify.sh` (about 4 minutes) checks [peer groups in
+VRFs](routing.md#peer-groups-in-a-vrf): FRR neighbors in two VRFs whose password, timers, BFD and filters
+per address family come only from a group of the same name in each VRF; live changes of the
+group's filters (no reset) and password; a listen range; the group's activation; saving and a
+restart; and the group's removal.
+
 `bash lab/bgp-keys/ao-vm.sh` (run inside the private daemon) boots a kernel with
 TCP-AO under QEMU and runs the socket tests with TCP-AO and MD5 on it. The same tests with
 MD5 only run in any privileged container with `iproute2`: `KEYS_KERNEL=1 go test -count=1
@@ -2873,6 +2879,8 @@ its users, for `timers` or `password`), so change session templates in a mainten
 
 | Symptom | Check | Action |
 |---|---|---|
+| Log: `bgp peer group or template without effect`, `neighbor X names peer-group G, which is not defined in this VRF` | `show bgp vrf NAME peer-group` | Define the group inside the VRF: `neighbor G peer-group` in `address-family ipv4\|ipv6 vrf NAME`. The default instance's group of that name does not count. |
+| `neighbor X needs remote-as, its own or that of a peer group of this VRF` | the neighbor's and the group's `remote-as` | The group is missing in the VRF, was just removed, or has no `remote-as`. |
 | The configuration is refused: `a peer-group member cannot inherit templates` | the neighbor's lines | Use one or the other, as on IOS. |
 | `inheritance loop through T`, or `more than 7 levels of inheritance` | `show ip bgp template ...` | Flatten the chain. |
 | `X is not a session setting` / `not a policy setting` | the template kind | Session commands go in `peer-session`, policy commands in `peer-policy`. |

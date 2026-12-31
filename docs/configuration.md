@@ -53,6 +53,8 @@ In `configure terminal`:
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
     address families too. A peer group keeps its other lines.
+  - `no neighbor GROUP peer-group` removes every line about the group and the memberships, in a
+    VRF from the VRF's IPv4 and IPv6 address families.
 
   Some lines are implied by others and stay: `switchport mode access` while
   `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
@@ -1668,6 +1670,10 @@ router bgp 65001
  !
  address-family ipv4 vrf NAME | ipv6 vrf NAME
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
+  neighbor GROUP peer-group             ! peer groups of the VRF (routing.md, Peer groups in a VRF)
+  neighbor 10.200.1.3 peer-group GROUP
+  bgp listen range PREFIX peer-group GROUP
+  bgp listen limit N                    ! dynamic neighbors per range of this address family
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
@@ -1817,6 +1823,9 @@ The families a session carries follow IOS:
 - A neighbor active in no family stays `Idle` (`show ip bgp neighbors` says "not active
   in any address family") and refuses connections: an OPEN without multiprotocol
   capabilities would mean IPv4 unicast to the peer.
+
+In a VRF, a neighbor is active in the address families it is configured in, and a member
+follows its group there: see [routing.md](routing.md#peer-groups-in-a-vrf).
 
 Each family has three states per neighbor or peer group: activated (`neighbor X
 activate`), deactivated (`no neighbor X activate`) or not configured. A member of a peer
@@ -4213,11 +4222,13 @@ without `neighbor X`; a command of the wrong kind is refused. `exit-peer-session
 A neighbor takes the settings it does not set itself from the template it names, then from
 what that template inherits. A session template inherits one other (`inherit peer-session
 NAME`); a policy template inherits several (`inherit peer-policy NAME SEQ`), and a higher
-sequence number wins over a lower one. At most 7 levels, and no loops. `neighbor X inherit
+sequence number wins over a lower one. At most 7 levels, and no loops. Neighbors in a VRF
+inherit the same templates, in `address-family ipv4|ipv6 vrf NAME`. `neighbor X inherit
 peer-policy` can also be given inside `address-family ipv4|ipv6 unicast`. A neighbor uses
 either a peer group or templates, not both, and a peer group cannot inherit templates (both
 as on IOS). A template must exist before a neighbor inherits it, and cannot be removed while
-a neighbor or another template uses it.
+a neighbor or another template uses it. In a VRF, a neighbor that names a template it cannot use
+runs without it, with a warning in the log.
 
 Changes are live and re-evaluated per neighbor: a policy template change re-applies the
 neighbor's policy (route refresh or soft reconfiguration, as when the neighbor's own

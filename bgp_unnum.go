@@ -102,8 +102,6 @@ func (c *Config) checkInterfaceNeighbors(vrf string, ns []NeighborConfig) error 
 			return fmt.Errorf("%s: ebgp-multihop does not apply to an interface neighbor", w)
 		case n.BFDMode == "multi-hop":
 			return fmt.Errorf("%s: an interface neighbor uses single-hop bfd", w)
-		case vrf != "" && n.PeerGroup != "":
-			return fmt.Errorf("%s: peer groups are not available in a VRF", w)
 		case n.meshPeer():
 			return fmt.Errorf("%s: mesh sessions need an address", w)
 		}

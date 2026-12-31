@@ -349,11 +349,13 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   address applies to those of its own family, and the others use the default source.
   `no neighbor NAME peer-group` removes the group with all its lines, its listen ranges
   and the memberships; a member keeps the settings of its own.
+  A VRF has peer groups of its own: see [Peer groups in a VRF](#peer-groups-in-a-vrf).
 - **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
   `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
   are resolved into each neighbor in the same merge as peer groups: the neighbor's own
   lines win, then the template it names, then what that inherits (for policy templates, a
   higher sequence first). Up to 7 levels; a neighbor uses either a peer group or templates.
+  Templates belong to the router: neighbors in a VRF inherit them too.
   See [configuration.md](configuration.md#bgp-peer-templates).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
@@ -513,9 +515,7 @@ iBGP too.
 
 **Differences from FRR.** `v6only` is accepted and kept, but changes nothing: FRR without
 it may use the other end of an IPv4 /30 or /31 on the link instead, bgprouter always uses
-link-local addresses. In a VRF there are no peer groups, so only the `remote-as` form
-exists there, and no `maximum-paths`: with several links to one neighbor, a VRF's route uses
-one of them and moves to another when it fails.
+link-local addresses. `peer-group` in a VRF names a [group of that VRF](#peer-groups-in-a-vrf).
 
 FRR lab, with duplicate link-local addresses, ECMP, a VRF, link failures and a host on the
 link: `bash lab/bgp-unnumbered/verify.sh`.
@@ -886,6 +886,66 @@ no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or
 or a list it names, applies by soft reset without resetting the session.
 `show ip bgp filter-list|prefix-list|route-map NAME` shows which paths of the table a
 list or map permits (a route-map's sets applied to the copy shown).
+
+### Peer groups in a VRF
+
+A peer group is defined and used inside the VRF, as on IOS, and does there what it does in the
+default instance ([bgp_vrfgroup.go](../bgp_vrfgroup.go)):
+
+```
+router bgp 65000
+ address-family ipv4 vrf RED
+  neighbor CE peer-group
+  neighbor CE remote-as 65010
+  neighbor CE password SECRET
+  neighbor CE prefix-list CE-V4 in
+  neighbor 192.0.2.2 peer-group CE
+  neighbor 192.0.2.3 peer-group CE
+  neighbor 192.0.2.3 remote-as 65011          ! its own setting wins
+  bgp listen range 198.51.100.0/24 peer-group CE
+  bgp listen limit 50
+ exit-address-family
+ address-family ipv6 vrf RED
+  neighbor CE peer-group
+  neighbor CE prefix-list CE-V6 in
+  neighbor 2001:db8::2 peer-group CE
+ exit-address-family
+```
+
+- **A group belongs to one VRF.** The same name in two VRFs, or in a VRF and in the default
+  instance, means separate groups. A group of the default instance cannot be used in a VRF: a
+  neighbor that names a group its VRF does not have runs on its own settings, and
+  `configure terminal` and the log warn about it. It needs a `remote-as` of its own then.
+- **The IPv4 and IPv6 address families of one VRF share the group**, as they share the neighbor
+  and its session. AS, password, TCP-AO, timers, BFD, `update-source` and every other setting that
+  is not kept per family is one setting: it is shown in both blocks, and typing or removing it in
+  one changes both. `prefix-list`, `route-map`, `filter-list`, `capability orf`, `aigp`,
+  `unsuppress-map`, `advertise best-external` and `dmzlink-bw` belong to the block they are typed in.
+  A member takes from the group what its block has: a group's IPv4 filter never applies to IPv6.
+- **Activation.** A member is active in each family whose block it appears in, unless the group
+  is not: `no neighbor GROUP activate` in a block takes its members out of that family, except
+  one with `neighbor X activate` of its own. `no neighbor X activate` takes out one member.
+- **Listen ranges** accept neighbors that connect to the VRF. The range belongs in the block of its
+  own address family, and `bgp listen limit` holds for the ranges of that block. The group's password
+  protects the range on the VRF's own listening socket; TCP-AO needs configured neighbors, as in the
+  default instance. Dynamic neighbors carry all the families the group is active in. A range
+  in the VRF comes before a neighbor of the default instance with the same address.
+- **Removing.** `no neighbor GROUP peer-group` in either block removes the group from the VRF:
+  its lines in both blocks, its listen ranges and the memberships. A member that had no
+  settings of its own goes with it, and one that has some needs a `remote-as` to stay.
+- **Changes on a running router** are those of the default instance: filters and what only
+  changes the routes sent are applied without a reset, BFD on the running session, a changed session
+  setting resets the members that inherit it, and a change of the listen ranges restarts BGP
+  in that VRF ([reconfiguration.md](reconfiguration.md)).
+
+`show bgp vrf RED peer-group [CE]` lists the groups with their members, `show bgp vrf RED
+neighbors` names each neighbor's group. JSON: `peer_groups` and `listen_ranges` in the VRF's `bgp`,
+as in the default instance's. A neighbor's `inherited_families` are the blocks it appears in
+without an activation of its own; without that list, `families` and `deactivated_families` it
+is in both.
+
+BGP sessions of a VRF end in the router whichever dataplane forwards, so all of this is the same
+with `dataplane vpp`. FRR lab: `bash lab/vrfgroup/verify.sh`.
 
 ### Soft reconfiguration and route refresh
 

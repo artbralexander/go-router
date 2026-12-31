@@ -435,6 +435,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show ip bgp rpki aspa path customer LINE` | As if received from a provider (downstream procedure) |
 | `show ip bgp rpki aspa path peer LINE` | As if received from a lateral peer |
 | `show ip bgp leaks` | Received routes that are route leaks: refused by the Only to Customer attribute (RFC 9234), or with an invalid ASPA path; with neighbor, path, whether they are used, and the reason |
+| `show ip bgp peer-group` | The BGP peer groups: remote AS, address families, listen ranges, and the members with their session state (`dynamic` for a neighbor from a listen range). With `vrf NAME` (`show ip bgp vrf NAME peer-group`, `show bgp vrf NAME peer-group`) those of a VRF, which has [its own](routing.md#peer-groups-in-a-vrf) |
+| `show ip bgp peer-group WORD` | One peer group |
 | `show ip bgp template peer-session` | Every BGP session template (`Template:NAME`): what it inherits, its own commands (`Locally configured session commands:`), those it inherits (`Inherited session commands:`) and the neighbors and templates that use it (`Used by:`). From the configuration (`/api/config`) |
 | `show ip bgp template peer-session WORD` | One session template |
 | `show ip bgp template peer-policy` | Every BGP policy template, as for session templates, with the inherited policy templates and their sequence numbers |
@@ -462,6 +464,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp` | BGP information |
 | `show bgp all summary` | The same per-family summary as `show bgp summary`: one block per address family with the neighbors configured or negotiated in it (`NoNeg` for a family configured but not negotiated) |
 | `show bgp summary` | Summary of BGP neighbor status including IPv4 and IPv6 Labeled Unicast. The unicast prefix detail includes Label for received BGP-LU bindings. |
+| `show bgp peer-group` | Same as `show ip bgp peer-group` |
+| `show bgp peer-group WORD` | Same as `show ip bgp peer-group WORD` |
 | `show bgp neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp neighbors A.B.C.D` | Neighbor address |
 | `show bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -496,6 +500,8 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show bgp ipv4 unicast rpki aspa path customer LINE` | Same as `show ip bgp rpki aspa path customer LINE` |
 | `show bgp ipv4 unicast rpki aspa path peer LINE` | Same as `show ip bgp rpki aspa path peer LINE` |
 | `show bgp ipv4 unicast leaks` | Same as `show ip bgp leaks` |
+| `show bgp ipv4 unicast peer-group` | Same as `show ip bgp peer-group` |
+| `show bgp ipv4 unicast peer-group WORD` | Same as `show ip bgp peer-group WORD` |
 | `show bgp ipv4 unicast template peer-session` | Same as `show ip bgp template peer-session` |
 | `show bgp ipv4 unicast template peer-session WORD` | Same as `show ip bgp template peer-session WORD` |
 | `show bgp ipv4 unicast template peer-policy` | Same as `show ip bgp template peer-policy` |
@@ -1464,7 +1470,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes; `fabric_external` is the L3VNI for other fabrics |
-| `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
+| `/api/bgp/neighbors` | BGP neighbors and session state. `peer_group` is the neighbor's group. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
 | `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |

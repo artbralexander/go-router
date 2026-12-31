@@ -484,7 +484,7 @@ func cliTree() *cliNode {
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
 				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
-				neighbors("ipv4-unicast"),
+				neighbors("ipv4-unicast"), bgpPeerGroupShowNode(),
 				bgpVPNShow("vpnv4", "ipv4-vpn", neighbors), bgpVPNShow("vpnv6", "ipv6-vpn", neighbors), // cli_mpls.go
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"), bgpLabelsNode("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
@@ -499,7 +499,7 @@ func cliTree() *cliNode {
 				vrfNode(func() *cliNode {
 					return kw("", "",
 						kw("summary", "Summary of BGP neighbor status").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-unicast", "ipv6-unicast") }),
-						neighbors("ipv4-unicast"),
+						neighbors("ipv4-unicast"), bgpPeerGroupShowNode(),
 						kw("ipv4", "Address family",
 							kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
 						).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),

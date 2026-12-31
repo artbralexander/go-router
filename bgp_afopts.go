@@ -301,9 +301,8 @@ func (c *Config) settleBGPAFOptions() error {
 		if err := backdoor(where, vb.Backdoor); err != nil {
 			return err
 		}
-		for i := range vb.Neighbors {
-			n := &vb.Neighbors[i]
-			if err := neighbor(where+"neighbor "+n.Address, n, true); err != nil {
+		each := func(who string, n *NeighborConfig) error {
+			if err := neighbor(where+who, n, true); err != nil {
 				return err
 			}
 			// a family the neighbor has no block for has no line to stand on
@@ -311,6 +310,18 @@ func (c *Config) settleBGPAFOptions() error {
 				maps.DeleteFunc(n.AFOptions, func(fam string, _ NeighborAFOptions) bool { return !slices.Contains(fams, fam) })
 				n.AFOptions = dropEmpty(n.AFOptions)
 			}
+			return nil
+		}
+		for i := range vb.Neighbors {
+			if err := each("neighbor "+vb.Neighbors[i].Address, &vb.Neighbors[i]); err != nil {
+				return err
+			}
+		}
+		for name, g := range vb.PeerGroups { // bgp_vrfgroup.go
+			if err := each("peer-group "+name, &g); err != nil {
+				return err
+			}
+			vb.PeerGroups[name] = g
 		}
 	}
 	return nil
@@ -358,6 +369,11 @@ func (c *Config) checkAFOptionMaps(rm func(where, name string) error) error {
 		}
 		for _, n := range v.BGP.Neighbors {
 			if err := neighbor("vrf "+v.Name+" neighbor "+n.Address, n); err != nil {
+				return err
+			}
+		}
+		for _, name := range sortedKeys(v.BGP.PeerGroups) {
+			if err := neighbor("vrf "+v.Name+" peer-group "+name, v.BGP.PeerGroups[name]); err != nil {
 				return err
 			}
 		}
