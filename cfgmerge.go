@@ -197,6 +197,9 @@ func (r *Router) mergeConfigText(input string, m changeMeta, check bool) (config
 		if err == nil {
 			err = checkWireGuardKeys(cfg, keyStoreFor(r.cfgPath))
 		}
+		if err == nil {
+			err = admitConfig(cfg)
+		}
 		if err != nil {
 			return configAnswer{}, nil, err
 		}

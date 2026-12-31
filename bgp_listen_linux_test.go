@@ -297,7 +297,7 @@ func keyKinds(t *testing.T, f func(t *testing.T, mk func(addr, key string) Neigh
 	})
 	t.Run("ao", func(t *testing.T) {
 		keyNet(t)
-		ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, nil) // not MPTCP
+		ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, false, nil) // not MPTCP
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -505,11 +505,11 @@ func TestBGPKeysQueuedConnection(t *testing.T) {
 func TestBGPKeysPortNotShared(t *testing.T) {
 	keyNet(t)
 	startKeyRouter(t, map[string]*BGPConfig{"red": {}, "blue": {}})
-	if ln, err := listenBGP(context.Background(), ":179", "", false, nil); err == nil {
+	if ln, err := listenBGP(context.Background(), ":179", "", false, false, nil); err == nil {
 		ln.Close()
 		t.Error("a second socket on the port")
 	}
-	if ln, err := listenBGP(context.Background(), ":179", "kred", false, nil); err == nil {
+	if ln, err := listenBGP(context.Background(), ":179", "kred", false, false, nil); err == nil {
 		ln.Close()
 		t.Error("a second socket on the port in the VRF")
 	}
