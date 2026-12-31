@@ -97,6 +97,9 @@ func TestAnchorRefusesTheRest(t *testing.T) {
 			t.Errorf("want %s, got %v\n%s", x.says, err, x.text)
 		}
 	}
+	if err := admitConfig(load(mesh("relay\n relay rendezvous-only\n relay port 53000 count 32\n relay rate-limit total 1000\n relay rate-limit site 500\n relay rate-limit pair 100\n relay maximum-pairs total 50\n relay maximum-pairs site 5"))); err != nil {
+		t.Error(err)
+	}
 	// a neighbor that has its transport from its group
 	if err := admitConfig(load(anchorText + " neighbor G peer-group\n neighbor G remote-as external\n neighbor G transport overlay\n neighbor 10.255.0.7 peer-group G\n")); err != nil {
 		t.Error(err)
@@ -130,6 +133,24 @@ func TestAnchorUnits(t *testing.T) {
 	}
 	if a := r.anchorListen(c); a != "10.255.0.1:179" {
 		t.Error("BGP listens on", a)
+	}
+	// the relay, and with it its ports, only when "relay" itself is there
+	for _, x := range []struct {
+		lines string
+		on    bool
+	}{{"", false}, {" relay port 53000 count 8\n relay rate-limit total 1000\n relay rendezvous-only\n", false}, {" relay\n", true}, {" relay\n relay rendezvous-only\n", true}} {
+		c, err := parseIOS(strings.Replace(anchorText, " role anchor\n", " role anchor\n"+x.lines, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range r.unitList(nil, c) {
+			if u.name == "wireguard-relay" && (u.spec(c) != nil) != x.on {
+				t.Errorf("the relay runs: %v, with %q", !x.on, x.lines)
+			}
+		}
+		if (c.WGMesh.relayOffer() != nil) != x.on {
+			t.Errorf("the relay is offered: %v, with %q", !x.on, x.lines)
+		}
 	}
 	r.anchor = false
 	if n := len(r.unitList(nil, c)); n < 50 || r.anchorListen(c) != "" {
@@ -240,6 +261,9 @@ func TestAnchorInit(t *testing.T) {
 	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.WGMesh.Relay != nil || !strings.Contains(out, `add the line "relay"`) || !strings.Contains(out, "52000 to 52063") {
+		t.Error("the relay is turned on, or init does not say how:", out)
 	}
 	if !c.WGMesh.DiscoveryOnly {
 		t.Error("not discovery-only")

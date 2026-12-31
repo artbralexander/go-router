@@ -227,6 +227,10 @@ encrypted form then waits in the queue of that class, next to the traffic outsid
 - The tunnel stays out of the [flowtable](#next-to-a-flowtable).
 - **Received traffic:** an input policy on the uplink sees encrypted packets only. Shape what comes
   out of a tunnel with an input policy on the tunnel.
+- **Mesh sites behind NAT:** the classes are the same whether a tunnel goes over an anchor's
+  [relay or a punched path](wg-mesh.md#two-sites-behind-nat). They are given at the site. The anchor that relays the
+  packets sees no class and no DSCP of what is inside: in the policy of its own uplink they are plain
+  UDP packets from its ports 52000 to 52063, also with `qos pre-classify` there.
 - WireGuard inside WireGuard: only the outermost tunnel's packets get classes.
 
 `show policy-map interface` on the uplink says `Classified before encryption: wg10 (N packets)`.

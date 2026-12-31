@@ -2,6 +2,7 @@
 #   /usr/local/bin/bgprouter                          the program
 #   /etc/bgprouter/config.json                        its configuration ("bgprouter anchor init")
 #   /etc/systemd/system/bgprouter-anchor.service      this file
+# UDP ports: 51819, 51820 and, with "relay" in the configuration, 52000-52063.
 # The host needs the programs ip (iproute2) and nft (nftables).
 [Unit]
 Description=bgprouter WireGuard mesh anchor

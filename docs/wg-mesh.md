@@ -48,7 +48,7 @@ One run is one scenario. Pick it with an environment variable, or run the tests 
 | `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The spokes must follow without a change; their `anchor ... key` lines are changed at the end, or before the switch. Both work with `DIRECT=1`. |
 | `RESTART=1` | The anchor restarts, is killed, has the enrollment of a live site cleared, and restarts without `wg-enroll.json`. It measures the time until every session and route is back. With `DIRECT=1` the traffic must not stop. |
 | `NAT=1` | Site 3 is [behind NAT](#a-site-behind-nat). The public address of the NAT router changes, and the BGP sessions must survive it. |
-| `lab/wgmesh/relay.sh` in place of `verify.sh` | [Two sites behind NAT](#two-sites-behind-nat) and two anchors with `relay`: from the relay to the direct path and back, a key rotation, a dead anchor, a dead site, symmetric NATs and a revoked site, with the time that traffic stands still. |
+| `lab/wgmesh/relay.sh` in place of `verify.sh` | [Two sites behind NAT](#two-sites-behind-nat) and two anchors with `relay`: from the relay to the direct path and back, a key rotation, a dead anchor, a dead site, symmetric NATs, a revoked site, `qos pre-classify` on both paths, and IPv6 behind firewalls, with the time that traffic stands still. |
 | `HOSTILE=1` | Another host sends random datagrams, certificates of an unknown root, revoked and expired ones, recorded requests of real sites, and a flood. It must get no answer, and nothing may change; a site that restarts in the flood must get in. |
 
 These change the mesh of any scenario:
@@ -310,6 +310,18 @@ Hole punching works when at least one side's NAT lets it: most home routers do. 
 give another port for each destination ("symmetric", common with mobile and carrier NAT) cannot be
 punched, and the pair stays on the relay ([which NATs work](wg-mesh-internals.md#which-nats-can-be-punched)).
 Pairs with a path that needs no help, such as IPv6 at both ends or one public address, never use the relay.
+
+**IPv6 behind firewalls.** Two sites with public IPv6 addresses connect directly over IPv6 with
+`endpoint advertise ipv6 dynamic`, also when a firewall in front of each lets only answers in. No anchor helps
+and none is needed: a firewall does not change addresses or ports, so each site knows from the other's
+advertisement where to send, and both do. The first packet of each opens its own firewall for the
+other's. This needs firewalls that let WireGuard's UDP out and keep the port.
+
+There is no relay behind this path. If it does not work, for example because a provider
+blocks UDP over IPv6, the tunnel stays down although an anchor offers a relay: the sites advertise an address, so they do not
+count as sites behind NAT. With `endpoint advertise ipv6 nat` at both sites in its place they get the relay
+first and then punch the firewalls, as with IPv4. For a direct path over IPv6 both must then reach an anchor
+with `relay` over IPv6, because the anchor tells a site only addresses of the family in which it is asked.
 
 **Is it working?** The log has one line for each change:
 

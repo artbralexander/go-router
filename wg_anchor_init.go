@@ -143,5 +143,7 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 	if !*relay {
 		fmt.Fprint(out, "    direct-peering\n\nThis anchor is \"discovery-only\": without \"direct-peering\" a site gets no routes.\n")
 	}
+	fmt.Fprintf(out, "\nTwo sites that are both behind NAT reach each other only with this anchor's relay, which is off.\n"+
+		"To turn it on, add the line \"relay\" under \"wireguard mesh\" in %s,\nand open the UDP ports %d to %d as well.\n", *path, defaultRelayPort, defaultRelayPort+defaultRelayPorts-1)
 	return nil
 }

@@ -632,8 +632,11 @@ port of the other, and they **punch holes**: both send to each other at the same
 NAT takes what arrives for an answer. When that works, the relay is no longer used.
 
 A path that needs no help is always better, and is used without any of this: IPv6 at both sites,
-or a public address at one of them. An IPv6 firewall that only lets answers in is punched in the
-same way as a NAT.
+or a public address at one of them. Two sites that advertise IPv6 addresses behind firewalls that let only
+answers in are such a case: the advertisements say where to send, the firewalls change no port, and both
+kernels repeat their handshakes every 5 seconds, so they open the firewalls for each other. `natPass` does not touch
+a pair that has any endpoint (`choices`), so a pair whose IPv6 path is blocked gets no relay, unless both sites
+say `endpoint advertise ipv6 nat`. Then its firewalls are punched like NATs.
 
 ### Which side punches
 

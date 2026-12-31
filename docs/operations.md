@@ -1485,7 +1485,7 @@ the judge of the recorded packets. The scenarios and switches are listed in
 bash lab/test.sh wgmesh                 # the base mesh
 bash lab/test.sh wgmesh:SHARED+DIRECT   # switches joined with +
 bash lab/test.sh wgmesh:all             # every scenario, about two hours
-bash lab/test.sh anchor                 # the small anchor (docs/wg-anchor.md): image, systemd, its host
+bash lab/test.sh anchor                 # the small anchor (docs/wg-anchor.md): image, systemd, its host, relay
 ```
 
 | Line in the output | Meaning |

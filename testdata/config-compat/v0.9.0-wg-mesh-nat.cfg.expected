@@ -1,0 +1,33 @@
+hostname site
+router-id 10.255.0.3
+!
+!
+vrf definition red
+ rd 10.255.0.3:100
+ route-target both 65000:100
+ wireguard-overlay
+  listen-port 51901
+  tunnel-address 100.64.1.3/24
+  mtu auto
+  tcp adjust-mss auto
+!
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.3
+ source-interface eth0
+ endpoint advertise ipv4 nat
+ endpoint advertise ipv6 nat
+ nat-traversal relay-only
+ anchor 192.0.2.1 port 51820 key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+ trust root-key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+!
+router bgp 4200000003
+ bgp default ipv4-unicast
+ !
+ address-family ipv4 vrf red
+  network 10.44.3.0 mask 255.255.255.0
+ exit-address-family
+!
+end

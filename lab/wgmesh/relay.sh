@@ -7,6 +7,7 @@
 #   anchors 1, 2 (172.29.233.11, .12) - the Internet - NAT 3 (.30) - site 3 (192.168.3.10)
 #                                                    - NAT 4 (.40) - site 4 (192.168.4.10)
 #
+# For IPv6 the NATs are firewalls that let only answers in: 2001:db8:233:N::10 is site N.
 # VRF red has BFD, blue has none. KEEP=1 leaves the containers up, DEBUG=1 runs the routers with -debug.
 . "$(dirname "$0")/../lib.sh"
 lab_begin wgmesh-relay "$@"
@@ -25,7 +26,7 @@ trap 'cleanup; rm -f "$_lab_cap"' EXIT
 infra() { echo "INFRASTRUCTURE: $*" >&2; exit 2; }
 
 docker volume create "$vol" >/dev/null || infra "docker does not answer"
-docker network create --internal --subnet 172.29.233.0/24 "$net" >/dev/null || infra "no lab network"
+docker network create --internal --ipv6 --subnet 172.29.233.0/24 --subnet 2001:db8:233::/48 "$net" >/dev/null || infra "no lab network"
 docker run --rm -i -v "$root:/src:ro" -v "$vol:/lab" -v bgprouter-gocache:/root/.cache/go-build -w /src -e CGO_ENABLED=0 golang:1.24 sh -es <<'X' || infra "the router or its keys do not build"
 go build -o /lab/router .
 r=/lab/router
@@ -102,22 +103,26 @@ X
 
 natimage=$(printf 'FROM bgplab-gorouter\nRUN apk add --no-cache -q conntrack-tools\n' | docker build -q -) || infra "no image for the NATs"
 for i in 1 2; do
-  docker run -d --name "$tag-$i" --network "$net" --ip "172.29.233.1$i" --cap-add NET_ADMIN -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
+  docker run -d --name "$tag-$i" --network "$net" --ip "172.29.233.1$i" --ip6 "2001:db8:233::1$i" --cap-add NET_ADMIN -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
     [ -d /run/site ] || cp -a "/lab/$1" /run/site
     exec /lab/router -config /run/site/router.cfg $2' sh "$i" "${DEBUG:+-debug}" >/dev/null || infra "anchor $i does not start"
   nodes+=("$tag-$i")
 done
 for i in 3 4; do
   # The NAT: the same port for every destination; what nobody inside asked for is dropped.
-  docker run -d --name "$tag-nat$i" --network "$net" --ip "172.29.233.${i}0" --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 --entrypoint sh "$natimage" -ec '
+  docker run -d --name "$tag-nat$i" --network "$net" --ip "172.29.233.${i}0" --ip6 "2001:db8:233::${i}0" --cap-add NET_ADMIN \
+    --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 --entrypoint sh "$natimage" -ec '
     nft -f - <<X
 table ip nat {
   chain post { type nat hook postrouting priority 100; oifname "eth0" masquerade; }
   chain in { type filter hook input priority 0; iifname "eth0" udp dport 1024-65535 drop; }
 }
+table ip6 fw {
+  chain f { type filter hook forward priority 0; iifname "eth0" ct state established,related accept; iifname "eth0" drop; }
+}
 X
     exec sleep 36000' >/dev/null || infra "NAT $i does not start"
-  docker run -d --name "$tag-$i" --network none --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+  docker run -d --name "$tag-$i" --network none --cap-add NET_ADMIN --cap-add BPF --cap-add PERFMON --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
     --sysctl net.ipv4.tcp_l3mdev_accept=1 --sysctl net.ipv4.udp_l3mdev_accept=1 -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
       [ -d /run/site ] || cp -a "/lab/$1" /run/site
       until ip route show default | grep -q eth0; do sleep 0.2; done
@@ -128,11 +133,15 @@ cable() { # site: between it and its NAT
   docker run --rm --network host --pid host --privileged --entrypoint sh bgplab-gorouter -ec '
     ip link add "$4a" type veth peer name "$4b"
     ip link set "$4b" netns "$2" name in0; ip link set "$4a" netns "$1" name eth0
-    nsenter -t "$2" -n sh -c "ip addr add 192.168.$3.1/24 dev in0; ip link set in0 up"
-    nsenter -t "$1" -n sh -c "ip addr add 192.168.$3.10/24 dev eth0; ip link set eth0 up; ip route add default via 192.168.$3.1"' \
+    nsenter -t "$2" -n sh -c "ip addr add 192.168.$3.1/24 dev in0; ip addr add 2001:db8:233:$3::1/64 dev in0 nodad; ip link set in0 up"
+    nsenter -t "$1" -n sh -c "ip addr add 192.168.$3.10/24 dev eth0; ip addr add 2001:db8:233:$3::10/64 dev eth0 nodad; ip link set eth0 up
+      ip -6 route add default via 2001:db8:233:$3::1; ip route add default via 192.168.$3.1"' \
     sh "$(docker inspect -f '{{.State.Pid}}' "$tag-$1")" "$(docker inspect -f '{{.State.Pid}}' "$tag-nat$1")" "$1" "wr$RANDOM"
 }
 for i in 3 4; do cable $i || infra "no link to NAT $i"; done
+for i in 1 2 nat3 nat4; do for s in 3 4; do
+  [ $i = nat$s ] || docker exec "$tag-$i" ip -6 route add "2001:db8:233:$s::/64" via "2001:db8:233::${s}0" || infra "$i has no IPv6 route to site $s"
+done; done
 
 # ---- helpers ----------------------------------------------------------------------
 run() { local i=$1; shift; docker exec "$tag-$i" "$@"; }
@@ -188,14 +197,26 @@ flow_check() {
   done
 }
 between() { # drop|pass: UDP straight between the two NATs
-  docker exec "$tag-nat3" nft delete table ip cut 2>/dev/null
-  [ "$1" = pass ] || docker exec "$tag-nat3" nft 'table ip cut { chain f { type filter hook forward priority 0; ip daddr 172.29.233.40 drop; }; chain p { type filter hook prerouting priority -300; ip saddr 172.29.233.40 drop; }; }'
+  docker exec "$tag-nat3" sh -c 'nft delete table ip cut; nft delete table ip6 cut' 2>/dev/null
+  [ "$1" = pass ] || docker exec "$tag-nat3" nft 'table ip cut { chain f { type filter hook forward priority 0; ip daddr 172.29.233.40 drop; }; chain p { type filter hook prerouting priority -300; ip saddr 172.29.233.40 drop; }; }
+    table ip6 cut { chain p { type filter hook prerouting priority -300; ip6 saddr 2001:db8:233:4::/64 drop; ip6 daddr 2001:db8:233:4::/64 drop; }; }'
 }
 mapping() { # same|changing: how both NATs give out ports; what they know is forgotten
   local i r=masquerade; [ "$1" = same ] || r='masquerade fully-random'
   for i in 3 4; do
     docker exec "$tag-nat$i" sh -c "nft flush chain ip nat post; nft add rule ip nat post oifname eth0 $r; conntrack -F" >/dev/null 2>&1 || infra "NAT $i does not forget its connections"
   done
+}
+voice() { cli 3 'show policy-map interface eth0' | sed -n '/Class-map: VOICE /,/pkts output/s|.*(pkts output/bytes output) \([0-9]*\)/.*|\1|p' | head -n 1; }
+# queue NAME: the uplink's queue follows what is inside of the tunnel (docs/qos.md)
+queue() {
+  local a b c
+  a=$(voice)
+  run 3 ping -q -I red -I 10.47.3.1 -Q 0xb8 -c 50 -i 0.02 10.47.4.1 >/dev/null; b=$(voice)
+  run 3 ping -q -I red -I 10.47.3.1 -c 50 -i 0.02 10.47.4.1 >/dev/null; c=$(voice)
+  echo "  ----  $1: 50 packets of a call, $((b - a)) in the queue VOICE; 50 others, $((c - b))"
+  check "$1: a call has its queue" test $((b - a)) -ge 48
+  check "$1: other traffic does not get it" test $((c - b)) -le 2
 }
 diag() {
   local d=$1 i
@@ -219,6 +240,13 @@ check "the anchor shows its pairs" has '10\.255\.7\.3 port 51901 .*10\.255\.7\.4
 check "wg-ctl needs no relay without direct-peering" has 'nothing needs this one' paths 3
 wait_for 20 "punching failed, and says why" has 'hole punching failed, staying on the relay.*reason=.*next-try=' docker logs "$tag-3"
 
+section qos "qos pre-classify: classes survive on the relay, and later on the direct path"
+check "site 3 shapes its uplink" typed 3 'configure terminal' 'class-map match-any VOICE' 'match dscp ef' 'policy-map LINE' 'class VOICE' 'priority 5000' \
+  'policy-map WAN' 'class class-default' 'shape average 50000000' 'service-policy LINE' 'interface eth0' 'service-policy output WAN' 'wireguard mesh' 'qos pre-classify' end
+wait_for 20 "the tunnel is classified before encryption" has 'Classified before encryption: .*wg-red' cli 3 'show policy-map interface eth0'
+check "the path is still the relay" all relay
+queue "relayed"
+
 section punch "Hole punching works at the next attempt, under traffic"
 flow_start
 between pass
@@ -229,6 +257,8 @@ flow_check "relay to direct" 1 1
 fwd() { local i; for i in 1 2; do cli $i 'show wireguard mesh relay' | sed -n 's/.* pairs, \([0-9]*\) packets.*/\1/p'; done; }
 n=$(fwd); traffic >/dev/null; sleep 1
 same "packets over the relay while the path is direct" "$n" "$(fwd)"
+queue "hole punched"
+check "the queues are taken back" typed 3 'configure terminal' 'interface eth0' 'no service-policy output WAN' 'wireguard mesh' 'no qos pre-classify' end
 check "the relay says so" has '10\.255\.7\.4 port 51902 .*: direct' cli 1 'show wireguard mesh relay'
 
 section rotate "A site changes its key on a direct path"
@@ -289,6 +319,37 @@ wait_for 30 "traffic" traffic
 wait_for 150 "the reason" has 'both NATs give another port per destination' docker logs "$tag-3"
 check "the metrics have the path" has 'bgprouter_wg_nat_path\{device="wg-red",site="10\.255\.7\.4",path="relay"\} 1' run 3 sh -c \
   '/lab/router cli -c "configure terminal" -c "wireguard mesh" -c "metrics listen 127.0.0.1:9179" -c end >/dev/null; sleep 3; wget -qO- http://127.0.0.1:9179/metrics'
+
+section ipv6 "Sites with public IPv6 addresses behind firewalls that let only answers in"
+mapping same
+reach6() { local i; for i in 3 4; do png $i red $((7 - i)) && png $i blue $((7 - i)) || return 1; done; }
+via6() { # every tunnel uses the other site's IPv6 address, and is up
+  local i v o
+  for i in 3 4; do o=$(paths $i); printf '%s\n' "$o"; for v in red blue; do
+    grep -Eq "wg-$v site 10\.255\.7\.$((7 - i)) via \[2001:db8:233:$((7 - i))::10\]:5190[12] up" <<<"$o" || return 1; done; done
+}
+check "nobody outside reaches them" not run 1 ping -c 2 -W 1 2001:db8:233:3::10
+check "they reach the Internet" hush run 3 ping -c 2 -W 1 2001:db8:233::11
+for i in 3 4; do check "site $i advertises its address" typed $i 'configure terminal' 'wireguard mesh' 'endpoint advertise ipv6 dynamic' end; done
+timed "every tunnel is direct over IPv6, with no help" 60 via6
+wait_for 20 "with traffic" reach6
+check "nothing is relayed or punched" hasnt 'Relayed by|Hole punched' paths 3
+# firewalls that do not even let WireGuard's own handshakes meet need the anchor, which "ipv6 nat" asks for
+between drop
+for i in 1 2; do check "anchor $i has an IPv6 address" typed $i 'configure terminal' 'wireguard mesh' "endpoint advertise ipv6 static 2001:db8:233::1$i" end; done
+for i in 3 4; do
+  check "site $i advertises none, and calls the anchors over IPv6" typed $i 'configure terminal' 'wireguard mesh' 'endpoint advertise ipv6 nat' \
+    'no anchor 172.29.233.11' 'no anchor 172.29.233.12' \
+    "anchor 2001:db8:233::11 port 51820 key $(run 1 /lab/router mesh key show -dir /run/site/keys WG)" \
+    "anchor 2001:db8:233::12 port 51820 key $(run 2 /lab/router mesh key show -dir /run/site/keys WG)" end
+done
+wait_for 90 "every tunnel is on a relay" all relay
+check "over IPv6" has 'wg-red site 10\.255\.7\.4 via \[2001:db8:233::1[12]\]:52[0-9]+ up' paths 3
+wait_for 20 "with traffic" reach6
+between pass
+wait_for 200 "the firewalls are punched" all punched
+check "over IPv6" via6
+wait_for 20 "with traffic" reach6
 
 section revoke "An anchor does not relay for a site it does not trust"
 for i in 1 2; do check "anchor $i revokes the certificate of site 4" typed $i 'configure terminal' 'wireguard mesh' "trust revoke serial 42" end; done
