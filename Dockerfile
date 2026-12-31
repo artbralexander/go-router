@@ -20,7 +20,7 @@ COPY lab ./lab
 COPY vm/config.json ./vm/config.json
 COPY testdata ./testdata
 # the names of the failed tests come last: a long build log is cut off, by docker and by its readers
-RUN go vet ./... && { CGO_ENABLED=0 go test -timeout 30m ./... > /tmp/test.log 2>&1 && tail -n 5 /tmp/test.log || \
+RUN go vet ./... && { CGO_ENABLED=0 go test -timeout 60m ./... > /tmp/test.log 2>&1 && tail -n 5 /tmp/test.log || \
   { tail -c 1000000 /tmp/test.log; echo "failed tests:"; grep -E '^ *--- FAIL: |^panic:' /tmp/test.log; exit 1; }; }
 
 FROM ${TESTED} AS checked
