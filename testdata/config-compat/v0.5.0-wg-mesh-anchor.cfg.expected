@@ -1,0 +1,48 @@
+hostname anchor
+router-id 10.255.0.1
+!
+!
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.1
+ role anchor
+ endpoint advertise ipv4 static 192.0.2.1
+ trust root-key AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+!
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+!
+router bgp 4200000001
+ bgp default ipv4-unicast
+ neighbor DISC peer-group
+ neighbor DISC remote-as external
+ neighbor DISC route-server-client
+ neighbor DISC ebgp-multihop 255
+ neighbor VPN peer-group
+ neighbor VPN remote-as external
+ neighbor VPN transport overlay
+ neighbor VPN update-source Loopback0
+ neighbor VPN route-server-client
+ neighbor VPN ebgp-multihop 2
+ bgp listen range 192.0.2.0/24 peer-group DISC
+ bgp listen range 10.255.0.0/24 peer-group VPN
+ !
+ address-family ipv4 unicast
+  neighbor DISC tunnel-encapsulation wireguard send receive
+  neighbor DISC activate
+  no neighbor VPN activate
+ exit-address-family
+ !
+ address-family vpnv4 unicast
+  neighbor VPN next-hop wireguard-overlay
+  neighbor VPN activate
+ exit-address-family
+ !
+ address-family vpnv6 unicast
+  neighbor VPN next-hop wireguard-overlay
+  neighbor VPN activate
+ exit-address-family
+!
+end

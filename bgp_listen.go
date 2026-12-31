@@ -570,6 +570,13 @@ func (b *BGP) serve(ctx context.Context, l *bgpListener, ln net.Listener, find f
 			conn.Close()
 			continue
 		}
+		if p.cfg.overlay() {
+			if err := p.bgp.meshNow().intoTunnel(conn); err != nil {
+				b.log.Info("rejecting connection", "addr", ra, "reason", err)
+				conn.Close()
+				continue
+			}
+		}
 		if ttl, minTTL := bgpTTLs(&p.cfg); ttl != 0 || minTTL != 0 {
 			if err := connTTLs(conn, ttl, minTTL); err != nil {
 				b.log.Warn("ttl settings on incoming connection", "peer", ra, "err", err)

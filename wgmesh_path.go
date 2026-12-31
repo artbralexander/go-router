@@ -53,6 +53,7 @@ type wgChoice struct {
 	proof  netip.Addr   // BFD is up over this address
 	poke   bool         // send something now: the other end follows, or answers
 	why    string       // the reason of the last change
+	fixed  bool         // no choice: enrollment gave the address, or the site calls us
 }
 
 func (c *wgChoice) move(to netip.AddrPort, why string, now time.Time) {
@@ -209,7 +210,7 @@ func wgChoose(choices map[string]*wgChoice, m *WGMeshConfig, device, id string, 
 		s.probe = wgCtlProbe
 	} else {
 		ctl := choices["wg-ctl/"+id]
-		s.wait = ctl == nil || ctl.probing || ctl.worked.IsZero() || ctl.current.Addr() != opts[0].Addr()
+		s.wait = ctl == nil || !ctl.fixed && (ctl.probing || ctl.worked.IsZero() || ctl.current.Addr() != opts[0].Addr())
 	}
 	ep, up = ch.selectPath(m, opts, p, s, now)
 	ch.proof = netip.Addr{}

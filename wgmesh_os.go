@@ -19,6 +19,9 @@ type wgOS interface {
 	master(name string) string
 	addresses(name string) []netip.Addr
 	addAddress(name string, p netip.Prefix) error
+	dropAddress(name string, p netip.Prefix) error
+	// elsewhere reports whether an interface of the global table other than wg-ctl has an address.
+	elsewhere(id netip.Addr) (bool, error)
 	// fenceMark stands for the rules in the table inet bgprouter_wg: it changes with each
 	// change of them, and is "" when there are none.
 	fenceMark() (string, error)

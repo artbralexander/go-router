@@ -139,6 +139,7 @@ func wireParsers() map[string]func([]byte) {
 		"lisp":                    lispFuzz, // lisp_test.go
 		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
 		"babel":                   func(b []byte) { fuzzBabel(b) },
+		"wg-mesh enrollment":      func(b []byte) { parseEnrollInfo(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
 		"application recognition": nbarFuzz, // nbar_test.go
 		"vpc":                     vpcFuzz,  // mlag_run_test.go

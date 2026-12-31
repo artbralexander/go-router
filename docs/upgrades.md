@@ -899,6 +899,27 @@ tunnel, crypto map, remote access session and GETVPN membership.
   forwarder is. A new forwarder waits for it. An older release ignores the community and does not send it:
   until all VTEPs of a segment are upgraded, a change of the forwarder is as it was.
 
+### WireGuard mesh: discovery inside the tunnel
+
+The mesh used to find its sites over a BGP session on the open Internet, with a second session inside
+WireGuard for the VPN routes. Now a site [enrolls](wg-mesh.md#configure-the-routers) with its anchor in one
+encrypted datagram, and one session inside WireGuard carries both. The mesh makes it by itself.
+
+Old configurations load. A neighbor or a peer group with `tunnel-encapsulation wireguard` and without
+`transport overlay` is **ignored**: it neither dials nor accepts, so nothing goes out in clear. The log and
+`show wireguard mesh` name each one. To finish the change:
+
+1. Upgrade all anchors and sites. A mesh of both versions does not work.
+2. Open UDP 51819 to the anchors (`enrollment port`). TCP 179 is needed no more.
+3. Remove the mesh's neighbors, peer groups and listen ranges, those for the VPN routes too. If the
+   neighbor for the VPN routes stays, it takes the place of the automatic session. Then it must carry the
+   sites as well: activate it in the unicast family of the site IDs, with `tunnel-encapsulation
+   wireguard send receive`.
+4. Remove routes that were there only for the old discovery session, such as `nexthop-vrf` routes to
+   the anchors.
+
+An ordinary neighbor of an anchor no longer gets the site routes.
+
 ### OSPF through the firewall
 
 **Fixed in 0.4.0.** Under `input-policy drop` or a WAN zone, the router accepts what its own configuration

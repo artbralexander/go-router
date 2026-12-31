@@ -344,7 +344,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 		}
 		return n
 	})
-	if !ok {
+	if !ok || cfg.idleDiscovery() {
 		return nil
 	}
 	if cfg.Port == 0 {
@@ -534,7 +534,7 @@ func (p *Peer) run(ctx context.Context) {
 				idle = false // nobody to call yet; discovery kicks
 			}
 		}
-		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
+		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.meshNow().canDial(p.addr, 0)) {
 			p.setState("Connect")
 			d := net.Dialer{Timeout: 5 * time.Second}
 			// resolved on every attempt: the interface's address may change
@@ -547,16 +547,21 @@ func (p *Peer) run(ctx context.Context) {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice(), Zone: la.Zone()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
-			if p.cfg.overlay() {
+			mesh := p.bgp.meshNow() // its unit may stop at any time
+			if m := mesh; p.cfg.overlay() && m != nil {
 				device = "wg-ctl"
-				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
+				d.LocalAddr = &net.TCPAddr{IP: m.id.AsSlice()}
+			} else if p.cfg.overlay() {
+				sourceErr = errors.New("the WireGuard mesh is not running")
 			}
 			d.SetMultipathTCP(false)
 			d.Control = bgpDialControl(device, target, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
-			if err == nil {
-				conn, err = d.DialContext(ctx, "tcp", netip.AddrPortFrom(target, uint16(p.cfg.Port)).String())
+			if to := netip.AddrPortFrom(target, uint16(p.cfg.Port)); err == nil && p.cfg.overlay() {
+				conn, err = mesh.dialSite(ctx, &d, to)
+			} else if err == nil {
+				conn, err = d.DialContext(ctx, "tcp", to.String())
 			}
 			if err == nil {
 				go p.handleConn(conn, true)
@@ -644,7 +649,7 @@ func (p *Peer) holdOff(d time.Duration) {
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily
+	return p.cfg.Shutdown || p.bgp != nil && p.bgp.stopping.Load() || time.Now().Before(p.quietUntil) || p.noFamily || p.cfg.idleDiscovery()
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
@@ -1092,7 +1097,7 @@ func (s *session) ourOpen() (*bgpOpenMsg, uint8) {
 	open.ExtNextHopVPN = s.peer.cfg.srv6VPN(famVPNv4) // srv6_bgp.go
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
-		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
+		if meshCode = b.meshCapCode(); meshCode != 0 {
 			if meshCode == mdnsCap {
 				open.MDNS = false
 			}
@@ -1133,7 +1138,7 @@ func (s *session) run() error {
 		s.sentOpen = live.live.Sent
 	}
 	s.mdns = open.MDNS && string(o.Caps[mdnsCap]) == mdnsVersion
-	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
+	if mesh := b.meshNow(); s.peer.cfg.overlay() && (!mesh.member(s.peer.addr, o.ASN) || s.localAddr != mesh.id) {
 		return s.fail(notif(2, 2))
 	}
 	var meshFams []afiSafi

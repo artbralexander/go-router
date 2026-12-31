@@ -291,9 +291,6 @@ func checkNeighbor(w string, n NeighborConfig) error {
 		}
 	}
 	if n.meshPeer() {
-		if n.discovery() && n.overlay() {
-			return fmt.Errorf("%s: discovery and overlay require separate sessions", w)
-		}
 		if n.DefaultOriginate || n.AddPath != "" || n.LocalAS != 0 || n.SoftReconfigIn {
 			return fmt.Errorf("%s: mesh sessions exclude default-originate, add-path, local-as and soft reconfiguration", w)
 		}

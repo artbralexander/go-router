@@ -39,6 +39,43 @@ func TestWGSiteCacheStaleAfterLastAnchor(t *testing.T) {
 	}
 }
 
+// While no anchor is reachable, the sites come from the cache at every pass. That is no change:
+// the overlay sessions must not send their VPN routes and ask for the neighbor's again.
+func TestWGSiteCacheAtRest(t *testing.T) {
+	m, s, id, a, now := cacheRig(t)
+	peer := ip("10.255.0.77")
+	direct := &session{peer: &Peer{addr: peer, cfg: NeighborConfig{RemoteAS: 4200000077, WGOverlay: true, WGVPN: []string{"ipv4-vpn"}}}, families: map[afiSafi]bool{famVPNv4: true}, refresh: true, adjOut: map[nlri]struct{}{}}
+	m.b.sessions[direct] = struct{}{}
+	passes := func(what string, want int) {
+		t.Helper()
+		was := len(direct.queue)
+		for range 5 {
+			now = now.Add(time.Second)
+			m.publish(&wgView{sites: m.exchange(nil, now), members: map[netip.Addr]wgMember{peer: {4200000077, certRoleSpoke}}, control: map[netip.Addr]uint32{peer: 4200000077}})
+		}
+		if got := len(direct.queue) - was; got != want {
+			t.Errorf("%s: %d messages, want %d", what, got, want)
+		}
+	}
+	n := prefixNLRI(netip.MustParsePrefix(wgHost(id)))
+	passes("first", 1)
+	passes("at rest", 0)
+	m.b.sessionDown(s)
+	passes("the site goes stale", 1)
+	passes("stale", 0)
+	m.b.sessions[s] = struct{}{}
+	m.receive(s, n, a, now)
+	passes("it returns", 1)
+	passes("at rest again", 0)
+	m.b.sessionDown(s)
+	passes("stale again", 1)
+	m.cache[id].l.version.Seq++ // a newer version, vouched for by nobody any more
+	m.cache[id] = &wgCached{l: m.cache[id].l, seen: now}
+	m.highest[id] = m.cache[id].l.version
+	passes("a new version", 1)
+	passes("which stays", 0)
+}
+
 func TestWGSiteCacheLimits(t *testing.T) {
 	t.Run("hold", func(t *testing.T) {
 		m, s, id, _, now := cacheRig(t)

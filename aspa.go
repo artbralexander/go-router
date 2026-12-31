@@ -193,9 +193,6 @@ func (b *BGP) reimport() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for s := range b.sessions {
-		if s.peer.cfg.discovery() {
-			continue
-		}
 		if err := b.softIn(s); err != nil {
 			b.log.Warn("RPKI validation changed, but the routes this neighbor sent before are not validated until \"clear ip bgp\"", "peer", s.peer.name(), "err", err)
 		}

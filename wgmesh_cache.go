@@ -28,6 +28,9 @@ const wgCacheSave = 5 * time.Minute
 type wgCached struct {
 	l    *wgLearned
 	seen time.Time // last time a discovery session vouched for the site
+	// stale is l as the view shows it while nobody vouches for it. It is the same one until
+	// something in it changes: publish takes another pointer for a change of the site.
+	stale *wgLearned
 }
 
 // wgCacheFile is the on-disk form: the raw attribute and who sent it. Everything else is
@@ -36,7 +39,6 @@ type wgCacheFile struct {
 	Site string    `json:"site"`
 	From string    `json:"from"`
 	ASN  uint32    `json:"asn"`
-	Peer uint32    `json:"peer_asn"`
 	Seen time.Time `json:"seen"`
 	Attr []byte    `json:"attr"`
 }
@@ -97,9 +99,12 @@ func (m *wgMesh) mergeCache(live map[netip.Addr]*wgLearned, now time.Time) map[n
 				out[k] = v
 			}
 		}
-		st := *c
-		st.stale, st.staleSince = true, e.seen
-		out[id] = &st
+		if e.stale == nil || !e.stale.staleSince.Equal(e.seen) {
+			st := *c
+			st.stale, st.staleSince = true, e.seen
+			e.stale = &st
+		}
+		out[id] = e.stale
 	}
 	return out
 }
@@ -136,13 +141,13 @@ func (m *wgMesh) loadCache(path string, now time.Time) {
 		}
 		a := &pathAttrs{Origin: originIGP, TunnelEncap: r.Attr}
 		a.prepend(r.ASN)
-		site, cert, v, why := m.verifyAdvert(id, from, r.Peer, a, now)
+		site, cert, v, why := m.verifyAdvert(id, a, now)
 		if why != "" || m.trust.Revoked[cert.Serial] {
 			slog.Info("wireguard mesh: cached site dropped", "site", id, "reason", why)
 			continue
 		}
 		m.highest[id] = v
-		m.cache[id] = &wgCached{l: &wgLearned{site: site, cert: cert, attrs: a, version: v, from: from, asn: r.ASN, peerAS: r.Peer, at: r.Seen}, seen: r.Seen}
+		m.cache[id] = &wgCached{l: &wgLearned{site: site, cert: cert, attrs: a, version: v, from: from, asn: r.ASN, at: r.Seen}, seen: r.Seen}
 	}
 }
 
@@ -152,7 +157,7 @@ func (w *wgWorker) saveCache(path string, now time.Time) error {
 	w.b.mu.Lock()
 	var rows []wgCacheFile
 	for id, e := range w.cache {
-		rows = append(rows, wgCacheFile{Site: id.String(), From: e.l.from.String(), ASN: e.l.asn, Peer: e.l.peerAS, Seen: e.seen.UTC().Truncate(time.Second), Attr: e.l.attrs.TunnelEncap})
+		rows = append(rows, wgCacheFile{Site: id.String(), From: e.l.from.String(), ASN: e.l.asn, Seen: e.seen.UTC().Truncate(time.Second), Attr: e.l.attrs.TunnelEncap})
 	}
 	w.b.mu.Unlock()
 	slices.SortFunc(rows, func(a, b wgCacheFile) int {

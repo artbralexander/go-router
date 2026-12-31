@@ -53,11 +53,21 @@ type wgWorker struct {
 	loaded   bool
 	rot      *wgRotation // the rotation in progress; persisted by sequence
 	rotHeld  bool        // the next key cannot be announced: do not switch to it
+	identity string      // name of the identity key that sequence works with
 	last     *wgInForce
 	problems map[string]*wgProblem // what fails now (wgmesh_fail.go)
 	seen     map[string]*wgDeviceState
 	stuck    map[string]int // passes in which a device kept a peer that had to go
 	reopen   bool           // the netlink sockets are opened again after an error
+
+	enrolled map[netip.Addr]enrolledPeer // in this pass
+	renewed  map[netip.Addr]uint64       // enrolledPeer.Renew as the kernel has it
+	called   map[netip.Addr]time.Time    // the answer of an anchor after which we called it
+	changed  map[string]wgCall           // devices whose own key has changed
+	ctlKeys  map[netip.Addr]wgCut        // the key of each peer in wg-ctl, and when it replaced another
+	priv     *secretKey                  // of our devices, for when the key store cannot be read
+	told     *Config                     // its warnings were logged
+	warnings []string
 
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
@@ -67,6 +77,16 @@ type wgDiskState struct {
 	Local    wgVersion
 	Highest  map[netip.Addr]wgVersion
 	Rotation *wgRotation `json:",omitempty"`
+	Identity string      `json:",omitempty"` // name of the key in Local
+	Retired  *wgRetired  `json:",omitempty"`
+}
+
+// wgRetired is the identity key before the last change. An anchor still takes enrollments
+// with it for a while (enrollRetired), as long as the key is in the key store.
+type wgRetired struct {
+	Name  string
+	Key   [32]byte
+	Until int64 // Unix time
 }
 
 // wgRotation is a key rotation in progress. It is persisted, so a restart neither forgets
@@ -90,7 +110,7 @@ func (r *wgRotation) clone() *wgRotation {
 
 func newWGWorker(m *wgMesh, now time.Time) *wgWorker {
 	return &wgWorker{graceUntil: now.Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{},
-		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}}
+		problems: map[string]*wgProblem{}, seen: map[string]*wgDeviceState{}, stuck: map[string]int{}, renewed: map[netip.Addr]uint64{}, called: map[netip.Addr]time.Time{}, ctlKeys: map[netip.Addr]wgCut{}, changed: map[string]wgCall{}}
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -100,6 +120,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	}
 	w := newWGWorker(m, time.Now())
 	defer w.cleanup()
+	defer m.startEnrollment(ctx)()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -118,12 +139,14 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 func (w *wgWorker) pass(now time.Time) {
 	m := w.wgMesh
 	m.takeConfig(w)
-	v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
+	w.followConfig()
+	v := &wgView{control: map[netip.Addr]uint32{}, members: map[netip.Addr]wgMember{}, links: map[string]map[netip.Addr]int{}}
 	if err := w.tick(v, now); err != nil {
 		v = &wgView{problem: err.Error()}
 		if v.problem != m.view.Load().problem {
 			slog.Warn("wireguard mesh idle", "reason", v.problem)
 		}
+		m.enroll.configure(nil, now)
 		m.exchange(nil, now)
 		m.b.syncDirect(nil)
 		m.warnExpiry(now)
@@ -135,7 +158,13 @@ func (w *wgWorker) pass(now time.Time) {
 
 func (m *wgMesh) publish(v *wgView) {
 	old := m.view.Swap(v)
-	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites)
+	m.callNew(old, v)
+	if !reflect.DeepEqual(old.pins, v.pins) {
+		m.b.mu.Lock()
+		m.b.askDiscovery() // an advertisement refused for its key may be good now
+		m.b.mu.Unlock()
+	}
+	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites) || !maps.Equal(old.members, v.members)
 	if !sitesChanged && reflect.DeepEqual(old.links, v.links) {
 		return
 	}
@@ -146,7 +175,8 @@ func (m *wgMesh) publish(v *wgView) {
 		if !sitesChanged || !s.peer.cfg.overlay() {
 			continue
 		}
-		if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
+		id := s.peer.addr
+		if !m.member(id, s.peer.remoteAS()) || old.control[id] != 0 && v.control[id] == 0 {
 			if s.conn != nil {
 				go s.close()
 			}
@@ -318,8 +348,11 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	w.b.mu.Lock()
 	highest := maps.Clone(w.highest)
 	w.b.mu.Unlock()
-	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone()}
+	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone(), Identity: w.identity, Retired: w.state.Retired}
 	if next.Local.Key != s.PublicKey {
+		if w.state.Identity != "" {
+			next.Retired = &wgRetired{w.state.Identity, next.Local.Key, now.Add(enrollRetired).Unix()}
+		}
 		next.Local.Epoch++
 		if next.Local.Epoch == 0 {
 			return fmt.Errorf("mesh key epoch exhausted")
@@ -411,8 +444,10 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		w.began = now
 	}
 	w.keepSites(v.sites, w.began, now, w.b.directUp)
-	w.b.syncDirect(w.directWanted(v.sites, local))
-	plans := w.plans(local, v.sites)
+	w.enrollPass(v, local, key, now)
+	w.b.syncDirect(append(w.anchorWanted(w.enrolled), w.directWanted(v.sites, w.enrolled, local)...))
+	plans := w.plans(local, v.sites, w.enrolled)
+	w.setMembers(v, plans[0])
 	for route := range w.routes {
 		w.routes[route] = false
 	}
@@ -523,6 +558,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 	}
 	w.seen[p.name] = d
+	if p.vrf == "" {
+		w.placeID()
+	}
 	if p.address.IsValid() && !slices.Contains(w.sys().addresses(p.name), p.address.Addr()) {
 		if err := w.sys().addAddress(p.name, p.address); err != nil {
 			w.note(p.name+" address", err)
@@ -541,19 +579,33 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	// taken over: the site switched. Move the AllowedIPs to it on the next tick instead of
 	// waiting for an advertisement, which may never come when the anchors are gone.
 	for id, key := range p.switched(old) {
-		w.cut[id] = key
-		slog.Info("wireguard mesh: site switched to its next key", "site", id, "device", p.name)
+		if c, ok := w.cut[wgTunnel{p.name, id}]; ok && now.Sub(c.at) < wgFlip {
+			continue // two that have its keys must not move the tunnel at every pass
+		}
+		w.cut[wgTunnel{p.name, id}] = wgCut{key, now}
+		msg := "wireguard mesh: site switched to its next key"
+		if r := v.sites[id]; r != nil && r.site.PublicKey == key {
+			msg = "wireguard mesh: site went back to the key before"
+		}
+		slog.Info(msg, "site", id, "device", p.name)
 		w.signal()
+	}
+	if p.vrf == "" {
+		w.enrollHeard(p, old, now)
 	}
 	type peerRow struct {
 		id, remote netip.Addr
 		up         bool
+		rekeying   bool // up only because the tunnel gets the time for a handshake with a new key
 		wgPathStatus
 	}
 	var rows []*peerRow
 	var pokes [][32]byte
 	for id, q := range p.peers {
 		r := v.sites[id]
+		if r == nil { // enrolled, and not advertised yet
+			r = &wgLearned{site: &wgSiteAdvert{}}
+		}
 		var remote netip.Addr
 		port := r.site.Port
 		if p.vrf != "" {
@@ -564,10 +616,12 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
 		row := &peerRow{id: id, remote: remote, wgPathStatus: wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}}
-		if sp := p.spare[id]; sp != nil {
+		if sp := p.spare[id]; sp != nil && r.site.NextKey != nil && sp.PublicKey == *r.site.NextKey {
 			row.NextKey = keyFingerprint(sp.PublicKey[:])
 		}
-		if len(opts) == 0 {
+		own, calls, why := w.pathByEnrollment(p, id, local, r.site, len(opts) > 0)
+		if len(opts) == 0 && !own.IsValid() && !calls {
+			row.State = why
 			delete(p.peers, id)
 			delete(p.spare, id)
 			v.paths = append(v.paths, row.wgPathStatus)
@@ -593,7 +647,16 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			watch.cancel()
 			delete(w.watches, name)
 		}
-		ch, ep, up := wgChoose(w.choices, w.cfg.WGMesh, p.name, id.String(), opts, state, sense, now)
+		var ch *wgChoice
+		var ep netip.AddrPort
+		var up bool
+		if own.IsValid() || calls { // no choice: the address that it enrolled us at, or it calls us
+			ch = &wgChoice{fixed: true}
+			w.choices[name] = ch
+			ep, up = own, !state.LastHandshake.IsZero() && now.Sub(state.LastHandshake) < wgFresh && (!sense.bfd || sense.up)
+		} else {
+			ch, ep, up = wgChoose(w.choices, w.cfg.WGMesh, p.name, id.String(), opts, state, sense, now)
+		}
 		if ch.poke {
 			pokes = append(pokes, q.PublicKey)
 			if !ch.probing {
@@ -604,7 +667,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		if sp := p.spare[id]; sp != nil {
 			sp.Endpoint = ep
 		}
-		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
+		if !ep.IsValid() {
+			ep = state.Endpoint // where it called from
+		}
+		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = wgEndpointText(ep), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
 		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
 		row.State = "waiting"
 		if sense.bfd && !sense.up {
@@ -616,6 +682,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 		if outside {
 			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false
+		}
+		if p.vrf == "" {
+			row.rekeying = w.rekeying(id, q.PublicKey, up, now)
+			up = up || row.rekeying
 		}
 		row.up = up
 	}
@@ -666,7 +736,10 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			have = wgHas(now)
 		}
 	}
-	w.poke(p, pokes)
+	if change != nil && change.PrivateKey != nil && d.HasKey {
+		w.changed[p.name] = wgCall{now, w.changed[p.name].last} // when it fails, it does so at every pass
+	}
+	w.poke(p, append(pokes, w.callAll(p, old, now)...))
 	allowed := map[netip.Prefix]netip.Addr{}
 	for _, row := range rows {
 		q := p.peers[row.id]
@@ -680,19 +753,27 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 				row.Problem = err.Error()
 			}
 		}
-		if row.up && p.vrf == "" {
-			if !have(q.PublicKey, netip.PrefixFrom(row.id, row.id.BitLen())) {
+		// An enrolled site has its route before its first handshake was seen here: its call
+		// must be answered through the tunnel.
+		if e, enrolled := w.enrolled[row.id]; p.vrf == "" && (row.up || enrolled) {
+			if !have(q.PublicKey, netip.PrefixFrom(row.id, row.id.BitLen())) || refused[q.PublicKey] != nil {
 				row.up = false
 			} else if err := w.ensureHost(wgTunnelRoute{device: "wg-ctl", table: rtTableMain, peer: row.id, local: w.id}); err != nil {
 				w.note(p.name+" route to "+row.id.String(), err)
 				row.Problem, row.up = err.Error(), false
+			} else if enrolled {
+				w.renewed[row.id] = e.Renew
+				kept := !row.LastHandshake.IsZero() && now.Sub(row.LastHandshake) < wgFresh && !p.renew[q.PublicKey]
+				w.enroll.installed(row.id, e.Renew, kept)
 			}
 		}
 		if row.up {
-			row.State = "up"
+			if !row.rekeying {
+				row.State = "up"
+			}
 			v.links[p.vrf][row.id] = d.Index
 			if p.vrf == "" {
-				v.control[row.id] = v.sites[row.id].asn
+				v.control[row.id] = v.members[row.id].ASN
 			}
 			for _, prefix := range q.AllowedIPs {
 				if have(q.PublicKey, prefix) {
@@ -707,6 +788,60 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 	if v := w.vrfs.lookup(p.vrf); v != nil && v.mrib != nil {
 		v.mrib.wgReady(d.Index, allowed)
 	}
+}
+
+// wgRekey is the time that a control tunnel gets for its first handshake after a change of the
+// site's key. WireGuard repeats an unanswered one every 5 seconds.
+const wgRekey = 30 * time.Second
+
+// wgFlip is the shortest time between two changes of the key that a tunnel uses for a site.
+const wgFlip = 10 * time.Second
+
+// wgCall is a change of a device's own key, and when its peers were called last because of it.
+type wgCall struct{ at, last time.Time }
+
+// callAll lists the peers of a device that have to hear that our key has changed. The kernel
+// says nothing: it makes a handshake with the next packet, and until then what the others
+// send to the old key is lost. A call within 5 seconds of a handshake that the kernel has
+// begun before is not sent, so those who did not answer are called again.
+func (w *wgWorker) callAll(p *wgPlan, old map[[32]byte]wgPeerState, now time.Time) (keys [][32]byte) {
+	c, ok := w.changed[p.name]
+	switch {
+	case !ok:
+		return nil
+	case now.Sub(c.at) >= wgRekey: // from here on the keepalives do it
+		delete(w.changed, p.name)
+		return nil
+	case now.Sub(c.last) < 5*time.Second:
+		return nil
+	}
+	for _, peers := range []map[netip.Addr]*wgPeerChange{p.peers, p.spare} {
+		for _, q := range peers {
+			if !old[q.PublicKey].LastHandshake.After(c.at) {
+				keys = append(keys, q.PublicKey)
+			}
+		}
+	}
+	c.last = now
+	w.changed[p.name] = c
+	return keys
+}
+
+// rekeying tells whether a control tunnel that worked has a new key and may still be on its
+// way to the first handshake with it. Meanwhile the BGP session in it stays.
+func (w *wgWorker) rekeying(id netip.Addr, key [32]byte, up bool, now time.Time) bool {
+	k, ok := w.ctlKeys[id]
+	if !ok {
+		k.key = key
+	}
+	if k.key != key {
+		k = wgCut{key, now}
+	}
+	if up {
+		k.at = time.Time{}
+	}
+	w.ctlKeys[id] = k
+	return !up && !k.at.IsZero() && now.Sub(k.at) < wgRekey && w.view.Load().control[id] != 0
 }
 
 // poke makes peers send a keepalive now, over the endpoint they just got: the kernel does so
@@ -776,10 +911,10 @@ func (m *wgMesh) takeConfig(w *wgWorker) {
 		return
 	}
 	m.b.mu.Lock()
-	changed := !reflect.DeepEqual(m.trust, n.trust) || !slices.Equal(m.cfg.WGMesh.anchors(), n.cfg.WGMesh.anchors())
+	trust := !reflect.DeepEqual(m.trust, n.trust)
 	m.cfg, m.trust = n.cfg, n.trust
-	if changed {
-		m.b.askDiscovery() // what the old trust, or an anchor's old key, refused may be good now
+	if trust {
+		m.b.askDiscovery() // what the old trust refused may be good now
 	}
 	m.b.mu.Unlock()
 	for _, v := range m.vrfs.list() {

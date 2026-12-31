@@ -22,6 +22,7 @@ const (
 	modeVRFWG  = "config-vrf-wg"
 
 	defaultWGListenPort   = 51820
+	defaultWGEnrollPort   = 51819
 	defaultWGKeepalive    = 25
 	defaultProbeInterval  = 60
 	defaultProbeMax       = 3600
@@ -31,6 +32,7 @@ const (
 	wgPathIPv4Direct      = "ipv4-direct"
 	wgEndpointModeStatic  = "static"
 	wgEndpointModeDynamic = "dynamic"
+	wgEndpointModeNAT     = "nat"
 )
 
 // WGMeshConfig is "wireguard mesh".
@@ -43,7 +45,11 @@ type WGMeshConfig struct {
 	Role            string           `json:"role,omitempty"`        // spoke (default) or anchor
 	TunnelType      int              `json:"tunnel_type,omitempty"` // default 0xFF57
 	ContainerCode   int              `json:"container_subtlv,omitempty"`
-	ListenPort      int              `json:"listen_port,omitempty"` // wg-ctl, default 51820
+	ListenPort      int              `json:"listen_port,omitempty"`              // wg-ctl, default 51820
+	EnrollPort      int              `json:"enrollment_port,omitempty"`          // UDP, where an anchor takes enrollments (wgmesh_enroll.go), default 51819
+	DiscoveryOnly   bool             `json:"discovery_only,omitempty"`           // the anchor sessions carry sites, no VPN routes
+	MaxSites        int              `json:"enrollment_maximum_sites,omitempty"` // enrolled at an anchor, default 1000
+	MaxPrefix       int              `json:"automatic_maximum_prefix,omitempty"` // of a session the mesh makes itself, default 20000
 	SourceInterface string           `json:"source_interface,omitempty"`
 	VRF             string           `json:"vrf,omitempty"` // underlay VRF, "" the global table (wg_underlay.go)
 	Endpoints       []WGEndpointConf `json:"endpoints,omitempty"`
@@ -130,18 +136,26 @@ func (d *WGDirectConf) offer() *wgDirect {
 	return o
 }
 
-// WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic [ADDRESS]".
+// WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic|nat [ADDRESS]".
 type WGEndpointConf struct {
 	Family  string `json:"family"` // ipv4 | ipv6
-	Mode    string `json:"mode"`   // static | dynamic
+	Mode    string `json:"mode"`   // static | dynamic | nat
 	Address string `json:"address,omitempty"`
 }
 
-// WGAnchorConf is "anchor ADDRESS port PORT key KEY".
+// WGAnchorConf is "anchor ADDRESS port PORT key KEY [enrollment-port PORT]".
 type WGAnchorConf struct {
-	Address string `json:"address"`
-	Port    int    `json:"port,omitempty"`
-	Key     string `json:"key"` // base64 WireGuard public key
+	Address    string `json:"address"`
+	Port       int    `json:"port,omitempty"`
+	Key        string `json:"key"`                       // base64 WireGuard public key
+	EnrollPort int    `json:"enrollment_port,omitempty"` // UDP, default 51819
+}
+
+func (a WGAnchorConf) enrollPort() int {
+	if a.EnrollPort == 0 {
+		return defaultWGEnrollPort
+	}
+	return a.EnrollPort
 }
 
 // VRFWGConf is "wireguard-overlay" under "vrf definition".
@@ -175,6 +189,34 @@ func (m *WGMeshConfig) listenPort() int {
 		return defaultWGListenPort
 	}
 	return m.ListenPort
+}
+
+// enrollPort is the UDP port an anchor takes enrollments on.
+func (m *WGMeshConfig) enrollPort() int {
+	if m.EnrollPort == 0 {
+		return defaultWGEnrollPort
+	}
+	return m.EnrollPort
+}
+
+const (
+	defaultWGMaxSites  = 1000
+	defaultWGMaxPrefix = 20000
+	wgPrefixRestart    = 5 // minutes until a session that sent too many routes may come back
+)
+
+func (m *WGMeshConfig) maxSites() int {
+	if m.MaxSites == 0 {
+		return defaultWGMaxSites
+	}
+	return m.MaxSites
+}
+
+func (m *WGMeshConfig) maxPrefix() int {
+	if m.MaxPrefix == 0 {
+		return defaultWGMaxPrefix
+	}
+	return m.MaxPrefix
 }
 
 const (
@@ -213,13 +255,6 @@ func (m *WGMeshConfig) keepalive() int {
 		return defaultWGKeepalive
 	}
 	return m.Keepalive
-}
-
-func (m *WGMeshConfig) anchors() []WGAnchorConf {
-	if m == nil {
-		return nil
-	}
-	return m.Anchors
 }
 
 func (m *WGMeshConfig) role() string {
@@ -302,13 +337,30 @@ func (c *Config) validateWGMesh() error {
 		return e("listen-port out of range")
 	}
 	ports[m.listenPort()] = "wireguard mesh"
+	if m.EnrollPort < 0 || m.EnrollPort > 0xffff {
+		return e("enrollment port out of range")
+	}
+	if m.MaxSites < 0 || m.MaxSites > 65535 {
+		return e("enrollment maximum-sites must be 1-65535")
+	}
+	if m.MaxPrefix < 0 {
+		return e("automatic-sessions maximum-prefix must be positive")
+	}
+	if m.EnrollPort != 0 {
+		// a collision of the default port is no error: a configuration from before it
+		// existed must load (wgMeshInactive says what is wrong)
+		if other, ok := ports[m.EnrollPort]; ok {
+			return e("enrollment port %d is already used by %s", m.EnrollPort, other)
+		}
+		ports[m.EnrollPort] = "wireguard mesh enrollment"
+	}
 	seenFam := map[string]bool{}
 	for _, ep := range m.Endpoints {
 		if ep.Family != "ipv4" && ep.Family != "ipv6" {
 			return e("endpoint family must be ipv4 or ipv6")
 		}
-		if ep.Mode != wgEndpointModeStatic && ep.Mode != wgEndpointModeDynamic {
-			return e("endpoint mode must be static or dynamic")
+		if ep.Mode != wgEndpointModeStatic && ep.Mode != wgEndpointModeDynamic && ep.Mode != wgEndpointModeNAT {
+			return e("endpoint mode must be static, dynamic or nat")
 		}
 		if seenFam[ep.Family] {
 			return e("two endpoint lines for %s", ep.Family)
@@ -321,6 +373,9 @@ func (c *Config) validateWGMesh() error {
 			}
 			if ep.Mode == wgEndpointModeDynamic {
 				return e("a dynamic endpoint takes no address: it is read from source-interface")
+			}
+			if ep.Mode == wgEndpointModeNAT {
+				return e("an endpoint behind NAT takes no address: the site calls the others")
 			}
 		}
 	}
@@ -382,6 +437,9 @@ func (c *Config) validateWGMesh() error {
 		anchors[a.Address] = true
 		if a.Port <= 0 || a.Port > 0xffff {
 			return e("anchor %s: port out of range", a.Address)
+		}
+		if a.EnrollPort < 0 || a.EnrollPort > 0xffff {
+			return e("anchor %s: enrollment-port out of range", a.Address)
 		}
 		if !validB64Key(a.Key) {
 			return e("anchor %s: key must be a base64 WireGuard public key (32 bytes)", a.Address)
@@ -459,8 +517,14 @@ func (c *Config) wgMeshInactive() (mesh []string, vrfs map[string][]string) {
 		if len(m.TrustRoots) > 0 && (m.SigningKey == "" || m.Certificate == "") {
 			mesh = append(mesh, "trust root-key is set: this site needs a signing key and a certificate")
 		}
+		if p := m.enrollPort(); m.role() == wgRoleAnchor && c.udpPortUsed(p) != "" {
+			mesh = append(mesh, fmt.Sprintf("the enrollment port %d is used by %s: choose another with \"enrollment port\"", p, c.udpPortUsed(p)))
+		}
+		if m.role() == wgRoleAnchor && slices.ContainsFunc(m.Endpoints, func(ep WGEndpointConf) bool { return ep.Mode == wgEndpointModeNAT }) {
+			mesh = append(mesh, "an anchor cannot be behind NAT: the sites call it")
+		}
 		for _, ep := range m.Endpoints {
-			if ep.Address == "" && m.SourceInterface == "" {
+			if ep.Address == "" && ep.Mode != wgEndpointModeNAT && m.SourceInterface == "" {
 				mesh = append(mesh, fmt.Sprintf("endpoint advertise %s %s needs source-interface", ep.Family, ep.Mode))
 			}
 		}
@@ -484,6 +548,59 @@ func (c *Config) wgMeshInactive() (mesh []string, vrfs map[string][]string) {
 		}
 	}
 	return mesh, vrfs
+}
+
+// udpPortUsed names the WireGuard device that has a UDP port, "" for none.
+func (c *Config) udpPortUsed(port int) string {
+	if c.WGMesh != nil && c.WGMesh.listenPort() == port {
+		return "wg-ctl"
+	}
+	for _, v := range c.VRFs {
+		if v.WG != nil && v.WG.ListenPort == port {
+			return "vrf " + v.Name
+		}
+	}
+	for _, ic := range c.Interfaces {
+		if ic.WireGuard != nil && ic.WireGuard.ListenPort == port {
+			return ic.Name
+		}
+	}
+	return ""
+}
+
+// wgMeshWarnings says what in the configuration means nothing to the mesh (any more), and
+// what to write instead. Discovery used to run over a BGP session of its own on the open
+// Internet: a configuration from then loads, but such a session is never made.
+func (c *Config) wgMeshWarnings() (out []string) {
+	if c.BGP == nil {
+		return nil
+	}
+	if c.WGMesh != nil && c.WGMesh.DiscoveryOnly {
+		for _, v := range c.VRFs {
+			if v.WG != nil && v.WG.ListenPort != 0 {
+				out = append(out, "vrf "+v.Name+": this anchor is \"discovery-only\" and exchanges no VPN routes, so the VRF gets none over the mesh. Remove \"discovery-only\" or the VRF's wireguard-overlay")
+			}
+		}
+	}
+	check := func(what string, n NeighborConfig) {
+		switch {
+		case n.idleDiscovery():
+			out = append(out, what+": \"tunnel-encapsulation wireguard\" without \"transport overlay\" is ignored and no session is made: discovery runs inside WireGuard now. Remove the neighbor: the \"anchor\" lines, and an anchor's enrolled sites, get their session by themselves")
+		case n.WGOverlay && !n.discovery():
+			out = append(out, what+": this session with \"transport overlay\" brings no sites. Remove it, so that the mesh makes the session itself, or activate it for the unicast family of the site ID with \"tunnel-encapsulation wireguard send receive\"")
+		}
+	}
+	for _, n := range c.BGP.Neighbors {
+		check("neighbor "+n.Address, c.BGP.effective(n))
+	}
+	seen := map[string]bool{}
+	for _, lr := range c.BGP.ListenRanges {
+		if !seen[lr.PeerGroup] {
+			seen[lr.PeerGroup] = true
+			check("listen range with peer-group "+lr.PeerGroup, c.BGP.effective(NeighborConfig{PeerGroup: lr.PeerGroup}))
+		}
+	}
+	return out
 }
 
 // ---- IOS grammar
@@ -548,7 +665,17 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			keyed(kw("static", "A configured, fixed address",
 				keyed(param("WORD", "Address (default: read from source-interface)").set(meshSet(set(wgEndpointModeStatic))), 3),
 			).set(meshSet(set(wgEndpointModeStatic))), 3),
-			keyed(kw("dynamic", "Read from source-interface, re-advertised on change").set(meshSet(set(wgEndpointModeDynamic))), 3))
+			keyed(kw("dynamic", "Read from source-interface, re-advertised on change").set(meshSet(set(wgEndpointModeDynamic))), 3),
+			keyed(kw("nat", "None: the site is behind NAT and calls the others").set(meshSet(set(wgEndpointModeNAT))), 3))
+	}
+	setAnchor := func(m *WGMeshConfig, t []string) error {
+		a := WGAnchorConf{Address: t[1], Port: atoi(t[3]), Key: t[5]}
+		if len(t) > 7 {
+			a.EnrollPort = atoi(t[7])
+		}
+		m.Anchors = slices.DeleteFunc(m.Anchors, func(a WGAnchorConf) bool { return a.Address == t[1] })
+		m.Anchors = append(m.Anchors, a)
+		return nil
 	}
 	g[modeWGMesh] = kw("", "",
 		kw("local-identity", "This site's WireGuard identity",
@@ -583,6 +710,15 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("<253-254>", "Sub-TLV code (default 253)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ContainerCode = atoi(t[1]); return nil }))),
 		kw("listen-port", "Control tunnel (wg-ctl) UDP port",
 			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
+		kw("enrollment", "How sites join the mesh at an anchor",
+			kw("port", "UDP port an anchor takes enrollments on",
+				param("<1-65535>", "Port (default 51819)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.EnrollPort = atoi(t[2]); return nil }))),
+			kw("maximum-sites", "Sites an anchor lets enroll",
+				param("<1-65535>", "Number (default 1000)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MaxSites = atoi(t[2]); return nil })))),
+		kw("automatic-sessions", "BGP sessions the mesh makes itself",
+			kw("maximum-prefix", "Routes one of them may bring; more end it for five minutes",
+				param("<1-4294967295>", "Number (default 20000)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MaxPrefix = atoi(t[2]); return nil })))),
+		kw("discovery-only", "The sessions between anchor and sites carry sites, no VPN routes (sites need direct-peering)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.DiscoveryOnly = true; return nil })),
 		kw("source-interface", "Underlay (Internet) interface",
 			interfaceParam("Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
 		kw("vrf", "Underlay VRF: where the mesh's encrypted packets are sent and received",
@@ -656,11 +792,10 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 				kw("port", "WireGuard port",
 					param("<1-65535>", "Port",
 						kw("key", "WireGuard public key",
-							keyed(param("WORD", "Base64 public key").set(meshSet(func(m *WGMeshConfig, t []string) error {
-								m.Anchors = slices.DeleteFunc(m.Anchors, func(a WGAnchorConf) bool { return a.Address == t[1] })
-								m.Anchors = append(m.Anchors, WGAnchorConf{Address: t[1], Port: atoi(t[3]), Key: t[5]})
-								return nil
-							})), 2)))))).many(), 2),
+							keyed(param("WORD", "Base64 public key",
+								kw("enrollment-port", "UDP port the anchor takes enrollments on",
+									keyed(param("<1-65535>", "Port (default 51819)").set(meshSet(setAnchor)), 2)),
+							).set(meshSet(setAnchor)), 2)))))).many(), 2),
 		kw("trust", "Trust anchors for site certificates",
 			keyed(kw("root-key", "Offline root key",
 				keyed(param("WORD", "Base64 Ed25519 public key").set(meshSet(func(m *WGMeshConfig, t []string) error {
@@ -758,6 +893,18 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	if m.ListenPort != 0 {
 		w(1, "listen-port %d", m.ListenPort)
 	}
+	if m.EnrollPort != 0 {
+		w(1, "enrollment port %d", m.EnrollPort)
+	}
+	if m.MaxSites != 0 {
+		w(1, "enrollment maximum-sites %d", m.MaxSites)
+	}
+	if m.MaxPrefix != 0 {
+		w(1, "automatic-sessions maximum-prefix %d", m.MaxPrefix)
+	}
+	if m.DiscoveryOnly {
+		w(1, "discovery-only")
+	}
 	if m.SourceInterface != "" {
 		w(1, "source-interface %s", m.SourceInterface)
 	}
@@ -810,7 +957,11 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 		w(1, "site-cache hold %d", m.SiteCacheHold)
 	}
 	for _, a := range m.Anchors {
-		w(1, "anchor %s port %d key %s", a.Address, a.Port, a.Key)
+		line := fmt.Sprintf("anchor %s port %d key %s", a.Address, a.Port, a.Key)
+		if a.EnrollPort != 0 {
+			line += fmt.Sprintf(" enrollment-port %d", a.EnrollPort)
+		}
+		w(1, "%s", line)
 	}
 	for _, r := range m.TrustRoots {
 		w(1, "trust root-key %s", r)
