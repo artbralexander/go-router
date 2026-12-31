@@ -37,6 +37,7 @@ wait_for 30 "blue: c, another group CE" up blue 192.0.2.2
 check "nothing is reported as refused" bash -c '! for v in red blue; do cli "show bgp vrf $v neighbors"; done | grep -q "connections are refused"'
 check "hold time of the group on the session" bash -c 'docker exec vg-a vtysh -c "show bgp neighbors 192.0.2.1" | grep -q "Hold time is 9 seconds"'
 wait_for 30 "BFD from the group" bash -c 'docker exec vg-a vtysh -c "show bfd peers brief" | grep "192.0.2.1 " | grep -qw up'
+check "blue: no BFD, its group has none" bash -c 'b=$(cli "show bfd peers brief"); grep -qw red <<<"$b" && ! grep -qw blue <<<"$b"'
 check "neighbors name their group" bash -c 'cli "show bgp vrf red neighbors 192.0.2.2" | grep -q "Member of peer-group CE"'
 check "show peer-group" bash -c 'cli "show bgp vrf red peer-group CE" | tee /dev/stderr | grep -q "192.0.2.2 .*Established" && cli "show bgp vrf blue peer-group CE" | grep -q "remote AS 65020"'
 

@@ -31,4 +31,6 @@ if [ "$kind" = go ]; then
 	done
 fi
 sed "s/@NAME@/$NAME/g; s/@ID@/$ID/g; s/@HOST@/$HOST/g; s/@AS@/$AS/g; s/@KEY@/$KEY/g" /frr.conf >/etc/frr/frr.conf
+# the group of VRF blue has no BFD
+[ "$NAME" != c ] || sed -i '/ bfd$/d' /etc/frr/frr.conf
 exec /sbin/tini -- /usr/lib/frr/docker-start
