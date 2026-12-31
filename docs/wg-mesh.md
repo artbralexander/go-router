@@ -451,7 +451,9 @@ wireguard mesh
 Every site learns the new key and accepts handshakes with both keys. After the delay the
 site switches and advertises the new key as the current one; the others move their AllowedIPs
 as soon as the new key handshakes, so traffic is interrupted for about a handshake (the lab
-loses 2 to 7 of about 420 pings, at most one second in a row). This works when the anchors are down, if the announcement reached the sites
+loses 1 to 7 of 440 to 520 pings, at most 1.2 seconds in a row). A BGP hold time of about 9 seconds is
+too short for this: if the first handshake in `wg-ctl` is lost, WireGuard repeats it after 5 seconds, and in the
+lab the direct session then ended and was back within a second. The default of 90 seconds leaves enough time. This works when the anchors are down, if the announcement reached the sites
 first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
 lines.
 
