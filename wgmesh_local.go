@@ -117,6 +117,10 @@ func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) [
 			break
 		}
 	}
+	if m.Relay != nil && c.wgRelayProblem() != "" {
+		cp := *m
+		cp.Relay, m = nil, &cp // nobody is sent to a port that is not open
+	}
 	advert, err := m.localAdvert(keys, c.BGP.ASN, entries, addresses, now)
 	if err != nil {
 		st.Reasons = append(st.Reasons, err.Error())
@@ -141,7 +145,7 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil || id.Zone() != "" || !id.IsGlobalUnicast() || id.Is4In6() {
 		return nil, fmt.Errorf("invalid unicast site ID")
 	}
-	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer()}
+	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer(), Relay: m.relayOffer()}
 	for _, ep := range m.Endpoints {
 		if ep.Mode == wgEndpointModeNAT {
 			s.Endpoints = append(s.Endpoints, wgEndpoint{Flags: wgEPNAT, LocalPort: s.Port, Seq: uint64(now.UnixMilli())})

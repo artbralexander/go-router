@@ -434,6 +434,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config: ip (pim|msdp|mroute|igmp) `, "a PIM, MSDP or IGMP parameter turns multicast routing on"},
 	{`^NO-LEAVES config: lldp `, "an LLDP timer turns LLDP on"},
 	{`^NO-LEAVES config: spanning-tree `, "a spanning-tree parameter turns RSTP on"},
+	{`^ACCEPTED-INVISIBLE config-wg-mesh: nat-traversal$`, "the default"},
 	{`^NO-LEAVES config-wg-mesh: direct-peering `, "a direct-peering parameter turns direct peering on"},
 	// accepted, and the router is as before
 	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},

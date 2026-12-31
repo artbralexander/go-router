@@ -384,7 +384,7 @@ func cliTree() *cliNode {
 				ipsecShowNodes()[0], ipsecShowNodes()[1], ipsecShowNodes()[2], cryptoMapShowNode(), gkmShowNode(), // IPsec (cli_ipsec.go, cli_cmap.go)
 				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
-				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
+				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("relay", "Show the relay of this anchor: ports, limits, pairs").do(func(c *cliCtx, _ []string) error { return c.showWGRelay() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
 			kw("pppoe", "PPPoE workers and kernel sessions",
 				kw("server", "PPPoE server", kw("sessions", "Subscriber sessions: user, address, MAC, uptime").do(func(c *cliCtx, _ []string) error { return c.showPPPSessions() }))).do(showPPPoE), // pppoe_server.go
 

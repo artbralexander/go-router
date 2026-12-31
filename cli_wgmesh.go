@@ -62,6 +62,9 @@ func (c *cliCtx) showWGPaths() error {
 		if p.Problem != "" {
 			fmt.Fprintf(c.out, "    Problem: %s\n", p.Problem)
 		}
+		if p.NAT != nil {
+			c.showNATPath(p.NAT, time.Now())
+		}
 		hs := "never"
 		if !p.LastHandshake.IsZero() {
 			hs = p.LastHandshake.Format(time.RFC3339)

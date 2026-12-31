@@ -1,0 +1,20 @@
+hostname anchor
+router-id 10.255.0.1
+!
+!
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.1
+ role anchor
+ endpoint advertise ipv4 static 192.0.2.1
+ relay
+ relay rendezvous-only
+ relay port 53000
+ trust root-key AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+!
+router bgp 4200000001
+ bgp default ipv4-unicast
+!
+end

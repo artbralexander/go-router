@@ -10,6 +10,7 @@ mesh, its BGP sessions and the enrollment of sites, and leaves the rest of the s
 | Runs | everything that is configured | the mesh as an anchor, BGP inside of it, BFD, logging |
 | Changes on its host | interfaces, routes, system files | [its own objects](#what-it-changes-on-the-server) only |
 | VPN routes | passes them on, or not (`discovery-only`) | the same; `bgprouter anchor init` writes `discovery-only` |
+| Relay for sites that are both behind NAT | yes, with `relay` | the same |
 | Customer networks, VRFs | yes | no |
 | Web UI, SSH server, DHCP, DNS, firewall, NAT | yes | no |
 
@@ -18,7 +19,9 @@ each site has one `anchor` line per anchor and joins all of them.
 
 With `discovery-only` the sites learn of each other from the anchor and exchange their routes
 over [direct sessions](wg-mesh.md#direct-sessions-between-sites), so each site needs `direct-peering`.
-Customer packets never pass through an anchor.
+Customer packets go straight from site to site, with one exception that you turn on yourself: with
+[`relay`](#relay-for-sites-behind-nat) the anchor passes on the packets of two sites that cannot reach each other. They stay
+encrypted, and the anchor cannot read them. Without `relay` no customer packet passes through a `discovery-only` anchor.
 
 ## Before you start
 
@@ -28,6 +31,8 @@ Customer packets never pass through an anchor.
 - UDP ports 51819 (enrollment) and 51820 (WireGuard) open, at the provider's firewall too. When the server has a
   packet filter of its own, it must also accept TCP port 179 **on the interface `wg-ctl`**: the sites' BGP
   sessions arrive there, inside the tunnel. Never open port 179 to the Internet.
+- For a [relay](#relay-for-sites-behind-nat) also the UDP ports 52000 to 52063, and the bandwidth: what is relayed comes in and
+  goes out again.
 - The right time (NTP): certificates have a beginning and an end.
 - The mesh's **root key**. It belongs on a machine that is not on the Internet, never on the anchor. If you have none yet, make
   it there; the command prints the public key, which every site and anchor gets:
@@ -144,6 +149,57 @@ docker run -d --name bgprouter-anchor --restart unless-stopped --network host \
 Then `wg-ctl`, the routes and the packet filter table of [the list below](#what-it-changes-on-the-server) are on the server
 itself, as with systemd, and `NET_ADMIN` is over the server's network. Port 179 needs `NET_BIND_SERVICE` there.
 
+## Relay for sites behind NAT
+
+Two sites that are both behind NAT cannot call each other. An anchor with a relay connects them: it passes their encrypted
+packets on, and helps them to find a direct path, which works through most NATs. Then the relay is not used
+any more. [How that goes](wg-mesh.md#two-sites-behind-nat) and all settings are the same as on a full router.
+
+The relay is **off**. To turn it on:
+
+1. Open the UDP ports 52000 to 52063, at the provider's firewall and in the server's own packet filter. With Docker they
+   must be published too, which needs a new container: add `-p 52000-52063:52000-52063/udp` to `docker run`, or
+   `"52000-52063:52000-52063/udp"` to `ports:` of Docker Compose. Or use `--network host`, see below.
+2. Add the line to the anchor's configuration, in the running anchor with `bgprouter cli`
+   (`docker exec -it bgprouter-anchor bgprouter cli`):
+
+```
+configure terminal
+wireguard mesh
+ relay
+end
+write memory
+```
+
+3. `show wireguard mesh relay` says that it is running, and lists the sites that use it.
+
+The sites have `endpoint advertise ipv4 nat`, and need nothing else. The settings, all optional:
+
+```
+wireguard mesh
+ relay                          ! the only switch
+ relay port 52000 count 64      ! the ports; as many as one device of a site can have relayed peers
+ relay rate-limit total 400000  ! kbit/s; also "site" and "pair"
+ relay rendezvous-only          ! helps to find direct paths, and forwards nothing
+```
+
+**What the operator of this server sees.** For a pair that is relayed: which two sites, their public addresses, how much
+they send each other and when. Not what: only the two sites have the keys, and a changed packet is refused by them.
+For a pair with a direct path only that it exists. The anchor relays only for sites that are enrolled
+with it and whose certificates are valid.
+
+**What it costs.** No memory worth counting and little CPU, but each relayed octet twice: once in, once out. On a server
+with a monthly traffic limit set `rate-limit total` to what you can spare, or use `rendezvous-only`.
+
+**Published ports or the server's own network?** Both work, and with both the relay sees the sites' real addresses and ports, which it
+needs to help them (with the [exceptions above](#the-sites-real-addresses)). But Docker starts a helper program for
+each published port and IP version: 128 for the relay's 64 ports, which took 529 MB of memory in the lab although no packet went through
+them. On a small server do one of these:
+
+- `--network host`, as [above](#the-sites-real-addresses), with nothing published. **The best choice for a relay.**
+- `"userland-proxy": false` in the server's `/etc/docker/daemon.json`, for all of its containers.
+- Fewer ports: `relay port 52000 count 8` and `-p 52000-52007:52000-52007/udp`. A device of a site can then have 8 relayed peers.
+
 ## A site
 
 Each site is a full bgprouter. Its complete setup is in [Provision each site](wg-mesh.md#provision-each-site) and
@@ -218,7 +274,7 @@ that dropped `interface`, `firewall` or `ip route` lines would leave you with a 
 |---|---|
 | `router-id`, `api socket`, `service ...`, `configuration mode exclusive`, `archive` with `maximum` | `hostname`, `clock`, `ntp`, `username`, `ip http`, `ip ssh`, `event manager` |
 | `logging` to console, buffer and servers | `logging persistent`, servers in a VRF |
-| `wireguard mesh` with `role anchor` and everything that belongs to an anchor | `role spoke`, `direct-peering`, `vrf`, `endpoint advertise ... nat` |
+| `wireguard mesh` with `role anchor` and everything that belongs to an anchor, `relay` with its settings included | `role spoke`, `direct-peering`, `vrf`, `endpoint advertise ... nat` |
 | `router bgp` with timers, `neighbor`, `bgp listen range` and address families; each neighbor and range needs `transport overlay` (the sites' sessions need none of this: they are made by themselves) | `network`, `redistribute`, `bgp listen ADDRESS`, `bgp graceful-restart`, neighbors outside the mesh |
 | `bfd` with profiles, prefix lists, community and AS path lists, `route-map` | `interface`, `vrf`, `ip route`, `ip routing`, `firewall`, every other protocol and service |
 
@@ -237,6 +293,7 @@ Restart it with systemd or Docker.
 | A host route per enrolled site: `SITE-ID dev wg-ctl proto 196 metric 196` | while it runs |
 | nftables table `inet bgprouter_wg`, which lets only the mesh's BGP and BFD through `wg-ctl` | while it runs |
 | UDP ports 51819 and 51820 on all addresses, TCP port 179 on the site ID only | while it runs |
+| UDP ports 52000 to 52063, on the addresses that it advertises, or on all when the server does not have them itself (NAT, Docker) | while it runs with `relay`; without that line none of them is open |
 | `/run/bgprouter`: the CLI's socket | while it runs |
 | `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | stays |
 
@@ -279,6 +336,8 @@ Back up `/etc/bgprouter`. Without its key `WG` every site needs a new `anchor` l
 | Healthy, but no site enrolls | `show wireguard mesh` on the anchor counts requests and names the last one refused. None at all: UDP 51819 does not get through, at the provider or at the server's packet filter. |
 | Sites enroll, but BGP stays down | UDP 51820 does not get through, or the server's packet filter (`ufw`, `firewalld`) drops TCP port 179 on `wg-ctl`: `ufw allow in on wg-ctl to any port 179 proto tcp`. |
 | Every site comes from the same address, such as 172.17.0.1 | [Docker's proxy](#the-sites-real-addresses). |
+| Sites behind NAT say `no direct path: both sites are behind NAT, and no anchor offers a relay` | The line `relay` is missing. `show wireguard mesh relay` on the anchor says so, or why it does not run. |
+| `show wireguard mesh relay` says running, but the sites are `not registered` or stay at `No path yet` | UDP 52000 to 52063 do not get through: the provider's firewall, the server's, or ports that Docker does not publish. |
 | `site enrolled` for all, but sites have no routes | The anchor is `discovery-only` and the sites have no `direct-peering`. |
 | `permission denied` for a file in the container | The directory given as the volume does not belong to root. |
 

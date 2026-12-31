@@ -39,7 +39,7 @@ const (
 	wgInCert      = 9  // the site's certificate (wgmesh_cert.go)
 	wgInNextCert  = 10 // certificate for the next key
 	wgInDirect    = 11 // direct peering offer: families and a session limit hint
-	wgInRelay     = 12 // reserved: an anchor's offer to relay between sites without a direct path
+	wgInRelay     = 12 // an anchor's offer to connect sites that are both behind NAT
 
 	// endpoint record flags
 	wgEPStatic   = 0x01 // configured
@@ -156,6 +156,7 @@ type wgSiteAdvert struct {
 	NextCert     []byte       // certificate for NextKey
 	Signature    []byte       // the site's Ed25519 signature; empty when unsigned
 	Direct       *wgDirect    // offers direct eBGP sessions (inner TLV 11)
+	Relay        *wgRelay     // an anchor connects sites behind NAT (inner TLV 12)
 	// Extra holds inner TLVs this build does not know, raw and in the order received. They
 	// are re-encoded before the signature, so a site running a newer version keeps a
 	// signature this one can check. Senders keep unknown TLVs sorted by type.
@@ -176,6 +177,21 @@ const (
 )
 
 func (d wgDirect) bytes() []byte { return []byte{d.Families, d.MaxSessions} }
+
+// wgRelay is an anchor's offer: the port sites register at (wgmesh_relay.go), and the ports it
+// forwards on. Flags has wgRelayForwards, or the anchor only helps to punch holes.
+type wgRelay struct {
+	Flags        uint8
+	Port         uint16 // the rendezvous
+	First, Count uint16
+}
+
+const wgRelayForwards = 1
+
+func (o wgRelay) bytes() []byte {
+	b := binary.BigEndian.AppendUint16([]byte{o.Flags}, o.Port)
+	return binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(b, o.First), o.Count)
+}
 
 func appendInner(b []byte, typ uint8, v []byte) []byte {
 	b = append(b, typ)
@@ -231,6 +247,9 @@ func (s *wgSiteAdvert) container(withSig, withObserved bool) []byte {
 	}
 	if s.Direct != nil {
 		b = appendInner(b, wgInDirect, s.Direct.bytes())
+	}
+	if s.Relay != nil {
+		b = appendInner(b, wgInRelay, s.Relay.bytes())
 	}
 	b = append(b, s.Extra...)
 	if withSig && len(s.Signature) > 0 {
@@ -379,6 +398,15 @@ func (s *wgSiteAdvert) parseContainer(v []byte) error {
 				break
 			}
 			s.Direct = &wgDirect{Families: x[0], MaxSessions: x[1]}
+		case wgInRelay:
+			if s.Relay != nil {
+				return errWGContainer
+			}
+			if l != 7 { // a later version's
+				s.Extra = appendInner(s.Extra, typ, x)
+				break
+			}
+			s.Relay = &wgRelay{x[0], binary.BigEndian.Uint16(x[1:]), binary.BigEndian.Uint16(x[3:]), binary.BigEndian.Uint16(x[5:])}
 		default:
 			// unknown inner TLV: not interpreted, but kept so the signature still verifies
 			s.Extra = appendInner(s.Extra, typ, x)

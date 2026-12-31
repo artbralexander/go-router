@@ -32,7 +32,7 @@ const exitConfig = 78
 
 // anchorUnits are the units of a small anchor. Another service of an anchor gets its place
 // here, and its lines in anchorLines.
-var anchorUnits = []string{"logging", "log-timestamps", "bfd", "bgp", "wireguard-mesh"}
+var anchorUnits = []string{"logging", "log-timestamps", "bfd", "bgp", "wireguard-mesh", "wireguard-relay"}
 
 // unitList is what the reconciler works with.
 func (r *Router) unitList(old, target *Config) []*unit {
@@ -75,7 +75,7 @@ var anchorLines = map[string][]string{
 		"signing key", "certificate", "site-id", "role anchor", "tunnel-type", "container-subtlv", "listen-port", "enrollment",
 		"automatic-sessions", "discovery-only", "source-interface", "endpoint advertise ipv4 static", "endpoint advertise ipv4 dynamic",
 		"endpoint advertise ipv6 static", "endpoint advertise ipv6 dynamic", "path-preference", "path probe-interval",
-		"keepalive", "site-cache", "anchor", "trust", "metrics listen"},
+		"keepalive", "site-cache", "anchor", "trust", "metrics listen", "relay"},
 	"router bgp": {"bgp default ipv4-unicast", "bgp default route-target filter", "bgp connect-retry", "bgp listen range", "bgp listen limit",
 		"bgp graceful-shutdown", "timers bgp", "neighbor", "exit-address-family", "address-family ipv4 unicast", "address-family ipv6 unicast",
 		"address-family vpnv4", "address-family vpnv6"},

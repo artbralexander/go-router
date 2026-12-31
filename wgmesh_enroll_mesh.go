@@ -20,13 +20,6 @@ import (
 	"time"
 )
 
-// Ports that anchors will use for relaying in a later version (docs/wg-mesh-internals.md,
-// "Reserved"): nothing listens there now, and nothing else of the mesh may take them.
-const (
-	wgReservedRelayPort  = 51818
-	wgReservedRelayFirst = 52000
-)
-
 // enrollConf is what enrollment works with now: the identity in our advertisement (which is
 // the next one after a key rotation) and the anchors of the configuration.
 func (m *wgMesh) enrollConf(local *wgSiteAdvert, key secretKey) *enrollConf {
@@ -223,6 +216,7 @@ func (r *Router) meshStatus(now time.Time) wgLocalStatus {
 
 func (r *Router) registerMeshAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) { js(w, r.meshStatus(time.Now())) })
+	mux.HandleFunc("GET /api/wgmesh/relay", func(w http.ResponseWriter, _ *http.Request) { js(w, r.relayStatus()) })
 	mux.HandleFunc("POST /api/wgmesh/enrollment/clear", func(w http.ResponseWriter, q *http.Request) {
 		id, err := netip.ParseAddr(q.URL.Query().Get("site"))
 		if err != nil {
@@ -450,7 +444,7 @@ func (w *wgWorker) pathByEnrollment(p *wgPlan, id netip.Addr, local, site *wgSit
 	if slices.ContainsFunc(local.Endpoints, func(ep wgEndpoint) bool { return ep.Addr.IsValid() }) {
 		return own, true, ""
 	}
-	return own, false, "no direct path: both sites are behind NAT"
+	return own, false, wgNoOffer
 }
 
 func wgEndpointText(a netip.AddrPort) string {

@@ -161,8 +161,7 @@ func TestWGMeshConfigValidation(t *testing.T) {
 		{"bad site-id", base + " site-id nope\n", "not an address"},
 		{"bad key name", base + " signing key ../x\n", "invalid key name"},
 		{"bad anchor key", base + " anchor 192.0.2.2 port 51820 key abc\n", "base64 WireGuard public key"},
-		{"nat traversal", base + " nat-traversal\n", "not supported yet"},
-		{"hole punch", base + " path-preference ipv4-direct hole-punch\n", "not supported yet"},
+		{"hole punch", base + " path-preference ipv4-direct hole-punch\n", "is no preference"},
 		{"unknown path", base + " path-preference ipv4-direct teleport\n", "unknown path"},
 		{"path twice", base + " path-preference ipv4-direct ipv4-direct\n", "listed twice"},
 		{"dynamic address", base + " endpoint advertise ipv4 dynamic 192.0.2.9\n", "Invalid input"},
@@ -252,9 +251,9 @@ func TestCLIE2EWGMesh(t *testing.T) {
 		}
 	}
 	// A refused line names the reason.
-	out := e.session(t, "wireguard mesh", "nat-traversal", "end")
-	if !strings.Contains(out, "not supported yet") {
-		t.Fatalf("nat-traversal: %s", out)
+	out := e.session(t, "wireguard mesh", "path-preference relay", "end")
+	if !strings.Contains(out, "is no preference") {
+		t.Fatalf("path-preference relay: %s", out)
 	}
 }
 

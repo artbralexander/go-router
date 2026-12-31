@@ -21,7 +21,7 @@ import (
 )
 
 // version is raised by every merge into main (AGENTS.md, "Raise the version").
-var version = "0.8.0"
+var version = "0.9.0"
 
 type Router struct {
 	anchor bool       // only a mesh anchor (wg_anchor.go)

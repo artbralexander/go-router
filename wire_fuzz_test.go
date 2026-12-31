@@ -36,6 +36,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 	lsNLRIs, lsBodies := lsFuzzSeeds() // bgp_ls_test.go
 	return map[string][][]byte{
 		"mvpn":                    mvSeeds(),
+		"wg-mesh nat":             mnSeeds(),
 		"application recognition": nbarSeeds(t),
 		"netconf frames":          {[]byte("<a/>]]>]]><b/>]]>]]>"), []byte("\n#4\n<a/>\n#1\n \n##\n\n#4\n<b/>\n##\n")},
 		"netconf hello":           {[]byte(`<hello xmlns="` + ncBase + `"><capabilities><capability>` + ncBase11 + `</capability></capabilities></hello>`)},

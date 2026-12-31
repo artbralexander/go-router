@@ -5,6 +5,7 @@
 #   anchor 1   the image on a Docker bridge with published ports, as the document says
 #   anchor 2   the image in a network of its own
 #   anchor 3   a full router
+#   relay      the image again, with "relay" and its ports published, for sites 14 and 15 behind NATs
 #   site 12, 13   full routers in "the Internet", the bridge labout of the Docker host, which is
 #              not a Docker network. Site 12 reaches anchor 1 over IPv4, site 13 over IPv6
 #
@@ -55,6 +56,7 @@ start() { # NAME VOLUME DOCKER-OPTIONS...
   local n=$1 v=$2; shift 2
   docker run -d --name "$tag-$n" --health-interval 2s "${caps[@]}" -v "$tag-$v:/etc/bgprouter" "$@" "$img" >/dev/null
 }
+udp_ports() { docker run --rm --network "container:$tag-$1" alpine:3.25 netstat -lnu; }
 drop() { docker rm -f "$tag-$1" >/dev/null 2>&1; }
 
 if [ -z "$_lab_list" ]; then
@@ -87,6 +89,8 @@ if section image "the image, with only NET_ADMIN"; then
   check "a line that it does not run is refused" has 'small anchor does not run.*hostname' cli one "configure terminal" "hostname other" end
   check "and is not there" hasnt '^hostname' cli one "show running-config"
   check "a line that it runs is taken and saved" has 'maximum-sites 7' cli one "configure terminal" "wireguard mesh" "enrollment maximum-sites 7" end "write memory" "show startup-config"
+  check "without \"relay\" it opens none of the relay's ports" hasnt ':520[0-9][0-9] ' udp_ports one
+  check "nor does show say that it relays" has 'relay: not configured' cli one "show wireguard mesh relay"
   check "reload is refused" has 'small anchor' docker exec "$tag-one" bgprouter api -X POST /api/reload
   t0=$SECONDS
   docker stop "$tag-one" >/dev/null # Docker kills after 10 seconds
@@ -167,6 +171,7 @@ router() { # NAME VOLUME CONFIG: the full router
 }
 plug() { # NAME NUMBER: its interface in the Internet
   local p; p=$(pid "$1")
+  hostns ip link del "lab$2" 2>/dev/null # the kernel removes that of a stopped container a little later
   hostns ip link add "lab$2" type veth peer name eth0 netns "$p"
   hostns ip link set "lab$2" master labout up
   ns "$1" sysctl -qw net.ipv6.conf.eth0.accept_dad=0
@@ -279,6 +284,103 @@ if section pair "several anchors: small ones, and a small and a full one"; then
   start anchor1 t1 --network "$tag-net" "${published[@]}"
 fi
 
+# ---- the relay -----------------------------------------------------------------------
+relayports=(-p 52000-52063:52000-52063/udp)
+A=14 B=15 relayaddr=172.29.240.1 # the two sites, and where their relay is
+natsite() { # NUMBER: a site behind a NAT that is its own router, and the NAT, 172.29.240.4N
+  local n=$1 v=$tag-s$1 wg sign
+  docker volume create "$v" >/dev/null
+  wg=$(docker run --rm -v "$v:/etc/bgprouter" "$img" mesh key generate wireguard WG)
+  sign=$(docker run --rm -v "$v:/etc/bgprouter" "$img" mesh key generate ed25519 SIGN)
+  mesh cert issue -dir /issuer -root ROOT -serial "$n" -site "10.255.9.$n" -role spoke -asn "42000001$n" -wg "$wg" -sign "$sign" -rt 65000:100 -valid 24h |
+    docker run --rm -i -v "$v:/etc/bgprouter" "$img" mesh cert import SITE >/dev/null || return 1
+  cat > "$LAB_OUT/site$n.cfg" <<X
+router-id 10.255.9.$n
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.9.$n
+ source-interface eth0
+ endpoint advertise ipv4 nat
+ direct-peering
+ anchor $relayaddr port 51820 key $relaykey
+ trust root-key $rootkey
+vrf definition red
+ rd 10.255.9.$n:100
+ route-target both 65000:100
+ wireguard-overlay
+  listen-port 51901
+  tunnel-address 100.64.1.$n/24
+interface Loopback1
+ vrf forwarding red
+ ip address 10.44.$n.1 255.255.255.255
+router bgp 42000001$n
+ address-family ipv4 vrf red
+  redistribute connected
+ exit-address-family
+X
+  docker run -d --name "$tag-nat$n" --privileged --network none --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --entrypoint sleep bgplab-gorouter infinity >/dev/null || return 1
+  plug "nat$n" "$((n + 30))"
+  docker exec "$tag-nat$n" nft 'table ip nat { chain post { type nat hook postrouting priority 100; oifname "eth0" masquerade; }; chain in { type filter hook input priority 0; iifname "eth0" udp dport 1024-65535 drop; }; }' || return 1
+  router "s$n" "s$n" "$LAB_OUT/site$n.cfg"
+  hostns ip link add "in$n" netns "$(pid "nat$n")" type veth peer name eth0 netns "$(pid "s$n")" || return 1
+  ns "nat$n" ip addr add "192.168.$n.1/24" dev "in$n"; ns "nat$n" ip link set "in$n" up
+  ns "s$n" ip link set lo up; ns "s$n" ip addr add "192.168.$n.10/24" dev eth0; ns "s$n" ip link set eth0 up
+  ns "s$n" ip route add default via "192.168.$n.1"
+}
+between() { # drop|pass: UDP straight between the two NATs
+  ns nat$A nft delete table ip cut 2>/dev/null
+  [ "$1" = pass ] || ns nat$A nft "table ip cut { chain p { type filter hook prerouting priority -300; ip saddr 172.29.240.$((B + 30)) drop; ip daddr 172.29.240.$((B + 30)) drop; }; }"
+}
+tunnels() { # Relayed|Hole punched: wg-ctl and wg-red of both sites
+  local s o n=0
+  for s in s$A s$B; do o=$(cli $s "show wireguard mesh paths"); printf '%s\n' "$o"; n=$((n + $(grep -cE "^ *$1" <<<"$o"))); done
+  [ $n = 4 ]
+}
+png2() { docker exec "$tag-s$A" ping -c 3 -W 2 -I red -I 10.44.$A.1 10.44.$B.1 2>&1 && docker exec "$tag-s$B" ping -c 3 -W 2 -I red -I 10.44.$B.1 10.44.$A.1 2>&1; }
+proxies() { # Docker's proxies of the ports 52000-52063: how many, and their own memory in KB
+  hostns sh -c 'n=0 m=0; for d in /proc/[0-9]*; do
+    case "$(tr "\0" " " 2>/dev/null < $d/cmdline)" in *docker-proxy*"-host-port 520"[0-6]*) ;; *) continue ;; esac
+    x=$(sed -n "s/^Private_[CD][a-z]*: *\([0-9]*\) kB/\1/p" $d/smaps_rollup 2>/dev/null | awk "{s += \$1} END {print s + 0}"); n=$((n + 1)) m=$((m + x)); done; echo $n $m'
+}
+if section relay "the image as a relay: sites behind NAT, through published ports"; then
+  internet
+  [ -z "${topo:-}" ] || drop anchor1
+  check "init, certificate" init r1 10.255.9.6 4200000106 172.29.240.1
+  relaykey=$key
+  t0=$SECONDS
+  docker run -d --name "$tag-relay" --health-interval 2s "${caps[@]}" -v "$tag-r1:/etc/bgprouter" "${published[@]}" "${relayports[@]}" "$img" >/dev/null || infra "the relay does not start"
+  measure "docker run with 66 published UDP ports" $((SECONDS - t0)) s
+  read -r n m <<<"$(proxies)"
+  measure "Docker's proxies for the relay's 64 ports" "$n" processes
+  measure "and their memory" "$((m / 1024))" MB
+  check "it has only NET_ADMIN" has '^\[ALL\] \[(CAP_)?NET_ADMIN\] false$' docker inspect -f '{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.Privileged}}' "$tag-relay"
+  wait_for 30 "it is healthy" has '^healthy$' health relay
+  check "no port of the relay is open yet" hasnt ':520[0-9][0-9] ' udp_ports relay
+  check "\"relay\", in the running anchor" has 'relay' cli relay "configure terminal" "wireguard mesh" relay end "write memory" "show startup-config"
+  wait_for 10 "now they are" has ':52063 ' udp_ports relay
+  natsite 14 || infra "site 14"
+  natsite 15 || infra "site 15"
+  between drop
+  wait_for 90 "the tunnels between the sites are relayed" tunnels 'Relayed by anchor 10\.255\.9\.6'
+  wait_for 40 "their customer networks reach each other" png2
+  check "the relay sees site 14 where it is, behind Docker's port publishing" has 'port 51901 \(172\.29\.240\.44:[0-9]+\)' cli relay "show wireguard mesh relay"
+  check "and site 15" has 'port 51901 \(172\.29\.240\.45:[0-9]+\)' cli relay "show wireguard mesh relay"
+  check "the anchor itself passes no VPN route on" hasnt '10\.44\.' cli relay "show bgp ipv4 vpn"
+  between pass
+  wait_for 200 "the tunnels are direct" tunnels 'Hole punched'
+  check "traffic" png2
+  check "the log of a site says so" has 'hole punching worked.*endpoint=172\.29\.240\.45:' logs s14
+  count() { cli relay "show wireguard mesh relay" | sed -n 's/.* pairs, \([0-9]*\) packets.*/\1/p'; }
+  sleep 2; n=$(count); png2 >/dev/null
+  same "packets over the relay on the direct path" "$n" "$(count)"
+  drop relay
+  check "without the anchor the direct path goes on" png2
+  for x in s14 s15 nat14 nat15; do drop $x; done
+  [ -z "${topo:-}" ] || start anchor1 t1 --network "$tag-net" "${published[@]}"
+fi
+
 # ---- the host ------------------------------------------------------------------------
 # snap NAME FILE: everything of the server that an anchor could touch. Not conf.all.send_redirects: the kernel's
 # WireGuard driver turns it off, which has a check of its own
@@ -372,6 +474,20 @@ if section hostnet "the image with the server's network (--network host)"; then
   wait_for 30 "with NET_BIND_SERVICE it is healthy" has '^healthy$' health hn
   snap bare "$LAB_OUT/h-while"
   check "beside its own objects nothing has changed there" others "$LAB_OUT/h-before" "$LAB_OUT/h-while"
+  # as a relay: docs/wg-anchor.md recommends this network for it
+  A=16 B=17 relayaddr=172.29.240.32 relaykey=$key
+  check "\"relay\", in the running anchor" has 'relay' cli hn "configure terminal" "wireguard mesh" relay end "write memory" "show startup-config"
+  wait_for 10 "its ports are open on the server" has ':52063 ' udp_ports bare
+  natsite $A || infra "site $A"
+  natsite $B || infra "site $B"
+  between drop
+  wait_for 90 "two sites behind NAT are relayed" tunnels 'Relayed by anchor 10\.255\.9\.5'
+  wait_for 40 "their customer networks reach each other" png2
+  check "the relay sees where they are" has 'port 51901 \(172\.29\.240\.46:[0-9]+\)' cli hn "show wireguard mesh relay"
+  between pass
+  wait_for 200 "and then direct" tunnels 'Hole punched'
+  check "traffic" png2
+  for x in s$A s$B nat$A nat$B; do drop $x; done
   docker stop -t 20 "$tag-hn" >/dev/null; drop hn
   snap bare "$LAB_OUT/h-after"
   check "stopped, the server is as before" diff "$LAB_OUT/h-before" "$LAB_OUT/h-after"

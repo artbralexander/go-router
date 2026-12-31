@@ -17,7 +17,8 @@ FROM scratch
 COPY --from=files /root-fs/ /
 ENV PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 VOLUME /etc/bgprouter
-EXPOSE 51819/udp 51820/udp
+# 52000-52063 only with "relay" in its configuration
+EXPOSE 51819/udp 51820/udp 52000-52063/udp
 # fails when no site can enroll: certificate, ports, tunnel. Not when no site is there.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 CMD ["bgprouter", "anchor", "health"]
 ENTRYPOINT ["bgprouter"]

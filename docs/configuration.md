@@ -4703,6 +4703,13 @@ wireguard mesh
  endpoint advertise ipv4 dynamic      ! read from source-interface, re-advertised on change
  endpoint advertise ipv6 static [ADDRESS]
  endpoint advertise ipv4 nat          ! instead: no public address; this site calls, nobody can call it
+ no nat-traversal                     ! two sites behind NAT: no relay and no hole punching (default: both)
+ nat-traversal relay-only             ! or: use a relay, never punch
+ relay                                ! on an anchor: connect sites that are both behind NAT; off without it
+ relay rendezvous-only                ! with relay: only help them to punch holes
+ relay port 52000 count 64            ! UDP ports, defaults
+ relay rate-limit total 400000        ! kbit/s, defaults; also: site 200000, pair 100000
+ relay maximum-pairs total 4096       ! defaults; also: site 256
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600      ! or: path probe-interval 60 fixed
  keepalive 25
@@ -4732,12 +4739,11 @@ Preparing a signed advertisement also requires BGP, a trust root, matching local
 keys and certificate, and at least one usable endpoint. Each advertised overlay
 needs an export route target. Import-only targets are never advertised.
 
-**Refused for now:**
-- `nat-traversal`;
-- the `hole-punch` and `relay` paths.
-
 Every anchor needs a public address. A site can be behind NAT
-([what works then](wg-mesh.md#a-site-behind-nat)).
+([what works then](wg-mesh.md#a-site-behind-nat)). Two such sites need an anchor with `relay`
+([two sites behind NAT](wg-mesh.md#two-sites-behind-nat)): that and hole punching are no `path-preference`,
+they are used by themselves where no other path exists. `relay` on a router that is no anchor, or with a
+port that something else uses, is accepted and has no effect; the log and `show wireguard mesh` say why.
 
 **JSON:** `wireguard_mesh` at the top level, and `wireguard_overlay` on a VRF.
 

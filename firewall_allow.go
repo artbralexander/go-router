@@ -452,6 +452,10 @@ func (a *allowList) wireguard() {
 	a.add("wireguard mesh", "udp dport %d", m.listenPort())
 	if m.role() == wgRoleAnchor {
 		a.add("wireguard mesh enrollment", "udp dport %d", m.enrollPort())
+		if m.Relay != nil && a.c.wgRelayProblem() == "" {
+			first, n := m.Relay.ports()
+			a.add("wireguard mesh relay", "udp dport %d-%d", first, first+n-1)
+		}
 	}
 	inside := []string{nftQuote("wg-ctl")}
 	for _, v := range a.c.VRFs {
