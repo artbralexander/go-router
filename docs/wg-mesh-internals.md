@@ -876,6 +876,9 @@ cases, and the token buckets need a map with a spin lock or per-CPU shares.
 - **Which anchors.** Those that this site is enrolled with and whose signed advertisement has the relay
   offer (TLV 12). It is left out when a port of the range is used by something else in the anchor's
   configuration, by the enrollment or by a VRF device; the anchor says so in its log and in `show wireguard mesh`.
+  When the anchor's BGP session ends, its last offer counts on: a relay works without the session, and whether it
+  does is for the registrations to tell. The offer ends when the anchor advertises none, or is no longer enrolled
+  with. A relayed pair then takes another anchor's relay in the same moment.
 - **Endpoints.** For these peers the engine is asked instead of [path selection](#11-choosing-a-path). While a
   path is changing the worker runs every 200 ms, because WireGuard can move an endpoint by itself then.
 - **BFD.** A session that was up over the path and goes down is reported to the engine once.
