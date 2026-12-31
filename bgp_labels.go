@@ -39,6 +39,12 @@ type bgpLocalLabel struct {
 	// Color: the route's, which may lead into a segment routing policy (srte_rib.go)
 	Color uint32
 
+	// SID: a label of the segment routing global block, given by the route's label index
+	// (bgp_prefixsid.go). It is not taken from the label space, and it exists as long as
+	// the route, whoever gets it. Own: the prefix is this router's own, so packets with
+	// the label end here; neighbors are asked to pop it before.
+	SID, Own bool
+
 	users map[*session]bool // the neighbors it is advertised to
 }
 
@@ -114,6 +120,10 @@ func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 			e.NH, e.Out, e.Color = nh, out, color
 			l.signal()
 		}
+		if e.Own {
+			e.Own = false // the RIB forwards the prefix elsewhere by now
+			l.signal()
+		}
 		e.users[s] = true
 		return e.Label, true
 	}
@@ -141,11 +151,18 @@ func (l *bgpLabels) unuse(n nlri, s *session) {
 		return
 	}
 	delete(e.users, s)
-	if len(e.users) == 0 {
-		l.space.Free(labelOwnerOf(n), e.Label)
-		delete(l.byNLRI, n)
-		l.signal()
+	if len(e.users) == 0 && !e.SID {
+		l.drop(e)
 	}
+}
+
+// drop forgets a binding and frees its label. Caller holds l.mu.
+func (l *bgpLabels) drop(e *bgpLocalLabel) {
+	if !e.SID {
+		l.space.Free(labelOwnerOf(e.N), e.Label)
+	}
+	delete(l.byNLRI, e.N)
+	l.signal()
 }
 
 // dropSession forgets a neighbor whose session ended.
@@ -201,31 +218,36 @@ func (b *BGP) originSetsLabel() bool {
 
 // follow keeps n's binding in step with a new best path: it moves the swap, or
 // frees the label when the route is gone, or now originated here for a prefix
-// of this router (fwd false).
-func (l *bgpLabels) follow(n nlri, best *bgpPath, fwd bool) {
+// of this router (fwd false). sid is the label the route's label index gives it, or 0
+// (bgp_prefixsid.go); a change from or to it is advertised by the caller.
+func (l *bgpLabels) follow(n nlri, best *bgpPath, fwd bool, sid uint32) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e := l.byNLRI[n]
+	own := best != nil && best.src == nil && !fwd
+	if e != nil && (best == nil || own && sid == 0 || e.SID != (sid != 0) || e.SID && e.Label != sid) {
+		l.drop(e)
+		e = nil
+	}
 	if e == nil {
-		return
-	}
-	if best == nil || best.src == nil && !fwd {
-		l.space.Free(labelOwnerOf(n), e.Label)
-		delete(l.byNLRI, n)
+		if sid == 0 {
+			return
+		}
+		e = &bgpLocalLabel{Label: sid, N: n, SID: true, users: map[*session]bool{}}
+		l.byNLRI[n] = e
 		l.signal()
-		return
 	}
-	if nh, out, color := swapOf(n, best); e.NH != nh || !slices.Equal(e.Out, out) || e.Color != color {
-		e.NH, e.Out, e.Color = nh, out, color
+	if nh, out, color := swapOf(n, best); e.NH != nh || !slices.Equal(e.Out, out) || e.Color != color || e.Own != own {
+		e.NH, e.Out, e.Color, e.Own = nh, out, color, own
 		l.signal()
 	}
 }
 
-// local returns n's label, if it has one.
+// local returns n's label, if it has one that neighbors get.
 func (l *bgpLabels) local(n nlri) (uint32, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if e := l.byNLRI[n]; e != nil {
+	if e := l.byNLRI[n]; e != nil && !e.Own {
 		return e.Label, true
 	}
 	return 0, false
@@ -249,10 +271,9 @@ func (l *bgpLabels) snapshot() []bgpLocalLabel {
 func (l *bgpLabels) releaseAll() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for n, e := range l.byNLRI {
-		l.space.Free(labelOwnerOf(n), e.Label)
+	for _, e := range l.byNLRI {
+		l.drop(e)
 	}
-	l.byNLRI = map[nlri]*bgpLocalLabel{}
 	l.signal()
 }
 
@@ -385,9 +406,11 @@ func (b *BGP) labelFollow(n nlri, best *bgpPath) {
 			delete(b.origFwd, n)
 		}
 	}
-	if b.lbl != nil && (isVPN(n.Fam) || n.Fam == famIPv4 || n.Fam == famIPv6) {
-		b.lbl.follow(n, best, fwd)
+	sid, others := b.sidSet(n, best) // bgp_prefixsid.go
+	if (b.lbl != nil || sid != 0) && (isVPN(n.Fam) || n.Fam == famIPv4 || n.Fam == famIPv6) {
+		b.labels().follow(n, best, fwd, sid)
 	}
+	b.sidOthers(others)
 }
 
 // originScan asks the main RIB again about the prefixes of the routes this

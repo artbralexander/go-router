@@ -202,6 +202,7 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		b.removePathID(n, s, id)
 		return
 	}
+	a = b.sidIn(s, n, a, extra)           // bgp_prefixsid.go
 	leak := b.otcLeak(s, n, id, a, extra) // RFC 9234 (bgp_role.go)
 	validation, aspa := b.rov(n, a), b.aspaState(s, n, a)
 	if validation == "" && aspa == "" {
@@ -1516,7 +1517,8 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	b.bwOut(s, best, a, nhSelf) // bgp_linkbw.go
 	a = b.exportPolicy(s, best, a)
 	if a != nil {
-		aigpOut(s, best, a) // bgp_aigp.go
+		aigpOut(s, best, a)  // bgp_aigp.go
+		b.sidOut(s, best, a) // bgp_prefixsid.go
 	}
 	a = keepLLGRStale(best, a) // bgp_llgr.go
 	if fam.flow() && a != nil && !discardAction(a) {
@@ -1616,6 +1618,8 @@ type BGPNeighborStatus struct {
 	Slow *BGPNeighborSlow `json:"slow_peer,omitempty"`
 	// ORF is the outbound route filtering negotiated, by family (bgp_orf.go)
 	ORF map[string]BGPNeighborORF `json:"outbound_route_filter,omitempty"`
+	// PrefixSIDIgnored: it sends prefix SIDs, but is outside of the domain (bgp_prefixsid.go)
+	PrefixSIDIgnored bool `json:"prefix_sid_ignored,omitempty"`
 }
 
 type BGPRouteStatus struct {
@@ -1623,24 +1627,26 @@ type BGPRouteStatus struct {
 	ASPA        string `json:"aspa,omitempty"` // AS path validation (aspa.go)
 	SID         string `json:"sid,omitempty"`  // SRv6 SID (srv6_bgp.go)
 	SIDBehavior string `json:"sid_behavior,omitempty"`
-	OTC         uint32 `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
-	Family      string `json:"family"`
-	Prefix      string `json:"prefix"`
-	Best        bool   `json:"best"`
-	Internal    bool   `json:"internal,omitempty"`
-	PeerID      string `json:"peer_router_id,omitempty"`
-	Age         string `json:"age,omitempty"`
-	NextHop     string `json:"next_hop"`
-	From        string `json:"from"`
-	ASPath      string `json:"as_path"`
-	Origin      string `json:"origin"`
-	MED         string `json:"med"`
-	LocalPref   string `json:"local_pref"`
-	ExtComm     string `json:"ext_communities,omitempty"`
-	Labels      string `json:"labels,omitempty"`
-	Weight      uint32 `json:"weight"`
-	Comm        string `json:"communities,omitempty"`
-	LargeComm   string `json:"large_communities,omitempty"`
+	// PrefixSID is the label index of labeled unicast (bgp_prefixsid.go)
+	PrefixSID *BGPRouteSID `json:"prefix_sid,omitempty"`
+	OTC       uint32       `json:"only_to_customer,omitempty"` // the AS in the OTC attribute (bgp_role.go)
+	Family    string       `json:"family"`
+	Prefix    string       `json:"prefix"`
+	Best      bool         `json:"best"`
+	Internal  bool         `json:"internal,omitempty"`
+	PeerID    string       `json:"peer_router_id,omitempty"`
+	Age       string       `json:"age,omitempty"`
+	NextHop   string       `json:"next_hop"`
+	From      string       `json:"from"`
+	ASPath    string       `json:"as_path"`
+	Origin    string       `json:"origin"`
+	MED       string       `json:"med"`
+	LocalPref string       `json:"local_pref"`
+	ExtComm   string       `json:"ext_communities,omitempty"`
+	Labels    string       `json:"labels,omitempty"`
+	Weight    uint32       `json:"weight"`
+	Comm      string       `json:"communities,omitempty"`
+	LargeComm string       `json:"large_communities,omitempty"`
 	// Inaccessible: the next hop is unreachable, so the path takes no part in best
 	// path selection. IGPMetric is the metric of the route to the next hop.
 	Inaccessible bool   `json:"inaccessible,omitempty"`
@@ -1707,11 +1713,11 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		}
 	}
 	grs := b.grNeighbors()
-	leaks := map[*session]int{}
+	leaks, noSID := map[*session]int{}, map[*session]bool{}
 	slow, orf := map[*session]*BGPNeighborSlow{}, map[*session]map[string]BGPNeighborORF{}
 	for s := range b.sessions {
 		slow[s], orf[s] = b.slowStatus(s, time.Now()), s.orfStatus() // bgp_slowpeer.go, bgp_orf.go
-		leaks[s] = len(s.leaks)
+		leaks[s], noSID[s] = len(s.leaks), s.sidIgnored
 	}
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
@@ -1741,7 +1747,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		}
 		if s := p.est; s != nil {
 			st.RouterID = s.remoteID.String()
-			st.Slow, st.ORF = slow[s], orf[s]
+			st.Slow, st.ORF, st.PrefixSIDIgnored = slow[s], orf[s], noSID[s]
 			st.Uptime = time.Since(p.upSince).Round(time.Second).String()
 			st.PfxRcvd, st.PfxSent, st.AdjIn, st.RouteRefresh = rcvd[s], sent[s], stored[s], s.refresh
 			for f := range s.families {
@@ -1798,6 +1804,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 			if x == d.best {
 				st.BestReason = why
 				st.InLabel = b.inLabelText(n, x, lu) // bgp_labels.go
+				b.addSID(&st, n)                     // bgp_prefixsid.go
 				st.FIB = []string{"", "pending", "failed"}[d.fib]
 			}
 			st.Backup, st.BestExternal, st.Multipath = x == d.backup, x == d.ext, slices.Contains(d.multi, x)
@@ -1837,6 +1844,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
 	r.Inaccessible, r.IGPMetric, r.Stale = x.unreach, x.igp, x.stale
+	r.PrefixSID = routeSID(x.Attrs)
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}

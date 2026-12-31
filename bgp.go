@@ -103,6 +103,8 @@ type BGP struct {
 	// BGP's label bindings and the route-target filter (bgp_labels.go): rtKeepAll
 	// keeps every received VPN route (filter off, or VPN route reflection)
 	lbl       *bgpLabels
+	sr        *SR     // segment routing; nil in a VRF (bgp_prefixsid.go)
+	sids      bgpSIDs // the label indexes of the best paths
 	rtKeepAll bool
 	stale     map[*Peer]*staleState // graceful restart: peers whose routes are stale
 	linkDown  map[int]bool          // links of interface neighbors that are down, by ifindex (bgp_unnum.go)
@@ -858,6 +860,7 @@ var bgpMaxQueue = 256 << 20
 type session struct {
 	bmp                  *bmpPeer
 	rovIn                map[rovKey]rovRoute
+	sidIgnored           bool                   // a prefix SID was dropped, and logged (bgp_prefixsid.go)
 	leaks                map[pathKey]adjInRoute // refused as route leaks by the OTC attribute (bgp_role.go)
 	leakLog              time.Time
 	bfdFailed            atomic.Bool

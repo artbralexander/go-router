@@ -59,9 +59,11 @@ func (r *Router) bgpUnit() *unit {
 			// label table through the single writer (mpls_bgp.go)
 			r.labels.SetRange(c.mplsLabelRange())
 			b.SetLabelSpace(r.labels)
+			b.SetSR(r.sr)                                                                // bgp_prefixsid.go
 			b.onSRPolicy = func(n nlri, c *srteBGPCand) { r.sr.setBGPPolicy(n.EVPN, c) } // bgp_srpolicy.go
 			r.onStop("bgp", r.sr.clearBGPPolicies)
 			lf := newBGPLFIB(r.mrib, mplsFwdLDP{r.mfwd})
+			lf.sr = r.sr
 			r.bgpLFIBRef.Store(lf)
 			r.bgp = b
 			r.bgpRef.Store(b)
@@ -72,6 +74,7 @@ func (r *Router) bgpUnit() *unit {
 			})
 			r.launch("bgp", "bgp", b.Run)
 			r.launch("bgp", "bgp labels", func(ctx context.Context) error { return r.runBGPLabels(ctx, b, lf) })
+			r.launch("bgp", "bgp prefix sids", b.runSIDReview)
 			r.onStop("bgp", func() { b.ReleaseLabels(); r.bgpLFIBRef.Store(nil) })
 			r.onStop("bgp", b.Shutdown) // runs first: tell the peers
 			return nil
