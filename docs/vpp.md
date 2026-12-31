@@ -438,7 +438,8 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
 - With IS-IS configured VPP also loads `osi`, which hands IS-IS frames to the mirrors,
   and `ppp`, without which `osi` fails to initialise ("ppp_plugin.so is not loaded" in
   `vpp.out`) and VPP exits at startup.
-- The WireGuard mesh's devices are the kernel's. With an underlay VRF (`vrf` in the mesh
+- The WireGuard mesh's devices are the kernel's, and so are an anchor's relay and the socket that punches
+  holes for a site behind NAT. With an underlay VRF (`vrf` in the mesh
   block, or a plain tunnel the kernel carries) the kernel routes the encrypted packets
   with a firewall mark and an ip rule ([wireguard.md](wireguard.md#underlay-in-a-vrf)),
   so they leave through the VRF's port: through VPP when VPP forwards that port.

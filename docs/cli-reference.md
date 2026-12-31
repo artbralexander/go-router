@@ -1074,7 +1074,8 @@ See [lisp.md](lisp.md).
 | `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
 | `show wireguard mesh` | The local site advertisement; [enrollment](operations.md#wireguard-mesh): each anchor and its state, an anchor's enrolled sites and its requests by result; configuration lines that have no effect |
 | `clear wireguard mesh enrollment WORD` | Forget the enrollment of a site (its site ID) on an anchor, with the time of its last request, so that a site whose clock went back can enroll again |
-| `show wireguard mesh paths` | Show WireGuard path health, AllowedIPs and what fails at the moment (`Problem:`) |
+| `show wireguard mesh paths` | Show WireGuard path health, AllowedIPs and what fails at the moment (`Problem:`); between two sites behind NAT also whether a relay or a punched hole is used, whose relay, and the next attempt |
+| `show wireguard mesh relay` | On an anchor with `relay`: ports, limits, the pairs of sites with their state (waiting, relaying, direct), octets and drops |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
@@ -1617,6 +1618,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result) and `Warnings` |
+| `/api/wgmesh/relay` | WireGuard mesh: the relay of an anchor: `Configured`, `Running` or `Problem`, ports, `Limits`, `Pairs`, `Counts`. The state of each path of a site is `NAT` in `/api/wgmesh/paths` |
 | `POST /api/wgmesh/enrollment/clear?site=ID` | WireGuard mesh: forget a site's enrollment and the time of its last request |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes; `Problem` when idle, `Problems` for failures that leave the rest running |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |

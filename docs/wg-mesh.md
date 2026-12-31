@@ -48,6 +48,7 @@ One run is one scenario. Pick it with an environment variable, or run the tests 
 | `ANCHOR=1`, `ANCHOR=before` | The anchor rotates its key. The spokes must follow without a change; their `anchor ... key` lines are changed at the end, or before the switch. Both work with `DIRECT=1`. |
 | `RESTART=1` | The anchor restarts, is killed, has the enrollment of a live site cleared, and restarts without `wg-enroll.json`. It measures the time until every session and route is back. With `DIRECT=1` the traffic must not stop. |
 | `NAT=1` | Site 3 is [behind NAT](#a-site-behind-nat). The public address of the NAT router changes, and the BGP sessions must survive it. |
+| `lab/wgmesh/relay.sh` in place of `verify.sh` | [Two sites behind NAT](#two-sites-behind-nat) and two anchors with `relay`: from the relay to the direct path and back, a key rotation, a dead anchor, a dead site, symmetric NATs and a revoked site, with the time that traffic stands still. |
 | `HOSTILE=1` | Another host sends random datagrams, certificates of an unknown root, revoked and expired ones, recorded requests of real sites, and a flood. It must get no answer, and nothing may change; a site that restarts in the flood must get in. |
 
 These change the mesh of any scenario:
@@ -278,10 +279,98 @@ wireguard mesh
 ```
 
 It enrolls, keeps its session to the anchors and calls the sites that have a public endpoint; those
-learn its address from its packets, also after it changes. Two sites that are both behind NAT have
-**no direct path**: they know each other's routes and do not use them. `show wireguard mesh paths`
-says `no direct path: both sites are behind NAT`. There is no hole punching and no relay. An anchor
-cannot be behind NAT.
+learn its address from its packets, also after it changes. An anchor cannot be behind NAT.
+
+### Two sites behind NAT
+
+Two sites that are both behind NAT cannot call each other. An anchor with `relay` connects them:
+
+```
+! on the anchor; off without this line
+wireguard mesh
+ role anchor
+ relay
+```
+
+Open its UDP ports 52000 to 52063 in every firewall in front of the anchor (the router's own firewall
+opens them by itself). The sites need nothing but `endpoint advertise ipv4 nat`. Then:
+
+1. **Relay first.** Both sites register at the anchor, and it passes their encrypted WireGuard packets
+   on. The tunnel works within a second or two, with any NAT.
+2. **Both sites punch, at the same moment.** The anchor tells each the public address and port of the
+   other and gives the start. Each sends small probes from the port of its WireGuard device, so each
+   NAT takes the other's for an answer.
+3. **Traffic changes to the direct path** only when the probes have passed in both directions. Until
+   then it stays on the relay, so an attempt that fails costs nothing.
+4. **Back to the relay** when the direct path dies, and a new attempt later: after a minute, then two,
+   up to an hour.
+
+Hole punching works when at least one side's NAT lets it: most home routers do. Two NATs that both
+give another port for each destination ("symmetric", common with mobile and carrier NAT) cannot be
+punched, and the pair stays on the relay ([which NATs work](wg-mesh-internals.md#which-nats-can-be-punched)).
+Pairs with a path that needs no help, such as IPv6 at both ends or one public address, never use the relay.
+
+**Is it working?** The log has one line for each change:
+
+```
+wireguard mesh: site connected through a relay site=10.255.0.4 device=wg-red relay=192.0.2.1:52017 anchor=10.255.0.1
+wireguard mesh: hole punching worked site=10.255.0.4 device=wg-red endpoint=203.0.113.1:51901 took=48ms ...
+wireguard mesh: hole punching failed, staying on the relay site=10.255.0.4 device=wg-red reason="both NATs give another port per destination" ... next-try=1m2s
+wireguard mesh: direct path lost, back on the relay site=10.255.0.4 device=wg-red reason="BFD is down" ... next-try=58s
+```
+
+`show wireguard mesh paths` has the same for each tunnel, with our public address, the kind of NAT and the
+time of the next attempt:
+
+```
+  wg-red site 10.255.0.4 via 192.0.2.1:52017 up, epoch 1, key ...
+    Relayed by anchor 10.255.0.1 since 12m4s: its operator sees how much is sent and when, not what
+    Hole punching: both NATs give another port per destination, 4 attempts, 0 worked, next try in 7m31s
+    Our public address 198.51.100.1:40112, our NAT: another port per destination; the other site's gives another port per destination
+```
+
+**Who sees what.** The anchor cannot read or change what it relays: only the two sites have the keys of
+the tunnel. But while a pair is relayed, the operator of the anchor named in `show`, and of the network it
+is in, sees **how much the two sites send each other and when**. On a direct path he sees only that the pair exists. Every
+anchor also learns the public address of each site, as with the enrollment, and tells it to the other
+site of the pair, which needs it.
+
+| Command | Where | Meaning |
+|---|---|---|
+| `relay` | anchor | Relay, and help to punch. Default off: it costs the anchor bandwidth, each packet comes in and goes out. |
+| `relay rendezvous-only` | anchor | Help to punch only. Pairs that cannot be punched have no path. |
+| `relay port 52000 count 64` | anchor | The UDP ports. A device of a site can have as many relayed peers as there are ports. |
+| `relay rate-limit total KBPS`, `site`, `pair` | anchor | Limits of the relayed traffic, by default 400000, 200000 and 100000 kbit/s. What is above is dropped. The limit of packets follows: KBPS / 5 a second. |
+| `relay maximum-pairs total N`, `site N` | anchor | Registered pairs of devices, by default 4096 and 256. |
+| `nat-traversal` | site | The default: relay and punch. It does nothing at a site that is not behind NAT. |
+| `nat-traversal relay-only` | site | Never punch. The other sites are not told this one's public address. |
+| `no nat-traversal` | site | Neither: no path to other sites behind NAT. |
+
+Punching is on by default because a site behind NAT has nothing else to choose from, and because it asks
+only an anchor whose operator has turned the relay on. The relay is off by default because it spends the operator's bandwidth.
+
+An anchor relays only for **sites that are enrolled with it and whose certificates are valid now**. An
+expired or revoked certificate ends the relaying at once. `show wireguard mesh relay` on the anchor lists
+the pairs with their octets and drops.
+
+**Several anchors with a relay.** Each site registers with all of them. Both use the one with the
+**lowest site ID** that both can reach, so they pick the same without asking each other, and one stays with it as
+long as it works. When it dies while the pair is relayed, both move to the next one: they notice within
+[a few seconds](operations.md#wireguard-mesh-lab). When it dies while the path is direct, nothing happens to
+the traffic. When the first one returns, a relayed pair stays where it is. A pair needs one anchor that
+**both** sites have an `anchor` line for.
+
+**When every anchor is gone** a direct path stays, and so does the traffic if the sites have
+[direct sessions](#direct-sessions-between-sites). Without those the VPN routes go with the anchor's session. With
+`direct-peering` at both sites `wg-ctl` between them is relayed and punched as well; otherwise nothing uses
+that tunnel, and `show` says so.
+
+**When the other site is down** the pair goes back to the relay with one log line, and no attempt is made
+until the site is heard again.
+
+Direct-path failures are noticed soonest with [BFD](#forwarding-and-failure-handling), which is on unless a VRF
+has `no bfd`: about a second. Without it, 1.5 seconds of silence under traffic start a check, and the relay is
+used after about 3.5 seconds.
 
 ### Explicit neighbors
 
@@ -502,8 +591,8 @@ A site whose key changed while you were away cannot be learned until an anchor r
 - All anchors must be bgprouter. Another BGP router cannot take part in discovery, which runs
   inside WireGuard ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
 - All site IDs of a mesh are of one family. Both families of VPN routes run over either.
-- Every anchor needs a public address. Two sites behind NAT have no path between them: there is
-  no hole punching, and anchors relay no packets.
+- Every anchor needs a public address. Two sites behind NAT need an anchor with `relay`; two NATs that
+  both give another port per destination cannot be punched, and stay on it.
 - RTT-based probe timing, TCP-AO on the mesh's sessions and MPLS option B are not supported.
 
 The [design history](wg-mesh-design.md) includes future and superseded proposals.

@@ -2022,7 +2022,8 @@ bash lab/wgmesh/verify.sh               # WireGuard mesh, VPN routes over the me
 bash lab/verify.sh                      # main lab: VRF blue (VPNv4/VPNv6 against FRR)
 ```
 
-The relay and the hole punching for mesh sites behind NAT have a bench of their own, about 8
+Two mesh sites behind NAT, with their configuration only: `bash lab/test.sh wgmesh:relay`
+([what it measures](#wireguard-mesh-lab)). The engines behind it have a bench of their own, about 8
 minutes: `bash lab/test.sh wgmesh:punch`, or `bash lab/wgmesh/nat.sh [CASE...]` for some cases
 (`eim sym symsym cone cones open double same short blocked switch vrf flood speed`). It ends with
 a table: for each pair of NATs what should happen, what did, and the endpoint or the reason. A line
@@ -2500,7 +2501,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | ... `it answered, but the tunnel does not come up` | The anchor's WireGuard port (UDP 51820) is closed, or the `port` of the `anchor` line is wrong. |
 | `Warning: neighbor X: "tunnel-encapsulation wireguard" without "transport overlay" is ignored` | A configuration from before discovery moved into WireGuard: remove the neighbor ([upgrades.md](upgrades.md#wireguard-mesh-discovery-inside-the-tunnel)). |
 | `Warning: no VPN routes are exchanged: the anchors pass on sites only` | The anchors are `discovery-only`: put `direct-peering` on every spoke. |
-| Mesh path `no direct path: both sites are behind NAT` | There is no relay. One of the two needs a public address or a forwarded port (`endpoint advertise ipv4 static ADDRESS`). |
+| Mesh path `no direct path: both sites are behind NAT` | The rest of the line says why nothing helps: no anchor that this site is enrolled with offers a relay (`relay` on the anchor; its `show wireguard mesh relay` says why it does not run), or `no nat-traversal`. Or give one of the two a public address or a forwarded port (`endpoint advertise ipv4 static ADDRESS`). |
+| Two mesh sites behind NAT stay on the relay | `show wireguard mesh paths` and the log line `hole punching failed` have the reason. `another port per destination`: configure a fixed source port for the WireGuard ports on that NAT router, or accept the relay. `a firewall or NAT between the sites drops UDP`: a provider or firewall blocks it. `behind the same NAT`: it needs hairpin NAT, or a route between the two LANs. `off`: a site has `nat-traversal relay-only`. |
+| Two mesh sites behind NAT have `No path yet` | `no anchor answers`: UDP 52000 to 52063 of the anchor is not open from here, or its relay is off. `not enrolled there`: both sites need an `anchor` line for that anchor, and it must trust both certificates. `the other site has not registered`: the other site is down, or cannot reach these ports. `limit of pairs`, `no port left`: `relay maximum-pairs`, `relay port ... count`. `does not relay`: it is `rendezvous-only`, and the holes could not be punched. |
+| Relayed mesh traffic is slow or loses packets | `show wireguard mesh relay` on the anchor counts what a rate limit dropped for each pair: raise `relay rate-limit`. A control plane policy (`show policy-map control-plane`) limits these packets too. |
 | A session of the mesh closes for `maximum-prefix` and returns after 5 minutes | The other side sends more than `automatic-sessions maximum-prefix` routes. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |

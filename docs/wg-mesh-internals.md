@@ -19,7 +19,8 @@ traffic uses VPNv4/VPNv6 routes, as in any L3VPN, but the "label" is a WireGuard
 - Every site holds a **certificate** signed by one offline root key. A spoke trusts nothing but
   that root, so a compromised anchor cannot inject a WireGuard peer.
 
-Out of scope in this version: TCP-AO and MPLS option B. Everything is standard library only; the WireGuard netlink client is written by hand.
+Out of scope in this version: TCP-AO and MPLS option B. Everything is standard library only; the
+WireGuard netlink client is written by hand.
 
 ## 2. Components
 
@@ -49,6 +50,7 @@ Out of scope in this version: TCP-AO and MPLS option B. Everything is standard l
 | Worker | [wgmesh_runtime.go](../wgmesh_runtime.go) | The only code that changes the OS: devices, peers, routes, nft, BFD watches. |
 | Planner | [wgmesh_plan.go](../wgmesh_plan.go) | Pure: desired peers and AllowedIPs, diff against the kernel. |
 | Path choice | [wgmesh_path.go](../wgmesh_path.go) | Pure: which endpoint a tunnel uses, probes, failover. |
+| Relay and punching | [wgmesh_relay.go](../wgmesh_relay.go), [wgmesh_punch.go](../wgmesh_punch.go), [wgmesh_nat_mesh.go](../wgmesh_nat_mesh.go), [wgmesh_relay_conf.go](../wgmesh_relay_conf.go) | [Sites behind NAT](#sites-behind-nat): two pure engines, what the worker gives them, the anchor's unit. |
 | Failures | [wgmesh_fail.go](../wgmesh_fail.go) | What a failure concerns, what is kept, how a refused change is taken apart. |
 | System calls | [wgmesh_os.go](../wgmesh_os.go) | The seam to `ip`, `nft`, addresses and files; the tests have a kernel of their own behind it. |
 | Netlink | [wg_msg.go](../wg_msg.go), [wg_linux.go](../wg_linux.go) | WireGuard generic netlink and link management. |
@@ -264,13 +266,9 @@ The enrollment port is in the firewall's accept rules when the router is an anch
 known neighbors that [control plane policing](qos.md#control-plane-policing) accepts first: requests come
 from unknown addresses, so a policy may limit them. A site asks again, so a lost request costs seconds.
 
-### Reserved
-
-For relaying and hole punching in a later version. Nothing uses them now, and nothing else may:
-
-- inner TLV 12 of the advertisement (an anchor's offer to relay);
-- UDP port 51818 and a small range from 52000 on anchors;
-- datagrams of the mesh that begin with `bwn`.
+The same is true of the ports of a [relay](#sites-behind-nat), and there it matters: relayed packets are traffic
+to the router itself, so a control plane policy limits them as well. Give UDP 52000 to 52063 a class of its
+own, at the rate of `relay rate-limit total` or above.
 
 ## What an anchor changes on its host
 
@@ -283,6 +281,7 @@ An anchor needs neither VRFs nor other protocols. With `role anchor` and no over
 | A host route per enrolled site: `SITE-ID dev wg-ctl proto 196 metric 196`, table main | always |
 | Table `inet bgprouter_wg` | always |
 | UDP ports 51819 (enrollment) and 51820 (WireGuard) | always, or as configured |
+| UDP ports 52000 to 52063 | only with `relay`, or as configured with `relay port` |
 | TCP port 179 | as with every BGP speaker |
 | An ip rule at preference 970 and `net.ipv4.udp_l3mdev_accept` | only with `vrf NAME` |
 | `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | beside its configuration |
@@ -327,7 +326,7 @@ Inner TLVs are type (1 octet), length (2 octets), value. Unknown inner TLVs are 
 | certificate | 9 | The site's certificate. |
 | next certificate | 10 | The certificate for the next key. |
 | direct peering | 11 | [See below](#direct-peering). |
-| relay offer | 12 | [Reserved](#reserved). |
+| relay offer | 12 | An anchor's: flags (1: forwards), rendezvous port (2), first port (2), number of ports (2). [See below](#sites-behind-nat). Another length is kept and ignored. |
 
 An **endpoint record**: flags (static 0x01, dynamic 0x02, NAT 0x04, observed 0x08), local port
 (2), address length (0, 4 or 16), address, port (2), and a sequence (8 bytes, Unix
@@ -337,7 +336,7 @@ signature. Static means configured; dynamic means "the current address of my WAN
 A site **behind NAT** (`endpoint advertise ipv4 nat`) sends a record with the NAT flag, address length 0
 and port 0, one for each such family. It means "I can call you over this family, and you cannot call me".
 Receivers give the site a peer without an endpoint, and WireGuard learns the address from the site's
-packets. Two sites that both have only such records have no path to each other.
+packets. Two sites that both have only such records need [an anchor's help](#sites-behind-nat).
 
 ### Signature
 
@@ -621,11 +620,10 @@ is started to it from the cache. Expiry, revocation and the end of the cache hol
 
 ## Sites behind NAT
 
-> **Not connected to the mesh yet.** The engines, the sockets and the lab below exist and are
-> tested ([wgmesh_nat_msg.go](../wgmesh_nat_msg.go), [wgmesh_relay.go](../wgmesh_relay.go),
-> [wgmesh_punch.go](../wgmesh_punch.go), [wgmesh_nat_run.go](../wgmesh_nat_run.go),
-> [wgmesh_nat_linux.go](../wgmesh_nat_linux.go)), but no configuration turns them on, and the
-> mesh worker does not use them. "What the integration needs" at the end lists what is missing.
+How to use it is in [the operator guide](wg-mesh.md#two-sites-behind-nat). The messages are in
+[wgmesh_nat_msg.go](../wgmesh_nat_msg.go), the anchor's engine in [wgmesh_relay.go](../wgmesh_relay.go), a
+site's in [wgmesh_punch.go](../wgmesh_punch.go), the sockets in [wgmesh_nat_run.go](../wgmesh_nat_run.go) and
+[wgmesh_nat_linux.go](../wgmesh_nat_linux.go). [In the mesh](#in-the-mesh) says how the worker uses them.
 
 Two sites that are both behind NAT cannot call each other: neither has an address that the other
 could send to first. An **anchor**, which has a public address, helps them twice. Its **relay**
@@ -716,7 +714,7 @@ An address is its length (0, 4 or 16) and 16 octets; with a port 2 more. `port` 
 the listen ports of the two devices and name them, as in the VRF entries of the advertisement.
 What follows the known fields is padding and is ignored, so fields can be added. Flags: 1 want,
 2 my NAT gives another mapping per destination, 4 the relay forwards for the pair, 8 I use the direct
-path, 16 the direct path works for me in both directions. Refused: 1 not allowed, 2 a limit of pairs,
+path, 16 the direct path works for me in both directions, 32 I never punch: tell nobody my address. Refused: 1 not allowed, 2 a limit of pairs,
 3 no port, 4 the anchor does not relay (3 and 4 still punch).
 
 **Registration.** A Bind without a valid cookie is answered with a Challenge, and changes nothing.
@@ -756,16 +754,31 @@ prevents it:
   other one gets its endpoint from that handshake, or sets it itself after 2 seconds.
 
 The direct path is probed every 10 seconds, which also keeps the mapping in NATs that forget UDP
-after 15 seconds or more. Four probes a second apart without an answer end it: 14 seconds at most,
-about 7 when there is traffic (nothing received for 3 seconds starts the probes), and at once when
-BFD reports it. Then the endpoint goes to the relay, the anchor opens the pair again and tells the
-other site. The next attempt is a minute later, then two, up to an hour, with 10% jitter; after a
-direct path that lived for 10 minutes it is 5 seconds. A new public address starts from the
-beginning. If no anchor answers either, both sites go on probing the last direct address every
-2 seconds.
+after 15 seconds or more. Four probes 0.4 seconds apart without an answer end it: 12 seconds at most
+without traffic, about 3.5 with it (sending without hearing anything for 1.5 seconds starts the probes),
+and at once when BFD reports it. BFD on one device also starts the probes of the other devices toward
+that site. WireGuard packets that arrive on the path count as answers. Then the endpoint goes to the
+relay, the anchor opens the pair again and tells the other site. The next attempt is a minute later, then
+two, up to an hour, with 10% jitter; after a direct path that lived for 10 minutes it is 5 seconds. A new
+public address starts from the beginning. If no anchor answers either, both sites go on probing the last
+direct address every 2 seconds.
 
-With several anchors a site registers at all of them. Attempts are coordinated by the usable anchor
-with the lowest site ID, the same for both sites. Traffic uses one relay for as long as it works.
+**The path or the site?** When a direct path ends, nobody knows yet whether the other site is there. The
+site asks for no attempt until it has heard the other one over the relay, which its WireGuard counters
+show. So a dead site costs one log line and no attempts. The relay forgets it after 65 seconds, and the
+path is then `down`, `the other site has not registered at the anchor`.
+
+**Several anchors.** A site registers at all of them. Sorted by site ID, the first anchor that is usable
+coordinates the attempts and carries the traffic, and both sites come to the same one because an anchor is
+usable for both or for none (a Status says whether both ends are registered). The one in use stays in use
+while it works. When its answers stop, 3 seconds of silence under traffic (or BFD) make the site ask it
+every 0.4 seconds, and after four unanswered questions it takes the next. If the two sites do not notice at the
+same time, WireGuard's own roaming shows the first one's new relay to the other, which follows. On a direct
+path the registrations go on in the background, and the loss of an anchor changes nothing.
+
+**Keys.** A new WireGuard key of either site or of the anchor changes the keys of the messages, not the
+mappings of the NATs. The pair keeps its state and its path. For 30 seconds after the change unanswered
+probes and registrations do not count, because the other end may not have learned the key yet.
 
 ### Which NATs can be punched
 
@@ -790,8 +803,9 @@ One line for each change of a site's device, at level info, or warning for a los
 ```
 wireguard mesh: site connected through a relay site=10.255.0.2 device=wg-RED relay=192.0.2.1:52017 anchor=10.255.0.101
 wireguard mesh: hole punching worked site=10.255.0.2 device=wg-RED endpoint=203.0.113.1:34567 took=48ms attempt=1 nat="same port for every destination"
-wireguard mesh: hole punching failed, staying on the relay site=... device=... reason="our NAT gives another port per destination" attempt=1 next_try=1m2s
-wireguard mesh: direct path lost, back on the relay site=... device=... endpoint=... reason="no answer on the direct path" lasted=2h0m0s relay=... next_try=5s
+wireguard mesh: hole punching failed, staying on the relay site=... device=... reason="our NAT gives another port per destination" attempt=1 next-try=1m2s
+wireguard mesh: direct path lost, back on the relay site=... device=... endpoint=... reason="no answer on the direct path" lasted=2h0m0s relay=... next-try=5s
+wireguard mesh: relay does not answer, using another one site=... device=... relay=... anchor=... before=10.255.0.101
 wireguard mesh: no path to a site behind NAT site=... device=... reason="the other site has not registered at the anchor"
 ```
 
@@ -810,7 +824,7 @@ to addresses that a site has proven to be its own.
 |---|---|---|
 | Anybody | Fill the line. His packets cost a table lookup. | Get an answer, or have anything forwarded: no source address of his is registered. Every message must be sealed with a key of an enrolled site. |
 | On the path of a site | Drop and delay packets, and see who speaks with whom and how much, as with WireGuard alone. Send packets with a site's address through the relay to the other site, where WireGuard drops them; they count for that site's limit. | Read or forge anything. Redirect a site with a recorded Bind: the cookie belongs to another address, and the Challenge can only be answered with the site's key. Use recorded probes later: they carry the number of an attempt, and are answered only at addresses that the anchor has seen. While he passes messages on in both directions he is a part of the path, and can cut it. |
-| A certified site that is hostile | Use the relay up to its limits, but only toward devices with a common route target. Make a peer probe its public address. Learn the public addresses of peers; private ones only from behind the same NAT. | Name a victim's address as its own (it must answer from there). Reach sites without a common route target. Take another site's registration. Get more octets out than it sends in. |
+| A certified site that is hostile | Use the relay up to its limits, but only toward devices whose site has asked for the pair too. Make a peer probe its public address. Learn the public addresses of peers; private ones only from behind the same NAT. | Name a victim's address as its own (it must answer from there). Reach a site that has not asked for it: which VRFs have a route target in common only the sites know, and WireGuard decides in the end. Take another site's registration. Get more octets out than it sends in. |
 | A hostile anchor | Refuse, delay, count and drop, as any router on the way; so use two. Tell a site false addresses: it sends each a few probes of 104 octets, at most 7 addresses and one attempt in 2 seconds, never to loopback, link-local or multicast addresses, and to private ones only if it claims the same NAT. Hold the traffic on its relay. | Read or change traffic, or pretend to be the other site: probes are sealed between the sites, with keys from their certificates. |
 
 - **Amplification:** every answer has the size of its question. A Challenge is the only message to an
@@ -850,27 +864,41 @@ counters and limits would be sets with `limit`. In tc eBPF, with the assembler o
 `bpf_redirect_neigh`; the messages above would go on to the daemon. The daemon fills the map in both
 cases, and the token buckets need a map with a spin lock or per-CPU shares.
 
-### What the integration needs
+### In the mesh
 
-- The worker gives the relay the enrolled sites with valid certificates (`mnRelayConf`) and the devices
-  of their advertisements, each with its route targets as far as the certificate allows them; `wg-ctl`
-  has the group 0, `mnControl`.
-- The worker gives the engine of a site its anchors and those peers that have no path without help
-  (`mnSiteConf`), calls `mnApply` for its devices, and `lost` when BFD goes down.
-- An anchor announces its relay in its advertisement: inner TLV 12, `flags(1) rendezvous port(2) first
-  port(2) number of ports(2)`.
-- Configuration, show commands, API, metrics, firewall rules for the ports, and the check that the
-  ports of relay, enrollment, `wg-ctl`, VRF devices and other services do not collide on an anchor that
-  is a spoke too.
-- After a rotation of WireGuard keys the pairs start again with the new key.
+[wgmesh_nat_mesh.go](../wgmesh_nat_mesh.go) connects the engines with the worker, and
+[wgmesh_relay_conf.go](../wgmesh_relay_conf.go) has the anchor's configuration and unit.
+
+- **Which peers.** `natPass` gives the engine each planned peer for which path selection finds no pair of
+  endpoints and that did not enroll with us: exactly those that both advertise NAT. `wg-ctl` between two sites
+  is one only if both offer direct peering, because nothing else uses it. An anchor that is also a site has a
+  public address and never needs help.
+- **Which anchors.** Those that this site is enrolled with and whose signed advertisement has the relay
+  offer (TLV 12). It is left out when a port of the range is used by something else in the anchor's
+  configuration, by the enrollment or by a VRF device; the anchor says so in its log and in `show wireguard mesh`.
+- **Endpoints.** For these peers the engine is asked instead of [path selection](#11-choosing-a-path). While a
+  path is changing the worker runs every 200 ms, because WireGuard can move an endpoint by itself then.
+- **BFD.** A session that was up over the path and goes down is reported to the engine once.
+- **The socket** is opened by a goroutine of its own, in the underlay VRF, and only while there is such a pair.
+  When it cannot be opened, `show wireguard mesh paths` has a `Problem:` line.
+- **The anchor's list.** `relayPass` hands the relay the enrolled sites whose certificates are valid now, on
+  every pass, with the devices they advertise. A site keeps its devices while its session is down, as the tunnels
+  go on, too. `wg-ctl` devices can be paired with each other, and those of VRFs with each other. The relay does
+  not check route targets: an advertisement says what a site exports, not what it imports.
+- **The unit** `wireguard-relay` comes after the mesh. It needs no VRF and no service of a router. Its sockets are
+  opened again only when the ports, the VRF or the addresses change; limits and sites are changed in place.
+- **VPP.** The mesh's devices, the raw socket and the relay are the kernel's with `dataplane vpp`, too. VPP
+  hands the UDP packets for the router's own addresses to it.
 
 ### NAT lab
 
 `bash lab/wgmesh/nat.sh [CASE...]` builds sites, NATs, an anchor and an Internet out of network
 namespaces, with nftables and the kernel's WireGuard, two devices per site. A probe first checks that
 each NAT maps and filters as its name says (RFC 4787). Every site is a NAT router itself, with
-conntrack, masquerading and an input chain that drops. The engines run in a test program until they
-are part of the mesh.
+conntrack, masquerading and an input chain that drops. The engines run in a test program here, which makes
+all kinds of NATs cheap to try. `bash lab/wgmesh/relay.sh` runs bgprouter itself with nothing but its
+configuration, and measures how long traffic stands still at each change
+([results](operations.md#wireguard-mesh-lab)).
 
 Results on kernel 6.12. Each pair ended with traffic in both directions on both devices:
 
@@ -892,7 +920,6 @@ Results on kernel 6.12. Each pair ended with traffic in both directions on both 
 | port-restricted, underlay in a VRF | port-restricted | punched | 25 ms |
 
 - Change from the relay to the direct path: 1 of 5084 pings lost, at 100 a second.
-- Direct path cut with traffic running: about 6.5 seconds without traffic, then the relay.
 - A flood of 120000 packets a second that look like the messages, sent to a site by a stranger: the
   direct path stays, the daemon uses 0.4% of a CPU, 5 of 400 pings are lost.
 
@@ -966,6 +993,11 @@ management address.
 | `bgprouter_wg_enroll_requests_total{result}` | requests that reached this anchor ([results](operations.md#wireguard-mesh)) |
 | `bgprouter_wg_enrolled_sites` | sites enrolled with this anchor |
 | `bgprouter_wg_anchor_enrolled{anchor}` | 1 while this router is enrolled with the anchor and has a tunnel |
+| `bgprouter_wg_nat_path{device,site,path}` | 1 for the path in use to a site that is behind NAT as this one is: `relay`, `punched` or `down` |
+| `bgprouter_wg_punch_total{result}` | hole punching: `attempts`, `successes`, `failures`, and direct paths `lost` again |
+| `bgprouter_wg_relay_pairs{state}` | an anchor's relay: pairs `waiting` for one site, `relaying`, or `direct` |
+| `bgprouter_wg_relay_packets_total`, `bgprouter_wg_relay_bytes_total` | what the relay has forwarded |
+| `bgprouter_wg_relay_messages_total{result}` | messages to the relay and packets that it did not forward, such as `rate limit` or `unknown source` |
 | `bgprouter_wg_cert_expiry_seconds{site,self}` | seconds until each certificate, ours included, expires |
 
 The worker also logs `certificate expires soon` at WARN when our own or a known site's
@@ -1127,6 +1159,7 @@ originator's.
 | Real kernel (needs root) | `TestWGKernel`, `TestWGKernelHandshake` |
 | Whole mesh, three or four routers | `lab/wgmesh/verify.sh` (generated by `TestWGMeshLabConfigs`; hostile host and capture: `TestWGLabTool`, whose judgement `TestWGLabCapture` checks); the scenarios and switches are in [wg-mesh.md](wg-mesh.md#try-the-lab-first) |
 | Sites behind NAT: messages, relay, punching through simulated NATs | `TestWGRelay*`, `TestWGPunch*`, `BenchmarkWGRelay`; with real NATs `lab/wgmesh/nat.sh` |
+| The same in whole routers behind simulated NATs; configuration, offer, firewall, metrics | `TestWGMeshNAT*`, `TestWGMeshRelay*`; with kernels `lab/wgmesh/relay.sh` |
 | VM image | `lab/wgmesh/vm-boot.sh` |
 
 The root-only kernel tests run in `docker run --privileged golang:1.24 go test -run 'WGKernel'
