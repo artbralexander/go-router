@@ -809,6 +809,7 @@ func (s *cfgSession) set(line string) {
 		keep = s.dropMulticast(s.dropAddresses(keep, "enabling", canon[2]), oldVRF, canon[2])
 	}
 	*list = append(keep, &cfgLine{text: text})
+	s.setVRFShared(n, canon, k) // bgp_vrfgroup.go
 }
 
 // otherBGP reports the AS of the candidate's BGP instance when canon starts one with a

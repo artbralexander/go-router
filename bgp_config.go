@@ -39,7 +39,7 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
 		switch nv.Type().Field(i).Name {
-		case "Address", "PeerGroup", "AFPolicy", "AFOptions", "SlowPeer", "Interface", "V6Only":
+		case "Address", "PeerGroup", "AFPolicy", "AFOptions", "SlowPeer", "Interface", "V6Only", "InheritedFamilies":
 			continue
 		case "Families", "Deactivated":
 			if resolved {

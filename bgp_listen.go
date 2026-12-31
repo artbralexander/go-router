@@ -522,10 +522,17 @@ func (b *BGP) leakedPeer(ra netip.Addr) *Peer {
 	return nil
 }
 
-// vrfPeer is findPeer for a connection a VRF's own listener accepted.
+// vrfPeer is findPeer for a connection a VRF's own listener accepted. The VRF's neighbors
+// and listen ranges come before the default instance's, which may use the same addresses.
 func (b *BGP) vrfPeer(ra netip.Addr) (*BGP, *Peer) {
 	if p := b.neighborAt(ra); p != nil {
 		return b, p
+	}
+	b.pmu.RLock()
+	_, inRange := b.cfg.listenRangeFor(ra)
+	b.pmu.RUnlock()
+	if inRange {
+		return b, nil
 	}
 	if p := b.listenVia.leakedPeer(ra); p != nil {
 		return b.listenVia, p

@@ -93,13 +93,15 @@ func (a *allowList) bgp() {
 			port = p
 		}
 	}
-	neighbors := slices.Clone(b.Neighbors)
-	for _, v := range a.c.VRFs {
-		if v.BGP != nil {
-			neighbors = append(neighbors, v.BGP.Neighbors...)
-		}
+	for _, bg := range append([]*BGPConfig{b}, a.c.vrfInstances()...) {
+		a.bgpInstance(bg, port)
 	}
-	for _, n := range neighbors {
+}
+
+// bgpInstance is the rules for the neighbors and listen ranges of one instance, with what
+// they inherit from its peer groups.
+func (a *allowList) bgpInstance(b *BGPConfig, port string) {
+	for _, n := range b.Neighbors {
 		if e := b.effective(n); e.meshPeer() {
 			continue // only inside wg-ctl: wireguard()
 		}

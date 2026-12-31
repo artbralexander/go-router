@@ -1656,6 +1656,19 @@ with OSPFv2.
 
 See [segment-routing.md](segment-routing.md).
 
+## BGP prefix SID lab
+
+`bash lab/bgpsid/verify.sh [BACKEND...]` (`bash lab/test.sh interop:bgpsid`), in containers, for the
+backends `linux` and `ebpf-xdp`, and `bash lab/vpp/verify.sh bgpsid` for VPP. A bgprouter is the
+second of four routers in a row, the others are FRR; eBGP with labeled unicast is the only
+routing protocol, for IPv4 and IPv6, and one FRR router has another global block, so that
+bgprouter must swap one label for another. The lab checks that neighbors outside of the domain
+give and get no index, the labels and indexes that FRR receives, the labels on the wire in both
+directions, a ping without loss, the router's own SID, two prefixes with one index and the way
+back, a restart with graceful restart (labelled packets go on, the labels are the same),
+`reload live` without a lost ping, and that nothing stays when it is turned off. SKIP without MPLS in
+the kernel.
+
 ## Flexible algorithms lab
 
 The square of the segment routing lab in `lab/flexalgo/vm/test.sh`, with one algorithm that
@@ -1821,6 +1834,12 @@ neighbor address in the default table and in two VRFs, IPv4 and IPv6, each with 
 key, first with FRR opening every session and then this router; wrong keys, another VRF's
 key and no key; live password changes in one VRF; a listen range; and two unnumbered links
 with one link-local address and two keys. `KEEP=1` leaves the containers up.
+
+`bash lab/vrfgroup/verify.sh` (about 4 minutes) checks [peer groups in
+VRFs](routing.md#peer-groups-in-a-vrf): FRR neighbors in two VRFs whose password, timers, BFD and filters
+per address family come only from a group of the same name in each VRF; live changes of the
+group's filters (no reset) and password; a listen range; the group's activation; saving and a
+restart; and the group's removal.
 
 `bash lab/bgp-keys/ao-vm.sh` (run inside the private daemon) boots a kernel with
 TCP-AO under QEMU and runs the socket tests with TCP-AO and MD5 on it. The same tests with
@@ -2129,6 +2148,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | `... has no effect on a traffic engineering tunnel` (`proto=te`) | An access group, service policy or `tcp adjust-mss` on `TunnelN`: no packet passes that device. Configure it on the physical interfaces. |
 | Segment routing is configured and `show segment-routing mpls state` says `WAITING` | Something holds labels of the global or local block; the command and the log (`proto=sr`) name it. Choose another `global-block`, set `mpls label range` outside it, or restart the router: segment routing takes its block first at boot. |
 | A prefix has no SID although its router is configured for one | `show isis segment-routing`, `show ip ospf segment-routing` or `show ipv6 ospf segment-routing` on both: `segment-routing mpls` is needed globally and under the IGP, the prefix on an interface of the IGP, wide metrics in IS-IS. `show segment-routing mpls state` lists conflicts and indexes outside the block. |
+| A labeled unicast route has a dynamic label although it should have one of the global block | `show ip bgp PREFIX`. No `sr-label index`: the neighbor sent none, or it is outside of the domain (`show ip bgp neighbors X`: `Prefix SIDs of this neighbor are ignored`; eBGP needs `neighbor X prefix-sid`). `Label index not used`: the reason follows. `segment-routing mpls` is needed globally and in BGP's address family ([segment-routing.md](segment-routing.md#bgp-prefix-sids)) |
+| `prefix SID not used, the prefix gets a dynamic label` (`proto=bgp`) | `reason` says what: the index is outside of the global block, another BGP prefix has it too, or many have (all of them then have dynamic labels), or an IGP uses it. Traffic goes on. Correct the index at the router that originates the prefix; the label then returns by itself. The same conflict is logged once an hour at most |
+| `prefix SIDs from a neighbor outside of the segment routing domain are ignored` | An eBGP neighbor sends label indexes. Expected at the border of the network; inside of it, add `neighbor X prefix-sid` in the address family |
 | OSPFv3 neighbors are Full and there are no routes | One side uses `extended-lsa only` (Holo: `extended-lsa-support`) and the other does not: `show ospfv3 database` lists `E-` types from one and the others from the other. All routers must agree ([segment-routing.md](segment-routing.md#ospfv3)). |
 | `show isis flex-algo` or `show ip ospf flex-algo` says `Disabled: Yes` | The reason is in parentheses. No definition: `advertise-definition` is missing on all reachable routers. Not supported: the definition with the highest priority has a metric or rule this router does not know; change it, or advertise another one with a higher priority. |
 | A prefix has no label in a flexible algorithm, but has the ordinary one | `show isis topology flex-algo N`: is its router there? Every router on the path needs `flex-algo N`, and with `metric-type delay` or `te` every link needs a value in both directions. The router needs a SID of the algorithm (`address-family ipv4 algorithm N`). With `prefix-metric` a prefix of another area needs a border router that advertises the algorithm's metric. |
@@ -2873,6 +2895,8 @@ its users, for `timers` or `password`), so change session templates in a mainten
 
 | Symptom | Check | Action |
 |---|---|---|
+| Log: `bgp peer group or template without effect`, `neighbor X names peer-group G, which is not defined in this VRF` | `show bgp vrf NAME peer-group` | Define the group inside the VRF: `neighbor G peer-group` in `address-family ipv4\|ipv6 vrf NAME`. The default instance's group of that name does not count. |
+| `neighbor X needs remote-as, its own or that of a peer group of this VRF` | the neighbor's and the group's `remote-as` | The group is missing in the VRF, was just removed, or has no `remote-as`. |
 | The configuration is refused: `a peer-group member cannot inherit templates` | the neighbor's lines | Use one or the other, as on IOS. |
 | `inheritance loop through T`, or `more than 7 levels of inheritance` | `show ip bgp template ...` | Flatten the chain. |
 | `X is not a session setting` / `not a policy setting` | the template kind | Session commands go in `peer-session`, policy commands in `peer-policy`. |

@@ -117,9 +117,9 @@ func (c *Config) srMPLS() *SRMPLSConfig {
 	return c.SegmentRouting.MPLS
 }
 
-// srWanted reports whether segment routing runs: the global block and an IGP.
+// srWanted reports whether segment routing runs: the global block and an IGP or BGP.
 func (c *Config) srWanted() bool {
-	return c.srMPLS() != nil && (c.OSPF != nil && c.OSPF.SR.on() || c.ISIS != nil && c.ISIS.SR.on() || len(c.srOSPF6()) > 0)
+	return c.srMPLS() != nil && (c.OSPF != nil && c.OSPF.SR.on() || c.ISIS != nil && c.ISIS.SR.on() || len(c.srOSPF6()) > 0 || c.bgpSR())
 }
 
 // srOSPF6 are the OSPFv3 instances of the default table that run segment routing.

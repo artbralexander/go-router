@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -27,14 +28,14 @@ func (s *cfgSession) negateBGPShared(canon []string, list *[]*cfgLine) {
 	case s.mode() == modeBGPVRF && len(s.stack) >= 2:
 		switch {
 		case canon[0] == "redistribute":
-		case canon[0] != "neighbor" || len(canon) < 3 ||
-			slices.Contains([]string{"remote-as", "interface", "activate", "route-map", "prefix-list", "filter-list"}, canon[2]):
+		case canon[0] != "neighbor" || len(canon) < 3 || vrfFamilySetting(canon) || canon[2] == "interface" ||
+			canon[2] == "remote-as" && !s.vrfGroupAS(canon[1]):
 			return // of this address family only
 		}
-		_, vrf, _ := strings.Cut(s.stack[len(s.stack)-1].text, " vrf ")
-		for _, l := range s.stack[len(s.stack)-2].children {
-			if _, v, ok := strings.Cut(l.text, " vrf "); ok && v == vrf && strings.HasPrefix(l.text, "address-family ") && &l.children != list {
+		for _, l := range s.vrfBGPBlocks() { // bgp_vrfgroup.go
+			if &l.children != list {
 				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool { return tokensHavePrefix(c.text, canon) })
+				s.negateInterfaceNeighbor(canon, &l.children)
 			}
 		}
 	}
@@ -149,7 +150,7 @@ func (s *cfgSession) negateBundle(canon []string, list *[]*cfgLine) int {
 // negatePeerGroup completes "no neighbor NAME peer-group": any other line of the group, and
 // any line that uses it, would define the group again.
 func (s *cfgSession) negatePeerGroup(canon []string) {
-	if len(canon) != 3 || canon[0] != "neighbor" || canon[2] != "peer-group" || s.mode() != modeBGP || len(s.stack) == 0 {
+	if len(canon) != 3 || canon[0] != "neighbor" || canon[2] != "peer-group" || s.mode() != modeBGP && s.mode() != modeBGPVRF || len(s.stack) == 0 {
 		return
 	}
 	var drop func(l *cfgLine)
@@ -169,8 +170,18 @@ func (s *cfgSession) negatePeerGroup(canon []string) {
 				len(f) >= 4 && f[len(f)-2] == "peer-group" && f[len(f)-1] == canon[1] && (f[0] == "neighbor" || f[0] == "bgp")
 		})
 		for _, c := range l.children {
-			drop(c)
+			if !strings.Contains(c.text, " vrf ") { // a VRF's group of that name is another one
+				drop(c)
+			}
 		}
+	}
+	if s.mode() == modeBGPVRF {
+		if _, err := netip.ParseAddr(canon[1]); err != nil && !s.vrfInterfaceNeighbor(canon[1]) {
+			for _, l := range s.vrfBGPBlocks() { // one group for both address families
+				drop(l)
+			}
+		}
+		return
 	}
 	drop(s.stack[len(s.stack)-1])
 }

@@ -40,6 +40,9 @@ LDP is described in [mpls.md](mpls.md), VRFs and VPN routes in [vrf-vpn.md](vrf-
   transport labels toward it are pushed too (LDP, or a labeled unicast route). Advertising
   the received label instead, as before, handed the neighbor a label only the previous hop
   knows, and the traffic was dropped.
+- **Labels from an index.** With `segment-routing mpls` in the address family, a labeled unicast
+  route that carries a label index gets the label of the segment routing global block instead of
+  a dynamic one: [BGP prefix SIDs](segment-routing.md#bgp-prefix-sids).
 - **Labels kept.** iBGP without `next-hop-self` and eBGP with `neighbor X next-hop-unchanged`
   (option C between route reflectors) pass the received label and next hop on unchanged.
   A route a VRF exports carries the VRF's label. A route this router originates in labeled

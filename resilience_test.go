@@ -228,6 +228,10 @@ func wireParsers() map[string]func([]byte) {
 				s.transpose()
 			}
 			a.stripSRv6()
+			luPrefixSID(b) // bgp_prefixsid.go
+			a.labelIndex()
+			a.originSRGB()
+			a.setLabelIndex(1)
 			srv6RouteSID(&bgpPath{Attrs: &pathAttrs{PrefixSID: b}, extra: mplsLabelField(5, true)}, false)
 		},
 		"isis srv6": func(b []byte) { // srv6_isis.go

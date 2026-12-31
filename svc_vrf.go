@@ -233,7 +233,9 @@ func (c *cliCtx) vrfNames() []string {
 }
 
 // sessionNotes are the warnings about a configuration being edited.
-func sessionNotes(tree []*cfgLine) []string { return append(svcVRFNotes(tree), sshUserNotes(tree)...) }
+func sessionNotes(tree []*cfgLine) []string {
+	return slices.Concat(svcVRFNotes(tree), sshUserNotes(tree), vrfGroupNotes(tree))
+}
 
 // sessionNote tells the operator at once when lines bind services to VRFs that are not
 // configured, or define SSH users that cannot be kept. before holds the notes already given.

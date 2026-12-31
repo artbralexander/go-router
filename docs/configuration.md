@@ -53,6 +53,8 @@ In `configure terminal`:
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
     address families too. A peer group keeps its other lines.
+  - `no neighbor GROUP peer-group` removes every line about the group and the memberships, in a
+    VRF from the VRF's IPv4 and IPv6 address families.
 
   Some lines are implied by others and stay: `switchport mode access` while
   `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
@@ -1668,6 +1670,10 @@ router bgp 65001
  !
  address-family ipv4 vrf NAME | ipv6 vrf NAME
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
+  neighbor GROUP peer-group             ! peer groups of the VRF (routing.md, Peer groups in a VRF)
+  neighbor 10.200.1.3 peer-group GROUP
+  bgp listen range PREFIX peer-group GROUP
+  bgp listen limit N                    ! dynamic neighbors per range of this address family
   network ...
   redistribute connected|static [route-map NAME]
   advertise l2vpn evpn                  ! exchange type 5 routes with MPLS labels (evpn-mpls.md)
@@ -1817,6 +1823,9 @@ The families a session carries follow IOS:
 - A neighbor active in no family stays `Idle` (`show ip bgp neighbors` says "not active
   in any address family") and refuses connections: an OPEN without multiprotocol
   capabilities would mean IPv4 unicast to the peer.
+
+In a VRF, a neighbor is active in the address families it is configured in, and a member
+follows its group there: see [routing.md](routing.md#peer-groups-in-a-vrf).
 
 Each family has three states per neighbor or peer group: activated (`neighbor X
 activate`), deactivated (`no neighbor X activate`) or not configured. A member of a peer
@@ -2016,6 +2025,7 @@ route-map NAME permit|deny SEQ
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity none
  set extcommunity bandwidth MBPS|cumulative|num-multipaths [transitive]
  set extcommunity color N                        ! for a segment routing policy
+ set label-index N                               ! BGP prefix SID, 0 to 1048560
  set aigp-metric N|igp-metric
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
@@ -2196,6 +2206,35 @@ In JSON: `segment_routing.mpls`, and `segment_routing` under `isis`, `ospf` and 
 (there also `extended_lsa_only`).
 [segment-routing.md](segment-routing.md) explains the commands, their defaults and how
 segment routing works next to LDP.
+
+#### BGP prefix SIDs
+
+```
+route-map LOOPBACK permit 10
+ set label-index 101                    ! 0 to 1048560: the SID's index in the global block
+!
+router bgp 65001
+ address-family ipv4 unicast            ! or ipv6 unicast
+  segment-routing mpls                  ! off by default; needs the global segment-routing mpls
+  network 203.0.113.1 mask 255.255.255.255 route-map LOOPBACK
+  neighbor 192.0.2.2 send-label
+  neighbor 192.0.2.2 prefix-sid         ! accept from and send to this eBGP neighbor
+  neighbor 203.0.113.9 prefix-sid disable   ! an iBGP neighbor outside of the domain
+ exit-address-family
+```
+
+- `segment-routing mpls` in BGP's IPv4 or IPv6 unicast family: labeled unicast routes with a label
+  index get their label from the global block, and this router's own routes are sent with the
+  index of `connected-prefix-sid-map` or `set label-index`. JSON: `"segment_routing_mpls": true`
+  under `bgp.af_options.ipv4` or `.ipv6`.
+- `neighbor X prefix-sid [disable]` also works for a peer group. The
+  default is on for iBGP and confederation neighbors and off for eBGP. JSON: `"prefix_sid": "enable"`
+  or `"disable"` under the neighbor's `af_options`. This command is bgprouter's own.
+- `set label-index N` (JSON `"label_index"` in a route-map's `set`) has the syntax of IOS XR and FRR.
+  It works for `network`, `redistribute` and a neighbor's route-maps.
+
+Changes apply without resetting a session. How labels are chosen, conflicts and the reasons for
+the defaults: [segment-routing.md](segment-routing.md#bgp-prefix-sids).
 
 #### Segment routing policies
 
@@ -4213,11 +4252,13 @@ without `neighbor X`; a command of the wrong kind is refused. `exit-peer-session
 A neighbor takes the settings it does not set itself from the template it names, then from
 what that template inherits. A session template inherits one other (`inherit peer-session
 NAME`); a policy template inherits several (`inherit peer-policy NAME SEQ`), and a higher
-sequence number wins over a lower one. At most 7 levels, and no loops. `neighbor X inherit
+sequence number wins over a lower one. At most 7 levels, and no loops. Neighbors in a VRF
+inherit the same templates, in `address-family ipv4|ipv6 vrf NAME`. `neighbor X inherit
 peer-policy` can also be given inside `address-family ipv4|ipv6 unicast`. A neighbor uses
 either a peer group or templates, not both, and a peer group cannot inherit templates (both
 as on IOS). A template must exist before a neighbor inherits it, and cannot be removed while
-a neighbor or another template uses it.
+a neighbor or another template uses it. In a VRF, a neighbor that names a template it cannot use
+runs without it, with a warning in the log.
 
 Changes are live and re-evaluated per neighbor: a policy template change re-applies the
 neighbor's policy (route refresh or soft reconfiguration, as when the neighbor's own

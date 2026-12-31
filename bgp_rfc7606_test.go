@@ -98,6 +98,13 @@ func TestBGPMalformedAttributeHandling(t *testing.T) {
 			discard: []uint8{attrAIGP}, check: func(a *pathAttrs) bool { return !a.HasAIGP }},
 		{name: "aigp marked transitive", attrs: goodAttrs7606(rawAttr7606{optTrans, attrAIGP, []byte{1, 0, 11, 0, 0, 0, 0, 0, 0, 1, 0}}),
 			discard: []uint8{attrAIGP}, check: func(a *pathAttrs) bool { return !a.HasAIGP }},
+		// a label index is for labeled unicast (TestBGPPrefixSIDErrors); elsewhere it is not looked at
+		{name: "prefix SID with a label index of an odd length on an unlabelled route", attrs: goodAttrs7606(rawAttr7606{optTrans, attrPrefixSID, []byte{1, 0, 1, 0}}),
+			check: func(a *pathAttrs) bool { return len(a.PrefixSID) == 4 }},
+		{name: "prefix SID TLV overrun", attrs: goodAttrs7606(rawAttr7606{optTrans, attrPrefixSID, []byte{1, 0, 7, 0}}),
+			discard: []uint8{attrPrefixSID}, check: func(a *pathAttrs) bool { return len(a.PrefixSID) == 0 }},
+		{name: "prefix SID not marked transitive", attrs: goodAttrs7606(rawAttr7606{opt, attrPrefixSID, encodeLabelIndex(1)}),
+			discard: []uint8{attrPrefixSID}, check: func(a *pathAttrs) bool { return len(a.PrefixSID) == 0 }},
 		{name: "d-path with unicast routes", attrs: goodAttrs7606(rawAttr7606{optTrans, attrDPath, []byte{1, 0, 0, 0, 1, 0, 1, 70}}), withdraw: true},
 		{name: "d-path overrun", attrs: goodAttrs7606(rawAttr7606{optTrans, attrDPath, []byte{2, 0, 0, 0, 1, 0, 1, 70}}), withdraw: true},
 		{name: "duplicate attribute: the first one counts", attrs: goodAttrs7606(
