@@ -551,7 +551,7 @@ func TestQoSIngressRuntime(t *testing.T) {
 	if err := r.startQoS(qosCfg(t, strings.Replace(text, "20000000", "25000000", 1))); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.log) != 0 || len(f.batches) != 1 || !strings.Contains(strings.Join(f.batches[0], "\n"), "class change dev ifb-eth0") {
+	if len(f.log) != 0 || len(f.batches) != 1 || !strings.Contains(strings.Join(f.batches[0], "\n"), "class replace dev ifb-eth0") {
 		t.Errorf("another rate: %v %v", f.log, f.batches)
 	}
 	// without the child policy: the packets pass by the queues while those are made again
