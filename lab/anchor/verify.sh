@@ -286,6 +286,7 @@ fi
 
 # ---- the relay -----------------------------------------------------------------------
 relayports=(-p 52000-52063:52000-52063/udp)
+A=14 B=15 relayaddr=172.29.240.1 # the two sites, and where their relay is
 natsite() { # NUMBER: a site behind a NAT that is its own router, and the NAT, 172.29.240.4N
   local n=$1 v=$tag-s$1 wg sign
   docker volume create "$v" >/dev/null
@@ -303,7 +304,7 @@ wireguard mesh
  source-interface eth0
  endpoint advertise ipv4 nat
  direct-peering
- anchor 172.29.240.1 port 51820 key $relaykey
+ anchor $relayaddr port 51820 key $relaykey
  trust root-key $rootkey
 vrf definition red
  rd 10.255.9.$n:100
@@ -329,15 +330,15 @@ X
   ns "s$n" ip route add default via "192.168.$n.1"
 }
 between() { # drop|pass: UDP straight between the two NATs
-  ns nat14 nft delete table ip cut 2>/dev/null
-  [ "$1" = pass ] || ns nat14 nft 'table ip cut { chain p { type filter hook prerouting priority -300; ip saddr 172.29.240.45 drop; ip daddr 172.29.240.45 drop; }; }'
+  ns nat$A nft delete table ip cut 2>/dev/null
+  [ "$1" = pass ] || ns nat$A nft "table ip cut { chain p { type filter hook prerouting priority -300; ip saddr 172.29.240.$((B + 30)) drop; ip daddr 172.29.240.$((B + 30)) drop; }; }"
 }
 tunnels() { # Relayed|Hole punched: wg-ctl and wg-red of both sites
   local s o n=0
-  for s in s14 s15; do o=$(cli $s "show wireguard mesh paths"); printf '%s\n' "$o"; n=$((n + $(grep -cE "^ *$1" <<<"$o"))); done
+  for s in s$A s$B; do o=$(cli $s "show wireguard mesh paths"); printf '%s\n' "$o"; n=$((n + $(grep -cE "^ *$1" <<<"$o"))); done
   [ $n = 4 ]
 }
-png2() { docker exec "$tag-s14" ping -c 3 -W 2 -I red -I 10.44.14.1 10.44.15.1 2>&1 && docker exec "$tag-s15" ping -c 3 -W 2 -I red -I 10.44.15.1 10.44.14.1 2>&1; }
+png2() { docker exec "$tag-s$A" ping -c 3 -W 2 -I red -I 10.44.$A.1 10.44.$B.1 2>&1 && docker exec "$tag-s$B" ping -c 3 -W 2 -I red -I 10.44.$B.1 10.44.$A.1 2>&1; }
 proxies() { # Docker's proxies of the ports 52000-52063: how many, and their own memory in KB
   hostns sh -c 'n=0 m=0; for d in /proc/[0-9]*; do
     case "$(tr "\0" " " 2>/dev/null < $d/cmdline)" in *docker-proxy*"-host-port 520"[0-6]*) ;; *) continue ;; esac
@@ -473,6 +474,20 @@ if section hostnet "the image with the server's network (--network host)"; then
   wait_for 30 "with NET_BIND_SERVICE it is healthy" has '^healthy$' health hn
   snap bare "$LAB_OUT/h-while"
   check "beside its own objects nothing has changed there" others "$LAB_OUT/h-before" "$LAB_OUT/h-while"
+  # as a relay: docs/wg-anchor.md recommends this network for it
+  A=16 B=17 relayaddr=172.29.240.32 relaykey=$key
+  check "\"relay\", in the running anchor" has 'relay' cli hn "configure terminal" "wireguard mesh" relay end "write memory" "show startup-config"
+  wait_for 10 "its ports are open on the server" has ':52063 ' udp_ports bare
+  natsite $A || infra "site $A"
+  natsite $B || infra "site $B"
+  between drop
+  wait_for 90 "two sites behind NAT are relayed" tunnels 'Relayed by anchor 10\.255\.9\.5'
+  wait_for 40 "their customer networks reach each other" png2
+  check "the relay sees where they are" has 'port 51901 \(172\.29\.240\.46:[0-9]+\)' cli hn "show wireguard mesh relay"
+  between pass
+  wait_for 200 "and then direct" tunnels 'Hole punched'
+  check "traffic" png2
+  for x in s$A s$B nat$A nat$B; do drop $x; done
   docker stop -t 20 "$tag-hn" >/dev/null; drop hn
   snap bare "$LAB_OUT/h-after"
   check "stopped, the server is as before" diff "$LAB_OUT/h-before" "$LAB_OUT/h-after"
