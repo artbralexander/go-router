@@ -137,6 +137,10 @@ Use the same timers on every router of the network.
 has left, and what each interface advertised ([rip_live.go](../rip_live.go)). Timers go on, and what is
 no longer advertised afterwards is still withdrawn.
 
+After a crash the next process removes the RIP and RIPng routes that the dead one has left in the kernel
+and learns its routes again: nobody would withdraw those whose network has gone meanwhile. That
+includes routes of another program with the same kernel protocol number (189 and 190) in the table.
+
 ## Dataplanes
 
 RIP runs over the kernel's interfaces on both dataplanes: on VPP its packets reach the

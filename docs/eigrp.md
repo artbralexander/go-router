@@ -141,6 +141,12 @@ queries, and what each neighbor was told ([eigrp_live.go](../eigrp_live.go)). Th
 AS, the router ID, the metric weights or the stub setting are no longer the same, the instance
 starts anew. This is not nonstop forwarding as IOS has it, where the neighbors take part.
 
+### After a crash
+
+After a crash the next process removes the EIGRP routes that the dead one has left in the kernel
+and learns its routes again: nobody would withdraw those whose network has gone meanwhile. That
+includes routes of another program with the same kernel protocol number (192) in the table.
+
 ### Stuck in active
 
 A neighbor that does not reply within half the active time is asked whether it still works on

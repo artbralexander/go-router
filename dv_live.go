@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,49 @@ func takeLiveState(key string) *liveState {
 		time.AfterFunc(2*liveSettleMax, func() { l.done(nil) }) // whatever becomes of the instance
 	}
 	return l
+}
+
+// dvLiveState is takeLiveState for an instance of proto in a table. Without routes that the
+// state looks after, whatever the kernel still has is from a process that crashed.
+func dvLiveState(c *Config, proto, vrf string) *liveState {
+	return dvLiveStateIn(c, proto, vrf, igpKernelRoutes, igpKernelDeleter)
+}
+
+func dvLiveStateIn(c *Config, proto, vrf string, kernel func(table uint32) func(proto string) ([]grKey, error), del func(proto string) func(grKey) error) *liveState {
+	name, table := proto, uint32(rtTableMain)
+	if vrf != "" {
+		name, table = proto+" vrf "+vrf, c.vrfTable(vrf)
+	}
+	l := takeLiveState(name)
+	if (l == nil || l.sweep == nil) && (c.InstallRoutes == nil || *c.InstallRoutes) {
+		igpDropLeftovers(proto, table, kernel(table), del(proto))
+	}
+	return l
+}
+
+// igpDropLeftovers deletes the kernel routes that a process which crashed has left in a table.
+// Nobody would ever withdraw those whose destination has gone meanwhile, and the others may lead
+// back to a neighbor that has found another way since: the new process does not know them, so it
+// could not tell its neighbors either.
+func igpDropLeftovers(proto string, table uint32, kernel func(string) ([]grKey, error), del func(grKey) error) {
+	ks, err := kernel(proto)
+	if err != nil {
+		if runtime.GOOS == "linux" {
+			slog.Warn("routes of an earlier process not looked for", "proto", proto, "table", table, "err", err)
+		}
+		return
+	}
+	gone, failed := 0, 0
+	for _, k := range ks {
+		if del(k) != nil {
+			failed++
+		} else {
+			gone++
+		}
+	}
+	if gone+failed > 0 {
+		slog.Info("removed the routes of an earlier process", "proto", proto, "table", table, "routes", gone, "failed", failed)
+	}
 }
 
 // dropLiveStates ends what no instance has taken, once all have started: the protocol is no

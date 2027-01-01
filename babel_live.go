@@ -392,7 +392,7 @@ func (r *Babel) liveTick(now time.Time) {
 		}
 	}
 	// Started anew it does not know what it has claimed to be: the old routes could be part of
-	// a loop, as after a crash (babelDropLeftovers).
+	// a loop, as after a crash (igpDropLeftovers).
 	if r.live.fresh || r.live.over(now, waiting) {
 		r.live.done(r.mrib)
 		r.live = nil

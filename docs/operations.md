@@ -127,7 +127,12 @@ Limits:
   is worse than a restarted one. The daemon restart covers them.
 - After a crash, routes the dead process installed stay in the kernel and keep
   forwarding. The new process replaces the ones it learns again; a route that
-  disappeared in between remains until the next reboot.
+  disappeared in between remains until the next reboot. Not so with RIP, EIGRP and Babel:
+  when they start, they remove what the dead process left (`removed the routes of an earlier
+  process` in the log), and have their routes back when the neighbors have answered, usually
+  after some seconds. That includes routes of any other program with the same kernel protocol number (42,
+  189, 190, 192) in the same table, unless `no fib-install` keeps this router from
+  installing routes at all.
 - A restart after a crash loses changes not saved with `write memory`.
 - An upgrade on trial is rejected while any component is `retrying` or `failed`.
 
@@ -655,9 +660,9 @@ bash lab/firewall/vm.sh                                            # in your pri
 is built) runs go-router between two FRR routers with ripd and ripngd: `core` in the default
 table with MD5 authentication and BFD, `ce` in VRF `red` with a plain text password. It
 checks routes, metrics and tags in both directions, separation of the tables, traffic,
-withdrawals, filters and summaries changed on the running router, key changes, version 1
-and removal. `KEEP=1` leaves the lab up. RIP's own troubleshooting table is in
-[rip.md](rip.md#troubleshooting).
+withdrawals, filters and summaries changed on the running router, key changes, a killed
+daemon whose old routes must go, version 1 and removal. `KEEP=1` leaves the lab up. RIP's own
+troubleshooting table is in [rip.md](rip.md#troubleshooting).
 
 ## EIGRP lab
 
@@ -666,8 +671,8 @@ image is built) runs go-router between an FRR router with eigrpd (`eth0`, IPv4, 
 metrics) and a second bgprouter (`eth1`: classic with MD5, IPv6 and named mode with
 HMAC-SHA-256 in VRF `red`), because eigrpd lacks most of the protocol; see
 [eigrp.md](eigrp.md#interoperability). It checks routes in both directions, traffic, queries
-after a loss, summaries, variance, stub, authentication and removal. `KEEP=1` leaves the lab
-up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
+after a loss, summaries, variance, stub, authentication, a killed daemon and removal.
+`KEEP=1` leaves the lab up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
 
 `bash lab/eigrpfreertr/verify.sh` (about 3 minutes, and a few more for the first build) puts
 freeRtr, built from a pinned commit of its source, between a bgprouter in classic mode and one
@@ -3044,6 +3049,7 @@ Things to know:
 | Symptom | Check | Action |
 |---|---|---|
 | Neighbors dropped the router during a planned restart | Did the old process log `grace LSAs sent`? On FRR: `show ip ospf graceful-restart helper detail`, and `debug ospf graceful-restart` | Configure helper mode on the neighbor (FRR: `graceful-restart helper enable`). A FRR helper with `strict-lsa-checking` (its default) gives up when the topology changes during the restart. |
+| A helper logs `bfd down, dropping neighbor` during a planned restart | Did `helper mode ended` come with it, and why? | `neighbor down`: the neighbor says that its BFD does not depend on its control plane (C bit), so the loss means that it does not forward. Any other reason: it had not begun again by then. |
 | `graceful restart: done reason="grace period expired"` | Which neighbor did not reach Full in `show ip ospf neighbor` | The neighbor was slow or down; raise `nsf ietf restart-interval`, or check its log. |
 | The restart was not graceful although `nsf ietf` is configured | `ls /run/bgprouter/` for `api.sock.full-stop`; the start time against the grace period | `rc-service bgprouter stop` is a full stop; a start after the grace period is a normal start. |
 | An old OSPF route stays in the kernel after a restart | `ip route show proto ospf`; `stale_routes_not_deleted` in `/api/ospf` | The sweep deletes only routes with protocol `ospf` in the main table; run with `-debug` to see why the kernel refused one. |

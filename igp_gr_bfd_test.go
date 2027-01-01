@@ -138,9 +138,8 @@ func helpedOSPF(t *testing.T, help bool) helped {
 	h.expire = locked(func() { n.last, n.helperUntil = time.Now(), time.Now().Add(-time.Second); o.timers() })
 	h.flush = locked(func() {
 		n.last = time.Now()
-		g := &ospfLSA{lsaKey: lsaKey{Type: lsaOpaqueLink, ID: graceOpaqueID, Adv: n.rid}, at: time.Now()}
+		g := &ospfLSA{lsaKey: lsaKey{Type: lsaOpaqueLink, ID: graceOpaqueID, Adv: n.rid}, at: time.Now(), baseAge: maxAge}
 		g.raw = append(make([]byte, 20), graceBody(time.Minute, 1, n.addr)...)
-		g.raw[0], g.raw[1] = maxAge>>8, maxAge&0xff
 		o.graceReceived(n, g)
 	})
 	h.again = locked(func() {
@@ -176,9 +175,8 @@ func helpedOSPF6(t *testing.T, help bool) helped {
 	h.expire = locked(func() { n.last, n.helperUntil = time.Now(), time.Now().Add(-time.Second); o.timers() })
 	h.flush = locked(func() {
 		n.last = time.Now()
-		g := &lsa6{lsa6Key: lsa6Key{Type: lsa6Grace, Adv: n.rid}, at: time.Now()}
+		g := &lsa6{lsa6Key: lsa6Key{Type: lsa6Grace, Adv: n.rid}, at: time.Now(), baseAge: ospf6MaxLSAAge}
 		g.raw = append(make([]byte, 20), graceBody(time.Minute, 1, netip.Addr{})...)
-		g.raw[0], g.raw[1] = ospf6MaxLSAAge>>8, ospf6MaxLSAAge&0xff
 		o.graceReceived6(n, g)
 	})
 	h.again = locked(func() {

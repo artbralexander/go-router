@@ -3935,7 +3935,8 @@ A crash, `rc-service bgprouter stop` and a start after the time has passed are n
 [for OSPF](#ospf-graceful-restart).
 
 **The neighbors must be helpers.** bgprouter is one by default (`nsf ietf helper disable` turns it
-off); IOS calls it "NSF-aware" and needs no configuration. FRR's isisd does not support it: it drops the
+off); IOS calls it "NSF-aware" and needs no configuration. BFD sessions that end with the restart
+are treated [as in OSPF](#ospf-graceful-restart). FRR's isisd does not support it: it drops the
 adjacency as soon as the new process says hello, and traffic through it is interrupted.
 
 The SA bit is not sent: a router that starts without a restart can attract traffic before it
@@ -4161,12 +4162,21 @@ Helper mode ends when the Grace-LSA is flushed or its period runs out, and, with
 be flooded to the restarting neighbor changes. `helper planned-only` helps only restarts whose
 grace LSA says software restart or upgrade, `helper supported-grace-time S` only those that
 ask for at most S seconds, and `helper enable A.B.C.D` (FRR) helps one router while
-`helper disable` turns helping off for the others. `show ip ospf neighbor` JSON carries
+`helper disable` turns helping off for the others. It also ends with the adjacency, whatever
+ended that (the interface, `clear ip ospf neighbor`). `show ip ospf neighbor` JSON carries
 `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR `capability opaque` and
 `graceful-restart prepare ip ospf`) and `lab/gr/igp.sh` (both directions, with ping loss).
 
 OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
 neighbor keeps the adjacency and routes for the grace period.
+
+**With BFD** on the interface the session usually ends with the process that restarts. The helper
+then keeps the adjacency all the same (RFC 5882 section 4.3), does not start fast reroute, and
+drops the neighbor only if it has not begun again when helper mode ends. A neighbor that sets the
+C bit in its BFD packets runs BFD apart from its control plane, in hardware for example: when such
+a session goes down, the neighbor does not forward any more, and the helper drops it at once. This
+router looks only at the neighbor's bit; its own BFD runs in the daemon and never sets it. A crash
+is not announced, so there BFD ends the adjacency as always.
 
 IS-IS has its own graceful restart, `nsf ietf` under `router isis`: see
 [IS-IS graceful restart](#is-is-graceful-restart).

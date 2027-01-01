@@ -576,7 +576,8 @@ func (r *Router) eigrpUnits(vrf string) []*unit {
 	if vrf != "" {
 		h = &r.vrfIGPOf(vrf).dv
 	}
-	mk := func(name string, field **EIGRP, v6 bool) *unit {
+	mk := func(proto string, field **EIGRP, v6 bool) *unit {
+		name := proto
 		if vrf != "" {
 			name += " vrf " + vrf
 		}
@@ -590,7 +591,7 @@ func (r *Router) eigrpUnits(vrf string) []*unit {
 					}
 				}
 				p := newEIGRP(vrf, eigrpRunOf(c, vrf, v6), rib)
-				p.live = takeLiveState(name) // dv_live.go
+				p.live = dvLiveState(c, proto, vrf) // dv_live.go
 				return p, nil
 			},
 			func(p *EIGRP, b *BFD) { p.mu.Lock(); p.bfd = b; p.mu.Unlock() },

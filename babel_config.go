@@ -376,23 +376,6 @@ func babelScan(vrf string, names []string) []babelLink {
 // ---- units
 
 // babelUnit is the instance of a table.
-// babelLeftover tells whether a route of a RTM_NEWROUTE dump is a Babel route in table, and
-// gives the message that deletes it. A process that crashed leaves its routes in the kernel:
-// nobody would ever withdraw those whose destination has gone meanwhile, and the others would
-// be used while the new process still listens (startQuiet).
-func babelLeftover(d []byte, table uint32) ([]byte, bool) {
-	if len(d) < 12 || d[5] != routeProto("babel") {
-		return nil, false
-	}
-	c := slices.Clone(d)
-	c[5] = rtprotBGPNum // the rest of the checks are BGP's (bgp_grrestart.go)
-	k, ok := parseGRRoute(c, []uint32{table})
-	if !ok {
-		return nil, false
-	}
-	return igpDeleteMsg("babel", k), true
-}
-
 func (r *Router) babelUnit(vrf string) *unit {
 	name, field := "babel", &r.babel
 	if vrf != "" {
@@ -409,14 +392,8 @@ func (r *Router) babelUnit(vrf string) *unit {
 					return nil, err
 				}
 			}
-			table := uint32(rtTableMain)
-			if vrf != "" {
-				table = c.vrfTable(vrf)
-			}
 			p := newBabel(vrf, conf(c), rib)
-			if p.live = takeLiveState(name); p.live == nil || p.live.sweep == nil { // dv_live.go
-				babelDropLeftovers(table)
-			}
+			p.live = dvLiveState(c, "babel", vrf) // dv_live.go
 			return p, nil
 		},
 		func(p *Babel, b *BFD) { p.mu.Lock(); p.bfd = b; p.mu.Unlock() },
