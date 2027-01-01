@@ -133,6 +133,10 @@ shows one more for RIP. On the wire all agree, and 16 is unreachable.
 
 Use the same timers on every router of the network.
 
+[`reload live`](live-upgrade.md#routing-protocols-other-than-bgp) hands over every route with the time it
+has left, and what each interface advertised ([rip_live.go](../rip_live.go)). Timers go on, and what is
+no longer advertised afterwards is still withdrawn.
+
 ## Dataplanes
 
 RIP runs over the kernel's interfaces on both dataplanes: on VPP its packets reach the

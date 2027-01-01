@@ -250,6 +250,10 @@ func TestLiveLosses(t *testing.T) {
 		{"ds-lite", "interface Tunnel1\n tunnel source eth0\n tunnel destination 2001:db8::1\n tunnel mode ds-lite\n", "DS-Lite"},
 		{"pppoe with lists", pppAAAText, "PPPoE server with AAA"},
 		{"pppoe without", "ip local pool S 10.8.0.10 10.8.0.12\npppoe server eth1 10.8.0.1 pool S\n", ""},
+		{"distance vector protocols", "interface eth0\n ip address 192.0.2.1 255.255.255.0\n babel enable\nrouter rip\n network 192.0.2.0\n" +
+			"router eigrp 1\n network 192.0.2.0\nrouter babel\n redistribute connected\n", ""},
+		{"protocols in a vrf", "vrf definition red\ninterface eth0\n vrf forwarding red\n ip address 192.0.2.1 255.255.255.0\n ip ospf 2 area 0\n" +
+			"router ospf 2 vrf red\nrouter rip\n address-family ipv4 vrf red\n  network 192.0.2.0\n", ""},
 	} {
 		c := pppAAAParse(t, x.conf)
 		r := &Router{cfg: c}

@@ -80,6 +80,7 @@ type ripNode struct {
 	name string
 	rib  *MainRIB
 	ifs  []dvIface
+	late int // so many sockets are still to come: the kernel has not answered
 }
 
 type ripLink struct {
@@ -105,16 +106,28 @@ func newRIPNet(t *testing.T, seed int64) *ripNet {
 }
 
 func (w *ripNet) node(run *ripRun) *ripNode {
-	n := &ripNode{name: fmt.Sprint("r", len(w.nodes)), rib: newMainRIB(nil)}
+	n := &ripNode{name: fmt.Sprint("r", len(w.nodes))}
 	if run.Ifaces == nil {
 		run.Ifaces = map[string]ripIfRun{}
 	}
+	w.process(n, run)
+	w.nodes = append(w.nodes, n)
+	return n
+}
+
+// process makes a router's process, its first or the next one.
+func (w *ripNet) process(n *ripNode, run *ripRun) {
+	n.rib = newMainRIB(nil)
 	n.RIP = newRIP("", run, n.rib)
 	n.RIP.sync, n.RIP.log = true, slog.New(slog.NewTextHandler(io.Discard, nil))
 	n.RIP.now = func() time.Time { return w.now }
 	n.RIP.rng = func(m int64) int64 { return w.rng.Int63n(m) }
 	n.RIP.scan = func() []dvIface { return slices.Clone(n.ifs) }
 	n.RIP.open = func(d *dvIface, _ bool) (ripConn, error) {
+		if n.late > 0 {
+			n.late--
+			return nil, errNotYet
+		}
 		for _, l := range w.links {
 			for _, e := range l.ends {
 				if e.n == n && n.ifs[e.ix].Name == d.Name {
@@ -124,8 +137,6 @@ func (w *ripNet) node(run *ripRun) *ripNode {
 		}
 		return nil, fmt.Errorf("no link")
 	}
-	w.nodes = append(w.nodes, n)
-	return n
 }
 
 func (n *ripNode) addIf(name string, addr string) int {
@@ -330,6 +341,11 @@ func TestRIPHolddown(t *testing.T) {
 // lost on the way, every router has exactly the routes of a shortest path calculation.
 func TestRIPRandomNetworks(t *testing.T) {
 	t.Parallel()
+	ripRandomNetworks(t, nil)
+}
+
+// ripRandomNetworks changes links at random moments, and calls more, if any, after each.
+func ripRandomNetworks(t *testing.T, more func(w *ripNet)) {
 	for seed := int64(1); seed <= int64(envInt("LAB_ITER", 40)); seed++ {
 		w := newRIPNet(t, seed)
 		ng := seed%2 == 0
@@ -373,6 +389,9 @@ func TestRIPRandomNetworks(t *testing.T) {
 		for k := 0; k < 6; k++ {
 			l := w.links[w.rng.Intn(len(w.links))]
 			l.set(!l.up)
+			if more != nil {
+				more(w)
+			}
 			w.run(time.Duration(1+w.rng.Intn(60)) * time.Second)
 		}
 		w.loss = 0

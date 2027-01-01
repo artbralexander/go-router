@@ -189,6 +189,12 @@ func (r *Router) statesHandOver() map[string]json.RawMessage {
 		out[liveUnit(proto, vrf)] = b
 	}
 	each := func(vrf string, d dvIGP, babel *Babel) {
+		if d.rip != nil {
+			put("rip", vrf, d.rip.handOver)
+		}
+		if d.ripng != nil {
+			put("ripng", vrf, d.ripng.handOver)
+		}
 		if d.eigrp != nil {
 			put("eigrp", vrf, d.eigrp.handOver)
 		}

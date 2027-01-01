@@ -61,14 +61,15 @@ CLI and web sessions end and can log in again at once.
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
 | BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
 | BFD sessions | handed over; the neighbors are [asked for patience](#bfd) first |
-| OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
+| OSPF, OSPFv3 and IS-IS, also in VRFs and with sham links | restart gracefully, with or without `nsf ietf` here; needs a neighbor that [helps](#routing-protocols-other-than-bgp) |
+| EIGRP, Babel, RIP and RIPng, also in VRFs | go on where they were; the neighbors [notice nothing](#routing-protocols-other-than-bgp) |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
-- IGPs in VRFs, RIP, EIGRP, Babel, LDP and RSVP-TE.
+- LDP and RSVP-TE.
 - IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
 - L2TP version 2 sessions, and all sessions of a PPPoE server with
   [AAA method lists](aaa.md#ppp-users): the users dial again.
@@ -118,6 +119,37 @@ BFD off, before `reload live`.
 OSPF exchanges its databases again after the upgrade. A neighbor that ends its BFD session for
 that and begins a new one, as bgprouter did before 0.4.0, makes the adjacency go down for some
 seconds. Upgrade such neighbors first, or take BFD off the OSPF interface.
+
+### Routing protocols other than BGP
+
+**OSPF, OSPFv3 and IS-IS** ask their neighbors to keep the routes while they start, as in a
+[graceful restart](routing.md#igp-graceful-restart). `reload live` always does this; `nsf ietf` is only
+needed for other restarts, and VRFs do not have it. The neighbor must help: bgprouter does by
+default, FRR needs `graceful-restart helper enable` under `router ospf` and `router ospf6`, and
+`capability opaque` under `router ospf`: without that it never sees the request and drops its
+routes for a moment. FRR also stops helping when a network changes meanwhile, unless it has `no
+graceful-restart helper strict-lsa-checking` (`router ospf`) and `graceful-restart helper
+lsa-check-disable` (`router ospf6`). FRR's IS-IS cannot help, so its routes through this router are
+lost for some seconds.
+
+**EIGRP, Babel, RIP and RIPng** have no such request. The old process hands over what it knows:
+neighbors, sequence numbers, learned routes with the time they have left, and what it told whom. The new
+one continues there, and the neighbors see one hello or update that comes a little late. Nothing
+needs to be configured. What to know:
+
+- The hold time of a neighbor must be longer than the router needs to start, one to two seconds on
+  most machines. All defaults are. With BFD see [above](#bfd).
+- A route that disappears meanwhile, or that a neighbor did not confirm, leaves the kernel after the
+  same time as without the upgrade.
+- The log says `live upgrade: routes confirmed` for each instance, 5 seconds to a minute after the start.
+- `live upgrade: starting anew`, with the reason, means that an instance could not use the handover, for
+  example because its router ID is another one. Its neighbors see a restart. Its old routes forward
+  for up to 30 seconds more; Babel's are removed at once, because they could make a loop.
+- When an older version comes back or is started that does not know this handover, these protocols start
+  again as they did before. The same happens after a version that hung.
+
+Routes that one protocol redistributes from another stay announced until the other one has
+them again, for 4 minutes at most.
 
 ## Kernel fixes: live patches
 
@@ -218,5 +250,7 @@ maintenance window; `reload` always works.
 
 - `bash lab/scenarios/run.sh live-upgrade` replaces the software while hosts send a ping every 10 ms
   over each kind of path. `reload live` must lose none.
+- `bash lab/livedv/verify.sh` does the same with FRR, babeld and BIRD as neighbors, for every protocol
+  that is handed over or helped, and with a return to the old version.
 - `bash lab/liveupgrade/vm.sh` does it in the VM image, with a live patch, `reload fast` and `reload`,
   and prints the longest outage of each. See [operations.md](operations.md#live-upgrade-lab).

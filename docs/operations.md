@@ -1084,6 +1084,18 @@ bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/vers
 
 It takes about 6 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
 
+### Live upgrade and routing protocols
+
+`bash lab/livedv/verify.sh` (about 8 minutes, in your private Docker daemon after the lab image is built;
+suite `interop:livedv`) runs `reload live` on a router with OSPF, OSPFv3, IS-IS, EIGRP, Babel, RIP and RIPng,
+most of them also in VRF `red`, between FRR, babeld, BIRD and another bgprouter. Hosts send a ping every
+10 ms to a loopback behind each neighbor; none may be lost, and no neighbor may delete its route
+back. It then takes a network away while no protocol runs, and lets a trial fail so that the old version
+comes back. `HOLD=1` keeps the container (`qa-livedv`).
+
+The unit tests `TestLive...RandomNetworks` replace routers of random networks at random moments in
+virtual time and look for loops after every packet.
+
 ## Lifecycle soak
 
 `lab/soak/` repeats reconfiguration on one running router and checks that nothing
@@ -2376,7 +2388,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show reload live` says `returned from a version that failed` | The new version crashed, hung (`it hangs while it starts`), could not start (`it did not start`), or a component that worked before did not work within two minutes; the old one runs again, and the reason follows. |
 | `reload live` warns that a BFD neighbor `does not confirm a longer detection time` | It did not answer a Poll Sequence, so it may see the router as down for a moment and drop what depends on BFD. Use longer timers there, or no BFD, during the upgrade ([live-upgrade.md](live-upgrade.md#bfd)). |
 | `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
-| `reload live` cost traffic | The command's warnings name what starts again. Check also that OSPF and IS-IS have `nsf ietf` and that their neighbors help (`show ip ospf neighbor`). |
+| `reload live` cost traffic | The command's warnings name what starts again. Check also that the neighbors of OSPF and IS-IS help a graceful restart (`show ip ospf neighbor`; [live-upgrade.md](live-upgrade.md#routing-protocols-other-than-bgp)). |
+| `live upgrade: starting anew` in the log | That RIP, EIGRP or Babel instance could not go on from the handover; the reason follows. Its neighbors saw a restart. |
 | `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |
 | A live patch is not loaded after a restart | `show install patch` has the reason: another kernel, a restart during its trial, or three starts that did not last. Install it again to try once more. |
 | `system mode maintenance` is set and traffic still arrives | `show system mode` lists what brings it: static routes, protocols without such a signal, or an HSRP group whose other router lacks `standby N preempt`. |

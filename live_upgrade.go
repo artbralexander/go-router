@@ -562,7 +562,6 @@ func (r *Router) liveLosses() []string {
 			out = append(out, what+" starts again: its neighbors use other paths until it is back, or drop the traffic")
 		}
 	}
-	starts(maintainOther(c), "RIP, EIGRP or Babel")
 	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
 	starts(c.TE != nil, "RSVP-TE")
 	stops := func(on bool, what string) {
