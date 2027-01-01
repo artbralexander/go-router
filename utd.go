@@ -252,6 +252,11 @@ func (u *utdRuntime) apply(c *Config) error {
 	u.cfg, u.setup = c, s
 	u.choice = utdChoiceOf(c.UTD)
 	u.failed, u.retry = "", time.Time{}
+	for _, x := range u.sets {
+		if x.err != "" {
+			x.tried = "" // max-size may have changed
+		}
+	}
 	files := map[string]string{"suricata.yaml": s.yaml(), "classification.config": utdClassification(), "reference.config": utdReferences, "threshold.config": ""}
 	if jsonOf(files) != jsonOf(u.files) {
 		u.files = files
@@ -442,6 +447,7 @@ func (u *utdRuntime) stepSets(now time.Time) {
 		var jobs []listJob
 		names, files := []string{}, map[string]bool{}
 		for _, s := range u.updates() {
+			s.MaxSize = s.maxMB()
 			names = append(names, s.Name)
 			files[s.Name] = s.File != ""
 			if s.File != "" || s.URL == "" {
@@ -544,6 +550,7 @@ func (u *utdRuntime) readFile(s UTDUpdate, was utdSet, ch utdChoice, key string,
 		return errors.New(fileError(err))
 	}
 	defer f.Close()
+	s.MaxSize = s.maxMB()
 	body, err := readLimited(f, s.maxBytes())
 	if err == nil && bytes.HasPrefix(body, []byte{0x1f, 0x8b}) {
 		body, err = gunzipLimited(body, s.maxBytes())

@@ -134,7 +134,7 @@ Never used are rules that run scripts (`lua`) or read or write files of the rout
 
 1. It is read: at the time of `refresh` from the URL (default every 6 hours), or from the file when that has
    changed. The lines below `signature update` are those of every list that the router fetches: `refresh`,
-   `max-size`, `shrink-limit`, `authentication`, `trustpoint`, `vrf`, `source-interface`; see
+   `max-size` (64 MB unless you say otherwise), `shrink-limit`, `authentication`, `trustpoint`, `vrf`, `source-interface`; see
    [address lists](firewall.md#address-lists-from-urls).
 2. A document that is no rule set, or has much fewer rules than before (`shrink-limit`), is refused.
 3. The engine checks all chosen signatures in a second process. Those that it refuses are left

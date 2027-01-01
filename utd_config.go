@@ -122,6 +122,14 @@ func (u *UTDConfig) threat() *UTDThreat {
 }
 
 func (t *UTDThreat) protects() bool { return t != nil && t.Mode == utdProtection }
+// maxMB is max-size: the large public sets have 50 MB as text.
+func (s *UTDUpdate) maxMB() int {
+	if s.MaxSize == 0 {
+		return 64
+	}
+	return s.MaxSize
+}
+
 func (t *UTDThreat) policy() string { return orStr(t.Policy, "balanced") }
 
 // utdMissing says why the configuration inspects nothing, "" when it does.

@@ -259,6 +259,7 @@ check "without an interface there is no engine and no table" sh -c 'sleep 1; ! p
 [ "${BENCH:-}" != bench ] || { bench "flowtable, no inspection"; conf "interface eth1" "no firewall acceleration flowtable" "interface eth2" "no firewall acceleration flowtable"; bench "no flowtable, no inspection"; }
 check "no error in the router's log" sh -c '! grep -E "ERROR|recovered from a panic" /tmp/router.log'
 
+grep -E 'the engine is stopped|uses the new' /tmp/router.log | cut -c1-260
 grep -E 'WARN|ERROR' /tmp/router.log | sed 's/^[^ ]* [^ ]* //;s/time=[^ ]* //' | sort | uniq -c | sort -rn | head -30 | cut -c1-260
 echo
 echo "passed: $pass  failed: $failed"

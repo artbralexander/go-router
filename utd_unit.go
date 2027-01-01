@@ -160,6 +160,12 @@ func (u *utdRuntime) status(c *Config) UTDStatus {
 			st.Reason = "no \"signature update\" is configured"
 		} else if st.Reason == "" {
 			st.Reason = "none are loaded yet, or the configuration chooses none"
+			for _, s := range u.updates() {
+				if x := u.sets[s.Name]; x != nil && x.err != "" {
+					st.Reason = "signature set " + s.Name + ": " + x.err
+					break
+				}
+			}
 		}
 	case u.proc == nil && u.idle != "":
 		st.State, st.Reason = "not running", u.idle

@@ -780,6 +780,26 @@ func TestUTDDetectionToProtection(t *testing.T) {
 	r.want("running")
 }
 
+func TestUTDLargeSet(t *testing.T) {
+	r := newUTDRig(t, "detection")
+	s := &r.c.UTD.Engine.Threat.Updates[0]
+	if s.maxMB() != 64 {
+		t.Error(s.maxMB())
+	}
+	s.MaxSize = 1
+	r.write(utdTestRules + strings.Repeat("# a comment\n", 100000))
+	r.run(15)
+	if st := r.want("no signatures"); !strings.Contains(st.Reason, "signature set A: larger than max-size") {
+		t.Error(st.Reason)
+	}
+	s.MaxSize = 0
+	if err := r.u.update(r.c); err != nil {
+		t.Fatal(err)
+	}
+	r.run(40)
+	r.want("running")
+}
+
 func TestUTDNotInstalled(t *testing.T) {
 	r := newUTDRig(t, "detection")
 	r.missing = true
