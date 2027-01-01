@@ -2,8 +2,9 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
-	"strings"
+	"os"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -73,6 +74,78 @@ func (x *meshNode) crash() {
 	x.w.mu.Unlock()
 }
 
+// meshLife is a router between two starts, as its neighbors' connections see it.
+type meshLife struct {
+	mu   sync.Mutex
+	cut  chan struct{} // the power is gone: nothing says so to anybody
+	boot chan struct{} // it is there again, and knows no connection
+}
+
+func newMeshLife() *meshLife { return &meshLife{cut: make(chan struct{}), boot: make(chan struct{})} }
+
+func (l *meshLife) isCut() bool {
+	select {
+	case <-l.cut:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *meshLife) back() {
+	if l != nil {
+		close(l.boot)
+	}
+}
+
+// powerCut ends the router and its kernel: its neighbors keep their sessions.
+func (x *meshNode) powerCut() {
+	x.w.mu.Lock()
+	close(x.life.cut)
+	x.w.mu.Unlock()
+	x.halt(false)
+}
+
+func (c *meshConn) Write(b []byte) (int, error) {
+	if !c.far.isCut() {
+		return c.Conn.Write(b)
+	}
+	select {
+	case <-c.far.boot:
+		c.reset.Do(func() { close(c.over) })
+		return 0, syscall.ECONNRESET
+	default:
+		return len(b), nil
+	}
+}
+
+func (c *meshConn) SetReadDeadline(t time.Time) error {
+	if t.IsZero() {
+		t = time.Now().Add(time.Hour)
+	}
+	c.until.Store(t.UnixNano())
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *meshConn) Close() error {
+	c.reset.Do(func() { close(c.over) })
+	return c.Conn.Close()
+}
+
+func (c *meshConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == nil || !c.far.isCut() {
+		return n, err
+	}
+	wait := time.Until(time.Unix(0, c.until.Load()))
+	select {
+	case <-c.over:
+		return 0, syscall.ECONNRESET
+	case <-time.After(wait):
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
 // outage runs f and tells how long after the end of f the traffic was back.
 func (w *meshWorld) outage(what string, back func() bool) time.Duration {
 	w.t.Helper()
@@ -105,9 +178,9 @@ func (x *meshNode) net() { x.lan(fmt.Sprintf("10.44.%d.0/24", x.id.As4()[3])) }
 func TestMeasureRestart(t *testing.T) {
 	for _, direct := range []bool{false, true} {
 		for _, who := range []string{"anchor", "lower site", "higher site"} {
-			for _, crash := range []bool{false, true} {
+			for _, end := range []string{"stop", "crash", "power"} {
 				for _, down := range []time.Duration{time.Second, 20 * time.Second, 40 * time.Second} {
-					name := fmt.Sprintf("%s direct=%v crash=%v down=%v", who, direct, crash, down)
+					name := fmt.Sprintf("%s direct=%v %s down=%v", who, direct, end, down)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
 						w := newMeshWorld(t)
@@ -126,10 +199,13 @@ func TestMeasureRestart(t *testing.T) {
 						w.realPace()
 						time.Sleep(3 * time.Second)
 						x := map[string]*meshNode{"anchor": a, "lower site": b, "higher site": c}[who]
-						if crash {
-							x.crash()
-						} else {
+						switch end {
+						case "stop":
 							x.halt(true)
+						case "crash":
+							x.crash()
+						case "power":
+							x.powerCut()
 						}
 						time.Sleep(down)
 						x.boot()
@@ -176,6 +252,4 @@ func TestMeasureRestartNAT(t *testing.T) {
 			}
 		}
 	}
-	_ = filepath.Join
-	_ = strings.Contains
 }

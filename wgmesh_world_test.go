@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -71,6 +72,7 @@ type meshNode struct {
 	relayOf *mnRelayConf
 
 	failOS func(op string) error // what the kernel refuses
+	life   *meshLife
 
 	crashed          bool // the kernel has still what the last process made
 	passed, enrolled time.Time
@@ -253,6 +255,8 @@ func (x *meshNode) boot() *meshNode {
 	go vs.Run(ctx)
 	x.w.mu.Lock()
 	defer x.w.mu.Unlock()
+	x.life.back()
+	x.life = newMeshLife()
 	x.b, x.m, x.vs, x.wk, x.k, x.stop, x.up = b, m, vs, wk, k, stop, true
 	if x.w.net != nil {
 		x.joinNet()
@@ -277,6 +281,9 @@ func (x *meshNode) halt(polite bool) {
 	x.conns = nil
 	if f := x.m.enroll.file(false); f != nil {
 		_ = newEnrollRunner(newWGEnroll(), filepath.Join(x.dir, "wg-enroll.json")).save(f)
+	}
+	if polite {
+		x.wk.stopping(time.Now())
 	}
 	x.w.mu.Unlock()
 	if polite {
@@ -406,6 +413,11 @@ func (w *meshWorld) wire(now time.Time) {
 type meshConn struct {
 	net.Conn
 	local, remote netip.Addr
+	far           *meshLife // of the router at the other end (wgmesh_restart_test.go)
+
+	until atomic.Int64 // the read deadline
+	over  chan struct{}
+	reset sync.Once
 }
 
 func (c *meshConn) LocalAddr() net.Addr  { return &net.TCPAddr{IP: c.local.AsSlice(), Port: 1} }
@@ -461,10 +473,11 @@ func (x *meshNode) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error
 		return nil, err
 	}
 	w.mu.Lock()
+	mine, its := x.life, y.life
 	x.conns, y.conns = append(x.conns, here), append(y.conns, there)
 	w.mu.Unlock()
-	go p.handleConn(&meshConn{there, y.id, x.id}, false)
-	return &meshConn{here, x.id, y.id}, nil
+	go p.handleConn(&meshConn{Conn: there, local: y.id, remote: x.id, far: mine, over: make(chan struct{})}, false)
+	return &meshConn{Conn: here, local: x.id, remote: y.id, far: its, over: make(chan struct{})}, nil
 }
 
 // ---------------------------------------------------------------- questions

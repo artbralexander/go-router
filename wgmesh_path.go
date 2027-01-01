@@ -32,6 +32,8 @@ type wgSense struct {
 	// packets need not try it
 	wait  bool
 	probe time.Duration // how long a probe without BFD lasts; 0 is wgProbeTime
+	// last is where the tunnel worked before this router started (wgmesh_resume.go)
+	last netip.AddrPort
 }
 
 type wgChoice struct {
@@ -88,6 +90,8 @@ func (c *wgChoice) selectPath(m *WGMeshConfig, opts []netip.AddrPort, p wgPeerSt
 		if fresh && p.Endpoint != opts[0] && slices.Contains(opts, p.Endpoint) {
 			// a new advertisement or a restart is no reason to leave a tunnel that works
 			c.current, c.next = p.Endpoint, now.Add(wgSettle)
+		} else if !fresh && s.last != opts[0] && slices.Contains(opts, s.last) {
+			c.current, c.next = s.last, now.Add(wgSettle)
 		}
 	}
 	here := p.Endpoint == c.current
