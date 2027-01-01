@@ -736,14 +736,7 @@ func TestUTDConfigurationChanges(t *testing.T) {
 	if st := r.want("stopping"); !strings.Contains(st.Effect, "dropped") {
 		t.Errorf("%+v", st)
 	}
-	only := false
-	for range 40 {
-		r.run(1)
-		only = only || r.u.status(r.c).State == "reporting only"
-	}
-	if !only {
-		t.Error("nothing said that the new engine still had the signatures of detection")
-	}
+	r.run(40)
 	st := r.want("running")
 	if !p.gone || st.Signatures.InUse != 2 || strings.Contains(r.proc().rules, "64499") || !r.proc().setup.Protect || st.Engine.Restarts != 0 {
 		t.Errorf("%+v\n%s", st, r.proc().rules)
@@ -757,6 +750,34 @@ func TestUTDConfigurationChanges(t *testing.T) {
 	if st = r.want("no signatures"); !strings.Contains(st.Reason, "signature update") {
 		t.Error(st.Reason)
 	}
+}
+
+// An engine started for protection with the signatures of detection drops nothing: said so.
+func TestUTDDetectionToProtection(t *testing.T) {
+	r := newUTDRig(t, "detection")
+	r.run(15)
+	c := mustIOS(t, strings.Replace(renderIOS(r.c), "threat detection", "threat protection", 1))
+	if !c.UTD.Engine.Threat.protects() {
+		c = mustIOS(t, strings.Replace(renderIOS(r.c), "threat-inspection\n", "threat-inspection\n  threat protection\n", 1))
+	}
+	c.UTD.Engine.Threat.Updates[0].File = r.rules
+	r.c = c
+	if err := r.u.update(c); err != nil {
+		t.Fatal(err)
+	}
+	only := false
+	for range 40 {
+		r.run(1)
+		st := r.u.status(r.c)
+		only = only || st.State == "reporting only"
+		if st.State == "running" && !strings.Contains(r.proc().rules, "drop ") {
+			t.Fatal("said to run, and nothing drops")
+		}
+	}
+	if !only {
+		t.Error("never said")
+	}
+	r.want("running")
 }
 
 func TestUTDNotInstalled(t *testing.T) {
