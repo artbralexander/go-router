@@ -534,15 +534,41 @@ func TestDMVPNLive(t *testing.T) {
 					t.Fatalf("a spoke lost its registration\n%s\n%s", n.nodes[0].log, n.nodes[1].log)
 				}
 			}
+			// an SA that was replaced stays for ikeOldInbound, and a rekeying may be under way:
+			// the exact state must come, and what is more meanwhile must be on its way out
 			n.run(6 * time.Minute)
-			for _, d := range n.nodes {
+			over := func(d *dmNode) int {
 				want := 1
 				if d.name == "hub" {
 					want = 3
 				}
-				if len(d.k.policies) != want || len(d.k.sas) != 2*want || len(d.ike.conns) != want+1 {
-					t.Errorf("%s: %d policies, %d SAs, %d connections; %d wanted\n%s", d.name, len(d.k.policies), len(d.k.sas), len(d.ike.conns), want, d.log)
+				if len(d.k.policies) != want || len(d.ike.conns) != want+1 {
+					t.Fatalf("%s: %d policies, %d connections; %d wanted\n%s", d.name, len(d.k.policies), len(d.ike.conns), want, d.log)
 				}
+				return len(d.k.sas) - 2*want
+			}
+			for range 300 {
+				left := 0
+				for _, d := range n.nodes {
+					more, leaving := over(d), 0
+					for _, x := range d.ike.doomed {
+						if x.at.After(n.now.Add(ikeOldInbound)) {
+							t.Fatalf("%s: a replaced SA stays until %v, now %v", d.name, x.at, n.now)
+						}
+						leaving++
+					}
+					if more > leaving+2 { // 2: the new pair of a rekeying, before the old one is given up
+						t.Fatalf("%s: %d SAs too many, %d of them leaving\n%s", d.name, more, leaving, d.log)
+					}
+					left += max(more, -more)
+				}
+				if left == 0 {
+					return
+				}
+				n.run(100 * time.Millisecond)
+			}
+			for _, d := range n.nodes {
+				t.Errorf("%s: %d SAs too many after 30 s\n%s", d.name, over(d), d.log)
 			}
 		})
 	}
