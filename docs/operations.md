@@ -1636,6 +1636,11 @@ with OSPFv2.
 - `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
   in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
   what is passed on, with labels and with SRv6 SIDs. Control plane only, so any kernel will do.
+- `bash lab/ldplive/verify.sh` (`bash lab/test.sh interop:ldplive`): [`reload live` with LDP](mpls.md#live-upgrade):
+  bgprouter as PE and as transit router between FRR routers, pinged every 10 ms through a VPN and through
+  the label switched path. No packet may be lost, FRR's LDP sessions must keep their uptime, and labels and
+  kernel entries must be the same afterwards. `RETURN=0` leaves out the return to the old version.
+  SKIP without MPLS in the kernel.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -2376,6 +2381,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show reload live` says `returned from a version that failed` | The new version crashed, hung (`it hangs while it starts`), could not start (`it did not start`), or a component that worked before did not work within two minutes; the old one runs again, and the reason follows. |
 | `reload live` warns that a BFD neighbor `does not confirm a longer detection time` | It did not answer a Poll Sequence, so it may see the router as down for a moment and drop what depends on BFD. Use longer timers there, or no BFD, during the upgrade ([live-upgrade.md](live-upgrade.md#bfd)). |
 | `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
+| `live upgrade: LDP session not handed over` or `LDP session does not go on` in the log | That LDP session started again; the reason follows ([mpls.md](mpls.md#live-upgrade)). |
+| `reload live` warns that an LDP neighbor `waits only` some seconds | Its hello or session hold time is below 6 seconds. Raise it there for the upgrade. |
 | `reload live` cost traffic | The command's warnings name what starts again. Check also that OSPF and IS-IS have `nsf ietf` and that their neighbors help (`show ip ospf neighbor`). |
 | `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |
 | A live patch is not loaded after a restart | `show install patch` has the reason: another kernel, a restart during its trial, or three starts that did not last. Install it again to try once more. |

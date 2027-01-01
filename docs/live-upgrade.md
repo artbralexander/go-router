@@ -62,19 +62,20 @@ CLI and web sessions end and can log in again at once.
 | BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
 | BFD sessions | handed over; the neighbors are [asked for patience](#bfd) first |
 | OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
+| LDP sessions and every MPLS label this router gave out | [handed over](mpls.md#live-upgrade); labelled traffic goes on |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
-- IGPs in VRFs, RIP, EIGRP, Babel, LDP and RSVP-TE.
+- IGPs in VRFs, RIP, EIGRP, Babel and RSVP-TE.
 - IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
 - L2TP version 2 sessions, and all sessions of a PPPoE server with
   [AAA method lists](aaa.md#ppp-users): the users dial again.
 - NAT64, 464XLAT, MAP, DS-Lite and 6rd. Their interfaces are made again. Connections through
   stateful NAT64 must be opened again.
-- Pseudowires and VPLS, EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
+- Pseudowires and VPLS (their LDP sessions and labels stay, the devices are made again), EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
   over IPv6 with OSPFv3 (with IS-IS it goes on, [policies](segment-routing.md#policies-over-srv6) included), spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,

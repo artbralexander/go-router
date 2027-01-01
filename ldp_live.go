@@ -324,7 +324,7 @@ func (l *LDP) handOver() *liveLDP {
 	for i, s := range list {
 		conn, tcp := s.conn.(*net.TCPConn)
 		if !able[i] || !tcp {
-			l.log.Warn("live upgrade: session not handed over", "neighbor", s.peer, "reason", "its connection did not come to a stop")
+			l.log.Warn("live upgrade: LDP session not handed over", "neighbor", s.peer, "reason", "its connection did not come to a stop")
 			s.conn.Close()
 			continue
 		}
@@ -525,7 +525,7 @@ func (l *LDP) adopt(h *liveLDP, prot *ldpProtConf) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if h.ID != l.id || h.Transport != l.transport {
-		l.log.Warn("live upgrade: the sessions start again", "reason", "another router ID or transport address")
+		l.log.Warn("live upgrade: LDP sessions start again", "reason", "another router ID or transport address")
 		for i := range h.Sessions {
 			h.Sessions[i].refuse(h.ID)
 		}
@@ -558,6 +558,7 @@ func (l *LDP) adopt(h *liveLDP, prot *ldpProtConf) {
 		ls := &h.Sessions[i]
 		s := t.sessions[ls.Peer]
 		if s == nil {
+			l.log.Warn("live upgrade: LDP session does not go on", "neighbor", ls.Peer, "reason", "no interface or targeted neighbor for it is configured")
 			ls.refuse(h.ID)
 			continue
 		}

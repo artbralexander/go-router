@@ -214,6 +214,40 @@ explicit-null` the router therefore enables MPLS input on `lo` and turns off rev
 filtering there. `net.ipv4.conf.all.rp_filter` must be 0, or the packets are dropped
 (`TcpExtIPReversePathFilter` in `nstat` counts them).
 
+## Live upgrade
+
+[`reload live`](live-upgrade.md#new-router-software-reload-live) replaces the router software
+without ending LDP. Nothing has to be configured. What goes on ([ldp_live.go](../ldp_live.go),
+[label_live.go](../label_live.go)):
+
+- **Sessions**, with their TCP connections, MD5 keys and uptime, link and targeted, also those that
+  session protection keeps. The neighbor sees neither a reset nor a label withdrawn. A message that
+  was half read or half sent is completed by the new version.
+- **Hellos.** The last hello of the old version asks the neighbor to wait 60 seconds. It waits for the
+  smaller of this and its own hold time, so with the default of 15 seconds there is room. With a
+  neighbor that waits less than 6 seconds the session may start again; `reload live` names it.
+- **Labels.** Every prefix keeps the label it had, and so do the other owners of the
+  [shared label space](mpls-bgp.md): VRFs, BGP, segment routing. For about three minutes nobody
+  gets a label that the old version used for something else, unless no other is left.
+- **The kernel's label table and labelled routes** stay. A binding is held until a route of
+  the same protocol confirms or corrects it. If none comes, it goes: for static, connected and IGP
+  routes 10 seconds after the start, and not before 3 seconds after the last IGP has ended its
+  graceful restart; for RIP, EIGRP and Babel after a minute; at the latest after about three minutes.
+  A label that is withdrawn then is withdrawn from the neighbors as usual.
+- **LDP-IGP synchronization.** The links count as synchronised as soon as the sessions are taken over, so
+  OSPF does not announce the maximum metric.
+- **Pseudowires:** signalling sessions and labels stay. Their devices and eBPF programs are made again, so
+  their traffic stops for a moment.
+
+A session starts again as after a restart when it was not operational yet, when the interface or
+targeted neighbor is no longer configured, when this router's ID or transport address is another one, or when
+the other version of the software does not know this part of the handover (any before it was added). The
+log says `live upgrade: LDP session not handed over` or `live upgrade: LDP session does not go on`, with the
+reason. Going back to the old version during the trial hands the sessions over in the same way,
+except after a hang, which loses them.
+
+The IGP needs `nsf ietf` and neighbors that help, or its routes leave the kernel, and the labels with them.
+
 ## Verifying
 
 ```
@@ -247,6 +281,10 @@ h1 --- PE1 (bgprouter) --- P1 (FRR) --- PE2 (FRR) --- h2
   failure, label withdrawal, session reset, explicit null in both directions, label range,
   host routes only and cleanup on shutdown. It needs about 10 minutes (QEMU without KVM).
   `run.sh --shell` boots the same image for debugging over SSH.
+
+- `ldp_live_test.go` replaces the middle one of three speakers again and again at random moments, also
+  inside messages. `bash lab/ldplive/verify.sh` (`bash lab/test.sh interop:ldplive`) does `reload live` between
+  FRR routers and counts lost packets. SKIP without MPLS in the kernel.
 
 Two FRR limitations are worked around in the lab, and matter if you build a mixed network:
 
