@@ -406,7 +406,10 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 		m := start(t, nil)
 		m.w.wait("the session", func() bool { return len(m.b.sessions()) == 1 })
 		m.a.halt(true)
-		m.w.wait("its end", func() bool { return len(m.b.sessions()) == 0 })
+		m.w.wait("its end", func() bool {
+			as := m.b.m.enroll.status(time.Now()).Anchors
+			return len(m.b.sessions()) == 0 && len(as) == 1 && !as[0].Session
+		})
 		const step = "anchor 192.0.2.1:51819"
 		// its last handshake is fresh: that alone must not count as a tunnel that is up
 		m.b.doctor(doctor{dead: true}, "").first(t, step, "unknown", "the anchor does not answer", "on the anchor, run its test")
