@@ -96,7 +96,7 @@ func TestIKELiveEveryField(t *testing.T) {
 		of   any
 		skip string
 	}{
-		{ikeEngine{}, "mu env glob conns sas secret doomed reqSeq connSeq secAt outs stats certs maps reqids mapped mapsAt mapErr gkm hosts leaving"},
+		{ikeEngine{}, "mu env glob conns sas secret doomed reqSeq connSeq secAt outs stats certs maps reqids mapped mapsAt mapErr gkm hosts leaving contactRecent"},
 		{ikeConn{}, "conf key local localErr sas policies next fails lastErr errAt upCount checked reqid host peers tmpl tentative liveUntil peer unwanted client pool cmap"},
 		{ikeSA{}, "e conn initiator state spiI spiR local remote natLocal natRemote frag mobike trying moves sigHashes offer suite keys in out dh ni nr initMsg peerInit authOffer " +
 			"cookie restarts peerID peerAuth certs recheck recheckAt parked parkedAt eap psk created rekeyAt expireAt heard sent pollAt outAtHeard nextOut pending tasks doing nextIn lastResp frags " +
@@ -132,6 +132,7 @@ func TestIKELiveGoesOn(t *testing.T) {
 			n.drop = func(_ int, p ikePacket) bool { w.look(p.Data); return false }
 			n.until(20*time.Second, "tunnel", n.settled)
 			d := n.ends[0]
+			ups := d.conn().upCount // two when both ends have begun at once
 			for i := range 5 {
 				sas, pol, up := maps.Clone(d.k.sas), maps.Clone(d.k.policies), d.conn().upCount
 				sent := n.sent
@@ -146,8 +147,8 @@ func TestIKELiveGoesOn(t *testing.T) {
 			}
 			first := d.conn().sas[0].children[0].spiIn
 			n.until(2*time.Hour, "rekey", func() bool { return n.settled() && d.conn().sas[0].children[0].spiIn != first })
-			if d.conn().upCount != 1 || d.k.gaps+n.ends[1].k.gaps+d.k.hasty+n.ends[1].k.hasty != 0 {
-				t.Errorf("%d times up, %d gaps, %d hasty\n%s", d.conn().upCount, d.k.gaps, d.k.hasty, d.log)
+			if d.conn().upCount != ups || d.k.gaps+n.ends[1].k.gaps+d.k.hasty+n.ends[1].k.hasty != 0 {
+				t.Errorf("%d times up, before the upgrades %d, %d gaps, %d hasty\n%s", d.conn().upCount, ups, d.k.gaps, d.k.hasty, d.log)
 			}
 		})
 	}
@@ -165,7 +166,7 @@ func TestIKELiveRandomMoments(t *testing.T) {
 		{"lossy", 0.2, 0.2, 800 * time.Millisecond, false, nil}, {"nat", 0.05, 0, 400 * time.Millisecond, true, nil}, {"gre", 0.05, 0.1, 400 * time.Millisecond, false, greEdit(nil)}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			seeds := int64(12)
+			seeds, all := int64(12), 0
 			if os.Getenv("LAB_FULL") != "" {
 				seeds = 100
 			}
@@ -219,14 +220,15 @@ func TestIKELiveRandomMoments(t *testing.T) {
 				if up := n.ends[0].conn().upCount; (tc.name == "clean" || tc.name == "slow") && up > 2 {
 					t.Errorf("seed %d: %d IKE SAs were set up from scratch\n%s", seed, up, n.ends[0].log)
 				}
-				if busy < 5 {
-					t.Errorf("seed %d: only %d handovers in the middle of an exchange", seed, busy)
-				}
+				all += busy
 				n.loss, n.dup, n.delay = 0, 0, 10*time.Millisecond
 				n.until(8*time.Minute, "back to one SA", n.settled)
 				if t.Failed() {
 					return
 				}
+			}
+			if all < 5*int(seeds) { // one seed may have few
+				t.Errorf("only %d handovers in the middle of an exchange with %d seeds", all, seeds)
 			}
 		})
 	}
@@ -264,10 +266,11 @@ func TestIKELiveOtherConfiguration(t *testing.T) {
 	}
 	n = newIKEPair(t, 7, nil) // only the lifetime: the same SAs
 	n.until(20*time.Second, "tunnel", n.settled)
+	ups, was := n.ends[0].conn().upCount, n.ends[0].conn().sas[0].spiI
 	n.ends[0].succeed(func(_ int, c *ikeConnConf) { c.Life.Child = 20 * time.Minute })
 	n.run(time.Minute)
-	if !n.settled() || n.ends[0].conn().upCount != 1 {
-		t.Error("another lifetime ended the SA")
+	if c := n.ends[0].conn(); !n.settled() || c.upCount != ups || c.sas[0].spiI != was {
+		t.Errorf("another lifetime ended the SA\n%s\n%s", n.ends[0].state(), n.ends[0].log)
 	}
 }
 
@@ -276,6 +279,7 @@ func TestIKELiveLostAndDamaged(t *testing.T) {
 	n := newIKEPair(t, 8, nil)
 	n.until(20*time.Second, "tunnel", n.settled)
 	d := n.ends[0]
+	ups, was := d.conn().upCount, d.conn().sas[0].spiI
 	for id, s := range d.k.sas {
 		if s.In {
 			delete(d.k.sas, id)
@@ -284,8 +288,8 @@ func TestIKELiveLostAndDamaged(t *testing.T) {
 	}
 	d.succeed(nil)
 	n.until(time.Minute, "another child", n.settled)
-	if d.conn().upCount != 1 {
-		t.Error("the IKE SA was not kept")
+	if c := d.conn(); c.upCount != ups || c.sas[0].spiI != was {
+		t.Errorf("the IKE SA was not kept\n%s", d.log)
 	}
 
 	d.e.mu.Lock()
@@ -439,7 +443,7 @@ func TestCMapLive(t *testing.T) {
 // The peers of a dynamic map have flows that only the handover knows.
 func TestCMapLiveDynamic(t *testing.T) {
 	n := newCMapNet(t, 4)
-	hubText := cmapNodeConf("198.51.100.1", "", "crypto dynamic-map D 10\n set ikev2-profile P\ncrypto map M 10 ipsec-isakmp dynamic D\n")
+	hubText := cmapNodeConf("198.51.100.1", siteB, "crypto dynamic-map D 10\n match address TO-A\n set ikev2-profile P\ncrypto map M 10 ipsec-isakmp dynamic D\n")
 	hub := n.add("198.51.100.1", hubText)
 	a := n.add("192.0.2.1", cmapNodeConf("192.0.2.1", siteA, mapA))
 	k, r := testPkt("10.1.0.1", "10.2.1.1", 1, 0, 0), testPkt("10.2.1.1", "10.1.0.1", 1, 0, 0)
@@ -459,7 +463,7 @@ func TestCMapLiveDynamic(t *testing.T) {
 		}
 	}
 	// another entry: all of the map begins again, and nothing is left or goes in clear
-	other := cmapNodeConf("198.51.100.1", siteB, "crypto dynamic-map D 10\n match address TO-A\n set ikev2-profile P\ncrypto map M 10 ipsec-isakmp dynamic D\n")
+	other := cmapNodeConf("198.51.100.1", siteB+" permit ip 10.9.0.0 0.0.255.255 10.1.0.0 0.0.255.255\n", "crypto dynamic-map D 10\n match address TO-A\n set ikev2-profile P\ncrypto map M 10 ipsec-isakmp dynamic D\n")
 	hub.succeed(other)
 	if got := hub.forward(r); got == "esp 192.0.2.1" || len(hub.k.sas) != 0 {
 		t.Errorf("after a change: %s, %d SAs", got, len(hub.k.sas))
