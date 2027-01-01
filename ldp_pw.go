@@ -96,6 +96,17 @@ func pwID(peer netip.Addr, f *pwFEC) string { return f.key(false) + "@" + peer.S
 func (l *LDP) SetPseudowires(specs map[string]PWSpec) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.handing {
+		return
+	}
+	if l.live != nil {
+		l.live.pws = true // ldp_live.go
+	}
+	l.setPseudowires(specs)
+}
+
+// setPseudowires is SetPseudowires; the caller holds mu.
+func (l *LDP) setPseudowires(specs map[string]PWSpec) {
 	want := make(map[string]PWSpec, len(specs))
 	for _, s := range specs {
 		want[pwID(s.Peer, &s.FEC)] = s
@@ -556,7 +567,7 @@ func (l *LDP) SendMACWithdraw(key string, macs [][6]byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	p := l.pws[key]
-	if p == nil || !p.adv || p.session == nil || p.session.closed {
+	if l.handing || p == nil || !p.adv || p.session == nil || p.session.closed {
 		return
 	}
 	f := p.fecOut(p.advCW)

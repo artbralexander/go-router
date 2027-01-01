@@ -1653,6 +1653,11 @@ with OSPFv2.
 - `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
   in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
   what is passed on, with labels and with SRv6 SIDs. Control plane only, so any kernel will do.
+- `bash lab/ldplive/verify.sh` (`bash lab/test.sh interop:ldplive`): [`reload live` with LDP](mpls.md#live-upgrade):
+  bgprouter as PE and as transit router between FRR routers, pinged every 10 ms through a VPN and through
+  the label switched path. No packet may be lost, FRR's LDP sessions must keep their uptime, and labels and
+  kernel entries must be the same afterwards. `RETURN=0` leaves out the return to the old version.
+  It needs MPLS in the kernel, and about 9 minutes.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -2395,6 +2400,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
 | `reload live` cost traffic | The command's warnings name what starts again. Check also that the neighbors of OSPF and IS-IS help a graceful restart (`show ip ospf neighbor`; [live-upgrade.md](live-upgrade.md#routing-protocols-other-than-bgp)). |
 | `live upgrade: starting anew` in the log | That RIP, EIGRP or Babel instance could not go on from the handover; the reason follows. Its neighbors saw a restart. |
+| `live upgrade: LDP session not handed over` or `LDP session does not go on` in the log | That LDP session started again; the reason follows ([mpls.md](mpls.md#live-upgrade)). |
+| `reload live` warns that an LDP neighbor `waits only` some seconds | Its hello or session hold time is below 6 seconds. Raise it there for the upgrade. |
 | `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |
 | A live patch is not loaded after a restart | `show install patch` has the reason: another kernel, a restart during its trial, or three starts that did not last. Install it again to try once more. |
 | `system mode maintenance` is set and traffic still arrives | `show system mode` lists what brings it: static routes, protocols without such a signal, or an HSRP group whose other router lacks `standby N preempt`. |

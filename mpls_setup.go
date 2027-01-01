@@ -85,6 +85,10 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	l.sr = r.sr // segment routing: labels for neighbors without LDP (sr_unit.go)
 	r.sr.setLDP(l)
 	l.setAllocation(compileLDPAlloc(cfg)) // before the first computation (ldp_label.go)
+	if h := takeLiveLDP(); h != nil {     // of the process before a live upgrade (ldp_live.go)
+		l.adopt(h, compileLDPProt(cfg))
+		r.mrib.Relabel() // a route may have changed since newLDP without its label
+	}
 	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}
 	if dp != nil {
