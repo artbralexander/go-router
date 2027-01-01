@@ -242,6 +242,14 @@ done
 check "no customer route in the global table" hasnt '10\.44\.' run 2 ip route show
 ctlping() { run 2 ping $([ "$V6" = 1 ] && echo -6) -I "$(sid 2)" -c 1 -W 1 "$(sid 3)"; }
 check "the control tunnel lets no ping pass" not ctlping
+# fault SITE STEP TEXT [OTHER]: the first thing that "test wireguard mesh" finds wrong
+fault() { local o; o=$(cli "$1" "test wireguard mesh${4:+ site $(sid "$4")}" 2>&1); printf '%s\n' "$o"; grep -A1 '^The first thing' <<<"$o" | tr '\n' ' ' | grep -Eq -- "\"$2\":.*$3"; }
+healthy() { has 'Nothing is wrong' cli "$1" "test wireguard mesh${2:+ site $(sid "$2")}"; }
+for i in $(seq 1 $N); do wait_for 20 "\"test wireguard mesh\" finds nothing wrong at site $i" healthy "$i"; done
+wait_for 20 "nor toward site 3 from site 2, with full packets" healthy 2 3
+check "nor at the anchor about site 3" healthy 1 3
+check "it measures the MTU inside the tunnel" has 'ok +MTU: wg-red: packets of [0-9]+ octets reach the site' cli 2 "test wireguard mesh site $(sid 3)"
+check "a site that does not exist: it says so" fault 2 advertisement 'no anchor knows the site' 99
 
 # ---- CACHE: no anchor and no direct peering -------------------------------------------
 if [ "$CACHE" = 1 ]; then
@@ -668,6 +676,7 @@ if section bfd "One VRF's tunnel is interrupted"; then
   run 2 nft add rule inet wg_test input udp dport 51901 drop
   wait_for 12 "BFD withdraws the route in red" noroute 2 red 3
   check "blue keeps working" png 2 blue 3
+  check "the test command names the tunnel" fault 2 "tunnel wg-red" "BFD is down inside the tunnel" 3
   run 2 nft delete table inet wg_test
   wait_for 30 "red returns" ready
   wait_for 10 "with traffic" png 2 red 3
@@ -734,5 +743,9 @@ fi
 if section stop "A site is shut down"; then
   docker stop -t 4 "$tag-3" >/dev/null
   wait_for 20 "its routes are withdrawn" noroute 2 red 3
+  check "the test command: no anchor knows it any more" fault 2 advertisement 'no anchor knows the site' 3
+  docker stop -t 4 "$tag-1" >/dev/null
+  quiet_wait 20 not est 2 1
+  check "and with the anchor gone, that is the first fault" fault 2 'anchor 172\.29\.231\.11:51819' '(does not answer|do not arrive)'
 fi
 finish

@@ -352,6 +352,8 @@ func (c *labCapture) frame(frame []byte) {
 		c.seen["WireGuard handshakes"]++
 	case p.proto == 17:
 		c.seen["WireGuard packets"]++
+	case p.proto == 1 && (p.icmp == 0 || p.icmp == 8), p.proto == 58 && (p.icmp == 128 || p.icmp == 129):
+		c.seen["pings of \"test wireguard mesh\""]++ // to an anchor or site that does not answer
 	case p.proto == 1 && (p.icmp == 3 || p.icmp == 5 || p.icmp == 11), p.proto == 58 && (p.icmp <= 4 || p.icmp >= 130 && p.icmp <= 137 || p.icmp == 143), p.proto == 2:
 		// The kernel's own: errors and redirects (a site still sends to the address that another
 		// has given up), neighbor discovery, group membership. Searched for secrets like the rest.
