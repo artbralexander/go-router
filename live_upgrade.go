@@ -37,6 +37,11 @@ import (
 // refused before anything is stopped.
 const liveFormat = 1
 
+// liveParts are additions to the handover of which the other version must know, because it
+// would harm somebody not to: inherited connections that nobody serves. What the other one
+// does not know is not handed over and starts again. Everything else may simply be added.
+var liveParts = []string{livePartLDP}
+
 // liveEnv names the handover file for the new process.
 const liveEnv = "BGPROUTER_LIVE"
 
@@ -56,6 +61,10 @@ type liveHandover struct {
 	// live_hold.go
 	Gateways []liveGateway `json:"gateways,omitempty"`
 	PPP      []livePPP     `json:"ppp,omitempty"`
+	LDP      *liveLDP      `json:"ldp,omitempty"`    // ldp_live.go
+	Labels   *liveLabels   `json:"labels,omitempty"` // label_live.go
+	// Parts are the additions that the previous version understands, for the way back
+	Parts []string `json:"parts,omitempty"`
 	// Troubled are the components that did not work before: no reason to go back
 	Troubled []string `json:"troubled,omitempty"`
 }
@@ -65,6 +74,7 @@ type liveRequest struct {
 	program string
 	target  string
 	back    string
+	parts   []string // what the program understands of liveParts
 }
 
 var liveRequests = make(chan liveRequest, 1)
@@ -138,6 +148,8 @@ func takeLiveHandover() *liveHandover {
 	setLiveBGP(bgp)
 	setLiveBFD(h.BFD)
 	setLiveKept(h.Gateways, h.PPP)
+	setLiveLDP(h.LDP)
+	liveLabelsLeft.Store(h.Labels)
 	kept := map[int]bool{}
 	for _, p := range h.PPP {
 		kept[p.PID] = true
@@ -205,7 +217,8 @@ func (h *liveHandover) liveConfig() *Config {
 // before anything was stopped.
 func (r *Router) liveSwitch(req liveRequest) error {
 	c := r.config()
-	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c)}
+	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c),
+		Parts: liveParts}
 	if r.super != nil {
 		h.Troubled = r.super.troubled()
 	}
@@ -238,6 +251,10 @@ func (r *Router) liveSwitch(req liveRequest) error {
 		h.BFD = r.bfd.handOver()
 	}
 	keep := map[int]bool{}
+	if slices.Contains(req.parts, livePartLDP) {
+		r.handOverLDP(&h, keep) // after BGP, whose neighbors may take seconds
+	}
+	h.Labels = r.labels.handOver()
 	h.Gateways, h.PPP = liveHeld()
 	for _, g := range h.Gateways {
 		keep[g.FD] = true
@@ -289,13 +306,14 @@ func (r *Router) allBGP() []*BGP {
 
 // liveProbe is what "bgprouter system live-check" prints.
 type liveProbe struct {
-	Live    int    `json:"live"`
-	Version string `json:"version"`
+	Live    int      `json:"live"`
+	Version string   `json:"version"`
+	Parts   []string `json:"parts,omitempty"`
 }
 
 // checkLiveProgram asks the program whether it understands this version's handover and
 // the configuration.
-func checkLiveProgram(ctx context.Context, program, config string) (string, error) {
+func checkLiveProgram(ctx context.Context, program, config string) (liveProbe, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, "system", "live-check")
@@ -305,15 +323,15 @@ func checkLiveProgram(ctx context.Context, program, config string) (string, erro
 	out, err := cmd.Output()
 	var p liveProbe
 	if e := json.Unmarshal(out, &p); e != nil || p.Live == 0 {
-		return "", fmt.Errorf("the version cannot take over from a running one: use \"reload\" (%s)", liveLine(errs.String()))
+		return p, fmt.Errorf("the version cannot take over from a running one: use \"reload\" (%s)", liveLine(errs.String()))
 	}
 	if p.Live != liveFormat {
-		return p.Version, fmt.Errorf("version %s has another form of the handover: use \"reload\"", p.Version)
+		return p, fmt.Errorf("version %s has another form of the handover: use \"reload\"", p.Version)
 	}
 	if err != nil {
-		return p.Version, fmt.Errorf("version %s refuses the running configuration: %s", p.Version, liveLine(errs.String()))
+		return p, fmt.Errorf("version %s refuses the running configuration: %s", p.Version, liveLine(errs.String()))
 	}
-	return p.Version, nil
+	return p, nil
 }
 
 func liveLine(s string) string {
@@ -323,7 +341,7 @@ func liveLine(s string) string {
 
 // runLiveCheck is the other side: the configuration is on in.
 func runLiveCheck(in io.Reader, out io.Writer) error {
-	if err := json.NewEncoder(out).Encode(liveProbe{Live: liveFormat, Version: version}); err != nil {
+	if err := json.NewEncoder(out).Encode(liveProbe{Live: liveFormat, Version: version, Parts: liveParts}); err != nil {
 		return err
 	}
 	b, err := io.ReadAll(in)
@@ -355,7 +373,7 @@ func (r *Router) liveReload(ctx context.Context, u *upgrader, out io.Writer) err
 	} else if found {
 		next = self + ".next"
 	}
-	v, err := checkLiveProgram(ctx, next, renderIOS(r.config()))
+	p, err := checkLiveProgram(ctx, next, renderIOS(r.config()))
 	if err != nil {
 		if next != self {
 			_ = os.Remove(next)
@@ -365,8 +383,8 @@ func (r *Router) liveReload(ctx context.Context, u *upgrader, out io.Writer) err
 	for _, l := range r.liveLosses() {
 		fmt.Fprintf(out, "Warning: %s\n", l)
 	}
-	fmt.Fprintf(out, "Version %s takes over from %s. Forwarding goes on; this session ends.\n", printable(v), version)
-	time.AfterFunc(500*time.Millisecond, func() { liveRequests <- liveRequest{program: next, target: self} })
+	fmt.Fprintf(out, "Version %s takes over from %s. Forwarding goes on; this session ends.\n", printable(p.Version), version)
+	time.AfterFunc(500*time.Millisecond, func() { liveRequests <- liveRequest{program: next, target: self, parts: p.Parts} })
 	return nil
 }
 
@@ -458,6 +476,7 @@ func (r *Router) liveStarted() {
 	if first {
 		slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
 		time.AfterFunc(time.Minute, dropLiveBGP)
+		time.AfterFunc(time.Minute, dropLiveLDP)
 		if h.Back != "" {
 			slog.Error("live upgrade: back on this version", "reason", h.Back)
 			_ = os.Remove(h.Target + ".next")
@@ -475,7 +494,7 @@ func (r *Router) liveStarted() {
 				return // the next run goes on with the trial
 			}
 			slog.Error("live upgrade: the new version is not healthy, going back", "err", err)
-			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error()}
+			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error(), parts: h.Parts}
 			return
 		}
 		select {
@@ -561,7 +580,7 @@ func (r *Router) liveLosses() []string {
 		return i.VRF != "" && (i.OSPF != nil || i.OSPF6 != nil || i.OSPF6v4 != nil || i.ISIS != nil)
 	}), "OSPF or IS-IS in a VRF")
 	starts(maintainOther(c), "RIP, EIGRP or Babel")
-	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
+	out = append(out, r.ldp.liveRisks()...) // ldp_live.go
 	starts(c.TE != nil, "RSVP-TE")
 	stops := func(on bool, what string) {
 		if on {

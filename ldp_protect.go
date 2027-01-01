@@ -111,6 +111,9 @@ func (l *LDP) setProtection(c *ldpProtConf) {
 	l.prot.Store(c)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.handing {
+		return
+	}
 	l.protTick(time.Now())
 	l.nextTgt = time.Time{} // hellos now
 }

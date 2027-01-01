@@ -45,7 +45,8 @@ type labelSpace struct {
 	lo, hi uint32
 	used   map[uint32]string // label -> owner
 	cursor uint32
-	blocks []labelBlock // segment routing's (sr_block.go): no other owner gets a label in them
+	blocks []labelBlock   // segment routing's (sr_block.go): no other owner gets a label in them
+	live   labelSpaceLive // labels of the process before a live upgrade (label_live.go)
 }
 
 func newLabelSpace() *labelSpace {
@@ -78,17 +79,32 @@ func (a *labelSpace) Range() (uint32, uint32) {
 func (a *labelSpace) Alloc(owner string) (uint32, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for n := uint32(0); n <= a.hi-a.lo; n++ {
-		v := a.cursor
-		if a.cursor++; a.cursor > a.hi {
-			a.cursor = a.lo
+	return a.alloc(owner)
+}
+
+// alloc is Alloc; the caller holds a.mu. It takes a label of the process before a live
+// upgrade only when there is no other.
+func (a *labelSpace) alloc(owner string) (uint32, bool) {
+	for _, last := range []bool{false, true} {
+		if last && len(a.live.old) == 0 {
+			break
 		}
-		if a.blockOf(v) != nil { // sr_block.go
-			continue
-		}
-		if _, ok := a.used[v]; !ok {
-			a.used[v] = owner
-			return v, true
+		for n := uint32(0); n <= a.hi-a.lo; n++ {
+			v := a.cursor
+			if a.cursor++; a.cursor > a.hi {
+				a.cursor = a.lo
+			}
+			if a.blockOf(v) != nil { // sr_block.go
+				continue
+			}
+			if _, old := a.live.old[v]; old && !last {
+				continue
+			}
+			if _, ok := a.used[v]; !ok {
+				a.live.take(v)
+				a.used[v] = owner
+				return v, true
+			}
 		}
 	}
 	return 0, false
@@ -105,7 +121,8 @@ func (a *labelSpace) AllocBlock(owner string, n int) (uint32, bool) {
 	for base := a.lo; base+uint32(n)-1 <= a.hi; base++ {
 		free := true
 		for i := uint32(0); i < uint32(n); i++ {
-			if _, ok := a.used[base+i]; ok || a.blockOf(base+i) != nil {
+			_, old := a.live.old[base+i]
+			if _, ok := a.used[base+i]; ok || old || a.blockOf(base+i) != nil {
 				free, base = false, base+i
 				break
 			}
@@ -131,6 +148,7 @@ func (a *labelSpace) Reserve(owner string, label uint32) bool {
 	if b := a.blockOf(label); b != nil && b.held {
 		return false
 	}
+	a.live.take(label)
 	a.used[label] = owner
 	return true
 }
@@ -141,6 +159,7 @@ func (a *labelSpace) Free(owner string, label uint32) {
 	defer a.mu.Unlock()
 	if a.used[label] == owner {
 		delete(a.used, label)
+		delete(a.live.use, label)
 	}
 }
 
@@ -152,6 +171,7 @@ func (a *labelSpace) FreeOwner(owner string) {
 	for l, o := range a.used {
 		if o == owner || strings.HasSuffix(owner, ":") && strings.HasPrefix(o, owner) {
 			delete(a.used, l)
+			delete(a.live.use, l)
 		}
 	}
 }

@@ -127,7 +127,7 @@ func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 		e.users[s] = true
 		return e.Label, true
 	}
-	v, ok := l.space.Alloc(labelOwnerOf(n))
+	v, ok := l.space.AllocFor(labelOwnerOf(n), fmt.Sprint(n.Fam, " ", n)) // the same one after a live upgrade
 	if !ok {
 		if !l.full {
 			l.full = true

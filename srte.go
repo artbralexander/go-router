@@ -509,7 +509,7 @@ func (s *SR) bindingSID(ps *srParams, used map[uint32]bool) func(srteKey, uint32
 		switch {
 		case want == 0:
 			var ok bool
-			if l, ok = s.labels.Alloc(labelOwnerSRPolicy); !ok {
+			if l, ok = s.labels.AllocFor(labelOwnerSRPolicy, fmt.Sprint(k)); !ok {
 				return 0, "out of labels"
 			}
 			dyn = true

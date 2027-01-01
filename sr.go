@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -258,7 +259,7 @@ func (s *SR) adjLabel(k srAdjKey) (uint32, bool) {
 	defer s.mu.Unlock()
 	a := s.adjs[k]
 	if a == nil {
-		l, ok := s.labels.Alloc(labelOwnerSRAdj)
+		l, ok := s.labels.AllocFor(labelOwnerSRAdj, k.Proto+" "+k.Nbr+" "+strconv.Itoa(k.Ifindex)+" "+strconv.FormatBool(k.V6)) // the same one after a live upgrade
 		if !ok {
 			s.warnOnce("out of labels: an adjacency gets no SID", []string{k.Nbr})
 			return 0, false

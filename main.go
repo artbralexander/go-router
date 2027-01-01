@@ -491,6 +491,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		bgpLabelKick: make(chan struct{}, 1)}
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
+	r.adoptLiveLabels(cfg) // ldp_live.go
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
 	r.sr.bgpWaits = r.gr.waits // bgp_prefixsid.go
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
