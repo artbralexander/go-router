@@ -261,6 +261,27 @@ func TestIPsecGREKernel(t *testing.T) {
 				t.Fatalf("%d clear, %d ESP packets", c, e)
 			}
 
+			// "reload live": what the handover names stays, and nothing else of ours
+			for i, d := range ends {
+				own, far := netip.AddrPortFrom(addrs[i], 500), netip.AddrPortFrom(addrs[1-i], 500)
+				h := &liveIKE{Conns: []liveIKEConn{{Policies: &pol[i], SAs: []liveSA{{Local: own, Remote: far, Children: []liveChild{
+					{SPIIn: 0x1000 + uint32(1-i), SPIOut: 0x1000 + uint32(i), HasIn: true, HasOut: true}}}}}}}
+				keep := h.keptXFRM()
+				keep.shield(shield(i))
+				if tc.neighbourShield {
+					keep.shield(ipsecShield{Local: addrs[i], Key: 43})
+				}
+				inGRENetns(t, d.ns, func() error {
+					if n, err := cleanXFRMBut(keep); err != nil || n != 0 {
+						return fmt.Errorf("a live upgrade removed %d: %v", n, err)
+					}
+					return nil
+				})
+			}
+			if !ping(56) && !ping(56) {
+				t.Fatal("no ping after the cleanup of a live upgrade")
+			}
+
 			// clear GRE from the other end is refused, with protect policies and with the shield alone
 			inGRENetns(t, "ig-b", func() error {
 				if err := ends[1].k.DelPolicies(pol[1]); err != nil {
@@ -296,8 +317,27 @@ func TestIPsecGREKernel(t *testing.T) {
 			if err := ends[0].k.SetPolicies(pol[0]); err != nil {
 				t.Fatal(err)
 			}
+			// a handover that cannot be used: only the shields stay, and the tunnel is closed
 			inGRENetns(t, "ig-a", func() error {
-				want := 2 + 2 + 2
+				keep := &xfrmKept{policies: map[string]bool{}}
+				keep.shield(shield(0))
+				if tc.neighbourShield {
+					keep.shield(ipsecShield{Local: addrs[0], Key: 43})
+				}
+				if n, err := cleanXFRMBut(keep); err != nil || n != 2+2 {
+					return fmt.Errorf("cleaned %d, want 4: %v", n, err)
+				}
+				return nil
+			})
+			c0, _ := wire(ends[0])
+			if ping(56) {
+				t.Error("a ping with the shield alone")
+			}
+			if c, _ := wire(ends[0]); c != c0 {
+				t.Errorf("%d packets in clear with the shield alone", c-c0)
+			}
+			inGRENetns(t, "ig-a", func() error {
+				want := 2
 				if tc.neighbourShield {
 					want += 2
 				}
