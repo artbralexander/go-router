@@ -1640,7 +1640,7 @@ with OSPFv2.
   bgprouter as PE and as transit router between FRR routers, pinged every 10 ms through a VPN and through
   the label switched path. No packet may be lost, FRR's LDP sessions must keep their uptime, and labels and
   kernel entries must be the same afterwards. `RETURN=0` leaves out the return to the old version.
-  SKIP without MPLS in the kernel.
+  It needs MPLS in the kernel, and about 9 minutes.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and

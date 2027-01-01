@@ -238,5 +238,6 @@ ns p ip link set eth2 down
 wait_for 30 "the label toward pe2 goes when its route does" sh -c "! ip netns exec r ip -f mpls route show $L | grep -q ."
 ns p ip link set eth2 up; ns p ip addr replace 10.80.3.3/24 dev eth2
 wait_for 60 "h1 reaches h2 again" ns h1 ping -c1 -W1 10.81.2.10
-check "no errors in the log" sh -c '! grep -E "panic|ERROR" /var/log/r.log'
+# the return is an error, and so is the web server that caused it
+check "no other errors in the log" sh -c '! grep -E "panic|ERROR" /var/log/r.log | grep -vE "component=web|going back|back on this version"'
 echo "LDP LIVE TEST DONE passed=$pass failed=$fail"

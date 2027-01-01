@@ -284,7 +284,7 @@ h1 --- PE1 (bgprouter) --- P1 (FRR) --- PE2 (FRR) --- h2
 
 - `ldp_live_test.go` replaces the middle one of three speakers again and again at random moments, also
   inside messages. `bash lab/ldplive/verify.sh` (`bash lab/test.sh interop:ldplive`) does `reload live` between
-  FRR routers and counts lost packets. SKIP without MPLS in the kernel.
+  FRR routers and counts lost packets. It needs MPLS in the kernel.
 
 Two FRR limitations are worked around in the lab, and matter if you build a mixed network:
 
