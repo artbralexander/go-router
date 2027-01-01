@@ -1139,7 +1139,7 @@ avoided:
   restarted router answers with a reset, or, when there is no session, connects at once and not at its next retry
   (`heardAgain`). The same sign ends a connection that has not become a session: a site calls again as soon as the anchor
   says that it stops, the anchor's kernel may still take the call, and then nobody answers it and nobody ends it (TCP
-  noticed after 15 seconds; seen in the lab in about one of five restarts). It also asks the anchor's relay whether the registration still holds.
+  noticed after 15 seconds; seen in some restarts in the lab). It also asks the anchor's relay whether the registration still holds.
 
 Seconds from the start of the router's process until traffic passes in both directions and every session is up again
 (`TestWGMeshRestartOutage*`: whole routers and real BGP sessions over a simulated WireGuard that keeps the kernel's
@@ -1225,7 +1225,7 @@ originator's.
 | Whole routers that enroll, over real BGP sessions and a simulated WireGuard | `TestWGMesh*` in `wgmesh_world_test.go` |
 | Configurations from before enrollment | `TestWGOld*`, `testdata/config-compat/v0.5.0-wg-mesh-*` |
 | The command `test wireguard mesh`: each fault that it must name, in whole routers; what it asks the kernel is made up | `TestWGMeshDoctor*`, `TestWGMeshRefusalsBounded` |
-| What a restart costs and keeps: stop, crash and power loss of anchor and site, with limits (`LAB_FULL=1`: every combination); damaged files | `TestWGMeshRestartOutage*`, `TestWGPathsLoad`, `TestWGPathsWrites`, `TestWGPathResumes`, `TestWGHeardAgain`, `TestWGMeshDamagedFiles` |
+| What a restart costs and keeps: stop, crash and power loss of anchor and site, with limits (`LAB_FULL=1`: every combination); damaged files | `TestWGMeshRestart*`, `TestWGPathsLoad`, `TestWGPathsWrites`, `TestWGPathResumes`, `TestWGHeardAgain`, `TestWGMeshDamagedFiles` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |
 | Key rotation | `TestWGRotation*`; switches that one device sees before the others, several sites at once, a site that goes back, a dead control tunnel, tunnels without traffic: `TestWGMeshSiteSwitchesKey`, `TestWGMeshSiteReturnsToOldKey`, `TestWGSwitch*` |
