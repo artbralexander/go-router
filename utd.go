@@ -40,10 +40,11 @@ var (
 )
 
 // What the engine needs, measured with the configuration of utd_engine.go (see the
-// document): its base with empty tables, and each signature.
+// document): large public sets at their peak, while they are loaded, and something for little
+// traffic. What much traffic needs is utdSetup.trafficMB.
 const (
-	utdBaseMB      = 130
-	utdRuleKB      = 9
+	utdBaseMB      = 100
+	utdRuleKB      = 7
 	utdSpareMB     = 64 // what the router keeps for itself beside an estimate
 	utdMaxBadShare = 10 // percent of the signatures that the engine may refuse
 )
@@ -63,6 +64,8 @@ const (
 	utdBackoffMax = 5 * time.Minute
 	utdSteady     = 10 * time.Minute // after this long an exit starts the back-off anew
 	utdRetryCheck = time.Hour
+	// other programs may have given memory back
+	utdRetryMemory = 5 * time.Minute
 )
 
 // utdProc is a running engine.
@@ -153,6 +156,7 @@ type utdRuntime struct {
 	good                   utdGood
 	failed                 string // what was refused: chosen hash and memory limit
 	retry                  time.Time
+	said                   string // of the last refusal that was logged
 	problem                string // why the signatures in use are not those chosen
 	pause                  bool   // the engine may be stopped for a check
 
@@ -225,7 +229,7 @@ func (u *utdRuntime) start(c *Config) error {
 	u.proc, u.reloading, u.asking, u.stopping, u.nextStart = nil, false, false, time.Time{}, time.Time{}
 	u.fails, u.restarts, u.lastExit, u.idle, u.script, u.version = 0, 0, "", "", "", ""
 	u.stats = utdTraffic{}
-	u.files = nil
+	u.files, u.said = nil, ""
 	if b, err := os.ReadFile(filepath.Join(utdState, "rules.json")); err == nil {
 		if json.Unmarshal(b, &u.good) != nil {
 			u.good = utdGood{}
@@ -241,7 +245,7 @@ func (u *utdRuntime) start(c *Config) error {
 func (u *utdRuntime) apply(c *Config) error {
 	total, _ := u.os.Memory()
 	s := utdSetupOf(c.UTD, u.os.CPUs(), total)
-	s.Run, s.Engine = utdRunDir, utdRunDir+"/engine"
+	s.Run, s.Engine, s.Rules = utdRunDir, utdRunDir+"/engine", u.goodFile()
 	if script := utdScript(c, s.Threads); script != u.script {
 		if err := u.os.LoadNFT(script); err != nil {
 			return fmt.Errorf("intrusion detection: %w", err)
@@ -655,7 +659,10 @@ func (u *utdRuntime) refuse(h, why string, again time.Duration) {
 	if u.good.Rules == 0 {
 		use = "there are none to use instead"
 	}
-	if u.problem = why; u.failed != h {
+	// once for each set and kind of reason, not with every attempt; the numbers in it change
+	said := h + strings.TrimRight(why[:len(why)-len(strings.TrimLeft(why, "abcdefghijklmnopqrstuvwxyz' "))], " ")
+	if u.problem = why; u.said != said {
+		u.said = said
 		slog.Warn("intrusion detection: new signatures are not used; "+use, "err", why)
 	}
 	u.failed, u.pause = h, false
@@ -674,8 +681,8 @@ func (u *utdRuntime) check(text []byte, h string, n int, prot bool, sets map[str
 		return
 	}
 	need := utdNeedMB(n)
-	if need > u.setup.LimitMB {
-		u.refuse(h, fmt.Sprintf("%d signatures need about %d MB, and the memory limit is %d MB: choose fewer (policy, signature class ... disable) or raise memory-limit", n, need, u.setup.LimitMB), 0)
+	if tr := u.setup.trafficMB(); need+tr > u.setup.LimitMB {
+		u.refuse(h, fmt.Sprintf("%d signatures need about %d MB, and %d MB for the traffic, and the memory limit is %d MB: choose fewer (policy, signature class ... disable) or raise memory-limit", n, need, tr, u.setup.LimitMB), 0)
 		return
 	}
 	if _, free := u.os.Memory(); free < need+utdSpareMB {
@@ -684,7 +691,7 @@ func (u *utdRuntime) check(text []byte, h string, n int, prot bool, sets map[str
 			if u.proc != nil {
 				hint = " beside the running engine (\"utd signature update force\" stops it for the check)"
 			}
-			u.refuse(h, fmt.Sprintf("checking %d signatures needs about %d MB, and %d MB are free%s", n, need, free, hint), utdRetryCheck)
+			u.refuse(h, fmt.Sprintf("checking %d signatures needs about %d MB, and %d MB are free%s", n, need, free, hint), utdRetryMemory)
 			return
 		}
 		u.stopEngine(u.now(), "makes room for the check of new signatures")
@@ -711,6 +718,7 @@ func (u *utdRuntime) check(text []byte, h string, n int, prot bool, sets map[str
 			return
 		}
 		u.good, u.failed, u.problem = g, "", ""
+		u.said = ""
 		slog.Info("intrusion detection: new signatures passed the engine's check", "signatures", g.Rules, "refused", g.Refused)
 	})
 }
@@ -901,8 +909,8 @@ func (u *utdRuntime) launch(now time.Time) {
 	case free < utdNeedMB(u.good.Rules)+utdSpareMB:
 		why = fmt.Sprintf("not enough memory: %d signatures need about %d MB, and %d MB are free", u.good.Rules, utdNeedMB(u.good.Rules), free)
 		u.nextStart = now.Add(time.Minute)
-	case utdNeedMB(u.good.Rules) > u.setup.LimitMB:
-		why = fmt.Sprintf("not enough memory: %d signatures need about %d MB, and the limit is %d MB", u.good.Rules, utdNeedMB(u.good.Rules), u.setup.LimitMB)
+	case utdNeedMB(u.good.Rules)+u.setup.trafficMB() > u.setup.LimitMB:
+		why = fmt.Sprintf("not enough memory: %d signatures need about %d MB, and %d MB for the traffic, and the limit is %d MB", u.good.Rules, utdNeedMB(u.good.Rules), u.setup.trafficMB(), u.setup.LimitMB)
 	}
 	if why == "" {
 		if err := u.os.Installed(); err != nil {

@@ -28,6 +28,7 @@ type utdSetup struct {
 	CPUs      int
 	LimitMB   int
 	Run       string // directory of this router's files for the engine
+	Rules     string // the signatures in use
 	Engine    string // directory that the engine may write to
 }
 
@@ -44,6 +45,9 @@ func utdSetupOf(u *UTDConfig, cpus, totalMB int) utdSetup {
 	return s
 }
 
+// trafficMB is the part of the limit for the state of the traffic, a quarter.
+func (s utdSetup) trafficMB() int { return min(max(s.LimitMB/4, 64), 1024) }
+
 // yaml is the engine's configuration. It states what matters for the router: nothing is
 // written to disk, no payloads, names or addresses of web pages are in the events, rules
 // run no scripts and touch no files, and the tables for traffic have limits that fit the
@@ -52,8 +56,7 @@ func (s utdSetup) yaml() string {
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	yes := func(v bool) string { return map[bool]string{true: "yes", false: "no"}[v] }
-	// a quarter of the limit for the state of the traffic, divided below
-	tr := min(max(s.LimitMB/4, 64), 1024)
+	tr := s.trafficMB() // divided below
 	w("%%YAML 1.1\n---")
 	w("vars:\n  address-groups:")
 	w("    HOME_NET: \"[%s]\"", strings.Join(s.Home, ","))
@@ -121,7 +124,8 @@ func (s utdSetup) yaml() string {
 	}
 	w("detect:\n  profile: %s\n  sgh-mpm-context: auto\n  sgh-mpm-caching: no\n  prefilter:\n    default: mpm", prof)
 	w("mpm-algo: auto\nspm-algo: auto\npcre:\n  match-limit: 3500\n  match-limit-recursion: 1500")
-	w("default-rule-path: %s", s.Run)
+	// not with -S, which makes the engine refuse to load them again
+	w("default-rule-path: %s\nrule-files:\n  - %s", s.Run, s.Rules)
 	return b.String()
 }
 
@@ -129,10 +133,10 @@ const utdReferences = "config reference: url http://\nconfig reference: cve http
 
 // args is the engine's command line.
 func (s utdSetup) args(rules string, test bool) []string {
-	out := []string{"-c", s.Run + "/suricata.yaml", "-S", rules, "-l", s.Engine}
+	out := []string{"-c", s.Run + "/suricata.yaml", "-l", s.Engine}
 	switch {
 	case test:
-		return append(out, "-T")
+		return append(out, "-S", rules, "-T")
 	case s.Protect:
 		for i := range s.Threads {
 			out = append(out, "-q", strconv.Itoa(utdQueue+i))

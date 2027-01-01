@@ -335,7 +335,12 @@ func TestUTDYAMLKeepsNothingPrivate(t *testing.T) {
 	if strings.Contains(y, "\t") {
 		t.Error("a tab is no YAML")
 	}
-	if a := strings.Join(s.args("/r", false), " "); !strings.Contains(a, "-q 4200 -q 4201 --runmode workers") {
+	// the engine does not load signatures again that it got with -S
+	s.Rules = "/x/rules.good"
+	if y = s.yaml(); !strings.Contains(y, "rule-files:\n  - /x/rules.good\n") {
+		t.Error("no rule file")
+	}
+	if a := strings.Join(s.args("/r", false), " "); strings.Contains(a, "-S") || !strings.Contains(a, "-q 4200 -q 4201 --runmode workers") {
 		t.Error(a)
 	}
 }
@@ -798,6 +803,20 @@ func TestUTDLargeSet(t *testing.T) {
 	}
 	r.run(40)
 	r.want("running")
+}
+
+// Signatures must leave room for the traffic within the limit.
+func TestUTDLimitHasRoomForTraffic(t *testing.T) {
+	r := newUTDRig(t, "detection")
+	var b strings.Builder
+	for i := range 60000 {
+		fmt.Fprintf(&b, "alert ip any any -> any any (msg:\"n\"; sid:%d;)\n", 1000000+i)
+	}
+	r.write(b.String()) // 510 MB and 150 for the traffic, of 600
+	r.run(30)
+	if st := r.want("no signatures"); r.checks != 0 || !strings.Contains(st.Reason, "for the traffic") {
+		t.Errorf("%d checks, %s", r.checks, st.Reason)
+	}
 }
 
 func TestUTDNotInstalled(t *testing.T) {

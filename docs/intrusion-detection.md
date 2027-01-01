@@ -10,7 +10,8 @@ signatures the engine does not run.
 
 Before you turn it on:
 
-- **It needs memory**, 200 MB at least and 700 MB with a large public rule set: see
+- **It needs memory**, 100 MB and about 7 MB for every 1000 signatures, so 350 to 500 MB with a large
+  public rule set, and as much again while new ones are checked: see
   [memory](#memory). On a machine with 1 GB choose few signatures, or leave it.
 - **It costs throughput**, because inspected connections are not offloaded and every packet
   is read: see [measurements](#measurements).
@@ -179,16 +180,29 @@ No routing protocol and no other part of the router waits for it.
 
 ## Memory
 
-@@MEMORY@@
+Measured with Suricata 8.0.8 and the configuration that the router writes (64 bit, 2 threads, almost no
+traffic; memory of the process without the program itself):
+
+| Signatures | In use | Highest, while loading or checking | The router's estimate | Loading |
+|---|---|---|---|---|
+| 4 | 22 MB | | 100 MB | below 5 s |
+| 30,000 simple ones (one word in an HTTP header) | 106 MB | | 305 MB | |
+| 35,781: a public set of 47 MB, `policy balanced` | 257 MB | 292 MB | 344 MB | 61 s |
+| 52,316: the same, `policy security` | 327 MB | 394 MB | 457 MB | 77 s |
+
+The times are from a busy machine; loading takes one CPU. To this comes the state of the traffic (connections, streams that are
+put together), for which the engine gets a quarter of `memory-limit`, 64 to 1024 MB, that it only uses as needed.
+So a limit of 512 MB has room for about 40,000 signatures. The automatic limit of a machine with 1 GB
+is that, but 1 GB is not enough to check so many beside the running engine: choose some thousand there.
+The router itself needs memory for some seconds when it reads a set, more than twice the size of the document.
 
 The router estimates the need of the chosen signatures before it uses them, and
-`show utd engine standard status` shows the estimate beside what is used. If they need more than `memory-limit`, or
-more than is free, they are not used, with a warning that says what to do; the router does not
+`show utd engine standard status` shows the estimate beside what is used. If they and the quarter for the traffic need more than `memory-limit`, or
+they more than is free, they are not used, with a warning that says what to do; the router does not
 try it out. A check of new signatures runs beside the engine and needs as much again for its duration. Where
 that is not free, the signatures in use stay; `utd signature update force` then stops the engine for the check.
 
-The estimate is for the signatures. Traffic needs more: the tables for connections are limited to a quarter of
-`memory-limit`, and at their limit the engine inspects less, it does not grow.
+The estimate is for the signatures. When the tables for the traffic are full, the engine inspects less and does not grow.
 
 Ways to need less: `policy connectivity`, `signature class NAME disable`, a smaller set.
 
