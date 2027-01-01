@@ -106,6 +106,8 @@ const ctQuery = "family proto address source destination port sport dport zone n
 
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
+	"class":          "Class of signatures, such as trojan-activity",
+	"contains":       "A word of the message",
 	"session":        "Number of a NETCONF session (show netconf-yang sessions), or local ID of an L2TP session in its tunnel",
 	"site":           "Site ID of the WireGuard mesh, an address",
 	"remote":         "Address of the peer",

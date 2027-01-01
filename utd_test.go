@@ -51,8 +51,13 @@ interface eth2
  utd enable
 `
 
+func utdIOS(t testing.TB, s string) *Config {
+	t.Helper()
+	return mustIOS(t, "router-id 192.0.2.1\n"+s)
+}
+
 func TestUTDConfigRoundTrip(t *testing.T) {
-	c := mustIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
+	c := utdIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
 	out := renderIOS(c)
 	c2 := mustIOS(t, out)
 	if !reflect.DeepEqual(c.UTD, c2.UTD) || renderIOS(c2) != out {
@@ -68,7 +73,7 @@ func TestUTDConfigRoundTrip(t *testing.T) {
 		"utd engine standard\n threat-inspection\n  signature update X\n   file relative\n",
 		"utd engine standard\n threat-inspection\n  signature update X\n   file /a\n   url https://example.net/\n",
 		"utd engine standard\n threat-inspection\n  signature id 0 drop\n"} {
-		if _, err := parseIOS(bad); err == nil {
+		if _, err := parseIOS("router-id 192.0.2.1\n" + bad); err == nil {
 			t.Errorf("accepted:\n%s", bad)
 		}
 	}
@@ -77,7 +82,7 @@ func TestUTDConfigRoundTrip(t *testing.T) {
 func TestUTDIsOffByDefault(t *testing.T) {
 	for _, s := range []string{"interface eth1\n ip address 192.0.2.1 255.255.255.0\n", "utd engine standard\n threat-inspection\n", "interface eth1\n utd enable\n",
 		"utd engine standard\n threat-inspection\n!\nutd\n engine standard\n"} {
-		c := mustIOS(t, s)
+		c := utdIOS(t, s)
 		if c.utdOn() || utdScript(c, 1) != "" || utdNoOffload(c) != nil {
 			t.Errorf("on with:\n%s", s)
 		}
@@ -85,7 +90,7 @@ func TestUTDIsOffByDefault(t *testing.T) {
 }
 
 func TestUTDScript(t *testing.T) {
-	c := mustIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
+	c := utdIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
 	s := utdScript(c, 2)
 	for _, l := range []string{"priority filter + 8", "queue num 4200-4201\n", "meta sdifname", "iifname { \"eth1\", \"eth2\" } goto inspect"} {
 		if !strings.Contains(s, l) {
@@ -108,7 +113,7 @@ func TestUTDScript(t *testing.T) {
 
 // Inspected interfaces take neither the flowtable nor VPP.
 func TestUTDKeepsPacketsInTheKernel(t *testing.T) {
-	c := mustIOS(t, strings.Replace(utdTestConfig, " vrf forwarding red\n", "", 1)+
+	c := utdIOS(t, strings.Replace(utdTestConfig, " vrf forwarding red\n", "", 1)+
 		"interface eth1\n firewall acceleration flowtable\ninterface eth3\n firewall acceleration flowtable\n")
 	no := utdNoOffload(c)
 	if no["eth1"] == "" || no["eth3"] != "" {
@@ -319,7 +324,7 @@ func TestUTDCommand(t *testing.T) {
 }
 
 func TestUTDYAMLKeepsNothingPrivate(t *testing.T) {
-	c := mustIOS(t, strings.Replace(utdTestConfig, " vrf forwarding red\n", "", 1))
+	c := utdIOS(t, strings.Replace(utdTestConfig, " vrf forwarding red\n", "", 1))
 	s := utdSetupOf(c.UTD, 4, 4096)
 	y := s.yaml()
 	for _, l := range []string{"payload: no", "packet: no", "http-body: no", "allow-rules: false", "allow-write: no", "fail-open: no", `HOME_NET: "[192.0.2.0/24,2001:db8::/32]"`} {
@@ -466,7 +471,7 @@ func newUTDRig(t *testing.T, mode string) *utdRig {
 	r.u = newUTDRuntime(r.utdFakeOS)
 	r.u.now = func() time.Time { return r.now }
 	r.write(utdTestRules)
-	r.c = mustIOS(t, "utd engine standard\n memory-limit 600\n cpu-threads 2\n threat-inspection\n  threat "+mode+"\n  signature update A\nutd\n engine standard\ninterface eth1\n utd enable\n")
+	r.c = utdIOS(t, "utd engine standard\n memory-limit 600\n cpu-threads 2\n threat-inspection\n  threat "+mode+"\n  signature update A\nutd\n engine standard\ninterface eth1\n utd enable\n")
 	r.c.UTD.Engine.Threat.Updates[0].File = r.rules // a path of this system
 	if err := r.u.start(r.c); err != nil {
 		t.Fatal(err)
@@ -717,7 +722,7 @@ func TestUTDConfigurationChanges(t *testing.T) {
 	r := newUTDRig(t, "detection")
 	r.run(15)
 	p := r.proc()
-	c := mustIOS(t, renderIOS(mustIOS(t, "utd engine standard\n memory-limit 600\n cpu-threads 2\n threat-inspection\n  threat protection\n  signature update A\n  signature id 64499 disable\nutd\n engine standard\n  fail close\ninterface eth1\n utd enable\n")))
+	c := mustIOS(t, renderIOS(utdIOS(t, "utd engine standard\n memory-limit 600\n cpu-threads 2\n threat-inspection\n  threat protection\n  signature update A\n  signature id 64499 disable\nutd\n engine standard\n  fail close\ninterface eth1\n utd enable\n")))
 	c.UTD.Engine.Threat.Updates[0].File = r.rules
 	r.c = c
 	if err := r.u.update(c); err != nil {
