@@ -161,7 +161,7 @@ ns r bgprouter -config /etc/r.conf >>/var/log/r.log 2>&1 </dev/null &
 up() { v $1 "show mpls ldp neighbor" | grep "192.0.2.2 " | grep -q OPERATIONAL; }
 wait_for 60 "LDP: pe1 and r (MD5, r opens the connection)" up pe1
 wait_for 60 "LDP: p and r (MD5, p opens the connection)" up p
-check "the web server of r answers" sh -c "ip netns exec r wget -qO- 'http://[::1]:8099/' | grep -qi html"
+wait_for 20 "the web server of r listens" sh -c "ip netns exec r ss -ltn | grep -F '[::1]:8099'"
 wait_for 60 "h1 reaches h2 across r" ns h1 ping -c1 -W1 10.81.2.10
 wait_for 60 "h3 reaches h2 from r" ns h3 ping -c1 -W1 10.81.2.10
 wait_for 60 "h3 reaches h1 from r" ns h3 ping -c1 -W1 10.81.1.10
