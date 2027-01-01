@@ -301,8 +301,8 @@ func TestLiveHealthJudgesNewFailuresOnly(t *testing.T) {
 }
 
 func TestLiveLossesOfParts(t *testing.T) {
-	c := mustIOS(t, "vrf definition red\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n mpls ip\ninterface eth1\n vrf forwarding red\n"+
-		" ip address 198.51.100.1 255.255.255.0\n ip ospf 2 area 0\nrouter ospf 2 vrf red\nrouter rip\n network 192.0.2.0\n")
+	c := mustIOS(t, "router-id 192.0.2.1\nvrf definition red\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n mpls ip\ninterface eth1\n vrf forwarding red\n"+
+		" ip address 198.51.100.1 255.255.255.0\n ip ospf 2 area 0\nrouter ospf 2 vrf red\n router-id 198.51.100.1\nrouter rip\n network 192.0.2.0\n")
 	got := strings.Join(partLosses(c, nil), "\n")
 	for _, want := range []string{"LDP:", "RIP, EIGRP or Babel:", "OSPF or IS-IS in a VRF:"} {
 		if !strings.Contains(got, want) {
