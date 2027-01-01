@@ -85,6 +85,12 @@ from the `linux` shell:
 
 | Shell command | Description |
 |---|---|
+| `bgprouter mesh key generate\|show\|import` | Keys of a [WireGuard mesh](wg-mesh.md#provision-each-site) in the key store; prints public keys only |
+| `bgprouter mesh cert issue\|import` | Issue a site's certificate with the root key (`-renew-for` lets an issuer renew it); import one |
+| `bgprouter mesh issuer issue\|import` | Approve an [issuer](wg-mesh.md#certificates-that-renew-themselves) with the root key; import its certificate on the anchor |
+| `bgprouter mesh token create\|show` | Make a [join token](wg-mesh.md#add-a-site-with-a-token) with the root key; say what one is good for (read from standard input) |
+| `bgprouter mesh join [-apply]` | Join a mesh with the token on standard input: keys, certificate, configuration |
+| `bgprouter mesh crl issue\|import\|show` | Sign the next [revocation list](wg-mesh.md#revoke-a-certificate) with the root key; import one at any router; show one |
 | `bgprouter anchor [init\|check\|health]` | Run only the [anchor of a WireGuard mesh](wg-anchor.md#commands); make its keys and configuration; check a configuration; can sites enroll? |
 | `bgprouter system install [DISK] [--yes]` | Write the router onto a disk; without `DISK`, list the disks and ask |
 
@@ -1086,7 +1092,7 @@ See [lisp.md](lisp.md).
 | `clear wireguard mesh enrollment WORD` | Forget the enrollment of a site (its site ID) on an anchor, with the time of its last request, so that a site whose clock went back can enroll again |
 | `show wireguard mesh paths` | Show WireGuard path health, AllowedIPs and what fails at the moment (`Problem:`); between two sites behind NAT also whether a relay or a punched hole is used, whose relay, and the next attempt |
 | `show wireguard mesh relay` | On an anchor with `relay`: ports, limits, the pairs of sites with their state (waiting, relaying, direct), octets and drops |
-| `show wireguard mesh sites` | Show every known site with certificate expiry |
+| `show wireguard mesh sites` | Show every known site with certificate expiry and the number of the revocation list that it has in force |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
 | `show policy-map control-plane` | The [control plane's policy](qos.md#control-plane-policing): the sessions and neighbors accepted before it, and each class's counters |
@@ -1627,7 +1633,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/mode` | `show system mode`: `mode` (`normal`, `maintenance`), `drained[]`, `holds[]` |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
-| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result) and `Warnings` |
+| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result; `Renewal` of the own certificate, `Issuer` of an anchor, revocation `Lists`) and `Warnings` |
 | `/api/wgmesh/relay` | WireGuard mesh: the relay of an anchor: `Configured`, `Running` or `Problem`, ports, `Limits`, `Pairs`, `Counts`. The state of each path of a site is `NAT` in `/api/wgmesh/paths` |
 | `POST /api/wgmesh/enrollment/clear?site=ID` | WireGuard mesh: forget a site's enrollment and the time of its last request |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes; `Problem` when idle, `Problems` for failures that leave the rest running |

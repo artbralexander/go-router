@@ -39,6 +39,10 @@ WireGuard netlink client is written by hand.
 | Attribute codec | [tunnelencap.go](../tunnelencap.go) | RFC 9012 Tunnel Encapsulation (attribute 23): framing, malformed handling. |
 | Advertisement | [wgmesh_msg.go](../wgmesh_msg.go) | The site advertisement inside the attribute; signing. |
 | Certificates | [wgmesh_cert.go](../wgmesh_cert.go) | Issue, parse, verify, accept a site, ASN binding. |
+| Issuers | [wgmesh_issuer.go](../wgmesh_issuer.go) | Issuer certificates, renewed certificates, grants of join tokens, the record of used tokens. No I/O, no clock. |
+| Renewal and joining | [wgmesh_renew.go](../wgmesh_renew.go) | When a certificate is due, the site's requests, the issuer's answers, which certificate of the key store is used. |
+| Join tokens, offline tools | [wgmesh_join.go](../wgmesh_join.go) | `bgprouter mesh issuer`, `token`, `crl` and `join`. |
+| Revocation lists | [wgmesh_crl.go](../wgmesh_crl.go) | The list, its way through the mesh, its place on the disk. |
 | Key store | [keystore.go](../keystore.go) | Named keys on disk, mode 0600, never printed. |
 | Config | [wgmesh_config.go](../wgmesh_config.go), [ios.go](../ios.go) | `wireguard mesh`, `wireguard-overlay`, neighbor options; round-trips JSON and IOS. |
 | Local advert | [wgmesh_local.go](../wgmesh_local.go) | Builds and checks our own advertisement; `show wireguard mesh`. |
@@ -59,13 +63,14 @@ WireGuard netlink client is written by hand.
 
 ## 3. Identities and keys
 
-Three independent key pairs exist; none is derived from another.
+Three independent key pairs exist, and with [issuers](#issuers) a fourth; none is derived from another.
 
 | Key | Type | Where | Used for |
 |---|---|---|---|
 | Root | Ed25519 | offline issuer only | Signs certificates. Its public half is `trust root-key` on every site. |
 | Site signing key | Ed25519 | key store (`signing key`) | Signs the site's advertisement. |
 | WireGuard identity | X25519 | key store (`local-identity key`) | The site's WireGuard private key. |
+| Issuer | Ed25519 | key store of an anchor (`issuer key`) | Signs until when a certificate lasts, within what the root approved. |
 
 The key store is `<config dir>/keys/NAME`. Files are mode 0600, the directory 0700, and files
 are created with `O_EXCL` so a key is never overwritten. A key with group or other permissions
@@ -88,12 +93,130 @@ covers the exact preceding bytes under the context `bgprouter-wgmesh-cert-v1\0`.
 | not before / after | 7, 8 | Validity window. |
 | root ID | 9 | First 8 bytes of SHA-256 of the root public key. |
 | ASN | 10 | Optional; binds the site to its ASN. |
+| renew until | 11 | Optional; until when an [issuer](#issuers) may prolong the certificate. Without it none may. |
 
 Unknown field types below 128 are skipped. From 128 they are **critical**: a certificate with
 one is rejected. This lets fields be added later without silently weakening checks.
 
 A certificate is rejected for: unknown root, bad signature, not yet valid, expired, revoked
-serial (`trust revoke serial N`), unknown role, or a missing field.
+serial (`trust revoke serial N`, or a [revocation list](#revocation-lists) of its root), unknown role, or a missing field.
+
+### Issuers
+
+The root key is offline, so a certificate could only be renewed by hand. An issuer is an online key that may do one
+thing: move the end of a certificate. The design rule is that **every certificate contains, signed by the root,
+everything that the root approved**, and every receiver checks it. An issuer is not trusted with any statement
+about a site, so a stolen one cannot make a site, or give one another role, AS, key or route target.
+
+The issuer's certificate (`bgprouter-wgmesh-issuer-v1\0`, signed by the root) has serial 1, key 3, validity 7
+and 8, root ID 9 and the longest lifetime that it may give, 15 (seconds). Its serial is from the same numbers as
+the sites'.
+
+A renewed certificate begins with another field than one of the root, which is how the two are told apart. All
+these fields are critical, so a router from before refuses it instead of misreading it:
+
+| Field | Type | |
+|---|---|---|
+| root's part | 128 | the whole certificate that the root signed, or the grant of a [join token](#join-tokens) |
+| WireGuard key, signing key, binding | 3, 4, 132 | only with a grant |
+| issuer | 129 | the issuer's certificate |
+| issued, joined | 130, 131 | when; `joined` only with a grant |
+| not after | 8 | the new end |
+| signature | 127 | the issuer's, context `bgprouter-wgmesh-issued-v1\0` |
+
+`wgChain.check` verifies all signatures, that issuer and certificate have the same root, and that the new end is not after the
+root's `renew until`, the issuer's own end, or `issued` plus its lifetime. Issuer certificate, serial and issue time are then
+checked against revocations and the clock like the rest. A renewal of a renewed certificate wraps the root's part again,
+never the renewed one, so a certificate does not grow. Renewed, a certificate has about 340 octets more, and it must still
+fit an enrollment: with `-renew-for` the tool counts that in, and allows fewer route targets.
+
+The serial stays over renewals: it names the site's approval, and revoking it ends all of them. Revoking the
+issuer's serial ends every certificate that it has signed.
+
+*Why not a shared issuer that signs whole certificates, as an intermediate CA?* Its theft would be the theft of the
+mesh. *Why not short-lived proofs beside the certificate?* The site would have to carry two things through
+enrollment, advertisement and cache that are only good together.
+
+### Renewal
+
+`certPass` runs at the top of each pass of the worker, before anything needs the certificate, and also while the mesh is idle
+for want of one. A certificate is due in its last third, at most ten days before its end, less a part that depends on the site ID,
+so that sites made together do not ask together. The engine (`certTick`) asks the anchors in turn. It waits 2
+seconds after the first request and doubles that after each round, up to an hour or an eighth of the time left;
+once the certificate has ended, at most a minute.
+
+The messages are those of [enrollment](#messages) with types 3 and 4 in the header: same pattern, sizes, port and
+limits. The request has the certificate to prolong. The anchor checks, in this order, the code, the rate limits, whether it has an
+issuer, and only then decrypts. Then: the certificate is authentic and for the key that sent it, its AS is right, the request is newer
+than the last one of the site, neither the site nor the issuer of its last certificate is revoked, and there is
+something to gain. An expired certificate is good enough here, since the root's approval is what counts. **Nothing that is
+refused is answered.** The request's time is kept like that of an enrollment, so a recorded request changes nothing and
+gets no answer.
+
+The site takes an answer only to a request it has open, when it verifies, has the same root's part, and ends later. It is
+stored as `NAME.renewed`, beside the original and never over it. `siteCertificate` chooses between the two at
+each pass: a renewed one counts only if its root's part is that of the original, so an operator who imports another
+certificate under the name gets that one. An anchor with an issuer prolongs its own certificate without asking anybody.
+
+To the other sites a renewal is a new advertisement with the next sequence. The path choices are kept (`pathPart`), and no
+tunnel, session or route is touched.
+
+### Join tokens
+
+A token is a one-time Ed25519 key and a **grant**: what the root signed about the future site under
+`bgprouter-wgmesh-grant-v1\0`. The grant has the fields of a certificate without the two keys, and the token's public key (12),
+the ID of the issuer that may take it (13) and the number of uses (14). Its validity is that of the token. `renew until` is how long
+the site is approved for.
+
+The new site makes its keys and signs them with the token's key: the *binding*, over `bgprouter-wgmesh-join-v1\0`, SHA-256 of the
+grant and both public keys. It sends grant, keys and binding in a request of type 3 with bit 3 of the flags. The token's
+private key is not sent. The anchor checks the root's signature, the binding, that the sender has the
+WireGuard key of the binding, the issuer, the time, and that neither its own site ID nor AS is asked for. The
+answer is the first certificate, made from grant and binding, and all receivers verify these like the anchor did. So even the
+issuer cannot make a site up from a grant that nobody has redeemed. It can replay the binding it has seen, which
+gives the same keys.
+
+`wg-issuer.json` records each use before the answer leaves (written atomically): SHA-256 of the token's public key and of
+the bound keys, site, time. The same token with the same keys gets its answer again, because the
+first may have been lost; a recorded join request therefore costs an answer that only the site can read, and changes nothing.
+With other keys it is refused once the uses are spent. An entry is dropped 30 days after the token's end, and there are at
+most 4096. The file also has the time when it began: without the file nobody knows what was used, and tokens older
+than its replacement are refused. A file that cannot be read stops the joining, not the renewals.
+
+The time of joining is the first epoch of the site's advertisements, so a site that is installed again with new keys is above
+what the others remember of the old ones.
+
+The text of a token is `bgpmesh1.` and base64url of TLVs: seed 1, grant 2, root key 3, anchors 4 (repeated), flags 5, and a checksum
+6 against incomplete copies. It is never part of the configuration, so there is nothing to redact there; it is read from
+standard input only, never logged, and `wgToken` prints as `[redacted]`.
+
+### Revocation lists
+
+A list is TLVs again: number 1, issue time 2, root ID 3, serials 4 (ascending, as differences in variable length) and the root's
+signature 127 under `bgprouter-wgmesh-crl-v1\0`.
+
+- **Only the root signs.** An issuer that could revoke could take the mesh apart, and the thief of an issuer is who a
+  list must be able to stop.
+- **A list governs the serials of its own root.** With two roots trusted during a change of root, neither can revoke for the other.
+- **Order** (`wgCRL.newer`): the higher number. Two lists with one number are a mistake at the root; then the later, then the larger one
+  wins, so that all routers choose the same, and the log asks for a new one.
+- **It never ends.** A list that expired would have to mean either "trust everybody again" or "trust nobody", and the second would
+  let anybody who holds back BGP messages stop the mesh. So the last one stays in force, its issue time is shown, and what
+  limits a router that is cut off is the end of certificates.
+- **Size:** 3500 octets, so that it always fits one BGP message. `crl issue` refuses more.
+
+It travels in the discovery family for the prefix `0.0.0.0/0` or `::/0`, which is no site, in the container with the single inner
+TLV 13. `takeList` compares the number before it verifies, and only notes a newer list. `listPass` in the worker puts
+it in force, writes it to the key store (`mesh-crl-ROOT`), and `exchange` gives it to every neighbor that has not had it. A
+neighbor that sends an older one is sent ours. Since any router passes it on, it reaches sites over direct sessions without an
+anchor. An operator's import is the same: `listPass` reads the file at every pass.
+
+Against going back, a router keeps the newest list in memory over configuration changes, on the disk over restarts, and
+its number in `wg-mesh-state.json`, which shows when the file was deleted or replaced: then `show wireguard mesh paths` has a problem line, and the first neighbor repairs it.
+The list that is there stays in force meanwhile: a missing list must not stop the mesh. Somebody who can change these files
+has the site's private keys anyway.
+
+Each site says in its signed advertisement (inner TLV 14) which numbers it has in force, for `show wireguard mesh sites`.
 
 ## Enrollment
 
@@ -112,7 +235,7 @@ token. So the version, both keys and the direction are part of every key.
 
 | Request | Octets | |
 |---|---|---|
-| header | 4 | `b` `w` `e`, then version (1) in the high and type (1) in the low half of an octet |
+| header | 4 | `b` `w` `e`, then version (1) in the high and type (1, or 3 for a [certificate](#renewal)) in the low half of an octet |
 | ephemeral key | 32 | in clear |
 | static key | 32 + 16 | the site's WireGuard key, encrypted |
 | payload | 1068 + 16 | encrypted |
@@ -120,7 +243,7 @@ token. So the version, both keys and the direction are part of every key.
 
 | Answer | Octets | |
 |---|---|---|
-| header | 4 | the same with type 2 |
+| header | 4 | the same with type 2, or 4 |
 | ephemeral key | 32 | in clear |
 | payload | 1068 + 16 | encrypted |
 
@@ -131,7 +254,7 @@ sizes tell nothing. The payload holds TLVs (type 1 octet, length 2):
 |---|---|---|
 | time | 1 | 8 octets, Unix milliseconds. 0 in an answer. |
 | AS | 2 | 4 octets |
-| flags | 3 | bit 0: `discovery-only`; bit 1, only in an answer: the key asked is the anchor's next one; bit 2: in a request "my tunnel to you works, keep it", in the answer "I still have it" |
+| flags | 3 | bit 0: `discovery-only`; bit 1, only in an answer: the key asked is the anchor's next one; bit 2: in a request "my tunnel to you works, keep it", in the answer "I still have it"; bit 3: a request with a [join token](#join-tokens) instead of a certificate |
 | certificate | 4 | [as above](#certificate) |
 | padding | 0 | from here to the end, zeros |
 
@@ -327,6 +450,8 @@ Inner TLVs are type (1 octet), length (2 octets), value. Unknown inner TLVs are 
 | next certificate | 10 | The certificate for the next key. |
 | direct peering | 11 | [See below](#direct-peering). |
 | relay offer | 12 | An anchor's: flags (1: forwards), rendezvous port (2), first port (2), number of ports (2). [See below](#sites-behind-nat). Another length is kept and ignored. |
+| revocation list | 13 | Alone in its container, for the prefix of length 0 ([see above](#revocation-lists)). |
+| lists in force | 14 | Root ID and number (8 octets each), repeated. |
 
 An **endpoint record**: flags (static 0x01, dynamic 0x02, NAT 0x04, observed 0x08), local port
 (2), address length (0, 4 or 16), address, port (2), and a sequence (8 bytes, Unix
@@ -542,8 +667,12 @@ advertisement stays in force.
 - If our public key changes, the epoch increases.
 - If the advertisement changes, the sequence becomes `max(previous + 1, now in ms)`, so a
   clock that has gone backwards after a restart cannot produce a lower number.
+- It has the number of the newest revocation list of each root, too.
 - On restart the highest versions are reloaded, so a replayed old advertisement is still
   rejected.
+
+Beside it, on an anchor with an issuer, is `wg-issuer.json`, the [record of used tokens](#join-tokens). The key store has the
+renewed certificate (`NAME.renewed`) and the revocation lists (`mesh-crl-ROOT`).
 
 ### The site cache
 
@@ -1005,9 +1134,12 @@ management address.
 | `bgprouter_wg_relay_packets_total`, `bgprouter_wg_relay_bytes_total` | what the relay has forwarded |
 | `bgprouter_wg_relay_messages_total{result}` | messages to the relay and packets that it did not forward, such as `rate limit` or `unknown source` |
 | `bgprouter_wg_cert_expiry_seconds{site,self}` | seconds until each certificate, ours included, expires |
+| `bgprouter_wg_revocation_list{root}` | number of the revocation list in force |
+| `bgprouter_wg_issuer_expiry_seconds` | on an anchor with an issuer: seconds until its certificate expires |
 
 The worker also logs `certificate expires soon` at WARN when our own or a known site's
-certificate has under seven days left, repeated once a day for each.
+certificate has under seven days left, repeated once a day for each. One that an issuer can still prolong gets the warning when a
+sixth of its time is left, at most five days: it should have been renewed long before.
 
 ## Shared-secret mode
 
@@ -1107,6 +1239,9 @@ change. It uses route refresh; a neighbor without it gets a new session.
 | A site claims a VRF it may not serve | Route targets are checked against the certificate. |
 | Replay of an old advertisement | Per-site `(epoch, sequence)` ordering, persisted across restarts. |
 | Stolen WireGuard key | Revoke the certificate serial; certificates expire. |
+| Stolen issuer key, or an anchor with one | It prolongs what the root approved, until `renew until`, and nothing else ([issuers](#issuers)). Revoking its serial ends that. |
+| Stolen join token | One use, a day, one site ID with fixed rights. If the thief was first, the site's own `join` fails: revoke the serial. |
+| An old revocation list, or one held back | Older numbers are never taken. One that is held back is not noticed by that router; the number in `show wireguard mesh sites` shows it to the others. |
 | Reading or changing BGP on the way | No BGP of the mesh leaves WireGuard. A neighbor that would is never dialed nor accepted. |
 | Forged, recorded or flooding enrollments | [See above](#what-an-attacker-can-and-cannot-do): no answer, no change, bounded work. |
 | A spoke speaks for other sites | From a spoke only its own site ID and its own VPN routes are taken. |
@@ -1146,6 +1281,11 @@ originator's.
 | Attribute framing | `TestTunnelEncap*`, `FuzzTunnelEncap` |
 | Advertisement wire format and signatures | `TestWGAdvert*`, `FuzzWGContainer` |
 | Certificates | `TestMeshCert*`, `TestMeshAcceptSite`, `TestMeshAnchorCannotForge`, `FuzzMeshCert` |
+| Issuers: renewal to the end of the approval, everything beyond the root's approval refused, each octet protected | `TestIssuer*` |
+| Renewal and joining: lossy network, replays, silence, floods, full disk | `TestCertRenewalOverTheNetwork`, `TestCertRequestsRefusedInSilence`, `TestJoinOverTheNetwork`, `TestSiteCertificateChoice`, `TestTokenBook`, `TestJoinRequestChecks` |
+| Tokens and commands | `TestJoinToken*`, `TestMeshJoinCommand`, `TestAnchorInitIssuer` |
+| Revocation lists | `TestMeshCRL*` |
+| The same in whole routers: no session or tunnel notices a renewal, a list reaches all and never goes back, a site joins | `TestWGMeshRenews*`, `TestWGMeshRevocationList`, `TestWGMeshJoin`, `TestWGMeshSharedSecretReissues`; with kernels `CERTS=1 bash lab/wgmesh/verify.sh` |
 | Key store | `TestKeyStore*` |
 | Config, grammar, round trips | `TestWGMeshConfig*`, `TestWGMeshInactive`, `TestWGMeshGrammarErrors` |
 | Receive rules, version ordering, restart | `TestWGDiscovery*`, `TestWGSequenceRestart`, `TestWGVPNResolution` |

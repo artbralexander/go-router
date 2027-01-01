@@ -189,7 +189,8 @@ func anchorAPI(next http.Handler) http.Handler {
 const anchorUsage = `usage:
   bgprouter anchor [-config FILE] [-debug]          run the anchor
   bgprouter anchor init -address A[,A6] -site-id ID -asn N (-root-key KEY | -shared-secret) [options]
-                                                    make its keys and configuration
+                                                    make its keys and configuration; -issuer: it also
+                                                    renews certificates and takes join tokens
   bgprouter anchor check [-config FILE]             would this configuration run?
   bgprouter anchor health [-api SOCKET]             can sites enroll with the running anchor?`
 

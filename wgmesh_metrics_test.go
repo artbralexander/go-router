@@ -26,6 +26,7 @@ func TestRejectCategory(t *testing.T) {
 		"site 10.0.0.1: advertised from AS 1, certificate says AS 2": "asn-mismatch",
 		"next key does not follow the current epoch":                 "next-key",
 		"tunnel encapsulation attribute: truncated (5 bytes)":        "bad-attribute",
+		"the revocation list has a bad signature":                    "revocation-list",
 		"something we never wrote":                                   "other",
 	} {
 		if got := rejectCategory(why); got != want {

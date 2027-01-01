@@ -44,6 +44,7 @@ func rejectCategory(why string) string {
 		{"configured anchor", "anchor-mismatch"},
 		{"unusable endpoint", "bad-endpoint"},
 		{"older than", "old-version"},
+		{"revocation list", "revocation-list"},
 		{"revoked", "revoked"},
 		{"expired", "expired"},
 		{"not yet valid", "expired"},

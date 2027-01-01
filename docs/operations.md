@@ -45,6 +45,11 @@ only sees `no answer`; the reason is at the anchor.
 | `replayed` | Not newer than the site's last request: recorded and sent again, or the site lost its state and its clock is behind. `clear wireguard mesh enrollment SITE-ID` helps the latter. |
 | `clock` | The site's clock is past the end of its certificate. |
 | `duplicate-key` | Another site has the same WireGuard key. |
+| `renewed` | The site's certificate was prolonged by this anchor's issuer. |
+| `joined` | A new site came with a join token, or asked again with the same keys. |
+| `not-renewed` | The certificate was not prolonged: no approval of the root (`-renew-for`), or it is over, revoked, a recorded request, or the issuer can go no further. `Last refused` has the reason. |
+| `not-joined` | The token is used, expired, revoked, for another issuer, or the record of used tokens cannot be read. |
+| `no-issuer` | A certificate was asked for, and this anchor has no `issuer` that works. |
 | `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
 | `idle` | The anchor's own mesh is not ready. |
 
@@ -2557,6 +2562,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Relayed mesh traffic is slow or loses packets | `show wireguard mesh relay` on the anchor counts what a rate limit dropped for each pair: raise `relay rate-limit`. A control plane policy (`show policy-map control-plane`) limits these packets too. |
 | A session of the mesh closes for `maximum-prefix` and returns after 5 minutes | The other side sends more than `automatic-sessions maximum-prefix` routes. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
+| A mesh certificate does not renew itself: `Renewal:` in `show wireguard mesh` | `the root has not approved renewals`: it was issued without `-renew-for`. `no answer yet`: no anchor of the `anchor` lines has an issuer that works, or it refuses; its `show wireguard mesh` counts `not-renewed` and has the reason. `last renewal that the root approved`: issue the next certificate by hand ([wg-mesh.md](wg-mesh.md#certificates-that-renew-themselves)). |
+| `Issuer:` in `show wireguard mesh` has a problem | `ends soon`: give the issuer a new certificate. `no join token is taken`: `wg-issuer.json` is damaged; repair or delete it (older tokens are refused then). Renewals go on. |
+| `bgprouter mesh join` gets no answer | UDP 51819 of the anchor, the time of the new site, and on the anchor `Last refused`. Running it again is harmless. |
+| `the key store has only number N` or `is gone from the key store` in `show wireguard mesh paths` | The revocation list on the disk is older than one that was in force. A neighbor sends the newer one by itself; without neighbors import it again. |
+| A revoked mesh site is still there | `show wireguard mesh sites` has the number of the list of each router. A router without the new one has no session, or runs a version from before lists. A typed `trust revoke` counts only where it is typed. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
