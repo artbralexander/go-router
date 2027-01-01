@@ -191,7 +191,8 @@ const anchorUsage = `usage:
   bgprouter anchor init -address A[,A6] -site-id ID -asn N (-root-key KEY | -shared-secret) [options]
                                                     make its keys and configuration
   bgprouter anchor check [-config FILE]             would this configuration run?
-  bgprouter anchor health [-api SOCKET]             can sites enroll with the running anchor?`
+  bgprouter anchor health [-api SOCKET]             can sites enroll with the running anchor?
+  bgprouter anchor test [-site ID] [-api SOCKET]    check everything, or what concerns one site, and say what is wrong`
 
 const defaultConfigPath = "/etc/bgprouter/config.json"
 
@@ -254,6 +255,16 @@ func runAnchor(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 		fmt.Fprintln(out, "sites can enroll")
 		return 0
+	case "test":
+		api, site := fs.String("api", apiAddress(), ""), fs.String("site", "", "")
+		if err := parse(); err != nil {
+			return fail(err, 2)
+		}
+		code, err := anchorTest(*api, *site, out)
+		if err != nil {
+			return fail(err, 1)
+		}
+		return code
 	}
 	return fail(errors.New(anchorUsage), 2)
 }

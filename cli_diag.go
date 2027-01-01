@@ -556,7 +556,8 @@ func diagExecNodes() []*cliNode {
 		diagCommand("mtr", "Trace the route repeatedly and report loss and latency per hop", mtrOpts, (*cliCtx).mtr, nil, false),
 		kw("test", "Test subsystems",
 			diagCommand("tcp", "Open a TCP connection to a port", tcpOpts, (*cliCtx).testTCP, nil, true),
-			dnssecTestNode()), // dns_dnssec_api.go
+			dnssecTestNode(), // dns_dnssec_api.go
+			meshTestNode()),  // wgmesh_doctor_run.go
 		linkOAMExecNode(),
 	)
 }

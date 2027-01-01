@@ -216,6 +216,7 @@ func (r *Router) meshStatus(now time.Time) wgLocalStatus {
 
 func (r *Router) registerMeshAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) { js(w, r.meshStatus(time.Now())) })
+	r.registerMeshTest(mux) // wgmesh_doctor_run.go
 	mux.HandleFunc("GET /api/wgmesh/relay", func(w http.ResponseWriter, _ *http.Request) { js(w, r.relayStatus()) })
 	mux.HandleFunc("POST /api/wgmesh/enrollment/clear", func(w http.ResponseWriter, q *http.Request) {
 		id, err := netip.ParseAddr(q.URL.Query().Get("site"))

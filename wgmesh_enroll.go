@@ -565,6 +565,8 @@ type wgEnroll struct {
 	counts  map[string]uint64
 	refused string // the last request that was refused, for the operator
 
+	refusals wgRefusals // the last ones of each site (wgmesh_doctor.go)
+
 	send    func(to enrollFrom, msg []byte) // answers
 	ask     func(to netip.AddrPort, msg []byte) error
 	reserve func(*enrollFile) error // writes the ceiling before a time above the old one is used
@@ -764,6 +766,7 @@ func (e *wgEnroll) request(from enrollFrom, msg []byte, now time.Time) string {
 		if res != "rate-limited" || e.refused == "" {
 			e.refused = fmt.Sprintf("%s from %s, %s: %s", now.UTC().Format(time.RFC3339), from.Addr, res, why)
 		}
+		e.refusals.add(enrollRefusal(from.Addr, res, why, now))
 		slog.Debug("wireguard mesh: enrollment refused", "from", from.Addr, "result", res, "reason", why)
 	}
 	return res
@@ -792,7 +795,7 @@ func (e *wgEnroll) requestLocked(from enrollFrom, msg []byte, now time.Time) (st
 	o.next = id.Next
 	cert, why := e.accept(o.Info.Cert, o.Static, o.Info.ASN, 0, now)
 	if why != "" {
-		return "certificate", why
+		return "certificate", enrollClaim(o.Info.Cert) + why
 	}
 	return e.admit(from, o, cert, now)
 }
@@ -846,6 +849,7 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	delete(e.seen, id)
 	e.answers[id] = enrollAnswer{to: from, req: o, renew: r.renew}
 	e.dirty = true
+	e.refusals.taken("enrollment", id.String(), "")
 	e.wake()
 	return "accepted", ""
 }
