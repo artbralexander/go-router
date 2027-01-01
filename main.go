@@ -471,7 +471,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		grNote.Store(gr)
 	}
 	if host && *cfg.InstallRoutes {
-		igpGRPrepare(cfg.API, igpKernelRoutes, igpKernelDeleter) // IGP graceful restart (igp_gr.go)
+		igpGRPrepare(cfg.API, igpKernelRoutes(rtTableMain), igpKernelDeleter) // IGP graceful restart (igp_gr.go)
+		liveGRPrepare(cfg, igpKernelRoutes, igpKernelDeleter)                 // in VRFs (igp_live.go)
 	}
 	vppdp := newVPPDP()
 	vppdp.prep = vppPrepDoor

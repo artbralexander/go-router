@@ -313,6 +313,11 @@ func (m *MainRIB) selectedExact(p netip.Prefix) (Route, bool) {
 // if there is none or it is proto's own.
 func ribDefault(m *MainRIB, pfx netip.Prefix, proto string) *Route {
 	r, ok := m.selectedBehindPPPoE(pfx) // pppoe_route.go
+	if !ok {
+		if h := m.heldDefault(pfx); h != nil { // live_redist.go
+			r, ok = *h, true
+		}
+	}
 	if !ok || r.Proto == proto {
 		return nil
 	}

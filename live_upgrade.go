@@ -58,6 +58,8 @@ type liveHandover struct {
 	PPP      []livePPP     `json:"ppp,omitempty"`
 	// Troubled are the components that did not work before: no reason to go back
 	Troubled []string `json:"troubled,omitempty"`
+	// IGPs is what the other routing protocols go on with (igp_live.go).
+	IGPs *liveIGPs `json:"igps,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -138,6 +140,7 @@ func takeLiveHandover() *liveHandover {
 	setLiveBGP(bgp)
 	setLiveBFD(h.BFD)
 	setLiveKept(h.Gateways, h.PPP)
+	setLiveIGPs(h.IGPs)
 	kept := map[int]bool{}
 	for _, p := range h.PPP {
 		kept[p.PID] = true
@@ -225,7 +228,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 			slog.Warn("live upgrade: cannot write the marker", "err", err)
 		}
 	}
-	r.igpGracefulStop(c, c.API, true)
+	h.IGPs = r.igpHandOver(r.igpGracefulStop(c, c.API, true)) // igp_live.go
 	for _, m := range r.ribs() {
 		m.flushFIB()
 	}
@@ -458,6 +461,7 @@ func (r *Router) liveStarted() {
 	if first {
 		slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
 		time.AfterFunc(time.Minute, dropLiveBGP)
+		go r.liveRedistEnd() // igp_live.go
 		if h.Back != "" {
 			slog.Error("live upgrade: back on this version", "reason", h.Back)
 			_ = os.Remove(h.Target + ".next")
@@ -557,9 +561,6 @@ func (r *Router) liveLosses() []string {
 			out = append(out, what+" starts again: its neighbors use other paths until it is back, or drop the traffic")
 		}
 	}
-	starts(slices.ContainsFunc(c.igpInstances(), func(i igpInstance) bool {
-		return i.VRF != "" && (i.OSPF != nil || i.OSPF6 != nil || i.OSPF6v4 != nil || i.ISIS != nil)
-	}), "OSPF or IS-IS in a VRF")
 	starts(maintainOther(c), "RIP, EIGRP or Babel")
 	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
 	starts(c.TE != nil, "RSVP-TE")

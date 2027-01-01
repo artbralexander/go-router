@@ -633,7 +633,8 @@ Limits:
 
 - Graceful restart (the restarting side) and `mpls ldp sync` run in
   the default instance only, and a VRF instance that sets them is refused. The helper
-  side of graceful restart works in a VRF.
+  side of graceful restart works in a VRF, and [`reload live`](live-upgrade.md#routing-protocols-other-than-bgp)
+  restarts these instances gracefully without configuration.
 - A route that BGP gets from OSPF at one PE and gives back to OSPF at another arrives as an
   external (type 5) unless the instance has a [domain ID](#ospf-as-pe-ce-protocol). Without
   one, use tags (`set tag`, `match tag`) in the redistribution route-maps to stop loops where

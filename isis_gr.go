@@ -97,9 +97,7 @@ func (lv *isisLevel) holds(g *isisGRSync) bool {
 
 // grBegin picks up a restart found when the router started. Caller holds s.mu.
 func (s *ISIS) grBegin() {
-	if s.vrf == "" {
-		s.gr.begin(igpGRTakeBoot("isis"), s.log)
-	}
+	s.gr.begin(igpGRTakeBoot(igpBootKey("isis", s.vrf)), s.log)
 }
 
 // grHold is the hold time to announce instead of h.

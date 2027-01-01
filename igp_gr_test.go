@@ -84,24 +84,24 @@ func TestIGPGRKeptProtocols(t *testing.T) {
 func TestIGPGRKernelRoutes(t *testing.T) {
 	p := netip.MustParsePrefix("10.9.0.0/16")
 	m := routeMsg(rtmNewRoute, &Route{Prefix: p, NextHop: netip.MustParseAddr("10.0.0.2"), Proto: "ospf"}, rtTableMain)
-	k, ok := parseIGPRoute(m, 188, afINET)
+	k, ok := parseIGPRoute(m, 188, afINET, rtTableMain)
 	if !ok || k.Prefix != p || k.Table != rtTableMain {
 		t.Fatalf("%+v %v", k, ok)
 	}
-	if _, ok := parseIGPRoute(m, 188, afINET6); ok {
+	if _, ok := parseIGPRoute(m, 188, afINET6, rtTableMain); ok {
 		t.Error("wrong family accepted")
 	}
 	st := routeMsg(rtmNewRoute, &Route{Prefix: p, Proto: "static"}, rtTableMain)
-	if _, ok := parseIGPRoute(st, 188, afINET); ok {
+	if _, ok := parseIGPRoute(st, 188, afINET, rtTableMain); ok {
 		t.Error("static route taken for OSPF")
 	}
 	other := routeMsg(rtmNewRoute, &Route{Prefix: p, Proto: "ospf"}, 1000)
-	if _, ok := parseIGPRoute(other, 188, afINET); ok {
+	if _, ok := parseIGPRoute(other, 188, afINET, rtTableMain); ok {
 		t.Error("only the main table")
 	}
 	p6 := netip.MustParsePrefix("2001:db8:5::/64")
 	m6 := routeMsg(rtmNewRoute, &Route{Prefix: p6, Proto: "ospf6"}, rtTableMain)
-	if k, ok := parseIGPRoute(m6, 188, afINET6); !ok || k.Prefix != p6 {
+	if k, ok := parseIGPRoute(m6, 188, afINET6, rtTableMain); !ok || k.Prefix != p6 {
 		t.Fatalf("ospf6 %+v %v", k, ok)
 	}
 	if n, f := igpKernelProto("ospf6"); n != 188 || f != afINET6 {

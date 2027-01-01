@@ -27,10 +27,7 @@ import (
 
 // grBegin picks up a restart found at startup. Caller holds mu.
 func (o *OSPF) grBegin() {
-	if o.vrf != "" { // the boot marker is the default instance's (igp_vrf.go)
-		return
-	}
-	o.gr.begin(igpGRTakeBoot("ospf"), o.log)
+	o.gr.begin(igpGRTakeBoot(igpBootKey("ospf", o.vrf)), o.log)
 }
 
 // graceKey is the key of our grace LSA on interface i.
@@ -122,7 +119,7 @@ func (a *ospfArea) grNbr(rid uint32) *ospfNbr {
 // grReformed reports whether every adjacency of the pre-restart router LSAs is full
 // again. Caller holds mu.
 func (o *OSPF) grReformed(now time.Time) bool {
-	if o.anyExchanging() || o.grLinkWaits(now) {
+	if o.anyExchanging() || o.grLinkWaits(now) || o.sham.away(o.gr.shams) {
 		return false
 	}
 	for _, a := range o.areas {

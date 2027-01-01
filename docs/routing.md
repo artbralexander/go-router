@@ -1254,6 +1254,11 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   family have the same kernel protocol number, so when only one of the two is left, the
   routes go when that one has finished. A start after the grace period deletes the kept
   routes at once (`graceful restart: too late, starting normally`).
+- **Live upgrade** ([igp_live.go](../igp_live.go)). `reload live` does the same for every instance, also
+  without `nsf ietf` and in VRFs. Those in VRFs have no marker files: the handover lists them, with
+  the sham links that were up, which the restart waits for before it originates. What one protocol
+  redistributes from another is offered by the RIB until the source has its routes again
+  ([live_redist.go](../live_redist.go)): otherwise an IGP that is back before BGP would withdraw them.
 - **Helper.** A helped neighbor's hellos are taken only as a sign of life: neither a missing
   1-way listing nor a changed DR/BDR changes its state or triggers an election (RFC 3623 3.2,
   as FRR does), so the segment's DR stays the restarting router. Its database description

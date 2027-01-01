@@ -180,6 +180,36 @@ func TestLiveBFDAdopted(t *testing.T) {
 	}
 }
 
+// Sessions with neighbouring discriminators, as one process gives them out, all go on,
+// whatever number the new process begins with and whoever asks for a new session first.
+func TestLiveBFDDiscriminators(t *testing.T) {
+	defer setLiveBFD(nil)
+	for _, next := range []uint32{0, 1, 5, 6, 7, 8, 9} { // 0: as newBFD chooses
+		for range 20 { // the order of a map
+			var l []liveBFDSession
+			for i := range uint32(4) {
+				l = append(l, liveBFDSession{Peer: fmt.Sprintf("192.0.2.%d", i+2), Iface: "eth0", My: 5 + i, Remote: 77 + i, Mult: 3,
+					MinRx: 300000, Tx: 300000, AdvTx: 300000, Client: true})
+			}
+			setLiveBFD(l)
+			b, _ := liveBFDNode()
+			if next > 0 {
+				b.nextDisc = next
+			} else {
+				b.Watch(ip("192.0.2.99"), netip.Addr{}, "eth0", false, "", func(bool) {})
+			}
+			b.mu.Lock()
+			b.adoptLive(time.Now())
+			b.mu.Unlock()
+			for i := range uint32(4) {
+				if s := b.byDisc[5+i]; s == nil || s.state != bfdUp || s.remoteDisc != 77+i {
+					t.Fatalf("beginning with %d: session %d: %+v", next, 5+i, s)
+				}
+			}
+		}
+	}
+}
+
 // A static route that joins a session which is up already is used, and goes with it.
 func TestStaticBFDAlreadyUp(t *testing.T) {
 	b, _ := liveBFDNode()

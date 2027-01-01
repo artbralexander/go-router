@@ -182,7 +182,7 @@ func newBFD(cfg *BFDConfig) *BFD {
 		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
 		dial: dialBFD, dialEcho: dialBFDEcho, listen: listenBFD, srcFor: routeSource,
 		vrfOf: deviceVRF, egress: egressDevice, warned: map[bfdWarnKey]time.Time{}, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
-	b.nextDisc = uint32(b.rnd.Int31n(1<<20)) + 1
+	b.nextDisc = liveBFDAbove(uint32(b.rnd.Int31n(1<<20)) + 1)
 	for _, p := range cfg.Profiles {
 		b.profiles[p.Name] = p
 	}

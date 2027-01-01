@@ -186,6 +186,17 @@ func setLiveBFD(l []liveBFDSession) {
 	}
 }
 
+// liveBFDAbove returns n, or the first number above the discriminators that were handed over:
+// a new session must not get one of them before its own session comes.
+func liveBFDAbove(n uint32) uint32 {
+	liveBFD.mu.Lock()
+	defer liveBFD.mu.Unlock()
+	for _, l := range liveBFD.left {
+		n = max(n, l.My+1)
+	}
+	return n
+}
+
 // bfdLiveGrace is what the neighbor gets on top of its detection time until its first
 // packet reaches the new process: the socket opens a moment after the session.
 const bfdLiveGrace = 2 * time.Second
@@ -196,7 +207,10 @@ func (b *BFD) resume(s *bfdSession, now time.Time) {
 	l, ok := liveBFD.left[s.key]
 	delete(liveBFD.left, s.key)
 	liveBFD.mu.Unlock()
-	if !ok || s.state == bfdAdminDown || b.byDisc[l.My] != nil {
+	if !ok || s.state == bfdAdminDown {
+		return
+	}
+	if o := b.byDisc[l.My]; o != nil && o != s {
 		return
 	}
 	delete(b.byDisc, s.myDisc)

@@ -19,6 +19,10 @@ type testVPN struct {
 	ribs []*MainRIB
 	cut  bool
 	have []map[netip.Prefix]*Route
+	// frozen says that the first PE is being replaced: its routes stay with the others, and
+	// it gets none itself (igp_live_test.go).
+	frozen func() (stay, deaf bool)
+	last   map[netip.Prefix]Route
 }
 
 func newTestVPN(t *testing.T, ribs ...*MainRIB) *testVPN {
@@ -44,13 +48,23 @@ func (v *testVPN) setCut(c bool) { v.mu.Lock(); v.cut = c; v.mu.Unlock() }
 
 func (v *testVPN) step() {
 	v.mu.Lock()
-	cut := v.cut
-	v.mu.Unlock()
+	defer v.mu.Unlock()
+	cut, stay, deaf := v.cut, false, false
+	if v.frozen != nil {
+		stay, deaf = v.frozen()
+	}
 	out := make([]map[netip.Prefix]Route, len(v.ribs))
 	for i, m := range v.ribs {
 		out[i] = m.RedistSet("bgp", []string{"ospf", "ospf6", "connected", "static"})
 	}
+	if stay {
+		out[0] = v.last
+	}
+	v.last = out[0]
 	for i, m := range v.ribs {
+		if i == 0 && deaf {
+			continue
+		}
 		want := map[netip.Prefix]*Route{}
 		for j := range v.ribs {
 			if j == i || cut {

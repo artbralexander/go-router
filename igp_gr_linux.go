@@ -3,8 +3,12 @@ package main
 import "syscall"
 
 // igpKernelRoutes lists the routes of an IGP that an earlier process left in the
-// main table (igp_gr.go).
-func igpKernelRoutes(proto string) ([]grKey, error) {
+// table (igp_gr.go).
+func igpKernelRoutes(table uint32) func(proto string) ([]grKey, error) {
+	return func(proto string) ([]grKey, error) { return igpRoutesIn(table, proto) }
+}
+
+func igpRoutesIn(table uint32, proto string) ([]grKey, error) {
 	num, family := igpKernelProto(proto)
 	nl, err := newNLSock()
 	if err != nil {
@@ -21,7 +25,7 @@ func igpKernelRoutes(proto string) ([]grKey, error) {
 		if m.Header.Type != syscall.RTM_NEWROUTE {
 			continue
 		}
-		if k, ok := parseIGPRoute(m.Data, num, family); ok && !seen[k] {
+		if k, ok := parseIGPRoute(m.Data, num, family, table); ok && !seen[k] {
 			seen[k] = true
 			out = append(out, k)
 		}

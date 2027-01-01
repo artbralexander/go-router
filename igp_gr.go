@@ -185,26 +185,26 @@ func parseIGPGRMarker(s string, now time.Time) (time.Time, bool) {
 // ---- kernel routes of a restarting IGP
 
 // igpKernelProto is the kernel protocol number and address family of an IGP's routes
-// (IS-IS has both families: 0).
+// (IS-IS and Babel have both families: 0).
 func igpKernelProto(proto string) (uint8, byte) {
 	switch proto {
-	case "ospf6":
+	case "ospf6", "eigrp6", "ripng":
 		return routeProto(proto), afINET6
-	case "isis":
+	case "isis", "babel":
 		return routeProto(proto), 0
 	}
 	return routeProto(proto), afINET
 }
 
 // parseIGPRoute reads a route of a RTM_NEWROUTE dump: an IGP's route (protocol
-// number, family) in the main table.
-func parseIGPRoute(d []byte, proto uint8, family byte) (grKey, bool) {
+// number, family) in the given table.
+func parseIGPRoute(d []byte, proto uint8, family byte, table uint32) (grKey, bool) {
 	if len(d) < 12 || family != 0 && d[0] != family || d[5] != proto {
 		return grKey{}, false
 	}
 	c := slices.Clone(d)
 	c[5] = rtprotBGPNum // the rest of the checks are BGP's (bgp_grrestart.go)
-	return parseGRRoute(c, []uint32{rtTableMain})
+	return parseGRRoute(c, []uint32{table})
 }
 
 // igpDeleteMsg deletes the kernel route k of an IGP, whatever its type, and only if
@@ -311,6 +311,22 @@ type igpBoot struct {
 	until time.Time
 	kept  int
 	sweep *igpSweep
+	shams []netip.Addr // far ends of the sham links to wait for (igp_live.go)
+}
+
+// igpMark is what the previous process said about its graceful stop.
+type igpMark struct {
+	until time.Time
+	late  bool // the grace period is over
+	shams []netip.Addr
+}
+
+// igpBootKey names the instance of proto in VRF vrf.
+func igpBootKey(proto, vrf string) string {
+	if vrf == "" {
+		return proto
+	}
+	return proto + " vrf " + vrf
 }
 
 var (
@@ -325,40 +341,55 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 	igpBootsMu.Lock()
 	defer igpBootsMu.Unlock()
 	clear(igpBoots)
-	late := map[string][]grKey{} // stopped gracefully, but the grace period is over
-	for _, proto := range []string{"ospf", "ospf6", ospf6IPv4, "isis"} {
+	marks := map[string]igpMark{}
+	for _, proto := range igpGRProtos {
 		_, err := os.Stat(igpGRMarkerPath(api, proto))
 		left := err == nil
-		until, ok := igpGRTakeMarker(api, proto, now)
+		if until, ok := igpGRTakeMarker(api, proto, now); left {
+			marks[proto] = igpMark{until: until, late: !ok}
+		}
+	}
+	igpBootsFor("", marks, kernel, del)
+}
+
+var igpGRProtos = []string{"ospf", "ospf6", ospf6IPv4, "isis"}
+
+// igpBootsFor makes the restarts of one table's protocols ready. Caller holds igpBootsMu.
+func igpBootsFor(vrf string, marks map[string]igpMark, kernel func(proto string) ([]grKey, error), del func(proto string) func(grKey) error) {
+	late := map[string][]grKey{} // stopped gracefully, but the grace period is over
+	v2, v3 := igpBootKey("ospf", vrf), igpBootKey(ospf6IPv4, vrf)
+	for _, proto := range igpGRProtos {
+		mark, left := marks[proto]
 		if !left {
 			continue
 		}
+		key := igpBootKey(proto, vrf)
 		ks, err := kernel(proto)
 		if err != nil {
-			slog.Warn("graceful restart: cannot read the kernel routes", "proto", proto, "err", err)
+			slog.Warn("graceful restart: cannot read the kernel routes", "proto", key, "err", err)
 		}
-		if !ok {
+		if mark.late {
 			late[proto] = ks
 			continue
 		}
-		if b := igpBoots["ospf"]; proto == ospf6IPv4 && b != nil {
+		if b := igpBoots[v2]; proto == ospf6IPv4 && b != nil {
 			// both protocols' routes look alike in the kernel: one sweep, after both are back
 			b.sweep.users++
-			igpBoots[proto] = &igpBoot{until: until, kept: len(ks), sweep: b.sweep}
+			igpBoots[key] = &igpBoot{until: mark.until, kept: len(ks), sweep: b.sweep, shams: mark.shams}
 			continue
 		}
-		igpBoots[proto] = &igpBoot{until: until, kept: len(ks), sweep: newIGPSweep(proto, ks, del(proto))}
+		igpBoots[key] = &igpBoot{until: mark.until, kept: len(ks), sweep: newIGPSweep(proto, ks, del(proto)), shams: mark.shams}
 	}
-	if late["ospf"] != nil || igpBoots["ospf"] != nil {
+	if late["ospf"] != nil || igpBoots[v2] != nil {
 		delete(late, ospf6IPv4) // the same kernel routes
 	}
-	if igpBoots[ospf6IPv4] != nil {
+	if igpBoots[v3] != nil {
 		delete(late, "ospf")
 	}
 	for proto, ks := range late {
 		// a normal start: without the routes the last process kept for a graceful one
 		swept, failed := newIGPSweep(proto, ks, del(proto)).run()
-		slog.Info("graceful restart: too late, starting normally", "proto", proto, "stale_routes_deleted", swept, "not_deleted", failed)
+		slog.Info("graceful restart: too late, starting normally", "proto", igpBootKey(proto, vrf), "stale_routes_deleted", swept, "not_deleted", failed)
 	}
 }
 
@@ -366,8 +397,12 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 // address family was removed from the configuration between the stop and this start:
 // their kernel routes are swept now, or with the last instance that shares the sweep.
 func igpGRRelease(c *Config) {
-	in := c.igpInstances()[0]
-	runs := map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil, "isis": in.ISIS != nil && in.ISIS.NET != ""}
+	runs := map[string]bool{}
+	for _, in := range c.igpInstances() {
+		for proto, on := range map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil, "isis": in.ISIS != nil && in.ISIS.NET != ""} {
+			runs[igpBootKey(proto, in.VRF)] = on
+		}
+	}
 	igpBootsMu.Lock()
 	var left []string
 	var sweeps []*igpSweep
@@ -384,12 +419,12 @@ func igpGRRelease(c *Config) {
 	}
 }
 
-// igpGRTakeBoot hands a starting instance the restart found for proto, once.
-func igpGRTakeBoot(proto string) *igpBoot {
+// igpGRTakeBoot hands a starting instance the restart found for it (igpBootKey), once.
+func igpGRTakeBoot(key string) *igpBoot {
 	igpBootsMu.Lock()
 	defer igpBootsMu.Unlock()
-	b := igpBoots[proto]
-	delete(igpBoots, proto)
+	b := igpBoots[key]
+	delete(igpBoots, key)
 	return b
 }
 
@@ -565,7 +600,8 @@ type igpGR struct {
 	reason     string
 	kept       int
 	sweep      *igpSweep
-	counted    bool // holds BGP's sweep back (igpRestartBegin)
+	counted    bool         // holds BGP's sweep back (igpRestartBegin)
+	shams      []netip.Addr // see igpBoot
 }
 
 // frozen: the instance originates no LSAs and runs no SPF.
@@ -576,7 +612,7 @@ func (g *igpGR) begin(b *igpBoot, log *slog.Logger) {
 	if b == nil {
 		return
 	}
-	*g = igpGR{restarting: true, restarted: true, until: b.until, started: time.Now(), kept: b.kept, sweep: b.sweep, counted: true}
+	*g = igpGR{restarting: true, restarted: true, until: b.until, started: time.Now(), kept: b.kept, sweep: b.sweep, counted: true, shams: b.shams}
 	igpRestartBegin()
 	log.Info("graceful restart: restarting", "kernel_routes_kept", b.kept, "grace_left", time.Until(b.until).Round(time.Second))
 }
@@ -631,8 +667,9 @@ func (g *igpGR) status(cfg *OSPFGRConfig, helperDisabled bool, helping int) *IGP
 }
 
 // igpGracefulStop floods the grace LSAs of each IGP that restarts gracefully and
-// writes its marker, before the router is taken down (main.go).
-func (r *Router) igpGracefulStop(c *Config, api string, liveStop bool) {
+// writes its marker, before the router is taken down (main.go). For a live upgrade all do,
+// and it returns those in VRFs, which have no marker (igp_live.go).
+func (r *Router) igpGracefulStop(c *Config, api string, liveStop bool) (inVRFs []liveGrace) {
 	reason := uint8(graceReasonRestart)
 	now := time.Now()
 	var wg sync.WaitGroup
@@ -660,7 +697,22 @@ func (r *Router) igpGracefulStop(c *Config, api string, liveStop bool) {
 	if c.ISIS != nil && r.isis != nil {
 		stop("isis", c.ISIS.GR, r.isis.graceStop)
 	}
+	if liveStop {
+		var mu sync.Mutex
+		r.eachVRFGrace(c, func(vrf, proto string, gr *OSPFGRConfig, send func(time.Duration, uint8, time.Duration) int) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				g := liveGrace{Proto: proto, VRF: vrf, At: now.Unix(), For: int(gr.period() / time.Second), Shams: r.upShams(vrf, proto)}
+				send(gr.period(), reason, time.Second)
+				mu.Lock()
+				defer mu.Unlock()
+				inVRFs = append(inVRFs, g)
+			}()
+		})
+	}
 	wg.Wait()
 	slog.Info("graceful stop: IGP routes stay in the kernel", "ospf", c.OSPF != nil && c.OSPF.GR.restart(),
-		"ospf6", c.OSPF6 != nil && c.OSPF6.GR.restart(), "isis", c.ISIS != nil && c.ISIS.GR.restart())
+		"ospf6", c.OSPF6 != nil && c.OSPF6.GR.restart(), "isis", c.ISIS != nil && c.ISIS.GR.restart(), "in_vrfs", len(inVRFs))
+	return inVRFs
 }
