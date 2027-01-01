@@ -459,12 +459,76 @@ unaffected: they are the inside of the tunnels.
    prefixes must point to `wg-red`. Inspect the IPv6 table with
    `ip -6 route show vrf red`.
 
-The daemon needs a writable configuration directory for `wg-mesh-state.json`.
-It stores public key epochs and sequence numbers there. Preserve this file
-across restarts. A changed local public key advances the epoch. A changed
+The daemon needs a writable configuration directory for its
+[state files](wg-mesh-internals.md#10-persistent-state). Preserve them across restarts: with them a
+restarted router goes on where it was. None is needed to start. A damaged one is put aside as
+`FILE.damaged` with a warning in the log, and the router learns its contents again. A changed local public key advances the epoch. A changed
 advertisement advances the sequence even if the clock goes backwards.
 A receiver discards older versions and expires certificates without waiting
 for another BGP update.
+
+## Troubleshooting
+
+Ask the router first:
+
+```text
+test wireguard mesh                       this site, its anchors, and a look at every other site
+test wireguard mesh site 10.255.0.3       the same, and then everything up to that site
+bgprouter anchor test [-site ID]          the same on a small anchor
+```
+
+It goes through the chain in order and says at the first thing that is wrong what it is, how it knows, and what to do:
+
+```text
+WireGuard mesh test of site 10.255.0.2 (spoke), toward site 10.255.0.3
+  ok       configuration: site 10.255.0.2, spoke, control port 51820, 1 anchor line
+  ok       clock: the clock says 2026-05-04T10:00:00Z, and NTP agrees
+  ok       own certificate: valid until 2027-05-01T00:00:00Z
+  ...
+  ok       anchor 192.0.2.1:51819: enrolled with 10.255.0.1, the control tunnel and the BGP session are up
+  ok       advertisement: received from 10.255.0.1 12s ago
+  FAILED   tunnel wg-red: the host 192.0.2.3 answers that its UDP port 51901 is closed
+  -        MTU: not looked at: no tunnel to the site works
+Sent: 1 datagram of 1 octet to 192.0.2.3:51901 (UDP)
+
+The first thing that is wrong is "tunnel wg-red":
+  the host 192.0.2.3 answers that its UDP port 51901 is closed
+  How it knows: last handshake never
+                ICMP port unreachable, in answer to one datagram
+  What to do:   is the site's mesh running, and is it still behind this address? ...
+```
+
+| Step | What it looks at |
+|---|---|
+| configuration | What is missing under `wireguard mesh` and in each VRF's `wireguard-overlay` |
+| clock | NTP, the time this router used before, and the times at which the other sites signed |
+| own certificate, root | Keys and certificate in the key store, site ID, role, AS, route targets, dates, revocation, and whether the root is trusted here |
+| mesh | Whether the worker runs, and what the kernel or the disk refuses |
+| own firewall | This router's own rules, evaluated for the mesh's UDP ports |
+| underlay | The address of the source interface, its VRF, and the kernel's route to each anchor |
+| enrollment port | On an anchor: the socket, the requests since the start, and whom it refused and why |
+| anchor ... | Whether UDP gets there, enrollment, the handshake on the WireGuard port, the BGP session |
+| enrollment | On an anchor, for one site: enrolled, refused and why, or never heard of |
+| advertisement, certificate, VRFs | Whether the site is known here, why its advertisement was refused, whether a VRF is shared |
+| NAT, tunnel ... | Endpoint, hole or relay, handshake, BFD |
+| MTU | Whether a full packet fits the way out, and whether one reaches the site without being fragmented |
+| VPN routes, firewall | Routes received, refused and why, selected and in the kernel; this router's rules for customers' packets |
+
+- **It names a cause only when something shows it:** an error of the kernel, an ICMP answer, a refusal that this router
+  recorded, a rule of its own. Otherwise the line says `UNKNOWN`, with what was measured and what it can be. That happens
+  by design: an anchor does not answer a request that it refuses, and WireGuard is silent toward a wrong key. Then run the
+  command **on the other side**, which knows what it refused.
+- `warning` is something that works, or that concerns only a part, such as one of two anchors.
+- **It changes nothing.** What it sends is listed after `Sent:`, at most one octet to the UDP ports of an anchor or site
+  that does not answer, and some pings: one to such a host, up to three inside a tunnel. To other sites it sends only
+  when you name one. One test runs at a time, for at most 30 seconds.
+- It needs the local API socket, so it runs on the router, not from the web UI. The output has public addresses, site IDs
+  and fingerprints, never a key or secret.
+- On the small anchor the exit status is 0 when nothing is wrong and 1 otherwise.
+- `POST /api/wgmesh/test` with `{"site": "ID"}` or `{}` gives the same as JSON ([cli-reference.md](cli-reference.md)).
+
+Refusals are kept in memory, the last 64 (16 for requests without a valid certificate), and are forgotten when the site is accepted or
+this router restarts. More symptoms are in [operations.md](operations.md#troubleshooting), the debug log has every refusal.
 
 ## Forwarding and failure handling
 
