@@ -298,7 +298,7 @@ if section issuer "the image as an issuer: a site joins with a token, and certif
   wait_for 30 "it is healthy" has '^healthy$' health issuer
   check "and says what it is" has 'Issuer [0-9]+, key .*prolongs by 1m0s' cli issuer "show wireguard mesh"
   token=$(mesh token create -dir /issuer -root ROOT -issuer "$isskey" -site 10.255.9.18 -asn 4200000118 -rt 65000:100 -anchor "172.29.240.23,$key" -direct-peering)
-  check "a token" grep -q '^bgpmesh1\.' <<<"$token"
+  check "a token" test "${token%%.*}" = bgpmesh1
   docker volume create "$tag-s18" >/dev/null
   echo "router-id 10.255.9.18" > "$LAB_OUT/site18.cfg"
   router s18 s18 "$LAB_OUT/site18.cfg"; plug s18 18

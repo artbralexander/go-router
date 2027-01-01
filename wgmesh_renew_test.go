@@ -38,6 +38,36 @@ func (x *enNode) want(raw []byte) *certWant {
 	return &certWant{Priv: x.conf.Priv, Pub: x.conf.Pub, ASN: x.conf.ASN, Raw: raw, Cert: c, Trust: x.conf.Trust, Anchors: x.conf.Anchors}
 }
 
+// A router that restarts again and again in the last minutes of its certificate is admitted, and
+// gets the next one: each restart puts the time of its requests further ahead.
+func TestCertRestartsBeforeTheEnd(t *testing.T) {
+	w := newEnWorld(t)
+	a := w.node(1, certRoleAnchor)
+	s := w.node(2, certRoleSpoke, a)
+	a.issues(40 * 24 * time.Hour)
+	end := w.now.Add(5 * time.Minute)
+	raw := renewableCert(2, w.root, func(c *wgCert) { c.NotAfter, c.RenewUntil = end, end.Add(time.Minute) })
+	s.conf.Cert = raw
+	s.boot()
+	for range 4 {
+		w.run(20 * time.Second)
+		s.boot()
+	}
+	w.run(20 * time.Second)
+	if s.e.clock <= uint64(end.UnixMilli()) {
+		t.Fatal("the test is wrong: the requests are not ahead")
+	}
+	w.wantUp(s, a)
+	if a.e.counts["clock"] != 0 {
+		t.Error("refused for its clock")
+	}
+	s.e.wantCert(s.want(raw))
+	w.run(20 * time.Second)
+	if s.e.gotCert() == nil {
+		t.Errorf("no certificate: %+v", s.e.cert)
+	}
+}
+
 // A site asks until it has its certificate, over a network that loses half of everything; also
 // when the old one has expired. The tunnel is not touched, and recorded requests change nothing.
 func TestCertRenewalOverTheNetwork(t *testing.T) {

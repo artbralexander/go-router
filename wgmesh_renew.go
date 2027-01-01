@@ -328,8 +328,8 @@ func (e *wgEnroll) certRenew(from enrollFrom, o *enrollOpened, now time.Time) ([
 	if err != nil {
 		return nil, fmt.Sprintf("site %s: %v", id, err)
 	}
-	if o.Info.Time > uint64(cert.RenewUntil.UnixMilli()) {
-		return nil, fmt.Sprintf("site %s: its clock is past the end of its approval", id)
+	if o.Info.Time > uint64(cert.RenewUntil.Add(enrollClockSlack).UnixMilli()) {
+		return nil, fmt.Sprintf("site %s: its clock is more than a day past the end of its approval", id)
 	}
 	if r := e.sites[id]; r != nil {
 		r.Time = o.Info.Time

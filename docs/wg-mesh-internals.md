@@ -276,8 +276,9 @@ In this order, the cheap checks first:
 4. The certificate: root, validity, revocation; its key is the static key; a site ID of our family,
    not ours; the AS is the certificate's (if it names one) and not ours.
 5. The time is **strictly newer** than that of the site's last request. Its size does not matter, so a site
-   whose clock is wrong can enroll. Only a time past the end of the certificate is refused, or a clock
-   far ahead would lock the site out for good.
+   whose clock is wrong can enroll. Only a time more than a day past the end of the certificate is refused, or a clock
+   far ahead would lock the site out for good. (The day is for restarts: each puts the time of the requests up to ten
+   minutes ahead of the clock.)
 6. No other site has the same key, and there is room (`enrollment maximum-sites`). When it is full, the
    site gives way that has been gone for longest, if that is over a day.
 

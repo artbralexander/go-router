@@ -431,16 +431,19 @@ func enrollSource(a netip.Addr) netip.Addr {
 // ---------------------------------------------------------------- engine
 
 const (
-	enrollFirstRetry  = time.Second
-	enrollMaxRetry    = 30 * time.Second
-	enrollCalm        = 5 * time.Second   // a new doubt starts the retries over at most this often
-	enrollTunnelDead  = 180 * time.Second // WireGuard drops its keys then
-	enrollStall       = 90 * time.Second  // nothing received: the other end may have forgotten us
-	enrollSession     = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
-	enrollSessionMax  = 5 * time.Minute   // between requests when it does know us, and there is still no session
-	enrollStable      = 60 * time.Second  // a session that lasted: its end is news
-	enrollIdle        = 24 * time.Hour    // a site gone for longer gives way when the table is full
-	enrollReserve     = 10 * time.Minute  // clock written to disk ahead of its use
+	enrollFirstRetry = time.Second
+	enrollMaxRetry   = 30 * time.Second
+	enrollCalm       = 5 * time.Second   // a new doubt starts the retries over at most this often
+	enrollTunnelDead = 180 * time.Second // WireGuard drops its keys then
+	enrollStall      = 90 * time.Second  // nothing received: the other end may have forgotten us
+	enrollSession    = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
+	enrollSessionMax = 5 * time.Minute   // between requests when it does know us, and there is still no session
+	enrollStable     = 60 * time.Second  // a session that lasted: its end is news
+	enrollIdle       = 24 * time.Hour    // a site gone for longer gives way when the table is full
+	enrollReserve    = 10 * time.Minute  // clock written to disk ahead of its use
+	// enrollClockSlack: each restart puts the time of a site's requests up to enrollReserve ahead
+	// of its clock, so they may be past the end of a certificate that has not ended.
+	enrollClockSlack  = 24 * time.Hour
 	enrollOutstanding = 4
 	enrollRetired     = 30 * 24 * time.Hour // how long an anchor answers with its key of before
 )
@@ -828,8 +831,8 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	if o.Info.Time <= last {
 		return "replayed", fmt.Sprintf("site %s: not newer than its last request (recorded and sent again, or its clock went back)", id)
 	}
-	if o.Info.Time > uint64(cert.NotAfter.UnixMilli()) {
-		return "clock", fmt.Sprintf("site %s: its clock is past the end of its certificate", id)
+	if o.Info.Time > uint64(cert.NotAfter.Add(enrollClockSlack).UnixMilli()) {
+		return "clock", fmt.Sprintf("site %s: its clock is more than a day past the end of its certificate", id)
 	}
 	for other, r := range e.sites {
 		if r.Key == o.Static && other != id {

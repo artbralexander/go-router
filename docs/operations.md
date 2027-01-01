@@ -43,7 +43,7 @@ only sees `no answer`; the reason is at the anchor.
 | `undecryptable` | Made for this anchor, but damaged or forged. |
 | `certificate` | Expired, revoked, of another root, for another key, AS or site ID family. |
 | `replayed` | Not newer than the site's last request: recorded and sent again, or the site lost its state and its clock is behind. `clear wireguard mesh enrollment SITE-ID` helps the latter. |
-| `clock` | The site's clock is past the end of its certificate. |
+| `clock` | The site's clock is more than a day past the end of its certificate. |
 | `duplicate-key` | Another site has the same WireGuard key. |
 | `renewed` | The site's certificate was prolonged by this anchor's issuer. |
 | `joined` | A new site came with a join token, or asked again with the same keys. |

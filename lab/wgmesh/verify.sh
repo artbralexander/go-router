@@ -571,7 +571,7 @@ if [ "$CERTS" = 1 ]; then
   section join "A new site joins with a token"
   ikey=$(run 1 /lab/router mesh key show -dir /run/site/keys issuer); akey=$(run 1 /lab/router mesh key show -dir /run/site/keys wg)
   token=$(offline token create -dir /lab/offline -root ROOT -issuer "$ikey" -site "$(sid 5)" -asn 4200000105 -rt 65000:100 -serial 5 -anchor "172.29.231.11,$akey")
-  check "the token is made" grep -q '^bgpmesh1\.' <<<"$token"
+  check "the token is made" test "${token%%.*}" = bgpmesh1
   router 5; extra=5
   join() { docker exec -i "$tag-$1" /lab/router mesh join -dir "$2" -source-interface eth0 "${@:3}" <<<"$token" 2>&1; }
   quiet_wait 20 cli 5 'show version'
@@ -617,6 +617,9 @@ if [ "$CERTS" = 1 ]; then
   check "site 2 still reaches site 5" png 2 red 5
   three=$(revoke -remove 3)
   check "list 3 takes it back; at the anchor" has 'list 3 with 1 serial' import 1 "$three"
+  wait_for 15 "the others have list 3" lists 3 1 2 5
+  # it has no session over which the list could come (docs/wg-mesh.md)
+  check "site 3 needs it from its operator" has 'list 3 with 1 serial' import 3 "$three"
   wait_for 90 "site 3 is back" ready
   wait_for 20 "with traffic" png 2 red 3
   rm -rf "$LAB_OUT/keys2"
