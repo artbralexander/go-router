@@ -954,6 +954,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerPTPAPI(mux)          // ptp_unit.go
 	registerSFlowAPI(mux)          // monitoring: sFlow agent (sflow_unit.go)
 	registerNBARAPI(mux, r.config) // monitoring: application recognition (nbar_unit.go)
+	registerUTDAPI(mux, r.config)  // intrusion detection (utd_unit.go)
 	registerEEMAPI(mux)            // monitoring: event manager applets (eem_unit.go)
 	registerCallHomeAPI(mux)       // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	registerHistoryAPI(mux)        // monitoring: history graphs (history_unit.go)

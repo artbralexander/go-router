@@ -496,3 +496,13 @@ func (livePatchSystem) Functions(string) []string     { return nil }
 func (livePatchSystem) Disable(string) error          { return errors.ErrUnsupported }
 func (livePatchSystem) Unload(string) error           { return errors.ErrUnsupported }
 func (livePatchSystem) Oops() bool                    { return false }
+
+// intrusion detection (utd_linux.go)
+type utdBox struct{}
+
+func newUTDBox(int) *utdBox                    { return nil }
+func (*utdBox) started()                       {}
+func (*utdBox) remove()                        {}
+func (*utdBox) outOfMemory() bool              { return false }
+func utdProcAttr(*utdBox) *syscall.SysProcAttr { return nil }
+func utdBeNice(int)                            {}

@@ -100,6 +100,8 @@ type FirewallConfig struct {
 	// why; nbar: it is in use (nbar_config.go)
 	nbarIfs map[string]string
 	nbar    bool
+	// utdIfs are those that intrusion detection keeps out (utd_config.go)
+	utdIfs map[string]string
 	getvpn  bool // some of them for a GETVPN group (gkm_config.go)
 	srv6    bool // packets that got their headers for a policy may leave (srv6_policy.go)
 }
@@ -136,6 +138,7 @@ func bindObjectGroups(c *Config) error {
 		f.subAll = subPorts(c)
 		f.subIfs = subNoShortcut(c)
 		f.nbarIfs, f.nbar = nbarNoOffload(c), nbarActive(c)
+		f.utdIfs = utdNoOffload(c)
 		if err := f.normalize(); err != nil {
 			return err
 		}
