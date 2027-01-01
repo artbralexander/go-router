@@ -141,6 +141,7 @@ router bgp %[4]d
 `
 
 func newMeshWorld(t *testing.T) *meshWorld {
+	t.TempDir() // so that the routers' files are removed after the routers have stopped
 	w := &meshWorld{t: t, nodes: map[netip.Addr]*meshNode{}, names: map[string]*meshNode{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
