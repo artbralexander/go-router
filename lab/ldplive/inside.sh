@@ -46,6 +46,7 @@ link() { # NS_A IF_A NS_B IF_B
 for n in pe1 r p pe2 h1 h2 h3; do
   ip netns add $n; ns $n ip link set lo up
   ns $n sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+  ns $n sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.lo.disable_ipv6=0
   case $n in h*) ;; *) ns $n sysctl -qw net.ipv4.ip_forward=1 net.ipv4.tcp_l3mdev_accept=1 net.mpls.platform_labels=100000 ;; esac
 done
 link pe1 eth1 r eth1; link r eth2 p eth1; link p eth2 pe2 eth1
@@ -110,7 +111,7 @@ for n in pe1 p pe2; do vtysh -N $n -f /etc/frr/$n/frr.conf >/var/log/vtysh-$n.lo
 
 cat >/etc/r.conf <<'C'
 hostname r
-ip http server 127.0.0.1:8099
+ip http server [::1]:8099
 router-id 192.0.2.2
 ip routing
 vrf definition red
@@ -160,6 +161,7 @@ ns r bgprouter -config /etc/r.conf >>/var/log/r.log 2>&1 </dev/null &
 up() { v $1 "show mpls ldp neighbor" | grep "192.0.2.2 " | grep -q OPERATIONAL; }
 wait_for 60 "LDP: pe1 and r (MD5, r opens the connection)" up pe1
 wait_for 60 "LDP: p and r (MD5, p opens the connection)" up p
+check "the web server of r answers" sh -c "ip netns exec r wget -qO- 'http://[::1]:8099/' | grep -qi html"
 wait_for 60 "h1 reaches h2 across r" ns h1 ping -c1 -W1 10.81.2.10
 wait_for 60 "h3 reaches h2 from r" ns h3 ping -c1 -W1 10.81.2.10
 wait_for 60 "h3 reaches h1 from r" ns h3 ping -c1 -W1 10.81.1.10
@@ -218,13 +220,13 @@ grep -E 'labels confirmed|took_ms' /var/log/r.log | cut -c1-200 | sed 's/^/    /
 
 if [ "$RETURN" = 1 ]; then
   echo "== a version that is not healthy goes back =="
-  # somebody takes the web server's port in the moment in which no process has it
+  # the address of the web server is gone: the old version has its socket, the new one gets none
   goback() {
+    ns r ip -6 addr del ::1/128 dev lo
     cli "reload live"
-    ( while [ ! -e /tmp/nc.stop ]; do ns r nc -l -s 127.0.0.1 -p 8099 >/dev/null 2>&1 </dev/null; sleep 0.02; done ) &
     sleep 15; live "trial" && ok "the new version is on trial" || { bad "the new version is on trial"; cli "show reload live" | sed 's/^/    /'; }
-    for _ in $(seq 1 130); do live returned && break; sleep 1; done
-    touch /tmp/nc.stop; pkill -x nc
+    for _ in $(seq 1 150); do live returned && break; sleep 1; done
+    ns r ip -6 addr add ::1/128 dev lo
   }
   measure "return" 170 goback
   check "the version before is back" live returned
