@@ -10,11 +10,11 @@
 #
 # inet records everything it carries for the whole run: at the end the recording may hold
 # no GRE and no packet of the inner networks.
-#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access mobike radius
+#   sh vpn.sh [SECTION...]    SECTIONS: gre dmvpn dmvpn-nat frr revoke access mobike radius live
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access mobike radius
+[ $# -gt 0 ] || set -- gre dmvpn dmvpn-nat frr revoke access mobike radius live
 SECTIONS="$*"
 . $M/lib.sh
 R=hub # the router whose state a failure shows
@@ -565,7 +565,7 @@ AS='eap-a { id = alice
     secret = builder-22 }'
 
 has() { case " $SECTIONS " in *" $1 "*) ;; *) return 1 ;; esac; }
-if has access || has mobike || has radius; then
+if has access || has mobike || has radius || has live; then
   mkca; issue hub; issue phone
   ip -n hub link add other type dummy; ip -n hub link set other up
   ssstart pc1; ssstart pc2; for n in pc1 pc2; do cp $P/ca.pem /tmp/ss-$n/etc/x509ca/; done
@@ -895,6 +895,42 @@ Session-Timeout = 600" >/tmp/coa.out; grep -q CoA-ACK /tmp/coa.out && xs hub sho
   stop hub
   wait_for 5 "the router stops: a stop record with that cause" rec dora Stop "Acct-Terminate-Cause = Admin-Reboot"
   kill $rad; hang pc1; hang pc2; start hub; full hub; clean hub # an ordinary stop keeps the guards
+fi
+
+# ---------------------------------------------------------------- "reload live"
+if want live; then
+  VRF=1; T="vrf IN"
+  dm hub 1 transport | fresh hub; dm s1 2 transport | fresh s1; dm s2 3 transport | fresh s2; dm s3 4 transport | fresh s3
+  wait_for 60 "a DMVPN with three spokes, one behind a NAT" from s3 10.1.0.2 10.4.0.1
+  wait_for 60 "a shortcut between two" sh -c "ip netns exec s1 ip vrf exec IN ping -c1 -W1 -I 10.2.0.1 10.3.0.1; ip -n s1 route show $T | grep -q '10.3.0.0/24.*via 10.255.0.3'"
+  wait_for 60 "the first spoke and the hub's LAN" from s1 10.1.0.2 10.2.0.1
+  sleep 15 # no exchange is under way
+  for r in hub s1; do
+    flow spoke-hub "ns s1 ip vrf exec IN" "-I 10.2.0.1" 10.1.0.2; flow shortcut "ns s1 ip vrf exec IN" "-I 10.2.0.1" 10.3.0.1; flow NAT "ns s3 ip vrf exec IN" "-I 10.4.0.1" 10.1.0.2
+    upgrade $r
+    check "$r: NHRP goes on" sh -c "grep 'live upgrade: nhrp goes on' /tmp/$r.log | grep -q 'mappings=[1-9]'"
+  done
+  check "the hub still has three mappings" sh -c "[ \$(ip -n hub neigh show dev Tunnel0 | grep -c 'lladdr.*PERMANENT') = 3 ]"
+  check "and a session with each" sh -c "[ \$(xs hub show crypto session | grep -c 'Session status: UP$') = 3 ]"
+  sleep 70 # longer than the holding time: the registrations go on
+  check "after the holding time too" sh -c "[ \$(ip -n hub neigh show dev Tunnel0 | grep -c 'lladdr.*PERMANENT') = 3 ]"
+  check "traffic" from s3 10.1.0.2 10.4.0.1
+  check "a new shortcut, to the spoke behind the NAT" sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do ip netns exec s2 ip vrf exec IN ping -c1 -W1 -I 10.3.0.1 10.4.0.1 && ip -n s2 route show $T | grep -q '10.4.0.0/24.*via 10.255.0.4' && exit 0; sleep 1; done; exit 1"
+  full s1 s2 s3 hub; clean hub; VRF=
+
+  hubra "$EAP" | fresh hub; import hub
+  SECRET=$AS pc pc1 "$alice"; SECRET=$BS pc pc2 "$bob"
+  check "a VPN client" dial pc1; check "and another behind the same address" dial pc2
+  A=$(vip pc1); logins() { grep -c 'EAP method EAP_MSCHAPV2 succeeded' /tmp/ss-pc1/charon.log; }; L=$(logins)
+  flow client-1 "ns pc1" "" 10.1.0.2; flow client-2 "ns pc2" "" 10.1.0.2; flow to-client-1 "ns srv" "" $A
+  upgrade hub
+  check "the new process knows the user and the address" sh -c "xs hub show crypto session | grep -q 'User: alice, assigned address: $A'"
+  hang pc2; check "a client leaves and comes again" dial pc2
+  B=$(vip pc2); [ -n "$B" ] && [ "$B" != "$A" ] && ok "with an address of its own" || bad "with an address of its own" "$A $B"
+  sleep 120; check "the clients' SAs were rekeyed" ns pc1 ping -c1 -W1 10.1.0.2
+  [ "$L" -gt 0 ] && [ "$(logins)" = "$L" ] && [ "$(vip pc1)" = "$A" ] && ok "without a new login, with the same address" || bad "without a new login" "$L logins, now $(logins); $A, now $(vip pc1)"
+  check "clear crypto session username" sh -c "xs hub clear crypto session username alice; sleep 1; ! xs hub show crypto session | grep -q 'User: alice'"
+  hang pc1; hang pc2; full hub; clean hub
 fi
 
 echo "== the recording of the Internet"

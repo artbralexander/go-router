@@ -7,11 +7,11 @@
 # inet routes between 192.0.2.0/24 (r1), 198.51.100.0/24 (ss) and 203.0.113.0/24 (r2),
 # and records everything on r1's link for the whole run: at the end the recording may
 # hold no packet of the inner networks.
-#   sh test.sh [SECTION...]    SECTIONS: basic suites mtu nat rekey failures change cert vrf stop
+#   sh test.sh [SECTION...]    SECTIONS: basic suites mtu nat rekey failures change cert vrf stop live
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- basic suites mtu nat rekey failures change cert vrf stop
+[ $# -gt 0 ] || set -- basic suites mtu nat rekey failures change cert vrf stop live
 . $M/lib.sh
 diag() { cli r1 -c "show crypto session" 2>&1 | sed 's/^/       /'; grep -E 'proto=(ikev2|ipsec)' /tmp/r1.log | tail -4 | cut -c1-300 | sed 's/^/       /'; tail -4 /tmp/charon.log | sed 's/^/       /'; }
 ping1() { ns host1 ping -c1 -W1 ${2:-} $1; }   # through r1
@@ -525,6 +525,43 @@ if want stop; then
   told "a full stop"
   left=$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171; ip -n r1 -6 route show proto 171)
   [ -z "$left" ] && ok "a full stop leaves no SA, policy, interface or guard" || bad "a full stop leaves no SA, policy, interface or guard" "$left"
+fi
+
+if want live; then
+  r1cfg 4 | fresh; ssconf
+  wait_for 20 "tunnel up" up
+  est() { grep -c 'IKE_SA r1\[.*established' /tmp/charon.log; }
+  e1=$(est)
+  flow IPv4 "ns host1" "" 10.2.0.1; flow IPv6 "ns host1" "" 2001:db8:2::1; flow from-the-peer "ns ss" "-I 10.2.0.1" 10.1.0.2
+  upgrade r1
+  check "the handover's file is gone" sh -c "! ls /run/bgprouter-r1/ | grep -q handover"
+  check "strongSwan rekeys ESP with the new process" swanctl --rekey --child net
+  sleep 1; check "traffic" ping1 10.2.0.1
+  check "and IKE" swanctl --rekey --ike r1
+  sleep 1; check "traffic" ping1 10.2.0.1
+  accepted r1
+  # in the middle of exchanges: the peer rekeys all the time
+  touch /tmp/rekey; (while [ -f /tmp/rekey ]; do swanctl --rekey --child net; sleep 0.2; done) >/dev/null 2>&1 &
+  upgrade r1 rekeying
+  sleep 2; rm /tmp/rekey; sleep 2
+  check "traffic after an upgrade among rekeyings" ping1 10.2.0.1
+  sleep 25 # liveness checks
+  check "and later" ping1 10.2.0.1
+  cli r1 -c "show crypto session" | grep -q 'Session status: UP$' && ok "the session is up" || bad "the session is up"
+  accepted r1
+  mk=$(($(wc -l </tmp/charon.log) + 1))
+  cli r1 -c "clear crypto session" >/dev/null
+  told "clear crypto session of the new process"
+  wait_for 10 "a new session" ping1 10.2.0.1
+  # killed half way: as after a crash
+  pinging -i 0.02 10.2.0.1
+  n=$(grep -c 'live upgrade: handing over' /tmp/r1.log)
+  cli r1 -c "reload live" >/dev/null 2>&1 &
+  for i in $(seq 200); do [ $(grep -c 'live upgrade: handing over' /tmp/r1.log) -gt $n ] && break; sleep 0.05; done
+  kill -KILL $(cat /tmp/r1.pid); sleep 2; start r1
+  wait_for 40 "killed in the middle of a live upgrade: traffic is back" ping1 10.2.0.1
+  check "no file with keys is left" sh -c "! ls /run/bgprouter-r1/ | grep -q handover"
+  quiet; halt
 fi
 
 echo "== the recording of r1's outside link"

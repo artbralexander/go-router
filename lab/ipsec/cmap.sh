@@ -10,11 +10,11 @@
 # inet has routes to all LANs, so a packet in clear would arrive. It records everything it
 # carries for the whole run: at the end the recording may hold no packet of the LANs but
 # those that this script itself sends in clear, from ss and st.
-#   sh cmap.sh [SECTION...]    SECTIONS: basic nat selectors change stop failover dynamic pair tunnels vrf
+#   sh cmap.sh [SECTION...]    SECTIONS: basic nat selectors change stop failover dynamic pair tunnels vrf live
 set -u
 M=$(cd "$(dirname "$0")" && pwd)
 [ $# -gt 0 ] || set -- $(cat $M/sections 2>/dev/null)
-[ $# -gt 0 ] || set -- basic nat selectors change stop failover dynamic pair tunnels vrf
+[ $# -gt 0 ] || set -- basic nat selectors change stop failover dynamic pair tunnels vrf live
 SECTIONS="$*"
 . $M/lib.sh
 R=hub
@@ -585,6 +585,38 @@ if want vrf; then
   ssstop ss; ip -n hub xfrm state flush
   esp_only "without SAs nothing leaves in clear" sh -c "for i in 1 2 3; do ip netns exec srv ping -c1 -W1 10.6.0.1; ip netns exec hub ip vrf exec V ping -c1 -W1 -I 10.1.0.1 10.6.0.1; done"
   full hub; clean hub
+fi
+
+if want live; then
+  ssstart ss; peer ss 198.18.5.1 192.0.2.1 10.6.0.0/24 10.1.0.0/24
+  ssstart sn; peer sn 192.168.3.2 192.0.2.1 10.7.0.0/24 10.1.0.0/24
+  (hub " crypto map M
+ ipv6 crypto map M6"; echo "$TOSS"; echo "$MAP"; echo "$V6MAP"; cat <<X
+ip access-list extended ROAM
+ permit ip 10.1.0.0 0.0.0.255 10.7.0.0 0.0.0.255
+!
+crypto dynamic-map D 10
+ match address ROAM
+ set ikev2-profile P
+ reverse-route
+!
+crypto map M 65000 ipsec-isakmp dynamic D
+!
+end
+X
+  ) | fresh hub
+  wait_for 20 "a static entry" srv 10.6.0.1
+  check "a client of the dynamic map, behind a NAT" sw sn --initiate --child net --timeout 10
+  check "traffic with it" srv 10.7.0.1
+  flow static "ns srv" "" 10.6.0.1; flow dynamic "ns srv" "" 10.7.0.1; flow from-the-client "ns sn" "-I 10.7.0.1" 10.1.0.2
+  upgrade hub
+  check "the reverse route is there" sh -c "ip -n hub route | grep -q '^10.7.0.0/24'"
+  check "strongSwan rekeys with the new process" sw ss --rekey --child net
+  check "and the client" sw sn --rekey --ike c
+  sleep 1; check "traffic" srv 10.6.0.1; check "traffic with the client" srv 10.7.0.1
+  ssstop ss; ip -n hub xfrm state flush
+  esp_only "without SAs the new process sends nothing in clear" sh -c "for i in 1 2 3; do ip netns exec srv ping -c1 -W1 10.6.0.1; ip netns exec srv ping -c1 -W1 10.7.0.1; done"
+  full hub; clean hub; ssstop sn
 fi
 
 echo "== the recording of the Internet"

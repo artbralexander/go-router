@@ -20,6 +20,8 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -270,6 +272,9 @@ func protectedAsCreated(c *Config, ic InterfaceConf) (g GREConfig, err error) {
 // what of the kernel stays with it. Devices whose shield would not be the one they had
 // are made anew: they must go while the old one is there.
 func ipsecLiveStart(c *Config) *xfrmKept {
+	if c.API != "" { // of a process that was killed before it could read it: it has keys
+		_ = os.Remove(filepath.Join(filepath.Dir(c.API), "live-handover.json"))
+	}
 	l := &ipsecLive
 	l.Lock()
 	h, again := l.h, l.started
