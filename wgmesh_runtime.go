@@ -661,8 +661,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		active[name] = true
 		state := old[q.PublicKey]
 		conflict := remote.IsValid() && slices.Contains(lost[id], netip.PrefixFrom(remote, remote.BitLen()))
+		mine := p.vrf != "" && remote.IsValid() && p.address.IsValid() && remote == p.address.Addr()
 		var sense wgSense
-		if p.vrf != "" && !conflict && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
+		if p.vrf != "" && !conflict && !mine && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
 			k := bfdKey{peer: remote, local: p.address.Addr(), iface: p.name}
 			watch, ok := w.watches[name]
 			if !ok || watch.key != k {
@@ -717,6 +718,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		if conflict { // BFD would talk to the other site
 			row.State, row.Problem = "address conflict", "another site has the tunnel address "+remote.String()+" too"
 			up = false
+		}
+		if mine { // everything to the site would stay here
+			row.State, row.Problem, up = "address conflict", "this router has the tunnel address "+remote.String()+" too", false
 		}
 		if outside {
 			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false

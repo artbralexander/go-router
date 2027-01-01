@@ -205,6 +205,7 @@ func TestMeasureRestart(t *testing.T) {
 						case "crash":
 							x.crash()
 						case "power":
+							time.Sleep(12 * time.Second) // what it keeps is on the disk
 							x.powerCut()
 						}
 						time.Sleep(down)

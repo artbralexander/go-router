@@ -781,6 +781,9 @@ func (e *wgEnroll) requestLocked(from enrollFrom, msg []byte, now time.Time) (st
 	if !enrollCheap(c.Pub, msg) {
 		i := slices.IndexFunc(c.Also, func(x enrollIdentity) bool { return enrollCheap(x.Pub, msg) })
 		if i < 0 {
+			if len(msg) == enrollRequestLen && bytes.Equal(msg[:4], enrollHeader(enrollRequest)) { // for the operator's test
+				e.refusals.add(enrollRefusal(from.Addr, "other-key", "the request is sealed to another key than this anchor's", now))
+			}
 			return "malformed", ""
 		}
 		id = c.Also[i]

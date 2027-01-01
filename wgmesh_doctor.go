@@ -682,7 +682,7 @@ func enrollAdvice(result string) string {
 		return "two sites have a copy of one key or site ID: give each its own, with a certificate of its own"
 	case "full":
 		return "raise \"enrollment maximum-sites\", or remove sites that are gone with \"clear wireguard mesh enrollment SITE\""
-	case "undecryptable":
+	case "undecryptable", "other-key":
 		return "the site's \"anchor\" line has another key than this anchor: compare it with \"show crypto key wireguard\""
 	case "rate-limited":
 		return "too many requests from one address, or in all"
@@ -1271,6 +1271,11 @@ func (t *wgTester) silentTunnel(ctx context.Context, step string, p wgPathStatus
 		}
 		_, text := t.echo(ctx, to.Addr())
 		how = append(how, text)
+	}
+	if p.NAT != nil && p.NAT.Path == "punched" {
+		t.add(step, wgTestUnknown, fmt.Sprintf("a hole through the NATs is punched, but no handshake completes through it yet (%s)", to),
+			"run the test again in some seconds: a path that stays silent is given up, and the relay carries the traffic meanwhile. "+there, how...)
+		return
 	}
 	t.add(step, wgTestUnknown, fmt.Sprintf("the site does not answer at %s: no handshake completes. Either UDP port %d is blocked on the way in one direction, the site is down, or it does not know this site", to.Addr(), to.Port()),
 		fmt.Sprintf("let UDP %d in at the site's firewall and at this one. %s", to.Port(), there), how...)

@@ -130,7 +130,7 @@ func (x *meshNode) recert(root ed25519.PrivateKey, change func(*wgCert)) {
 	if change != nil {
 		change(&c)
 	}
-	if err := x.keys.write("SITE", keyKindCert, issueCert(c, root)); err != nil {
+	if err := x.keys.replace("SITE", keyKindCert, issueCert(c, root)); err != nil {
 		x.w.t.Fatal(err)
 	}
 }
@@ -170,7 +170,7 @@ func TestWGMeshDoctorOwnSide(t *testing.T) {
 		{"other AS", func(x *meshNode) { x.recert(root, func(c *wgCert) { c.ASN = 64500 }) }, doctor{}, "own certificate", "failed", "for AS 64500", "say the same"},
 		{"route target", func(x *meshNode) { x.recert(root, func(c *wgCert) { c.RTs = []uint64{mustRT("65000:7")} }) }, doctor{}, "own certificate", "failed", "does not allow the route target 65000:100 of vrf red", "say the same"},
 		{"other key", func(x *meshNode) { x.recert(root, func(c *wgCert) { _, c.WGKey = enKey(99) }) }, doctor{}, "own certificate", "failed", "is for the WireGuard key", "keys that this router has now"},
-		{"damaged", func(x *meshNode) { _ = x.keys.write("SITE", keyKindCert, []byte("nothing")) }, doctor{}, "own certificate", "failed", "is damaged", "import it again"},
+		{"damaged", func(x *meshNode) { _ = x.keys.replace("SITE", keyKindCert, []byte("nothing")) }, doctor{}, "own certificate", "failed", "is damaged", "import it again"},
 		{"missing", func(x *meshNode) {
 			_ = os.RemoveAll(filepath.Join(x.keys.dir, "SITE"))
 			x.text = strings.Replace(x.text, "certificate SITE", "certificate GONE", 1)
@@ -318,7 +318,7 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 			_, pub := enKey(88)
 			m.b.text = strings.Replace(m.b.text, m.a.anchorLine(), "anchor 192.0.2.1 port 51820 key "+base64.StdEncoding.EncodeToString(pub[:]), 1)
 		})
-		m.w.wait("a request", asked(m.a, "undecryptable"))
+		m.w.wait("a request", func() bool { return len(m.a.m.refusals.list("enrollment")) > 0 })
 		m.b.doctor(doctor{}, "").first(t, "anchor 192.0.2.1:51819", "unknown", "it got the requests and refuses them", "test wireguard mesh site 10.255.0.2")
 		r := m.a.doctor(doctor{}, m.b.name)
 		r.first(t, "enrollment", "unknown", "some whose sender could not be read", "Compare the key")
@@ -343,7 +343,7 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 	t.Run("one key twice", func(t *testing.T) {
 		m := start(t, func(m *mesh) {
 			priv, pub := enKey(3)
-			_ = m.b.keys.write("WG", keyKindWireGuard, priv[:])
+			_ = m.b.keys.replace("WG", keyKindWireGuard, priv[:])
 			m.b.recert(root, func(c *wgCert) { c.WGKey = pub })
 		})
 		m.w.wait("a refusal", asked(m.a, "duplicate-key"))
@@ -430,14 +430,31 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 		m.b.doctor(doctor{shot: map[int]error{51901: syscall.ECONNREFUSED}}, m.c.name).first(t, "tunnel wg-red", "failed", "UDP port 51901 is closed", "is the site's mesh running")
 		m.b.doctor(doctor{}, "").first(t, "site 10.255.0.3: tunnel wg-red", "unknown", "no handshake completes", "let UDP 51901 in")
 	})
-	t.Run("one tunnel address twice", func(t *testing.T) {
+	conflict := func(x *meshNode) func() bool {
+		return func() bool {
+			return slices.ContainsFunc(x.m.view.Load().paths, func(p wgPathStatus) bool { return p.State == "address conflict" })
+		}
+	}
+	t.Run("the tunnel address of this router", func(t *testing.T) {
 		m := start(t, func(m *mesh) {
 			m.c.text = strings.Replace(m.c.text, "tunnel-address 100.64.1.3/24", "tunnel-address 100.64.1.2/24", 1)
 		})
-		m.w.wait("the conflict", func() bool {
-			return slices.ContainsFunc(m.b.m.view.Load().paths, func(p wgPathStatus) bool { return p.State == "address conflict" })
+		m.w.wait("the conflict", conflict(m.b))
+		m.b.doctor(doctor{}, m.c.name).first(t, "tunnel wg-red", "failed", "this router has the tunnel address 100.64.1.2 too", "\"tunnel-address\" of its own")
+	})
+	t.Run("one tunnel address twice", func(t *testing.T) {
+		m := start(t, func(m *mesh) {
+			d := m.w.node(4, strings.Replace(meshSpokeText, "tunnel-address 100.64.1.%[5]d/24", "tunnel-address 100.64.1.3/24", 1), m.a.anchorLine())
+			d.boot()
 		})
-		m.b.doctor(doctor{}, m.c.name).first(t, "tunnel wg-red", "failed", "address conflict", "\"tunnel-address\" of its own")
+		m.w.wait("the conflict", conflict(m.b))
+		late := m.c.name
+		for _, p := range m.b.m.view.Load().paths {
+			if p.State == "address conflict" {
+				late = p.Site
+			}
+		}
+		m.b.doctor(doctor{}, late).first(t, "tunnel wg-red", "failed", "another site has the tunnel address 100.64.1.3 too", "\"tunnel-address\" of its own")
 	})
 	t.Run("discovery only", func(t *testing.T) {
 		m := start(t, func(m *mesh) {
