@@ -29,7 +29,6 @@ type utdSetup struct {
 	LimitMB   int
 	Run       string // directory of this router's files for the engine
 	Engine    string // directory that the engine may write to
-	Cache     string // likewise, kept over a restart
 }
 
 func utdSetupOf(u *UTDConfig, cpus, totalMB int) utdSetup {
@@ -87,7 +86,7 @@ func (s utdSetup) yaml() string {
 	w("exception-policy: %s", pol)
 	w("max-pending-packets: 1024")
 	w("security:\n  limit-noproc: true\n  lua:\n    allow-rules: false")
-	w("  landlock:\n    enabled: yes\n    directories:\n      write:\n        - %s\n        - %s\n      read:\n        - /usr/\n        - /etc/\n        - %s\n        - /var/lib/bgprouter/utd", s.Engine, s.Cache, s.Run)
+	w("  landlock:\n    enabled: yes\n    directories:\n      write:\n        - %s\n      read:\n        - /usr/\n        - /etc/\n        - %s\n        - /var/lib/bgprouter/utd", s.Engine, s.Run)
 	w("datasets:\n  rules:\n    allow-absolute-filenames: no\n    allow-write: no")
 	w("coredump:\n  max-dump: 0")
 	w("nfq:\n  mode: accept\n  fail-open: %s", yes(!s.FailClose))
@@ -120,7 +119,7 @@ func (s utdSetup) yaml() string {
 	if s.LimitMB < 1024 {
 		prof = "low"
 	}
-	w("detect:\n  profile: %s\n  sgh-mpm-context: auto\n  sgh-mpm-caching: yes\n  sgh-mpm-caching-path: %s\n  prefilter:\n    default: mpm", prof, s.Cache)
+	w("detect:\n  profile: %s\n  sgh-mpm-context: auto\n  sgh-mpm-caching: no\n  prefilter:\n    default: mpm", prof)
 	w("mpm-algo: auto\nspm-algo: auto\npcre:\n  match-limit: 3500\n  match-limit-recursion: 1500")
 	w("default-rule-path: %s", s.Run)
 	return b.String()

@@ -239,7 +239,7 @@ func (u *utdRuntime) start(c *Config) error {
 func (u *utdRuntime) apply(c *Config) error {
 	total, _ := u.os.Memory()
 	s := utdSetupOf(c.UTD, u.os.CPUs(), total)
-	s.Run, s.Engine, s.Cache = utdRunDir, utdRunDir+"/engine", utdState+"/cache"
+	s.Run, s.Engine = utdRunDir, utdRunDir+"/engine"
 	if script := utdScript(c, s.Threads); script != u.script {
 		if err := u.os.LoadNFT(script); err != nil {
 			return fmt.Errorf("intrusion detection: %w", err)
