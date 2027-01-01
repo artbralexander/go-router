@@ -49,7 +49,8 @@ func (r *Router) utdUnit() *unit {
 
 // UTDStatus is the answer of /api/utd.
 type UTDStatus struct {
-	// State: off, no signatures, starting, running, overloaded, waiting (to start again),
+	// State: off, no signatures, starting, running, overloaded, reporting
+	// only (protection with signatures chosen for detection), waiting (to start again),
 	// stopping, not running
 	State      string   `json:"state"`
 	Reason     string   `json:"reason,omitempty"`
@@ -173,10 +174,15 @@ func (u *utdRuntime) status(c *Config) UTDStatus {
 		st.State, st.Reason = "starting", fmt.Sprintf("the engine loads %d signatures, for %s", u.procN, now.Sub(u.started).Round(time.Second))
 	case u.overload:
 		st.State, st.Reason = "overloaded", "more traffic than the engine can inspect"
+	case u.setup.Protect && !u.procProt:
+		st.State, st.Reason = "reporting only", "the signatures in use were chosen for detection; those that drop are being prepared"
+		if u.problem != "" {
+			st.Reason = "the signatures in use were chosen for detection, and new ones are not used: " + u.problem
+		}
 	default:
 		st.State = "running"
 	}
-	if st.State != "running" && st.State != "overloaded" {
+	if u.ready.IsZero() || !u.stopping.IsZero() {
 		st.Effect = u.uninspected()
 	}
 	if u.proc != nil {
@@ -340,7 +346,7 @@ func (p *promWriter) utd(s *UTDStatus) {
 		return
 	}
 	up := 0.0
-	if s.State == "running" || s.State == "overloaded" {
+	if s.State == "running" || s.State == "overloaded" || s.State == "reporting only" {
 		up = 1
 	}
 	p.m("bgprouter_utd_up", "gauge", "1 while the intrusion detection engine inspects traffic", up)

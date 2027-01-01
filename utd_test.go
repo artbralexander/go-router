@@ -57,7 +57,7 @@ func utdIOS(t testing.TB, s string) *Config {
 }
 
 func TestUTDConfigRoundTrip(t *testing.T) {
-	c := utdIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
+	c := utdIOS(t, "vrf definition red\n!\n"+utdTestConfig)
 	out := renderIOS(c)
 	c2 := mustIOS(t, out)
 	if !reflect.DeepEqual(c.UTD, c2.UTD) || renderIOS(c2) != out {
@@ -90,7 +90,7 @@ func TestUTDIsOffByDefault(t *testing.T) {
 }
 
 func TestUTDScript(t *testing.T) {
-	c := utdIOS(t, "vrf definition red\n rd 65001:1\n!\n"+utdTestConfig)
+	c := utdIOS(t, "vrf definition red\n!\n"+utdTestConfig)
 	s := utdScript(c, 2)
 	for _, l := range []string{"priority filter + 8", "queue num 4200-4201\n", "meta sdifname", "iifname { \"eth1\", \"eth2\" } goto inspect"} {
 		if !strings.Contains(s, l) {
@@ -736,7 +736,14 @@ func TestUTDConfigurationChanges(t *testing.T) {
 	if st := r.want("stopping"); !strings.Contains(st.Effect, "dropped") {
 		t.Errorf("%+v", st)
 	}
-	r.run(40)
+	only := false
+	for range 40 {
+		r.run(1)
+		only = only || r.u.status(r.c).State == "reporting only"
+	}
+	if !only {
+		t.Error("nothing said that the new engine still had the signatures of detection")
+	}
 	st := r.want("running")
 	if !p.gone || st.Signatures.InUse != 2 || strings.Contains(r.proc().rules, "64499") || !r.proc().setup.Protect || st.Engine.Restarts != 0 {
 		t.Errorf("%+v\n%s", st, r.proc().rules)

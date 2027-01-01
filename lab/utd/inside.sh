@@ -23,7 +23,7 @@ status() { cli "show utd engine standard status"; }
 is() { status | head -1 | grep -q "detection: $1\$"; }
 says() { status | grep -q -- "$1"; }
 events() { cli "show utd engine standard logging events" | grep -A1 -- "$1" | grep -q -- "${2:-}"; }
-engine() { pgrep -x Suricata-Main || pidof suricata | tr ' ' '\n' | tail -1; }
+engine() { status | sed -n 's/^  Process \([0-9]*\),.*/\1/p'; }
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 
 leg() { # leg NS PORT DEV ADDR...
@@ -48,7 +48,7 @@ ip -n srv2 addr add 203.0.113.80/32 dev lo
 ip -n srv2 route add default via 10.5.0.1
 mkdir -p /tmp/www
 for f in page lab-watch lab-block lab-major; do echo "$f" >/tmp/www/$f; done
-for n in srv srv2; do ip netns exec $n busybox-extras httpd -p 80 -h /tmp/www; ip netns exec $n busybox-extras nc -lk -p 7 -e cat & ip netns exec $n iperf3 -s -D >/dev/null; done
+for n in srv srv2; do ip netns exec $n busybox-extras httpd -p 80 -h /tmp/www; ip netns exec $n nc -lk -p 7 -e cat & ip netns exec $n iperf3 -s -D >/dev/null; done
 
 cat >/tmp/lab.rules <<'EOR'
 alert http any any -> any any (msg:"LAB watch"; http.uri; content:"lab-watch"; sid:1000001; rev:1;)
@@ -64,6 +64,9 @@ router-id 10.1.0.1
 vrf definition red
 !
 access-list 1 permit 10.1.0.0 0.0.0.255
+firewall
+ acceleration flowtable
+!
 ip nat inside source list 1 interface eth2 overload
 interface eth1
  ip address 10.1.0.1 255.255.255.0
@@ -94,7 +97,7 @@ blocked() { ! get "$1"; }
 pings() { ip netns exec h1 ping -q -i 0.05 -c "$1" 203.0.113.80 | sed -n 's/.* \([0-9]*\) received.*/\1/p'; }
 offloaded() { conntrack -L 2>/dev/null | grep 203.0.113.80 | grep -q OFFLOAD; }
 long() { # long WORD: a connection to an echo server that has been offloaded, if that is possible, before it says WORD
-	{ head -c 300000 /dev/zero | tr '\0' 'x'; sleep 3; printf '%s\n' "$1"; sleep 2; } | ip netns exec h1 timeout 8 busybox-extras nc 203.0.113.80 7 >/tmp/long.out
+	{ head -c 300000 /dev/zero | tr '\0' 'x'; sleep 3; printf '%s\n' "$1"; sleep 2; } | ip netns exec h1 timeout 8 nc 203.0.113.80 7 >/tmp/long.out
 }
 
 wait_for 30 "the server answers (precondition)" get page
@@ -134,7 +137,7 @@ fi
 
 echo "== protection =="
 conf "utd engine standard" "threat-inspection" "threat protection"
-sleep 3
+sleep 1
 check "traffic passes while the engine starts" get page
 wait_for 90 "the engine runs" is running
 check "a page without a threat" get page
@@ -166,8 +169,8 @@ wait_for 60 "it is started again" is running
 check "and stops threats again" blocked lab-block
 p=$(engine); kill -STOP "$p"
 t0=$(date +%s%N)
-until [ "$(engine)" != "$p" ] || [ $((($(date +%s%N) - t0) / 1000000000)) -gt 60 ]; do get page; sleep 0.2; done
-echo "  (stopped with SIGSTOP; replaced after $((($(date +%s%N) - t0) / 1000000)) ms)"
+while kill -0 "$p" 2>/dev/null && [ $((($(date +%s%N) - t0) / 1000000000)) -le 60 ]; do get page; sleep 0.2; done
+echo "  (stopped with SIGSTOP; killed after $((($(date +%s%N) - t0) / 1000000)) ms)"
 check "hung: it is found and killed" says "it hung"
 wait_for 20 "and traffic passes" get page
 wait_for 60 "it is started again" is running
@@ -205,7 +208,7 @@ wait_for 60 "one that the engine does not know is left out" says "1 refused by t
 wait_for 20 "the others are used" says "Signatures: 24 in use"
 echo 'alert http any any -> any any (msg:"LAB broken"; labnosuchkeyword:1; sid:1000099;)' >/tmp/use.rules
 wait_for 60 "only broken ones are refused" says "Newer ones are not used: the engine refuses 1 of 1"
-check "those in use stay, in the same engine" sh -c "[ \"\$(pidof suricata | tr ' ' '\n' | tail -1)\" = \"$p\" ]"
+check "those in use stay, in the same engine ($p, $(engine))" [ "$(engine)" = "$p" ]
 check "and work" blocked lab-block
 cp /tmp/lab.rules /tmp/use.rules
 wait_for 60 "good ones are used again" says "Signatures: 4 in use"

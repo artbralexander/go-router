@@ -116,7 +116,8 @@ type utdGood struct {
 	Rules   int               `json:"rules"`
 	Drops   int               `json:"drops"`
 	Refused int               `json:"refused"`
-	Sets    map[string]string `json:"sets"` // name and hash
+	Protect bool              `json:"protection"` // chosen for protection: some may drop
+	Sets    map[string]string `json:"sets"`       // name and hash
 	Time    time.Time         `json:"time"`
 }
 
@@ -160,6 +161,7 @@ type utdRuntime struct {
 	proc      utdProc
 	procSetup string
 	procRules string
+	procProt  bool // its signatures were chosen for protection
 	procN     int
 	started   time.Time
 	ready     time.Time
@@ -585,7 +587,7 @@ func (u *utdRuntime) stepRules(now time.Time) {
 	if !u.dirty || u.configure || u.configuring || u.fileBusy || u.merging || u.checking || now.Sub(u.dirtyAt) < utdSettle {
 		return
 	}
-	key := u.choice.key()
+	key, prot := u.choice.key(), u.choice.Protect
 	sets, want := []string{}, map[string]string{}
 	for _, s := range u.updates() {
 		x := u.sets[s.Name]
@@ -631,9 +633,11 @@ func (u *utdRuntime) stepRules(now time.Time) {
 			_ = os.Remove(filepath.Join(utdState, "rules.json"))
 			_ = os.Remove(u.goodFile())
 		case h == u.good.Want:
-			u.good.Sets = want
+			if u.good.Sets, u.good.Protect = want, prot; u.procRules == u.good.Hash {
+				u.procProt = prot // the same text for both
+			}
 		default:
-			u.check(text, h, n, want)
+			u.check(text, h, n, prot, want)
 		}
 	})
 }
@@ -654,7 +658,7 @@ func (u *utdRuntime) refuse(h, why string, again time.Duration) {
 }
 
 // check has the engine read the signatures before they are used.
-func (u *utdRuntime) check(text []byte, h string, n int, sets map[string]string) {
+func (u *utdRuntime) check(text []byte, h string, n int, prot bool, sets map[string]string) {
 	if u.failed == h {
 		return
 	}
@@ -693,7 +697,7 @@ func (u *utdRuntime) check(text []byte, h string, n int, sets map[string]string)
 			u.refuse(h, err.Error(), utdRetryCheck)
 			return
 		}
-		g.Want, g.Sets, g.Time = h, sets, u.now()
+		g.Want, g.Sets, g.Time, g.Protect = h, sets, u.now(), prot
 		b, _ := json.Marshal(g)
 		if err := errors.Join(atomicWriteFile(u.goodFile(), body, 0o644), atomicWriteFile(filepath.Join(utdState, "rules.json"), b, 0o644)); err != nil {
 			u.refuse(h, "cannot be saved: "+err.Error(), utdRetryCheck)
@@ -915,7 +919,7 @@ func (u *utdRuntime) launch(now time.Time) {
 		u.failedStart(now, "it cannot be started: "+err.Error())
 		return
 	}
-	u.proc, u.procSetup, u.procRules, u.procN = p, u.setupKey(), u.good.Hash, u.good.Rules
+	u.proc, u.procSetup, u.procRules, u.procN, u.procProt = p, u.setupKey(), u.good.Hash, u.good.Rules, u.good.Protect
 	u.statsAt = now
 }
 
@@ -965,7 +969,7 @@ func (u *utdRuntime) reload(now time.Time) {
 		return
 	}
 	u.reloading = true
-	p, hash, n := u.proc, u.good.Hash, u.good.Rules
+	p, hash, n, prot := u.proc, u.good.Hash, u.good.Rules, u.good.Protect
 	u.job(func(lock func() bool) {
 		_, err := u.os.Command("reload-rules", utdStartTime)
 		if !lock() {
@@ -980,7 +984,7 @@ func (u *utdRuntime) reload(now time.Time) {
 			u.stopEngine(u.now(), "it did not take new signatures: "+err.Error())
 			return
 		}
-		u.procRules, u.procN = hash, n
+		u.procRules, u.procN, u.procProt = hash, n, prot
 		slog.Info("intrusion detection: the engine uses the new signatures", "signatures", n)
 	})
 }

@@ -159,6 +159,10 @@ traffic then. For protection you choose:
 | **fail open** (default, as on IOS XE) | Traffic passes without inspection |
 | **`fail close`** | Traffic of the inspected interfaces is dropped: also after every start of the router until the signatures are loaded, and for as long as there are no signatures |
 
+When you change from detection to protection, the engine starts with the signatures in use, of which none
+drops, and takes the new ones when they have been checked. `show utd engine standard status` says
+`reporting only` until then, usually for some seconds.
+
 What the router does about a bad engine:
 
 | It | The router |
