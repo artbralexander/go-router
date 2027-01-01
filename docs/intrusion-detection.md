@@ -245,7 +245,27 @@ it is cut into.
 
 ## Measurements
 
-@@BENCH@@
+`bash lab/utd/verify.sh bench` with Suricata 8.0.8: `iperf3` and 2000 pings between two network
+namespaces through the router, over veth pairs, in a virtual machine with 8 CPUs (Intel Xeon of 2016,
+2.3 GHz) that other jobs used as well, `cpu-threads 2`. One run each: take them as orders of magnitude.
+Without a network card the figures without inspection are far above what hardware reaches.
+
+| | One TCP connection | Eight, same two hosts | Ping average / longest |
+|---|---|---|---|
+| Not inspected, flowtable | 15.7 Gbit/s | 59.8 Gbit/s | 0.02 / 0.1 ms |
+| Not inspected, no flowtable | 12.7 Gbit/s | 54.6 Gbit/s | 0.03 / 0.2 ms |
+| Detection, 4 signatures | 6.2 Gbit/s | 17.9 Gbit/s | 0.04 / 0.1 ms |
+| Detection, 30,000 simple HTTP signatures | 11.2 Gbit/s | 15.3 Gbit/s | 0.04 / 0.2 ms |
+| **Protection, 4 signatures** | **456 Mbit/s** | **435 Mbit/s** | 0.21 / 1.8 ms |
+| **Protection, 30,000 simple HTTP signatures** | 295 Mbit/s | 426 Mbit/s | 0.20 / 13 ms |
+
+- **Protection is good for some hundred Mbit/s for each pair of hosts** on such a CPU: two hosts always share
+  one queue and so one thread, which is why eight connections are not faster than one. Different
+  hosts are spread over the threads. Measure your own router before you put a fast line behind it.
+- **Detection never holds a packet back, but it is not free**: the kernel copies each packet, on the CPU
+  that forwards it, and the connection is not offloaded. In this test that halved the throughput of one connection and
+  took more from eight, still far above what protection reaches. The engine read 1 to 3 Gbit/s
+  of it; the rest was not looked at, which `show utd engine standard statistics` says (`Not read although it ran`).
 
 ## How it works
 
