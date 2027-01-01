@@ -1127,6 +1127,42 @@ dropped, so the mesh asks every mesh neighbor for them again when it starts
 (`BGP.attachMesh`), and also when the trusted roots, the revoked serials or the shared secret
 change. It uses route refresh; a neighbor without it gets a new session.
 
+What a restarted router knows is in [the files of the mesh](#10-persistent-state). The rest it learns again: BGP
+sessions and VPN routes, registrations at relays, punched holes, handshakes. Two things would make that slow, and are
+avoided:
+
+- **Nobody calls.** A site whose address an anchor does not know has to call it, and the site's kernel notices only after 15 seconds
+  of silence that the anchor lost the tunnel. So a router calls by itself
+  [where the tunnel worked last](#where-the-tunnels-worked).
+- **The survivor holds a dead BGP session.** After a power loss nobody has closed it, and it is in the way of the new one until the hold time
+  ends. A new handshake in `wg-ctl` is the sign: the worker then sends a keepalive on the old session, which the
+  restarted router answers with a reset, or, when there is no session, connects at once and not at its next retry
+  (`heardAgain`). It also asks the anchor's relay whether the registration still holds.
+
+Seconds from the start of the router's process until traffic passes in both directions and every session is up again
+(`TestWGMeshRestartOutage*`: whole routers and real BGP sessions over a simulated WireGuard that keeps the kernel's
+timers; the time a real router takes to boot comes on top):
+
+| Restarted | How it ended | Before | Now |
+|---|---|---|---|
+| Anchor | clean stop | 12 to 16 | below 1 |
+| Anchor | process crash | below 1 | below 1 |
+| Anchor | power loss | 5 to 25 | 2 |
+| Site | clean stop | 1 to 2 | 1 to 2 |
+| Site | process crash | 0 to 1 | 0 to 1 |
+| Site | power loss | 6 to 27 | 1 to 3 |
+| Anchor with the relay of two sites behind NAT | clean stop | 5 to 14 | below 1 |
+| Site behind NAT | clean stop | 0 to 2 | 0 to 2, over the relay; a hole is punched again within 15 |
+
+- While the only anchor is down, the VPN routes learned from it are gone with its session. A second anchor or
+  `direct-peering` keeps them ([Losing every anchor](wg-mesh.md#losing-every-anchor)).
+- A router that loses its power in the first 10 seconds after a tunnel has come up does not remember it yet, and takes as long as
+  before.
+- After a crash the tunnels are there, but the customers' AllowedIPs only return with the routes: BGP of the mesh
+  has no graceful restart.
+- [`reload live`](live-upgrade.md) does not hand over the mesh's sessions: its neighbors exist only after the worker's first pass,
+  and its routes are admitted only with the advertisements that this pass has checked. The mesh starts as after a crash.
+
 ## 13. Security properties
 
 | Threat | Defence |
@@ -1186,6 +1222,8 @@ originator's.
 | Enrollment: Noise test vector, replays, lost packets, restarts, clocks, floods, rotation | `TestEnroll*`, in simulated time |
 | Whole routers that enroll, over real BGP sessions and a simulated WireGuard | `TestWGMesh*` in `wgmesh_world_test.go` |
 | Configurations from before enrollment | `TestWGOld*`, `testdata/config-compat/v0.5.0-wg-mesh-*` |
+| The command `test wireguard mesh`: each fault that it must name, in whole routers; what it asks the kernel is made up | `TestWGMeshDoctor*`, `TestWGMeshRefusalsBounded` |
+| What a restart costs and keeps: stop, crash and power loss of anchor and site, with limits (`LAB_FULL=1`: every combination); damaged files | `TestWGMeshRestartOutage*`, `TestWGPathsLoad`, `TestWGPathsWrites`, `TestWGPathResumes`, `TestWGHeardAgain`, `TestWGMeshDamagedFiles` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |
 | Key rotation | `TestWGRotation*`; switches that one device sees before the others, several sites at once, a site that goes back, a dead control tunnel, tunnels without traffic: `TestWGMeshSiteSwitchesKey`, `TestWGMeshSiteReturnsToOldKey`, `TestWGSwitch*` |

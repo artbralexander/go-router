@@ -146,7 +146,7 @@ func (c *meshConn) Read(b []byte) (int, error) {
 	}
 }
 
-// outage runs f and tells how long after the end of f the traffic was back.
+// outage measures how long after now the traffic is back.
 func (w *meshWorld) outage(what string, back func() bool) time.Duration {
 	w.t.Helper()
 	start := time.Now()
@@ -157,7 +157,7 @@ func (w *meshWorld) outage(what string, back func() bool) time.Duration {
 		time.Sleep(10 * time.Millisecond)
 	}
 	d := time.Since(start)
-	w.t.Logf("%-60s back %6.1f s after the start", what, d.Seconds())
+	w.t.Logf("%-50s back %5.1f s after the start", what, d.Seconds())
 	return d
 }
 
@@ -175,45 +175,29 @@ func bothWays(x, y *meshNode) func() bool {
 
 func (x *meshNode) net() { x.lan(fmt.Sprintf("10.44.%d.0/24", x.id.As4()[3])) }
 
-func TestMeasureRestart(t *testing.T) {
-	for _, direct := range []bool{false, true} {
-		for _, who := range []string{"anchor", "lower site", "higher site"} {
+// What a restarted router had before is back soon, however it went. The times are those of
+// docs/wg-mesh-internals.md, "Restart behaviour", with room for a busy machine. LAB_FULL=1 runs
+// every router, with and without direct peering, and longer times down.
+func TestWGMeshRestartOutage(t *testing.T) {
+	t.Parallel()
+	full := os.Getenv("LAB_FULL") != ""
+	limits := map[string]time.Duration{"stop": 6 * time.Second, "crash": 6 * time.Second, "power": 10 * time.Second}
+	for _, who := range []string{"anchor", "lower site", "higher site"} {
+		for _, direct := range []bool{false, true} {
 			for _, end := range []string{"stop", "crash", "power"} {
 				for _, down := range []time.Duration{time.Second, 20 * time.Second, 40 * time.Second} {
+					if !full && (direct || down != time.Second || who == "higher site") {
+						continue
+					}
 					name := fmt.Sprintf("%s direct=%v %s down=%v", who, direct, end, down)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
-						w := newMeshWorld(t)
-						more := func(l string) []string {
-							if direct {
-								return []string{l, "direct-peering"}
+						steady(t, 10*time.Second, time.Second, func() error {
+							if d := restartOutage(t, name, who, end, direct, down); d > limits[end] {
+								return fmt.Errorf("%s: back after %v, at most %v are allowed", name, d, limits[end])
 							}
-							return []string{l}
-						}
-						a := w.node(1, meshAnchorText).boot()
-						b := w.node(2, meshSpokeText, more(a.anchorLine())...).boot()
-						c := w.node(3, meshSpokeText, more(a.anchorLine())...).boot()
-						b.net()
-						c.net()
-						w.wait("traffic", bothWays(b, c))
-						w.realPace()
-						time.Sleep(3 * time.Second)
-						x := map[string]*meshNode{"anchor": a, "lower site": b, "higher site": c}[who]
-						switch end {
-						case "stop":
-							x.halt(true)
-						case "crash":
-							x.crash()
-						case "power":
-							time.Sleep(12 * time.Second) // what it keeps is on the disk
-							x.powerCut()
-						}
-						time.Sleep(down)
-						x.boot()
-						if x != a {
-							x.net()
-						}
-						w.outage(name, func() bool { return bothWays(b, c)() && len(a.sessions()) == 2 })
+							return nil
+						})
 					})
 				}
 			}
@@ -221,13 +205,49 @@ func TestMeasureRestart(t *testing.T) {
 	}
 }
 
-func TestMeasureRestartNAT(t *testing.T) {
+func restartOutage(t *testing.T, name, who, end string, direct bool, down time.Duration) time.Duration {
+	w := newMeshWorld(t)
+	mesh := func(l string) []string {
+		if direct {
+			return []string{l, "direct-peering"}
+		}
+		return []string{l}
+	}
+	a := w.node(1, meshAnchorText).boot()
+	b := w.node(2, meshSpokeText, mesh(a.anchorLine())...).boot()
+	c := w.node(3, meshSpokeText, mesh(a.anchorLine())...).boot()
+	b.net()
+	c.net()
+	w.wait("traffic", bothWays(b, c))
+	w.realPace()
+	time.Sleep(3 * time.Second)
+	x := map[string]*meshNode{"anchor": a, "lower site": b, "higher site": c}[who]
+	switch end {
+	case "stop":
+		x.halt(true)
+	case "crash":
+		x.crash()
+	case "power":
+		time.Sleep(wgPathsSettle + 2*time.Second) // what it keeps is on the disk
+		x.powerCut()
+	}
+	time.Sleep(down)
+	x.boot()
+	if x != a {
+		x.net()
+	}
+	return w.outage(name, func() bool { return bothWays(b, c)() && len(a.sessions()) == 2 })
+}
+
+// The same for two sites behind NAT. The relay carries the traffic until a hole is punched again.
+func TestWGMeshRestartOutageNAT(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []simNATKind{simSym, simEIM} {
 		for _, who := range []string{"anchor", "site"} {
-			for _, down := range []time.Duration{time.Second, 20 * time.Second} {
-				name := fmt.Sprintf("NAT %s %s down=%v", kind.name, who, down)
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
+			name := fmt.Sprintf("NAT %s %s", kind.name, who)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				steady(t, 10*time.Second, time.Second, func() error {
 					w, as, x, y := natMesh(t, kind, 1)
 					path := "punched"
 					if kind.perDest {
@@ -242,15 +262,18 @@ func TestMeasureRestartNAT(t *testing.T) {
 						z = as[0]
 					}
 					z.halt(true)
-					time.Sleep(down)
+					time.Sleep(time.Second)
 					z.boot()
 					if z == y {
 						y.net()
 					}
-					w.outage(name, passes(x, y))
-					w.outage(name+" the path", bothOn(x, y, path))
+					if d := w.outage(name, passes(x, y)); d > 7*time.Second {
+						return fmt.Errorf("%s: back after %v", name, d)
+					}
+					w.outage(name+", the path", bothOn(x, y, path))
+					return nil
 				})
-			}
+			})
 		}
 	}
 }

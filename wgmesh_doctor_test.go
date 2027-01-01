@@ -276,10 +276,8 @@ func TestWGMeshDoctorGood(t *testing.T) {
 	}
 	rib := c.vs.lookup("red").mrib
 	testConnected(rib, "10.9.0.0/24")
-	c.text += "firewall enable\n"
-	if c.config().Firewall != nil {
-		c.doctor(doctor{firewall: drop}, b.name).has(t, "warning", "firewall", "drops ping")
-	}
+	c.text += "firewall\n!\n"
+	c.doctor(doctor{firewall: drop}, b.name).has(t, "warning", "firewall", "drops ping")
 
 	// the other site goes away: its tunnel has had a handshake, so first nothing is wrong, and
 	// then nobody vouches for it
@@ -318,7 +316,7 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 			_, pub := enKey(88)
 			m.b.text = strings.Replace(m.b.text, m.a.anchorLine(), "anchor 192.0.2.1 port 51820 key "+base64.StdEncoding.EncodeToString(pub[:]), 1)
 		})
-		m.w.wait("a request", func() bool { return len(m.a.m.refusals.list("enrollment")) > 0 })
+		m.w.wait("a request", func() bool { return len(m.a.m.enroll.refusals.list("enrollment")) > 0 })
 		m.b.doctor(doctor{}, "").first(t, "anchor 192.0.2.1:51819", "unknown", "it got the requests and refuses them", "test wireguard mesh site 10.255.0.2")
 		r := m.a.doctor(doctor{}, m.b.name)
 		r.first(t, "enrollment", "unknown", "some whose sender could not be read", "Compare the key")

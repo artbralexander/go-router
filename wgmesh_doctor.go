@@ -1434,7 +1434,7 @@ func (t *wgTester) routes(id netip.Addr, vrfs []string, there string) {
 		if strings.Contains(r.Reason, "not known") {
 			do = "first its advertisement: see above"
 		}
-		t.add(step, wgTestFailed, fmt.Sprintf("%s of the site are refused, among them %s: %s", plural(len(lost), "route", "routes"), r.n.String(), r.Reason), do, fmt.Sprintf("received from %s %s", r.From, t.ago(r.At)))
+		t.add(step, wgTestFailed, fmt.Sprintf("%s of the site refused, for example %s: %s", plural(len(lost), "route", "routes"), r.n.String(), r.Reason), do, fmt.Sprintf("received from %s %s", r.From, t.ago(r.At)))
 	}
 	for _, name := range vrfs {
 		v := t.m.vrfs.lookup(name)
