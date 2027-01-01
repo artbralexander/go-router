@@ -48,7 +48,7 @@ init() {
   o=$(docker run --rm -v "$tag-$v:/etc/bgprouter" "$img" anchor init -address "$at" -site-id "$id" -asn "$asn" -root-key "$rootkey" "$@" 2>&1) ||
     { printf '%s\n' "$o"; return 1; }
   said=$o
-  issue=$(sed -n 's/^ *bgprouter mesh \(cert issue .*\) > anchor.b64$/\1/p' <<<"$o" | sed "s|\./issuer|/issuer|; s|-valid 8760h|-valid $valid|")
+  issue=$(sed -n 's/^ *bgprouter mesh \(cert issue .*\) > anchor.b64$/\1/p' <<<"$o" | sed "s|\./issuer|/issuer|; s/-valid [0-9]*h/-valid $valid/")
   key=$(sed -n 's/^ *anchor .* key \(.*\)$/\1/p' <<<"$o" | head -n 1)
   [ -n "$issue" ] && [ -n "$key" ] || { printf '%s\n' "$o"; return 1; }
   mesh $issue | docker run --rm -i -v "$tag-$v:/etc/bgprouter" "$img" mesh cert import SITE

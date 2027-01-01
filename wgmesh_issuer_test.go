@@ -88,7 +88,7 @@ func TestIssuerRenews(t *testing.T) {
 			d.WGKey != first.WGKey || d.SignKey != first.SignKey || d.Role != first.Role || d.ASN != first.ASN || fmt.Sprint(d.RTs) != fmt.Sprint(first.RTs) {
 			t.Fatalf("%+v became %+v", first, d)
 		}
-		if len(next) > len(orig)+issuedSize(0, false) || len(next) != issuedSize(3+len(orig), false) {
+		if len(next) != issuedSize(3+len(orig), false) {
 			t.Fatalf("%d octets from %d, foretold %d", len(next), len(orig), issuedSize(3+len(orig), false))
 		}
 		raw, c = next, d
@@ -119,6 +119,10 @@ func TestIssuerCannotExceedTheRoot(t *testing.T) {
 	own := *i.Cert
 	own.Lifetime = issuerMaxLifetime
 	self.raw = signIssuerCert(own, i.key) // it approves itself
+	// and says that the root did
+	forged := &wgIssuer{Cert: i.Cert, key: i.key}
+	me, real := i.Cert.issuerID(), i.Cert.RootID
+	forged.raw = sealCert(issuerContext, bytes.Replace(self.raw[:len(self.raw)-3-ed25519.SignatureSize], me[:], real[:], 1), i.key)
 	base := renewableCert(2, root, nil)
 	part := func(b []byte) []byte { return appendInner(nil, certBase, b) }
 	now, day := certNow, certNow.Add(24*time.Hour)
@@ -141,7 +145,8 @@ func TestIssuerCannotExceedTheRoot(t *testing.T) {
 		"never approved":             {i, part(renewableCert(2, root, func(c *wgCert) { c.RenewUntil = time.Time{} })), now, time.Time{}, day, "root allows"},
 		"a certificate of its own":   {i, part(renewableCert(2, i.key, nil)), now, time.Time{}, day, "root"},
 		"of another root":            {foreign, part(base), now, time.Time{}, day, "another root"},
-		"an issuer by itself":        {self, part(base), now, time.Time{}, day, "signature of the root"},
+		"an issuer by itself":        {self, part(base), now, time.Time{}, day, "another root"},
+		"an issuer in root's name":   {forged, part(base), now, time.Time{}, day, "signature of the root"},
 		"a changed site":             {i, part(bytes.Replace(base, []byte{10, 255, 0, 2}, []byte{10, 255, 0, 3}, 1)), now, time.Time{}, day, "signature of the root"},
 		"a join":                     {i, good, now, now, day, ""},
 		"a join without the token":   {i, thief.append(part(grant)), now, now, day, "join token"},

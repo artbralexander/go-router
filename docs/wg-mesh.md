@@ -253,6 +253,8 @@ that the new list has not reached it.
   `trust revoke` lines. So a mesh that cannot get a list goes on; it also means that a router that is cut off from
   all others does not hear of a revocation until it is back. Short certificate lifetimes limit that time.
 - **Size:** about 700 serials when they are made from the time, as those of tokens are, and up to 3000 small ones in a row. Take out serials whose certificates could not be renewed any more anyway.
+- **To take a revocation back**, issue a list with `-remove N`, and import it at the revoked site, too: it has no session
+  over which the list could reach it.
 - If the offline machine has lost its last list, give `-number` above the one that `show wireguard mesh` has,
   and all serials with `-revoke`.
 

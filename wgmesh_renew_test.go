@@ -89,7 +89,7 @@ func TestCertRenewalOverTheNetwork(t *testing.T) {
 	had, _ := json.Marshal(file)
 	for _, p := range w.log {
 		w.now = w.now.Add(10 * time.Second)
-		if res := a.e.request(enrollFrom{Addr: ap("198.51.100.7:4000")}, p.msg, a.clock()); res != "replayed" && res != "not-renewed" {
+		if res := a.e.request(enrollFrom{Addr: ap("198.51.100.7:4000")}, p.msg, a.clock()); res != "replayed" && res != "not-renewed" && res != "certificate" { // the last: the first certificate has expired
 			t.Fatalf("a recorded request: %s", res)
 		}
 	}
@@ -485,8 +485,16 @@ func TestWGMeshRevocationList(t *testing.T) {
 	}
 	// taken back
 	imports(a, testCRL(t, root, 3, now, 77))
+	w.wait("list 3", func() bool { return number(a) == 3 && number(b) == 3 })
 	c.halt(true)
 	c.boot()
+	// it has list 2 on its disk and no session over which a newer one could come: the operator
+	// imports it there as well
+	w.wait("why it is idle", func() bool { r := c.renewal(); return r != nil && strings.Contains(r.Reason, "revoked") })
+	if number(c) != 2 || a.sees(c) {
+		t.Errorf("the site has list %d", number(c))
+	}
+	imports(c, testCRL(t, root, 3, now, 77))
 	w.wait("the site that is not revoked any more", func() bool { return a.sees(c) && b.sees(c) })
 }
 

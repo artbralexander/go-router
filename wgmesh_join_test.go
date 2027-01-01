@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -171,7 +172,11 @@ func TestJoinTokenTool(t *testing.T) {
 	if strings.Contains(show, tok) {
 		t.Error("the token is shown")
 	}
-	many := strings.TrimSuffix(strings.Repeat("65000:1,", 60), ",")
+	var rts []string
+	for n := range 60 {
+		rts = append(rts, fmt.Sprintf("65000:%d", n+1))
+	}
+	many := strings.Join(rts, ",")
 	for _, bad := range [][]string{{}, {"-anchor", "192.0.2.1"}, {"-anchor", "224.0.0.1," + key}, {"-anchor", anchor + ",0"}, {"-anchor", anchor + ",70000"}, {"-anchor", anchor, "-uses", "0"},
 		{"-anchor", anchor, "-uses", "17"}, {"-anchor", anchor, "-valid", "1s"}, {"-anchor", anchor, "-valid", "800h"}, {"-anchor", anchor, "-renew-for", "1h"}, {"-anchor", anchor, "-site", "x"},
 		{"-anchor", anchor, "-asn", "0"}, {"-anchor", anchor, "-role", "king"}, {"-anchor", anchor, "-rt", "x"}, {"-anchor", anchor, "-issuer", "x"}, {"-anchor", anchor, "-rt", many}, {"-anchor", anchor, "left"}} {

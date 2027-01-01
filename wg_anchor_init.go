@@ -144,16 +144,17 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 	}
 	fmt.Fprintf(out, "Configuration: %s\n\n", *path)
 	if !*shared {
-		renew := ""
+		renew, valid := "", "8760h"
 		if *issuer {
-			renew = " -renew-for 43800h"
+			// shorter than the issuer's certificate, which limits what it can prolong
+			renew, valid = " -renew-for 43800h", "720h"
 			fmt.Fprintf(out, "0. The issuer, which renews certificates and takes join tokens. On the machine that has the root key:\n\n"+
 				"   bgprouter mesh issuer issue -dir ./issuer -root ROOT -serial %d -key %s > issuer.b64\n\n   and here:\n\n"+
 				"   bgprouter mesh issuer import -dir %s ISSUER-CERT < issuer.b64\n\n", now.Unix()+1, issuerPub, ks.dir)
 		}
 		fmt.Fprintf(out, "1. On the machine that has the root key, make the anchor's certificate:\n\n"+
-			"   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial %d -site %s -role anchor -asn %d -wg %s -sign %s -valid 8760h%s > anchor.b64\n\n"+
-			"2. Import it here, then start the anchor:\n\n   bgprouter mesh cert import -dir %s SITE < anchor.b64\n\n", now.Unix(), id, *asn, wg, sign, renew, ks.dir)
+			"   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial %d -site %s -role anchor -asn %d -wg %s -sign %s -valid %s%s > anchor.b64\n\n"+
+			"2. Import it here, then start the anchor:\n\n   bgprouter mesh cert import -dir %s SITE < anchor.b64\n\n", now.Unix(), id, *asn, wg, sign, valid, renew, ks.dir)
 	}
 	fmt.Fprintf(out, "Open the UDP ports %d (WireGuard) and %d (enrollment), and, when this host has a packet filter,\nTCP port 179 on the interface wg-ctl. Each site needs:\n\n   wireguard mesh\n", defaultWGListenPort, defaultWGEnrollPort)
 	for _, a := range addrs {
