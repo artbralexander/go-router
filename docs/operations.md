@@ -958,6 +958,14 @@ bgprouter and the operation against `twampd`; that Wireshark reads the packets a
 longer than questions; access list, VRF and port changes on the running router; and that nothing listens
 after removal.
 
+## Intrusion detection lab
+
+`bash lab/utd/verify.sh`, or `bash lab/test.sh containers:utd`, runs [intrusion detection](intrusion-detection.md)
+with the real Suricata, installed as in the VM image, and a few signatures that look for harmless words: detection and
+protection for IPv4, IPv6 and a VRF, with NAT and a flowtable; an engine that is killed, stopped and out of
+memory; fail close; broken signatures; a crash of the router. One container with at most 1.5 GB. `bash
+lab/utd/verify.sh bench` also measures throughput, latency and memory, and takes 15 minutes more.
+
 ## PTP labs
 
 `bash lab/ptp/verify.sh`, or `bash lab/test.sh containers:ptp`, runs [PTP](ptp.md) against

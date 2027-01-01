@@ -224,6 +224,14 @@ check "a request to *.netflix.com is counted as netflix" bash -c 'cli "show ip n
 cfg "interface vpp3" "no ip nbar protocol-discovery" "exit" >/dev/null
 wait_for 60 "without it vpp3 is VPP's again" bash -c 'mode vpp3 | grep -q " VPP"'
 
+echo "== Intrusion detection, added live (no engine in this image: what counts is who gets the packets) =="
+cfg "utd engine standard" "threat-inspection" "threat protection" "exit" "exit" "utd" "engine standard" "exit" "exit" "interface vpp3" "utd enable" "exit" >/dev/null
+wait_for 60 "vpp3 goes to the kernel, reason intrusion detection" bash -c 'mode vpp3 | grep -qi "kernel.*intrusion detection"'
+wait_for 20 "fail open: host3 still reaches the server" bash -c 'ip netns exec host3 ping -c 1 -W 1 198.51.100.10'
+check "its packets come to the engine's queue" bash -c 'nft list counters table inet bgprouter_utd | grep -qE "packets [1-9]"'
+cfg "interface vpp3" "no utd enable" "exit" "no utd" "no utd engine standard" >/dev/null
+wait_for 60 "without it vpp3 is VPP's again" bash -c 'mode vpp3 | grep -q " VPP"'
+
 echo "== NAT and the zone firewall, added live =="
 out=$(cfg "zone security LAN" "zone security WAN" \
   "access-list 1 permit 192.168.0.0 0.0.255.255" \
