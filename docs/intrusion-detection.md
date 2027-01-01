@@ -171,6 +171,7 @@ What the router does about a bad engine:
 | ends, crashes | starts it again after 2 seconds, then 4, 8 and so on up to 5 minutes. After 10 minutes of work the wait is short again |
 | hangs | kills it: in protection when packets wait and none is taken for 6 seconds, in both modes when it does not answer for 3 minutes. Packets in the queue (4096 for each thread) wait until then, **in protection with fail open too** |
 | uses more memory than `memory-limit` | kills it. The kernel does where control groups (version 2) are available, otherwise the router, which looks every second |
+| does not end the loading of new signatures (rare) | starts it again with them after 30 seconds and five times what loading took at the start; the old ones are in use until then |
 | does not keep up | says so (`overloaded`). What does not fit into its queue passes or is dropped, as in the table above |
 
 The engine runs as a user without rights (965) that may only use the network administration
@@ -187,9 +188,11 @@ traffic; memory of the process without the program itself):
 |---|---|---|---|---|
 | 4 | 22 MB | | 100 MB | below 5 s |
 | 30,000 simple ones (one word in an HTTP header) | 106 MB | | 305 MB | |
-| 35,781: a public set of 47 MB, `policy balanced` | 257 MB | 292 MB | 344 MB | 61 s |
+| 22,516: a public set of 47 MB, `policy connectivity` | 155 MB | 189 MB | 253 MB | 33 s |
+| 35,781: the same, `policy balanced` | 257 MB | 292 MB | 344 MB | 61 s |
 | 52,316: the same, `policy security` | 327 MB | 394 MB | 457 MB | 77 s |
 
+Replacing the 35,781 signatures by the 52,316 in the running engine took it to 419 MB, and it then kept 385 MB.
 The times are from a busy machine; loading takes one CPU. To this comes the state of the traffic (connections, streams that are
 put together), for which the engine gets a quarter of `memory-limit`, 64 to 1024 MB, that it only uses as needed.
 So a limit of 512 MB has room for about 40,000 signatures. The automatic limit of a machine with 1 GB

@@ -370,24 +370,25 @@ func (p *utdFakeProc) Stop(kill bool) {
 }
 
 type utdFakeOS struct {
-	t        *testing.T
-	now      time.Time
-	missing  bool
-	free     int
-	loading  time.Duration // until the queues are bound
-	begun    time.Time
-	procs    []*utdFakeProc
-	startErr error
-	checks   int
-	check    func(rules string) (string, error)
-	scripts  []string
-	commands []string
-	mute     bool
-	waiting  uint64
-	seq      uint64
-	stuck    bool
-	seen     uint64
-	read     uint64
+	t           *testing.T
+	now         time.Time
+	missing     bool
+	free        int
+	loading     time.Duration // until the queues are bound
+	begun       time.Time
+	procs       []*utdFakeProc
+	startErr    error
+	checks      int
+	check       func(rules string) (string, error)
+	scripts     []string
+	commands    []string
+	mute        bool
+	reloadStuck bool
+	waiting     uint64
+	seq         uint64
+	stuck       bool
+	seen        uint64
+	read        uint64
 }
 
 func (o *utdFakeOS) Installed() error {
@@ -447,12 +448,16 @@ func (o *utdFakeOS) Listeners() (queues, logs map[int]utdListener) {
 }
 func (o *utdFakeOS) LoadNFT(s string) error        { o.scripts = append(o.scripts, s); return nil }
 func (o *utdFakeOS) Seen() (uint64, uint64, error) { return o.seen / 100, o.seen, nil }
-func (o *utdFakeOS) Command(c string, _ time.Duration) (json.RawMessage, error) {
+func (o *utdFakeOS) Command(c string, d time.Duration) (json.RawMessage, error) {
 	o.commands = append(o.commands, c)
 	if o.mute {
 		return nil, errors.New("timeout")
 	}
 	if c == "reload-rules" {
+		if o.reloadStuck {
+			o.reloadStuck = false
+			return nil, fmt.Errorf("no answer within %s", d)
+		}
 		b, _ := os.ReadFile(filepath.Join(utdState, "rules.good"))
 		o.proc().rules = string(b)
 	}
@@ -651,6 +656,14 @@ func TestUTDNewRules(t *testing.T) {
 	if p.gone || !strings.Contains(p.rules, "64510") || r.u.status(r.c).Signatures.InUse != 4 {
 		t.Fatalf("not read again by the running engine: %v\n%s", r.commands, p.rules)
 	}
+	// a reload that does not end: a new start with the new signatures
+	r.reloadStuck = true
+	r.write(utdTestRules + "alert ip any any -> any any (msg:\"newer\"; sid:64510;)\n")
+	r.run(40)
+	if r.want("running"); !p.gone || !strings.Contains(r.proc().rules, "newer") || r.u.status(r.c).Engine.Restarts != 0 {
+		t.Fatal("a stuck reload")
+	}
+	p = r.proc()
 	// broken ones: the engine refuses them, those in use stay
 	r.check = func(string) (string, error) { return "Error: conf: everything is wrong\n", errors.New("exit status 1") }
 	r.write("alert ip any any -> any any (msg:\"bad\"; sid:64511;)\n")

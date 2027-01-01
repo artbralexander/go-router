@@ -985,8 +985,11 @@ func (u *utdRuntime) reload(now time.Time) {
 	}
 	u.reloading = true
 	p, hash, n, prot := u.proc, u.good.Hash, u.good.Rules, u.good.Protect
+	// once in a while the engine never ends a reload (seen with Suricata 8.0.8 shortly after
+	// its start); it is then started again
+	limit := min(30*time.Second+5*u.ready.Sub(u.started)*time.Duration(max(1, n/max(u.procN, 1))), utdStartTime)
 	u.job(func(lock func() bool) {
-		_, err := u.os.Command("reload-rules", utdStartTime)
+		_, err := u.os.Command("reload-rules", limit)
 		if !lock() {
 			return
 		}
@@ -1000,7 +1003,7 @@ func (u *utdRuntime) reload(now time.Time) {
 			return
 		}
 		u.procRules, u.procN, u.procProt = hash, n, prot
-		slog.Info("intrusion detection: the engine uses the new signatures", "signatures", n)
+		slog.Info("intrusion detection: the engine uses the new signatures", "signatures", n, "took", u.now().Sub(now).Round(time.Millisecond))
 	})
 }
 
@@ -1016,6 +1019,9 @@ func (u *utdRuntime) ask(now time.Time) {
 		}
 		defer u.mu.Unlock()
 		u.asking = false
+		if d := u.now().Sub(now); err2 != nil || d > 3*time.Second {
+			slog.Debug("intrusion detection: counters", "took", d.Round(time.Millisecond), "err", err2)
+		}
 		if err1 == nil {
 			u.stats.seen(pk, by)
 		}
