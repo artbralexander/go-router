@@ -174,6 +174,11 @@ starts, so there is no forwarding on them during that time either. That includes
 program with the kernel protocol number 42 (babel) in the same table: do not run babeld beside
 `router babel` in one table.
 
+None of this applies to [`reload live`](live-upgrade.md#routing-protocols-other-than-bgp): the new
+process gets the router-id, the sequence number, the feasibility distances and the neighbors of the
+old one ([babel_live.go](../babel_live.go)), so it starts without a wait and keeps every promise that the
+old one made. A neighbor that BFD holds down at that moment is found again instead.
+
 A router that is stopped retracts its routes. Retractions carry a router-id and, on
 interfaces with an IPv4 address, a next hop, which RFC 8966 does not ask for: FRR's babeld
 ignores one without them and would keep the dead route until it expires. They carry the

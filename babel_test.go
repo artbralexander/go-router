@@ -233,6 +233,7 @@ type babelNode struct {
 	next time.Time
 	up   bool
 	born time.Time
+	late int // so many sockets are still to come: the kernel has not answered
 }
 
 type babelWire struct {
@@ -326,10 +327,14 @@ func (c *babelFakeConn) Send(dst netip.AddrPort, b []byte) error {
 	return nil
 }
 
-func (n *babelNode) start() {
+func (n *babelNode) start() { n.startWith(nil) }
+
+// startWith starts a process that takes over from another, if live is not nil.
+func (n *babelNode) startWith(live *liveState) {
 	w := n.net
 	n.Babel = newBabel("", n.run, n.rib)
 	b := n.Babel
+	b.live = live
 	b.sync, b.log = true, discardLogger()
 	b.now = func() time.Time { return w.now }
 	b.rng = func(m int64) int64 { return w.rng.Int63n(m) }
@@ -346,6 +351,10 @@ func (n *babelNode) start() {
 		return out
 	}
 	b.open = func(d *babelLink) (babelConn, error) {
+		if n.late > 0 {
+			n.late--
+			return nil, errNotYet
+		}
 		return &babelFakeConn{n: n, ifn: d.Name, wire: n.on[d.Name], open: true}, nil
 	}
 	n.up, n.born = true, w.now

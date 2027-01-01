@@ -19,6 +19,7 @@ type babelHist struct {
 	next     uint16 // the sequence number expected
 	interval time.Duration
 	until    time.Time // when the next one counts as lost
+	away     bool      // nobody listened here (babel_live.go): the next one says how many were not lost
 }
 
 // hello notes one that arrived; restarted is true when it does not continue the history.
@@ -28,13 +29,14 @@ func (h *babelHist) hello(seqno uint16, interval time.Duration, now time.Time) (
 		switch {
 		case d > 16 || d < -16:
 			return true
+		case d > 0 && h.away:
 		case d < 0: // it sends less often than we thought: these were not lost
 			h.got <<= -d
 		default:
 			h.got >>= d
 		}
 	}
-	h.known = true
+	h.known, h.away = true, false
 	h.got, h.next = h.got>>1|0x8000, seqno+1
 	if interval > 0 {
 		h.interval, h.until = interval, now.Add(interval*3/2)
@@ -147,7 +149,7 @@ func (r *Babel) syncBFD(n *babelNbr) {
 	n.bfdStop, was = r.bfd.watch(n.addr, n.i.LL, n.i.Name, false, "", func(up bool) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if n.bfdStop == nil || !r.nbrAlive(n) || up == was {
+		if n.bfdStop == nil || !r.started || !r.nbrAlive(n) || up == was {
 			return
 		}
 		was = up

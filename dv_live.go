@@ -188,17 +188,21 @@ func (r *Router) statesHandOver() map[string]json.RawMessage {
 		}
 		out[liveUnit(proto, vrf)] = b
 	}
-	each := func(vrf string, d dvIGP) {
+	each := func(vrf string, d dvIGP, babel *Babel) {
 		if d.eigrp != nil {
 			put("eigrp", vrf, d.eigrp.handOver)
 		}
 		if d.eigrp6 != nil {
 			put("eigrp6", vrf, d.eigrp6.handOver)
 		}
+		if babel != nil {
+			put("babel", vrf, babel.handOver)
+		}
 	}
-	each("", r.dvIGP)
+	each("", r.dvIGP, r.babel)
 	for _, vrf := range sortedKeys(r.vrfIGPs) {
-		each(vrf, r.vrfIGPs[vrf].dv)
+		h := r.vrfIGPs[vrf]
+		each(vrf, h.dv, h.babel)
 	}
 	return out
 }

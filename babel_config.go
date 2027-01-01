@@ -413,8 +413,11 @@ func (r *Router) babelUnit(vrf string) *unit {
 			if vrf != "" {
 				table = c.vrfTable(vrf)
 			}
-			babelDropLeftovers(table)
-			return newBabel(vrf, conf(c), rib), nil
+			p := newBabel(vrf, conf(c), rib)
+			if p.live = takeLiveState(name); p.live == nil || p.live.sweep == nil { // dv_live.go
+				babelDropLeftovers(table)
+			}
+			return p, nil
 		},
 		func(p *Babel, b *BFD) { p.mu.Lock(); p.bfd = b; p.mu.Unlock() },
 		func(run *babelRun) []string { return run.policyRefs() })
