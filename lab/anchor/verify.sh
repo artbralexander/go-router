@@ -247,6 +247,9 @@ fi
 if section replace "a new container is the same anchor"; then
   topology
   quiet_wait 90 joined 1
+  # run alone, the sites have only just joined: without the anchor they can only go on with what they have
+  wait_for 90 "the sites have their session with each other" est s12 13
+  wait_for 30 "and their networks" png
   id=$(docker inspect -f '{{.Id}}' "$tag-anchor1")
   docker stop "$tag-anchor1" >/dev/null
   wait_for 3 "docker stop tells the sites: both sessions end at once" gone 1
