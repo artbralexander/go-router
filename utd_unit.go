@@ -170,6 +170,8 @@ func (u *utdRuntime) status(c *Config) UTDStatus {
 		}
 	case !u.stopping.IsZero():
 		st.State, st.Reason = "stopping", u.stopWhy
+	case u.procSetup != u.setupKey():
+		st.State, st.Reason = "stopping", "its configuration has changed"
 	case u.ready.IsZero():
 		st.State, st.Reason = "starting", fmt.Sprintf("the engine loads %d signatures, for %s", u.procN, now.Sub(u.started).Round(time.Second))
 	case u.overload:
@@ -182,7 +184,7 @@ func (u *utdRuntime) status(c *Config) UTDStatus {
 	default:
 		st.State = "running"
 	}
-	if u.ready.IsZero() || !u.stopping.IsZero() {
+	if u.ready.IsZero() || st.State == "stopping" {
 		st.Effect = u.uninspected()
 	}
 	if u.proc != nil {

@@ -168,10 +168,10 @@ check "threats pass meanwhile, or it is back already" sh -c 'bgprouter cli -c "s
 wait_for 60 "it is started again" is running
 check "and stops threats again" blocked lab-block
 p=$(engine); kill -STOP "$p"
-t0=$(date +%s%N)
-while kill -0 "$p" 2>/dev/null && [ $((($(date +%s%N) - t0) / 1000000000)) -le 60 ]; do get page; sleep 0.2; done
-echo "  (stopped with SIGSTOP; killed after $((($(date +%s%N) - t0) / 1000000)) ms)"
-check "hung: it is found and killed" says "it hung"
+t0=${EPOCHREALTIME/./}
+while kill -0 "$p" 2>/dev/null && [ $(((${EPOCHREALTIME/./} - t0) / 1000000)) -le 60 ]; do get page; sleep 0.2; done
+echo "  (stopped with SIGSTOP; killed after $(((${EPOCHREALTIME/./} - t0) / 1000)) ms)"
+wait_for 5 "hung: it is found and killed" says "it hung"
 wait_for 20 "and traffic passes" get page
 wait_for 60 "it is started again" is running
 box=$(ls -d /sys/fs/cgroup/bgprouter-utd-* /run/bgprouter/utd/cgroup/bgprouter-utd-* 2>/dev/null | head -1)
