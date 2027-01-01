@@ -957,6 +957,9 @@ func (s *cfgSession) negate(line string) {
 		}
 	}
 	if removed == 0 {
+		removed = s.negateBGPElsewhere(canon, list) // cli_negate.go
+	}
+	if removed == 0 {
 		l := s.sameSetting(list, text)
 		if l == nil {
 			// a line with a secret is shown with the secret hidden: "no" with the secret
@@ -989,17 +992,7 @@ func (s *cfgSession) negate(line string) {
 // cleared. "no" followed by the line as it was typed must still remove it. The test is
 // the configuration itself: with the candidate replaced by text it reads the same.
 func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
-	read := func() (string, bool) {
-		text := renderCfgTree(s.tree)
-		cfg, err := parseIOS(text)
-		if err != nil { // a few secrets have to look like one: "username X password ********"
-			cfg, err = parseIOS(strings.ReplaceAll(text, redacted, "hidden"))
-		}
-		if err != nil {
-			return "", false
-		}
-		return redactIOS(renderIOS(cfg)), true // the candidate has its secrets hidden already
-	}
+	read := s.reads
 	want, ok := read()
 	if !ok {
 		return nil
@@ -1058,6 +1051,19 @@ func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 		}
 	}
 	return nil
+}
+
+// reads is the candidate as the router would show it; ok is false when it is not valid.
+func (s *cfgSession) reads() (string, bool) {
+	text := renderCfgTree(s.tree)
+	cfg, err := parseIOS(text)
+	if err != nil { // a few secrets have to look like one: "username X password ********"
+		cfg, err = parseIOS(strings.ReplaceAll(text, redacted, "hidden"))
+	}
+	if err != nil {
+		return "", false
+	}
+	return redactIOS(renderIOS(cfg)), true // the candidate has its secrets hidden already
 }
 
 // sameBlock finds the block that text enters when the router shows its first line with a

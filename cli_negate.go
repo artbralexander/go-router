@@ -41,6 +41,88 @@ func (s *cfgSession) negateBGPShared(canon []string, list *[]*cfgLine) {
 	}
 }
 
+// negateBGPElsewhere removes a BGP line that can be typed in one block and is shown in another:
+// "redistribute connected" typed after "router bgp" is shown under "address-family ipv4
+// unicast", and "neighbor X next-hop-self" typed there is shown above. "no" must work where the
+// line was typed. The line is the same setting only if the configuration reads the same with
+// the line here as there: a neighbor's route-map in another family is not.
+func (s *cfgSession) negateBGPElsewhere(canon []string, list *[]*cfgLine) (removed int) {
+	if s.mode() != modeBGP && s.mode() != modeBGPAF || len(s.stack) == 0 || len(canon) < 2 {
+		return 0
+	}
+	top := s.stack[0]
+	blocks := []*cfgLine{top}
+	for _, l := range top.children {
+		if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
+			blocks = append(blocks, l)
+		}
+	}
+	text := strings.Join(canon, " ")
+	want, ok := "", false
+	reads := func() string {
+		got, valid := s.reads()
+		if !valid {
+			return ""
+		}
+		return cfgLineSet(got)
+	}
+	tries := 0
+	for _, b := range blocks {
+		if &b.children == list {
+			continue
+		}
+		for _, l := range slices.Clone(b.children) {
+			here := l.text
+			if !tokensHavePrefix(l.text, canon) {
+				// the same in another notation: "network 192.0.2.0/24" is shown with a mask, and
+				// "next-hop-self force" as "next-hop-self all"
+				k := 1
+				if canon[0] == "neighbor" {
+					k = 3
+				}
+				if len(canon) < k || !tokensHavePrefix(l.text, canon[:k]) || tries >= 64 {
+					continue
+				}
+				here = text
+			}
+			tries++
+			if !ok {
+				if want, ok = reads(), true; want == "" {
+					return removed
+				}
+			}
+			was, there := *list, b.children
+			b.children = slices.DeleteFunc(slices.Clone(there), func(c *cfgLine) bool { return c == l })
+			*list = append(slices.Clone(*list), &cfgLine{text: here})
+			same := reads() == want
+			*list, b.children = was, there
+			if same {
+				b.children = slices.DeleteFunc(b.children, func(c *cfgLine) bool { return c == l })
+				want, ok = "", false
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+// cfgLineSet is a configuration as a set of lines, each with the blocks it is in, so that two
+// that differ in the order of lines only are equal.
+func cfgLineSet(text string) string {
+	var out, path []string
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimLeft(l, " ")
+		if t == "" || t == "!" {
+			continue
+		}
+		depth := min(len(l)-len(t), len(path))
+		path = append(path[:depth], t)
+		out = append(out, strings.Join(path, "\x00"))
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
+}
+
 // negateCascade removes the lines that a "no" leaves behind and that would otherwise
 // bring back what was just removed. On IOS such lines are inert ("lldp timer" without
 // "lldp run"); in bgprouter's model they imply their parent, so leaving them would make

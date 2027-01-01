@@ -104,9 +104,14 @@ func keepKnown(mode, first, then string) string {
 		{"config-rtr", `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
 		{modeOSPFv3, `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
 		{modeOSPFv3AF, `^area \S+ (stub|nssa) `, "one type per area, with or without its options"},
+		{"BGP", `^(neighbor \S+ )?((fall-over )?bfd|local-as|maximum-prefix|default-originate|aigp) ?`, "one command per neighbor, with or without its options"},
+		{"BGP", `^bgp rpki server tcp \S+ port `, "one line per cache: another port changes it"},
 		{"config-vrf-wg", `^tcp adjust-mss `, "one value, or the automatic one"},
 		{"config-fw", `^acceleration flowtable `, "with or without its option"},
 	} {
+		if k.mode == "BGP" && strings.HasPrefix(mode, "config-router-") && slices.Contains([]string{"bgp", "af", "af-vrf", "stmp", "ptmp"}, mode[len("config-router-"):]) {
+			k.mode = mode
+		}
 		if k.mode == mode && regexp.MustCompile(k.line).MatchString(first) {
 			return k.why
 		}

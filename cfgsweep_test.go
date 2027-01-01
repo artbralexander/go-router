@@ -55,6 +55,9 @@ router bgp 65001
  neighbor PG1 peer-group
  neighbor 10.9.8.7 remote-as 65002
  neighbor 2001:db8:9::7 remote-as 65002
+ address-family ipv4 vrf X1
+  neighbor PG1 peer-group
+  neighbor 10.9.8.7 remote-as 65002
 !
 bfd
  profile X1
@@ -162,6 +165,9 @@ func sweepCommands() []sweepCmd {
 				}
 				if mode == modeGlobal && it.line == "interface" {
 					word = "eth1" // a name the router takes for an interface
+				}
+				if mode == modeGlobal && it.line == "router bgp" {
+					word = "65001" // that of sweepBase: another one is refused
 				}
 				next := item{c, strings.TrimSpace(it.line + " " + word), strings.TrimSpace(it.name + " " + c.word)}
 				if c.apply != nil {
@@ -454,9 +460,17 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
 	{`^NO-LEAVES config-router-(babel|ospf(v3|v3-af)?|rip[a-z-]*|eigrp[a-z-]*): passive-interface|^NO-LEAVES config-rtr-eigrp: passive-interface`, "\"no passive-interface\" is a setting of its own"},
 	{`^NO-LEAVES config-(router-ospf|rtr|router-ospfv3|router-ospfv3-af): log-adjacency-changes`, "\"no log-adjacency-changes\" is a setting of its own"},
-	// gap of the sweep: its sample AS is not sweepBase's, so "router bgp" is refused and no command
-	// of a BGP mode is really swept; the lines go to global mode
-	{`^REFUSED-BUT-CHANGED config-router-af: segment-routing mpls:`, "reaches global mode, where it is a command, too; with sweepBase's AS nothing deviates"},
+	// BGP
+	{`^NO-REFUSED config-router-bgp: bgp router-id`, "one router-id for all protocols: sets the global one, removed there"},
+	{`^NO-LEAVES config-router-bgp: neighbor (A.B.C.D|PEER-GROUP) remote-as `, "a neighbor or group without its remote-as loses it all, as on IOS; it is one of the base configuration"},
+	{`^NO-LEAVES config-router-bgp: neighbor PEER-GROUP interface `, "the sample turns the base configuration's group into an interface neighbor"},
+	{`^NO-LEAVES config-router-bgp: bgp graceful-restart \S+-time`, "a timer turns graceful restart on"},
+	{`^ACCEPTED-INVISIBLE config-router-(bgp|af|af-vrf|ptmp): (neighbor \S+ )?send-community`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-router-af: neighbor A.B.C.D activate$`, "the default in IPv4 unicast"},
+	{`^ACCEPTED-INVISIBLE config-router-af-vrf: neighbor (A.B.C.D activate|PEER-GROUP peer-group)$`, "the default, or in the base configuration"},
+	{`^REFUSED-BUT-CHANGED config-router-af-vrf: neighbor A.B.C.D peer-group WORD`, "a warning, no refusal: the sample group is not defined, and the neighbor runs with its own settings"},
+	{`^ACCEPTED-INVISIBLE config-router-bgp: (bgp (default (ipv4-unicast|route-target filter)|fast-external-fallover)|neighbor PEER-GROUP peer-group)$`, "the default, or in the base configuration"},
+	{`^ACCEPTED-INVISIBLE config-router-(bgp|af-vrf): bgp listen limit`, "says nothing without a listen range"},
 	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
@@ -562,6 +576,10 @@ func TestSweepFixes(t *testing.T) {
 			[]string{"ipv6 multicast-routing vrf X1\n"}, []string{"ipv6 multicast-routing\n"}},
 		{"route-target both", []string{"l2vpn evpn instance 5 vlan-based", "route-target import 65001:9", "route-target both 65001:100", "no route-target both 65001:100"},
 			[]string{"route-target import 65001:9"}, []string{"65001:100"}},
+		{"graceful restart after its timers", []string{"router bgp 65001", "bgp graceful-restart restart-time 90", "bgp graceful-restart stalepath-time 300", "bgp graceful-restart"},
+			[]string{" bgp graceful-restart\n", "bgp graceful-restart restart-time 90", "bgp graceful-restart stalepath-time 300"}, nil},
+		{"no graceful restart", []string{"router bgp 65001", "bgp graceful-restart restart-time 90", "bgp graceful-restart", "no bgp graceful-restart"},
+			nil, []string{"bgp graceful-restart"}},
 		{"every errdisable cause", []string{"errdisable recovery cause all", "errdisable recovery interval 60", "no errdisable recovery cause all"},
 			[]string{"errdisable recovery interval 60"}, []string{"recovery cause"}},
 		{"EVPN instance", []string{"l2vpn evpn instance 5 vlan-based", "exit", "no l2vpn evpn instance 5 vlan-based"}, nil, []string{"l2vpn evpn"}},
@@ -596,5 +614,59 @@ func TestSweepFixes(t *testing.T) {
 	g := newModelRig(t, sweepBase)
 	if out := g.session(t, "ip dhcp snooping vlan X1", "end"); len(refusals(out)) != 1 {
 		t.Errorf("no refusal in %q", out)
+	}
+}
+
+// TestBGPNoWhereTyped: a BGP line that is shown in another block than it was typed in can be
+// removed where it was typed. A setting of another address family cannot.
+func TestBGPNoWhereTyped(t *testing.T) {
+	const v4, v6, vpn = "address-family ipv4 unicast", "address-family ipv6 unicast", "address-family vpnv4 unicast"
+	for _, c := range []struct {
+		in, typed string // where and what
+		out, no   string
+		gone      bool
+	}{
+		{"", "redistribute connected", "", "redistribute connected", true},
+		{"", "redistribute static route-map X1", "", "redistribute static", true},
+		{v6, "redistribute static", v6, "redistribute static", true},
+		{"", "network 192.0.2.0/24", "", "network 192.0.2.0/24", true},
+		{"", "network 192.0.2.0 mask 255.255.255.0 route-map X1", "", "network 192.0.2.0 mask 255.255.255.0", true},
+		{"", "network 2001:db8:77::/48", "", "network 2001:db8:77::/48", true},
+		{v4, "network 192.0.2.0/24", "", "network 192.0.2.0/24", true},
+		{v4, "neighbor 10.9.8.7 next-hop-self", v4, "neighbor 10.9.8.7 next-hop-self", true},
+		{vpn, "neighbor 10.9.8.7 next-hop-self", vpn, "neighbor 10.9.8.7 next-hop-self", true},
+		{v4, "neighbor 10.9.8.7 next-hop-self force", v4, "neighbor 10.9.8.7 next-hop-self force", true},
+		{v4, "neighbor 10.9.8.7 weight 5", v4, "neighbor 10.9.8.7 weight 5", true},
+		{v4, "distance bgp 30 210 210", v4, "distance bgp 30 210 210", true},
+		{v4, "neighbor 10.9.8.7 weight 5", v4, "neighbor 10.9.8.7 weight 6", false},
+		{v4, "neighbor 10.9.8.7 weight 5", v4, "neighbor 2001:db8:9::7 weight 5", false},
+		{v4, "neighbor 2001:db8:9::7 route-map X1 in", v6, "neighbor 2001:db8:9::7 route-map X1 in", false},
+		{v4, "network 192.0.2.0/24", "address-family ipv4 multicast", "network 192.0.2.0/24", false},
+	} {
+		g := newModelRig(t, sweepBase+"router bgp 65001\n network 198.51.100.0 mask 255.255.255.0\n redistribute rip\n!\n")
+		before := g.state().running
+		enter := func(af, line string) string {
+			lines := []string{"router bgp 65001"}
+			if af != "" {
+				lines = append(lines, af)
+			}
+			return g.session(t, append(lines, line, "end")...)
+		}
+		if bad := refusals(enter(c.in, c.typed)); len(bad) > 0 {
+			t.Errorf("%s / %s: %s", c.in, c.typed, bad[0])
+			continue
+		}
+		typed := g.state().running
+		if typed == before {
+			t.Errorf("%s / %s changes nothing", c.in, c.typed)
+		}
+		out := enter(c.out, "no "+c.no)
+		want := before
+		if !c.gone {
+			want = typed
+		}
+		if got := g.state().running; cfgLineSet(got) != cfgLineSet(want) || c.gone == strings.Contains(out, "Nothing to remove") {
+			t.Errorf("%s / %s, then %s / no %s: %s\n%s", c.in, c.typed, c.out, c.no, out, got)
+		}
 	}
 }

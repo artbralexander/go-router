@@ -1384,7 +1384,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						b.c.BGP.GracefulRestart, b.c.BGP.SelectDeferTime = true, atoi(t[3])
 						return nil
 					})),
-			).set(func(b *iosB, _ []string) error { b.c.BGP.GracefulRestart = true; return nil }),
+			).set(func(b *iosB, _ []string) error { b.c.BGP.GracefulRestart = true; return nil }).many(), // its timers stay beside it
 			kw("cluster-id", "Configure Route-Reflector Cluster-id",
 				param("A.B.C.D", "Route-Reflector Cluster-id").set(func(b *iosB, t []string) error { b.c.BGP.ClusterID = t[2]; return nil })),
 		),
