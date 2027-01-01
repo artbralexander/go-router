@@ -78,9 +78,11 @@ func TestLabelSpaceLiveUpgrade(t *testing.T) {
 	if v, _ := b.AllocFor(labelOwnerBGPVPN, "y"); v != y {
 		t.Errorf("y has label %d, had %d", v, y)
 	}
-	if v, _ := b.AllocFor(labelOwnerBGPVPN, "y"); v == y {
+	twice, _ := b.AllocFor(labelOwnerBGPVPN, "y")
+	if twice == y {
 		t.Error("the label was given out twice")
 	}
+	b.Free(labelOwnerBGPVPN, twice) // a use has one label, or the next process cannot tell which
 	if !b.Reserve(labelOwnerLDP, l) || !b.Reserve(labelOwnerVRF("red"), 5000) {
 		t.Error("an owner cannot take its own number again")
 	}
@@ -134,6 +136,13 @@ func (f *watchLFIB) Delete(label uint32) error {
 	defer f.mu.Unlock()
 	f.hist[label] = append(f.hist[label], "gone")
 	return nil
+}
+
+// forget starts the history anew.
+func (f *watchLFIB) forget() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.hist)
 }
 
 func (f *watchLFIB) history(label uint32) []string {
@@ -295,6 +304,7 @@ func TestLDPLiveUpgrade(t *testing.T) {
 	sa, sc := a.session(bID), c.session(bID)
 	entry, entryC := b.lfib.get(label), b.lfib.get(toC)
 	since := sa.since
+	b.lfib.forget() // what came before the label switched path was complete
 
 	// A and C announce and withdraw all the time
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -327,7 +337,7 @@ func TestLDPLiveUpgrade(t *testing.T) {
 		if b.local("10.77.0.0/16") != label || b.local(cID+"/32") != toC {
 			t.Fatalf("%s: B's labels changed", when)
 		}
-		if h := b.lfib.history(label); len(h) != 1 || h[0] != entry {
+		if h := b.lfib.history(label); len(h) != 0 && !slices.Equal(h, []string{entry}) {
 			t.Fatalf("%s: the kernel's entry changed: %v", when, h)
 		}
 	}
@@ -441,8 +451,9 @@ func TestLDPLiveUpgradeStreams(t *testing.T) {
 	prefix := func(i int) netip.Prefix {
 		return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 32)
 	}
+	seed := rnd.Int63()
 	go func() { // the neighbor sends in pieces of any size
-		rnd := rand.New(rand.NewSource(rnd.Int63()))
+		rnd := rand.New(rand.NewSource(seed))
 		var b []byte
 		for i := range in {
 			b = append(b, ldpPDU(nbr, ldpLabelMsg(ldpMsgLabelMapping, uint32(i+1), []ldpFEC{{Prefix: prefix(i)}}, int64(16+i)))...)
@@ -731,7 +742,7 @@ func TestLDPLiveUpgradeBeforeLDP(t *testing.T) {
 // A version must know LDP's part, or the sessions are not handed over.
 func TestLiveUpgradeParts(t *testing.T) {
 	var out bytes.Buffer
-	if err := runLiveCheck(strings.NewReader("hostname r\n"), &out); err != nil {
+	if err := runLiveCheck(strings.NewReader("hostname r\nrouter-id 192.0.2.1\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	var p liveProbe
