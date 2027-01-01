@@ -225,6 +225,11 @@ func restartOutage(t *testing.T, name, who, end string, direct bool, down time.D
 	switch end {
 	case "stop":
 		x.halt(true)
+	case "late call":
+		w.mu.Lock()
+		x.stopping = true
+		w.mu.Unlock()
+		x.halt(true)
 	case "crash":
 		x.crash()
 	case "power":
@@ -232,11 +237,30 @@ func restartOutage(t *testing.T, name, who, end string, direct bool, down time.D
 		x.powerCut()
 	}
 	time.Sleep(down)
+	w.mu.Lock()
+	late := w.late
+	x.stopping = false
+	w.mu.Unlock()
+	if end == "late call" && late == 0 {
+		t.Error("nobody called the router that stopped")
+	}
 	x.boot()
 	if x != a {
 		x.net()
 	}
 	return w.outage(name, func() bool { return bothWays(b, c)() && len(a.sessions()) == 2 })
+}
+
+// The sites call again as soon as the anchor says that it stops. Its kernel may still take the
+// connection, and then nobody answers and nobody ends it: WireGuard's tunnel went with the router.
+func TestWGMeshRestartLateCall(t *testing.T) {
+	t.Parallel()
+	steady(t, 10*time.Second, time.Second, func() error {
+		if d := restartOutage(t, "late call", "anchor", "late call", false, time.Second); d > 6*time.Second {
+			return fmt.Errorf("back after %v", d)
+		}
+		return nil
+	})
 }
 
 // The same for two sites behind NAT. The relay carries the traffic until a hole is punched again.

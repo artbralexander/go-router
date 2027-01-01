@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -30,6 +31,7 @@ type meshWorld struct {
 	names map[string]*meshNode
 	queue []func()
 	log   []enPacket // all requests ever sent
+	late  int        // connections to routers that are stopping
 	clear int        // attempts to open a session that is not inside a tunnel
 	// block keeps two devices from a new handshake; what they have goes on
 	block func(x, y *meshNode, dev string) bool
@@ -74,6 +76,7 @@ type meshNode struct {
 	failOS func(op string) error // what the kernel refuses
 	life   *meshLife
 
+	stopping         bool // the next router that calls is heard by the kernel alone
 	crashed          bool // the kernel has still what the last process made
 	passed, enrolled time.Time
 }
@@ -434,6 +437,14 @@ func (x *meshNode) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error
 		return nil, w.refuse
 	}
 	y := w.nodes[to.Addr()]
+	if y != nil && !y.up && y.stopping {
+		w.late++
+		w.mu.Unlock()
+		here, there := net.Pipe()
+		w.t.Cleanup(func() { here.Close(); there.Close() })
+		go io.Copy(io.Discard, there)
+		return &meshConn{Conn: here, local: x.id, remote: y.id, far: newMeshLife(), over: make(chan struct{})}, nil
+	}
 	route := func(a, b *meshNode) bool {
 		for r := range a.k.routes {
 			if strings.HasPrefix(r, netip.PrefixFrom(b.id, 32).String()+" ") && strings.Contains(r, "dev wg-ctl") {

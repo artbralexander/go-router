@@ -1137,7 +1137,9 @@ avoided:
 - **The survivor holds a dead BGP session.** After a power loss nobody has closed it, and it is in the way of the new one until the hold time
   ends. A new handshake in `wg-ctl` is the sign: the worker then sends a keepalive on the old session, which the
   restarted router answers with a reset, or, when there is no session, connects at once and not at its next retry
-  (`heardAgain`). It also asks the anchor's relay whether the registration still holds.
+  (`heardAgain`). The same sign ends a connection that has not become a session: a site calls again as soon as the anchor
+  says that it stops, the anchor's kernel may still take the call, and then nobody answers it and nobody ends it (TCP
+  noticed after 15 seconds; seen in the lab in about one of five restarts). It also asks the anchor's relay whether the registration still holds.
 
 Seconds from the start of the router's process until traffic passes in both directions and every session is up again
 (`TestWGMeshRestartOutage*`: whole routers and real BGP sessions over a simulated WireGuard that keeps the kernel's

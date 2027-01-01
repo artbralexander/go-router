@@ -225,7 +225,9 @@ func boundHighest(m map[netip.Addr]wgVersion, in map[netip.Addr]*wgLearned) {
 
 // heardAgain runs when a control tunnel has made a new handshake. The other end may have been
 // restarted: if our session is from before, it is dead, and a keepalive makes the other end say
-// so now and not at the end of the hold time. Without a session, we try now.
+// so now and not at the end of the hold time. Without a session, we try now. A connection from
+// before that has not become a session goes: the other end's kernel took it when the router was
+// stopping, so nothing of ours waits for an answer, and nobody will say that it is dead.
 func (w *wgWorker) heardAgain(id netip.Addr, at, now time.Time) {
 	was, known := w.shaken[id]
 	if w.shaken == nil {
@@ -245,6 +247,12 @@ func (w *wgWorker) heardAgain(id netip.Addr, at, now time.Time) {
 	}
 	p.mu.Lock()
 	s := p.est
+	for c := range p.sessions {
+		if s == nil && c.made.Before(at) {
+			c.outlived.Store(true)
+			c.close()
+		}
+	}
 	p.mu.Unlock()
 	if s != nil {
 		s.enqueue(encodeKeepalive())
