@@ -26,6 +26,7 @@ import (
 //
 //	capture FILE...                 what crossed the underlay: ports, readable secrets
 //	enroll KIND COUNT ANCHOR:PORT   requests of an identity in /lab/hostile.json
+//	certify KIND COUNT ANCHOR:PORT  requests to renew the certificate of such an identity
 //	random COUNT ANCHOR:PORT        datagrams of any size, some with a correct header or code
 //	flood SECONDS RATE ANCHOR:PORT ADDRESS...  requests with a correct code and garbage inside
 //	replay FILE SITE ANCHOR:PORT    the requests that the address SITE sent, from here
@@ -50,7 +51,7 @@ func labJSON(name string, v any) error {
 }
 
 func labTool(cmd string, args []string, out io.Writer) error {
-	need := map[string]int{"capture": 1, "enroll": 3, "random": 2, "flood": 4, "replay": 3}[cmd]
+	need := map[string]int{"capture": 1, "enroll": 3, "certify": 3, "random": 2, "flood": 4, "replay": 3}[cmd]
 	if need == 0 || len(args) < need {
 		return fmt.Errorf("unknown command or too few arguments: %s %v", cmd, args)
 	}
@@ -91,12 +92,12 @@ func labTool(cmd string, args []string, out io.Writer) error {
 		return fmt.Errorf("the anchor's key: %v", err)
 	}
 	anchor := [32]byte(raw)
-	request := func(kind string) ([]byte, error) {
+	request := func(typ byte, kind string) ([]byte, error) {
 		h, ok := hostiles[kind]
 		if !ok {
 			return nil, fmt.Errorf("no identity %q", kind)
 		}
-		msg, _, err := sealEnrollRequest(secretKey(h.Key), anchor, enrollInfo{Time: uint64(time.Now().UnixMilli()), ASN: h.ASN, Cert: h.Cert}, nil)
+		msg, _, err := sealEnroll(typ, secretKey(h.Key), anchor, enrollInfo{Time: uint64(time.Now().UnixMilli()), ASN: h.ASN, Cert: h.Cert}, nil)
 		return msg, err
 	}
 	garbage := func() []byte { // passes the check that costs one hash
@@ -109,13 +110,17 @@ func labTool(cmd string, args []string, out io.Writer) error {
 	var msgs [][]byte
 	gap, to, from := 50*time.Millisecond, "", []string{""}
 	switch cmd {
-	case "enroll":
+	case "enroll", "certify":
+		typ := byte(enrollRequest)
+		if cmd == "certify" {
+			typ = wgCertRequest
+		}
 		n, err := strconv.Atoi(args[1])
 		if err != nil {
 			return err
 		}
 		for range n {
-			msg, err := request(args[0])
+			msg, err := request(typ, args[0])
 			if err != nil {
 				return err
 			}

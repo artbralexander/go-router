@@ -16,6 +16,9 @@
 #   DUAL=1       IPv4 and IPv6 underlay; the preferred IPv6 path is blocked by a packet filter
 #   NAT=1        site 3 is behind a NAT router whose public address changes
 #   HOSTILE=1    a host that sends garbage, floods, recorded requests and bad certificates
+#   CERTS=1      certificates that end within minutes: renewed by the anchor's issuer under traffic and
+#                after they have ended, a new site with a join token, signed revocation lists, and a
+#                host that asks for certificates it may not have
 # and changed by any of these:
 #   V6=1         IPv6 site IDs (fd00:255::N)
 #   SHARED=1     shared-secret mode: no root, signing key or certificate is configured
@@ -28,7 +31,7 @@
 # Every run records the underlay from before the first router starts to the end, and then looks
 # for BGP or any other port in clear and for site IDs, keys and route targets that can be read.
 suite=wgmesh
-for x in V6 SHARED UNDERLAY CACHE DIRECT DROP ONLY ROTATE ANCHOR RESTART DUAL NAT HOSTILE; do
+for x in V6 SHARED UNDERLAY CACHE DIRECT DROP ONLY ROTATE ANCHOR RESTART DUAL NAT HOSTILE CERTS; do
   case ${!x:-0} in 0) ;; 1) suite=$suite-$x ;; *) suite=$suite-$x-${!x} ;; esac
 done
 . "$(dirname "$0")/../lib.sh"
@@ -36,19 +39,21 @@ lab_begin "$suite" "$@"
 [ -n "$_lab_list" ] && exit 0
 root=$(pwd -W 2>/dev/null || pwd)
 ROTATE=${ROTATE:-0} DIRECT=${DIRECT:-0} CACHE=${CACHE:-0} ANCHOR=${ANCHOR:-0} DUAL=${DUAL:-0}
-V6=${V6:-0} SHARED=${SHARED:-0} UNDERLAY=${UNDERLAY:-0} DROP=${DROP:-0} ONLY=${ONLY:-0} RESTART=${RESTART:-0} NAT=${NAT:-0} HOSTILE=${HOSTILE:-0}
+V6=${V6:-0} SHARED=${SHARED:-0} UNDERLAY=${UNDERLAY:-0} DROP=${DROP:-0} ONLY=${ONLY:-0} RESTART=${RESTART:-0} NAT=${NAT:-0} HOSTILE=${HOSTILE:-0} CERTS=${CERTS:-0}
 [ "$ROTATE" = 1 ] || [ "$ONLY" = 1 ] && DIRECT=1
-n=0; for x in $CACHE $DUAL $NAT $HOSTILE; do [ "$x" != 0 ] && n=$((n+1)); done
+n=0; for x in $CACHE $DUAL $NAT $HOSTILE $CERTS; do [ "$x" != 0 ] && n=$((n+1)); done
 [ "$DIRECT$ANCHOR$RESTART" != 000 ] && n=$((n+1))
 m=0; for x in $ROTATE $ANCHOR $RESTART; do [ "$x" != 0 ] && m=$((m+1)); done
 [ $n -le 1 ] && [ $m -le 1 ] || { echo "these are different scenarios: run them one at a time" >&2; exit 2; }
 [ "$HOSTILE$SHARED" != 11 ] || { echo "HOSTILE=1 needs certificates of a root: not with SHARED=1" >&2; exit 2; }
+[ "$CERTS" = 0 ] || [ "$SHARED$UNDERLAY" = 00 ] || { echo "CERTS=1 is for a mesh with a root, and its new site has no VRF for the underlay" >&2; exit 2; }
 N=3; [ "$DIRECT" = 1 ] && N=4
 tag=bgp-wg-$$-$RANDOM
 vol=$tag-files
 net=$tag-net
 br=wg$RANDOM # the bridge of the underlay, where everything is recorded
 nodes=()
+extra= # a router that comes later
 cleanup() {
   [ "${KEEP:-0}" = 1 ] && { echo "containers kept: $tag-*"; return; }
   [ ${#nodes[@]} -gt 0 ] && docker rm -f -v "${nodes[@]}" >/dev/null 2>&1
@@ -69,7 +74,7 @@ two=0; [ "$ROTATE" = 1 ] || [ "$ANCHOR" != 0 ] && two=1
 docker run --rm -v "$root:/src:ro" -v "$vol:/lab" -v bgprouter-gocache:/root/.cache/go-build -w /src \
   -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_NAT="$NAT" -e BGPROUTER_WG_LAB_ONLY="$ONLY" -e BGPROUTER_WG_LAB_V6="$V6" -e BGPROUTER_WG_LAB_DIRECT="$DIRECT" \
   -e BGPROUTER_WG_LAB_HOLD="$hold" -e BGPROUTER_WG_LAB_ROTATE="$two" -e BGPROUTER_WG_LAB_DROP="$DROP" -e BGPROUTER_WG_LAB_SHARED="$SHARED" \
-  -e BGPROUTER_WG_LAB_UNDERLAY="$UNDERLAY" -e BGPROUTER_WG_LAB_DUAL="$DUAL" -e BGPROUTER_WG_LAB_SHORT="$short" golang:1.24 sh -ec '
+  -e BGPROUTER_WG_LAB_UNDERLAY="$UNDERLAY" -e BGPROUTER_WG_LAB_DUAL="$DUAL" -e BGPROUTER_WG_LAB_SHORT="$short" -e BGPROUTER_WG_LAB_CERTS="$CERTS" golang:1.24 sh -ec '
   CGO_ENABLED=0 go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go test -c -o /lab/tool .
   CGO_ENABLED=0 go build -o /lab/router .' || infra "the router or its configurations do not build"
@@ -88,9 +93,9 @@ if [ "$NAT" = 1 ]; then
       exec sleep 36000' >/dev/null || infra "the NAT router does not start"
   nodes+=("$tag-nat")
 fi
-for i in $(seq 1 $N); do
-  name=$tag-$i
-  ip6=(); [ "$DUAL" = 1 ] && ip6=(--ip6 "2001:db8:231::1$i")
+router() { # NUMBER
+  local i=$1 name=$tag-$1 ip6=() at
+  [ "$DUAL" = 1 ] && ip6=(--ip6 "2001:db8:231::1$i")
   at=(--network "$net" --ip "172.29.231.1$i" "${ip6[@]}"); [ "$NAT-$i" = 1-3 ] && at=(--network none)
   # only site 3 has its site ID on a loopback; the mesh puts the others on wg-ctl
   docker run -d --name "$name" "${at[@]}" --cap-add NET_ADMIN -e SITEV6="$V6" -e RDEBUG="${DEBUG:+-debug}" \
@@ -104,7 +109,8 @@ for i in $(seq 1 $N); do
       elif [ "$SITEV6" = 1 ]; then ip -6 addr add "fd00:255::$1/128" dev lo nodad; else ip addr add "10.255.9.$1/32" dev lo; fi
       exec /lab/router -config /run/site/router.json $RDEBUG' sh "$i" >/dev/null || infra "router $i does not start"
   nodes+=("$name")
-done
+}
+for i in $(seq 1 $N); do router "$i"; done
 if [ "$NAT" = 1 ]; then # a cable between site 3 and the NAT router
   docker exec "$tag-cap" sh -ec '
     ip link add "$3a" type veth peer name "$3b" # names that are free here, where eth0 is not
@@ -195,7 +201,7 @@ judge() {
 }
 diag() {
   local d=$1 i
-  for i in $(seq 1 $N); do
+  for i in $(seq 1 $N) $extra; do
     diag_gorouter "$d" "$tag-$i" wg nft vrf bgp kernel
     dump "$d/mesh-$i.txt" docker exec "$tag-$i" /lab/router cli -c 'show wireguard mesh' -c 'show wireguard mesh paths' -c 'show wireguard mesh sites'
   done
@@ -204,7 +210,7 @@ finish() {
   section capture "What crossed the underlay" && judge
   if [ "$fail" -gt 0 ]; then
     local i
-    for i in $(seq 1 $N); do
+    for i in $(seq 1 $N) $extra; do
       echo "---- router $i ----"
       docker logs "$tag-$i" 2>&1 | grep -E 'level=(WARN|ERROR)|mesh' | grep -vE 'route rejected|expires soon|MPLS|sysctl' | sed 's/^time=[^ ]*T\([^ .]*\)[^ ]* /\1 /' | tail -n 15
       docker logs "$tag-$i" 2>&1 | grep -E 'discovery route rejected|enrollment refused' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8
@@ -449,7 +455,7 @@ if [ "$NAT" = 1 ]; then
 fi
 
 # ---- HOSTILE: what anybody on the Internet can send ------------------------------------------------
-if [ "$HOSTILE" = 1 ]; then
+if [ "$HOSTILE$CERTS" != 00 ]; then
   docker run -d --name "$tag-evil" --network "$net" --ip 172.29.231.66 --cap-add NET_ADMIN -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
     for i in $(seq 67 85); do ip addr add "172.29.231.$i/32" dev eth0; done; exec sleep 36000' >/dev/null || infra "the hostile host does not start"
   nodes+=("$tag-evil")
@@ -473,6 +479,8 @@ if [ "$HOSTILE" = 1 ]; then
     sleep 8 # the rate limit of the address
   }
   record() { docker exec "$tag-cap" cat /cap/u.pcap | docker exec -i "$tag-evil" sh -c 'cat > /tmp/u.pcap'; }
+fi
+if [ "$HOSTILE" = 1 ]; then
   section hostile "Garbage, bad certificates and recorded requests"
   flow_start 2 red 3
   refused "random datagrams" malformed random 200 $a
@@ -518,6 +526,100 @@ if [ "$HOSTILE" = 1 ]; then
   check "and listed" has "Site $(sid 69) " cli 1 'show wireguard mesh'
   check "is removed again" cli 1 "clear wireguard mesh enrollment $(sid 69)"
   wait_for 10 "and gone" hasnt "Site $(sid 69) " cli 1 'show wireguard mesh'
+  finish
+fi
+
+# ---- CERTS: the life of certificates -------------------------------------------------------------------
+if [ "$CERTS" = 1 ]; then
+  offline() { docker run --rm -i --network none -v "$vol:/lab" --entrypoint /lab/router bgplab-gorouter mesh "$@"; } # the machine with the root key
+  issued() { has 'Certificate [0-9]+ ends .* by issuer 50' cli "$1" 'show wireguard mesh'; }
+  renewals() { docker logs "$tag-1" 2>&1 | grep 'certificate renewed' | grep -cE -- "site=$(sid "$1") "; }
+  list() { has "Revocation list $2 of root" cli "$1" 'show wireguard mesh'; }
+  lists() { local n=$1 i; shift; for i in "$@"; do list "$i" "$n" || return 1; done; }
+  known() { cli "$1" 'show wireguard mesh sites' | grep "^  $(sid "$2") "; }
+  out() { local i; for i in "$@"; do known "$i" 3 && return 1; done; noroute 2 red 3; }
+  section renew "The anchor's issuer renews certificates, and nobody notices"
+  for i in 1 2 3; do wait_for 60 "site $i has a certificate of the issuer" issued $i; done
+  flow_start 2 red 3; flow_start 2 blue 3
+  d="$(downs 1 2) $(downs 1 3)"; r2=$(renewals 2) r3=$(renewals 3)
+  sleep 200 # each certificate lasts 120 seconds
+  for i in 2 3; do check "site $i has renewed its certificate at least twice" test "$(renewals $i)" -ge $(((i == 2 ? r2 : r3) + 2)); done
+  same "BGP sessions that ended meanwhile" "$d" "$(downs 1 2) $(downs 1 3)"
+  flow_check "over the renewals, red" 2 red 3 1
+  flow_check "over the renewals, blue" 2 blue 3 1
+
+  section thief "Others ask for certificates"
+  flow_start 2 red 3
+  refused "a certificate of an unknown root" not-renewed certify stranger 3 $a
+  check "site 67's certificate is revoked" conf 1 'wireguard mesh' 'trust revoke serial 67'
+  refused "a revoked certificate" not-renewed certify revoked 3 $a
+  refused "an expired certificate" not-renewed certify expired 3 $a
+  refused "a good one without the root's approval" not-renewed certify valid 3 $a
+  record
+  refused "recorded requests of site 2" not-renewed replay /tmp/u.pcap 172.29.231.12 $a
+  flow_check "during all this" 2 red 3 1
+
+  section ended "A site was away until its certificate had ended"
+  docker stop -t 4 "$tag-3" >/dev/null
+  sleep 125
+  check "the anchor has forgotten it" not known 1 3
+  docker start "$tag-3" >/dev/null
+  addrs 3 red blue
+  wait_for 60 "it renews its certificate and is back" ready
+  wait_for 10 "with traffic" png 2 red 3
+
+  section join "A new site joins with a token"
+  ikey=$(run 1 /lab/router mesh key show -dir /run/site/keys issuer); akey=$(run 1 /lab/router mesh key show -dir /run/site/keys wg)
+  token=$(offline token create -dir /lab/offline -root ROOT -issuer "$ikey" -site "$(sid 5)" -asn 4200000105 -rt 65000:100 -serial 5 -anchor "172.29.231.11,$akey")
+  check "the token is made" grep -q '^bgpmesh1\.' <<<"$token"
+  router 5; extra=5
+  join() { docker exec -i "$tag-$1" /lab/router mesh join -dir "$2" -source-interface eth0 "${@:3}" <<<"$token" 2>&1; }
+  quiet_wait 20 cli 5 'show version'
+  check "one command on the new site" has 'changed and saved' join 5 /run/site/keys -apply
+  wait_for 30 "it is enrolled and has its session" enrolled 5
+  check "it gets its VRF" conf 5 'vrf definition red' 'rd 10.255.9.5:1' 'route-target both 65000:100' wireguard-overlay 'listen-port 51901' 'tunnel-address 100.64.1.5/24' exit exit \
+    'router bgp 4200000105' 'address-family ipv4 vrf red' 'network 10.44.5.1/32'
+  addrs 5 red
+  wait_for 60 "site 2 has its route" route 2 red 5
+  wait_for 20 "traffic to it" png 2 red 5
+  before=$(state)
+  check "the token is good only once" has 'no answer' join evil /tmp/keys
+  docker restart -t 4 "$tag-1" >/dev/null
+  wait_for 60 "the anchor has restarted" est 1 5
+  check "also after a restart of the anchor" has 'no answer' join evil /tmp/keys
+  same "peers, sites and routes" "$before" "$(state)"
+  # shown nowhere, and not kept
+  leaked() { local i; for i in 1 5; do docker logs "$tag-$i" 2>&1; cli $i 'show running-config' 'show wireguard mesh'; run $i sh -c 'cat /run/site/*.json /run/site/keys/*'; done | grep -F -- "${token#bgpmesh1.}"; }
+  check "nobody has written it down" not leaked
+
+  section list "A revocation list is given to one router"
+  wait_for 30 "all sites are there" ready
+  revoke() { offline crl issue -dir /lab/offline -root ROOT "$@"; }
+  import() { docker exec -i "$tag-$1" /lab/router mesh crl import -dir /run/site/keys <<<"$2" 2>&1; }
+  one=$(revoke -revoke 77) two=$(revoke -revoke 3)
+  check "list 1, at site 2" has 'list 1 with 1 serial' import 2 "$one"
+  wait_for 15 "every router has it" lists 1 1 2 3 5
+  docker cp "$tag-2:/run/site/keys" "$LAB_OUT/keys2" >/dev/null 2>&1; old=$(ls "$LAB_OUT"/keys2/mesh-crl-* | head -n 1)
+  check "nobody is gone" ready
+  check "list 2 revokes site 3; at site 5" has 'list 2 with 2 serials' import 5 "$two"
+  t0=$SECONDS
+  wait_for 15 "site 3 is out everywhere" out 1 2 5
+  measure "a revoked site is out after" $((SECONDS - t0)) s
+  wait_for 15 "the others have list 2" lists 2 1 2 5
+  check "no traffic" not png 2 red 3 2
+  check "the older list is refused" has 'not newer' import 2 "$one"
+  docker stop -t 4 "$tag-1" >/dev/null
+  docker cp "$old" "$tag-1:/run/site/keys/$(basename "$old")" >/dev/null # somebody has put the old one back
+  docker start "$tag-1" >/dev/null
+  wait_for 60 "the anchor has list 2 again after a restart" lists 2 1
+  sleep 15
+  check "and site 3 is still out" out 1 2 5
+  check "site 2 still reaches site 5" png 2 red 5
+  three=$(revoke -remove 3)
+  check "list 3 takes it back; at the anchor" has 'list 3 with 1 serial' import 1 "$three"
+  wait_for 90 "site 3 is back" ready
+  wait_for 20 "with traffic" png 2 red 3
+  rm -rf "$LAB_OUT/keys2"
   finish
 fi
 

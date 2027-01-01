@@ -73,7 +73,7 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
 		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
-		"wg-mesh enrollment": {enrollSeed(t)},
+		"wg-mesh enrollment": {enrollSeed(t)}, "wg-mesh certificates": wgCertSeeds(t),
 		"rip": {encodeRIP(ripResponse, 2, []ripRTE{{Prefix: v4[0], Metric: 2, NextHop: ip("10.0.0.2")}, {Prefix: v4[1], Metric: 3}}, ripSign{Type: ripAuthMD5, KeyID: 1, Key: "k"}),
 			encodeRIP(ripResponse, 1, []ripRTE{{Prefix: v4[0], Metric: 2}}, ripSign{}), encodeRIPWholeRequest(2, ripSign{Type: ripAuthText, Key: "k"})},
 		"eigrp":    eigrpSeeds(false),

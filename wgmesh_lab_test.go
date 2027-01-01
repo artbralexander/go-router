@@ -9,11 +9,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,6 +47,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	}
 	// BGPROUTER_WG_LAB_NAT=1 puts site 3 behind a NAT router, in the network 172.29.232.0/24.
 	nat := on("NAT")
+	// BGPROUTER_WG_LAB_CERTS=1: the sites' certificates end within minutes, the anchor is an
+	// issuer that prolongs them by two minutes, and site 5 exists without keys.
+	certs := on("CERTS")
 	// What nobody may read on the underlay (TestWGLabTool with "capture").
 	secrets := map[string]string{"route target as text": hex.EncodeToString([]byte("65000:"))}
 	for _, rt := range []string{"65000:100", "65000:200", "65000:300"} {
@@ -96,6 +101,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		secrets["WireGuard key of site "+id] = hex.EncodeToString(pub[:])
 		secrets["signing key of site "+id] = hex.EncodeToString(cert.SignKey[:])
 		cert.NotBefore, cert.NotAfter, cert.ASN = time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour), bg.ASN
+		if certs {
+			cert.NotAfter, cert.RenewUntil = time.Now().Add(5*time.Minute), time.Now().Add(2*time.Hour)
+		}
 		// BGPROUTER_WG_LAB_SHORT=N makes site 3's certificate expire N seconds from now, for the
 		// site-cache scenario (lab/wgmesh/verify.sh with CACHE=1).
 		if short, _ := strconv.Atoi(os.Getenv("BGPROUTER_WG_LAB_SHORT")); short > 0 && i == 3 {
@@ -111,6 +119,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			anchorKey = base64.StdEncoding.EncodeToString(pub[:])
 			// BGPROUTER_WG_LAB_ONLY=1: the anchor passes on sites, no VPN routes
 			m.DiscoveryOnly = on("ONLY")
+			if certs {
+				m.Issuer = &WGIssuerConf{Key: "issuer", Certificate: "issuer-cert"}
+				labIssuer(t, dir, ks, issuer)
+				secrets["site ID of the new site"] = hex.EncodeToString(netip.MustParseAddr(strings.TrimSuffix(id, "1") + "5").AsSlice())
+			}
 		} else {
 			if dual {
 				m.Endpoints = append(m.Endpoints, WGEndpointConf{Family: "ipv6", Mode: "dynamic"})
@@ -218,6 +231,25 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	}
 	writeJSON("secrets.json", secrets)
 	writeJSON("hostile.json", labHostiles(t, v6, anchorKey, issuer))
+}
+
+// labIssuer makes the anchor's issuer, the offline key store with the root key, and a router
+// that has nothing but its router ID.
+func labIssuer(t *testing.T, dir string, ks *keyStore, root ed25519.PrivateKey) {
+	if _, err := ks.generate("issuer", keyKindEd25519); err != nil {
+		t.Fatal(err)
+	}
+	key, err := ks.signingKey("issuer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	raw := signIssuerCert(wgIssuerCert{Serial: 50, Key: [32]byte(key.Public().(ed25519.PublicKey)), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(2 * time.Hour), Lifetime: 2 * time.Minute}, root)
+	if err := errors.Join(ks.write("issuer-cert", keyKindIssuer, raw), (&wgTokenBook{Began: now.Add(-time.Hour).Unix()}).write(filepath.Join(filepath.Dir(ks.dir), tokenBookFile)),
+		(&keyStore{dir: filepath.Join(dir, "offline")}).write("ROOT", keyKindEd25519, root.Seed()),
+		os.MkdirAll(filepath.Join(dir, "5"), 0o700), os.WriteFile(filepath.Join(dir, "5", "router.json"), []byte("router-id 10.255.9.5\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // labHostile is who the tool pretends to be.

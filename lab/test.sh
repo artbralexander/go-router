@@ -42,7 +42,7 @@ firewall|3|lab|3600|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP), fe
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, carrier-grade NAT, stateful NAT64
 portmap|3|lab|3600|port mapping: UPnP, NAT-PMP and PCP with miniupnpc and libnatpmp, traffic, refusals, restarts
 wireguard|3|lab|2400|plain WireGuard interfaces through the CLI
-wgmesh|3|lab|9000|WireGuard mesh; wgmesh:V6|SHARED|UNDERLAY|DUAL|CACHE|DIRECT|ONLY|ROTATE|ANCHOR|RESTART|NAT|HOSTILE picks a variant, wgmesh:SHARED+DIRECT joins them, wgmesh:all runs all, wgmesh:relay two sites behind NAT with their configuration only, wgmesh:punch the engines through every kind of NAT
+wgmesh|3|lab|9000|WireGuard mesh; wgmesh:V6|SHARED|UNDERLAY|DUAL|CACHE|DIRECT|ONLY|ROTATE|ANCHOR|RESTART|NAT|HOSTILE|CERTS picks a variant, wgmesh:SHARED+DIRECT joins them, wgmesh:all runs all, wgmesh:relay two sites behind NAT with their configuration only, wgmesh:punch the engines through every kind of NAT
 anchor|3|lab|2400|the small anchor of a mesh: its image with one capability, sites that join through it, a new container, small and full anchors together, the relay for sites behind NAT through published ports, systemd, what it leaves alone on its host; anchor:SECTION runs one (image join source replace pair relay systemd hostnet redirects)
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
@@ -411,8 +411,8 @@ s_wgmesh() {
     relay) run_each "bash lab/wgmesh/relay.sh" ;;
     all) run_each "bash $v" "V6=1 bash $v" "SHARED=1 bash $v" "DUAL=1 bash $v" "CACHE=1 bash $v" "DIRECT=1 bash $v" \
       "DIRECT=1 DROP=1 bash $v" "ROTATE=1 bash $v" "ANCHOR=1 bash $v" "ANCHOR=before DIRECT=1 bash $v" "UNDERLAY=1 bash $v" \
-      "ONLY=1 bash $v" "RESTART=1 bash $v" "RESTART=1 DIRECT=1 bash $v" "NAT=1 bash $v" "HOSTILE=1 bash $v" \
-      "V6=1 RESTART=1 bash $v" "V6=1 NAT=1 bash $v" "V6=1 HOSTILE=1 bash $v" \
+      "ONLY=1 bash $v" "RESTART=1 bash $v" "RESTART=1 DIRECT=1 bash $v" "NAT=1 bash $v" "HOSTILE=1 bash $v" "CERTS=1 bash $v" \
+      "V6=1 RESTART=1 bash $v" "V6=1 NAT=1 bash $v" "V6=1 HOSTILE=1 bash $v" "V6=1 CERTS=1 bash $v" \
       "UNDERLAY=1 RESTART=1 bash $v" "UNDERLAY=1 NAT=1 bash $v" "UNDERLAY=1 HOSTILE=1 bash $v" "UNDERLAY=1 V6=1 DIRECT=1 bash $v" "bash lab/wgmesh/relay.sh" \
       "SHARED=1 CACHE=1 bash $v" "SHARED=1 DIRECT=1 bash $v" "SHARED=1 ROTATE=1 bash $v" "V6=1 DIRECT=1 bash $v" "V6=1 ROTATE=1 bash $v" ;;
     *) for x in ${2//+/ }; do s="$s$x=1 "; done; run_each "${s}bash $v" ;;

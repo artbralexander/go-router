@@ -313,3 +313,67 @@ func TestAnchorInitSharedSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// "init -issuer": an anchor that renews certificates and takes join tokens, with the commands
+// that init prints.
+func TestAnchorInitIssuer(t *testing.T) {
+	dir, offline := t.TempDir(), t.TempDir()
+	path, ks := filepath.Join(dir, "config.json"), filepath.Join(dir, "keys")
+	mesh := func(stdin string, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runMeshTool(args, strings.NewReader(stdin), &out, time.Now()); err != nil {
+			t.Fatal(args, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	root := mesh("", "key", "generate", "-dir", offline, "ed25519", "ROOT")
+	var out bytes.Buffer
+	if code := runAnchor([]string{"init", "-config", path, "-address", "192.0.2.1", "-site-id", "10.255.0.1", "-asn", "4200000001", "-root-key", root, "-issuer"}, strings.NewReader(""), &out, &out); code != 0 {
+		t.Fatal(out.String())
+	}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if l = strings.TrimSpace(l); !strings.HasPrefix(l, "bgprouter mesh ") || !strings.Contains(l, " issue ") {
+			continue
+		}
+		cmd, _, _ := strings.Cut(strings.ReplaceAll(l, "./issuer", offline), " > ")
+		made := mesh("", strings.Fields(cmd)[2:]...)
+		if strings.Contains(l, "mesh issuer") {
+			mesh(made, "issuer", "import", "-dir", ks, "ISSUER-CERT")
+		} else {
+			mesh(made, "cert", "import", "-dir", ks, "SITE")
+		}
+	}
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asAnchor(t)
+	if err := admitConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	keys, trust := keyStoreFor(path), c.WGMesh.trust()
+	key, err := keys.signingKey(c.WGMesh.Issuer.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := keys.issuerCertificate(c.WGMesh.Issuer.Certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := newWGIssuer(raw, key, &trust, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	site, err := keys.certificate("SITE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := trust.verifyCert(site, time.Now())
+	if err != nil || renewable(a) != "" || a.Serial == i.Cert.Serial {
+		t.Fatal(a, err)
+	}
+	if _, err := i.renew(site, a, renewAt(a)); err != nil {
+		t.Error("the anchor cannot renew its own certificate:", err)
+	}
+}
