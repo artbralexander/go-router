@@ -206,6 +206,9 @@ time. A tunnel that is only made again, after a change of its settings, sends no
 does a planned [graceful restart](routing.md#graceful-restart). With `tunnel protection` the end of
 the IPsec SAs does the same, so no purge is sent.
 
+[`reload live`](live-upgrade.md) ends nothing: the next version goes on with the mappings, shortcuts
+and registrations, and with the [IPsec SAs](ipsec.md#live-upgrade).
+
 ## Interoperability
 
 - **Cisco IOS / IOS XE**: the packet formats (fixed header, CIEs, cleartext

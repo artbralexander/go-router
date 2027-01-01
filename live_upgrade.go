@@ -40,7 +40,11 @@ const liveFormat = 1
 // liveParts are additions to the handover of which the other version must know, because it
 // would harm somebody not to: inherited connections that nobody serves. What the other one
 // does not know is not handed over and starts again. Everything else may simply be added.
-var liveParts = []string{livePartLDP}
+var liveParts = []string{livePartLDP, liveTakesIPsec, livePartIGP}
+
+// livePartIGP is that of igp_live.go. It is handed over in any case: a version that does not
+// know it starts those protocols again, which the command says.
+const livePartIGP = "igp"
 
 // liveEnv names the handover file for the new process.
 const liveEnv = "BGPROUTER_LIVE"
@@ -68,7 +72,9 @@ type liveHandover struct {
 	// Troubled are the components that did not work before: no reason to go back
 	Troubled []string `json:"troubled,omitempty"`
 	// IGPs is what the other routing protocols go on with (igp_live.go).
-	IGPs *liveIGPs `json:"igps,omitempty"`
+	IGPs  *liveIGPs  `json:"igps,omitempty"`
+	IPsec *liveIPsec `json:"ipsec,omitempty"` // ipsec_live.go
+	NHRP  []liveNHRP `json:"nhrp,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -149,6 +155,7 @@ func takeLiveHandover() *liveHandover {
 	}
 	setLiveBGP(bgp)
 	setLiveBFD(h.BFD)
+	setLiveIPsec(h.IPsec, h.NHRP)
 	setLiveKept(h.Gateways, h.PPP)
 	setLiveIGPs(h.IGPs)
 	setLiveLDP(h.LDP)
@@ -262,6 +269,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 	for _, g := range h.Gateways {
 		keep[g.FD] = true
 	}
+	r.handOverIPsec(&h, req.parts, keep)
 	for i := range h.BGP {
 		fd, err := liveFDOf(h.BGP[i].conn)
 		if err != nil {
@@ -383,7 +391,7 @@ func (r *Router) liveReload(ctx context.Context, u *upgrader, out io.Writer) err
 		}
 		return err
 	}
-	for _, l := range r.liveLosses() {
+	for _, l := range append(r.liveLosses(), partLosses(r.config(), p.Parts)...) {
 		fmt.Fprintf(out, "Warning: %s\n", l)
 	}
 	fmt.Fprintf(out, "Version %s takes over from %s. Forwarding goes on; this session ends.\n", printable(p.Version), version)
@@ -569,6 +577,21 @@ func acceptLive(self, target string) error {
 	return os.Rename(self, target)
 }
 
+// partLosses are the losses only because the other version understands just parts.
+func partLosses(c *Config, parts []string) (out []string) {
+	lost := func(part string, on bool, what string) {
+		if on && !slices.Contains(parts, part) {
+			out = append(out, what+": that version cannot take over from this one; its neighbors see a restart")
+		}
+	}
+	lost(livePartLDP, c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
+	lost(livePartIGP, maintainOther(c), "RIP, EIGRP or Babel")
+	lost(livePartIGP, slices.ContainsFunc(c.igpInstances(), func(i igpInstance) bool {
+		return i.VRF != "" && (i.OSPF != nil || i.OSPF6 != nil || i.OSPF6v4 != nil || i.ISIS != nil)
+	}), "OSPF or IS-IS in a VRF")
+	return append(out, ipsecLosses(c, parts)...) // ipsec_live.go
+}
+
 // liveLosses says what of the running configuration does not go on without a gap.
 func (r *Router) liveLosses() []string {
 	c := r.config()
@@ -608,11 +631,11 @@ func (r *Router) liveLosses() []string {
 	if ps, _ := c.pppSessions(); slices.ContainsFunc(ps, func(p PPPoEConfig) bool { return p.Role == "server" && p.aaa }) {
 		out = append(out, "PPPoE server with AAA method lists: its users are disconnected and dial again")
 	}
+	if p := planGKM(c); len(p.Servers)+len(p.Members) > 0 {
+		out = append(out, "GETVPN: members register again, and a key server makes new keys; traffic is held meanwhile")
+	}
 	if c.VPDN != nil {
 		out = append(out, "L2TP sessions of users are dialed again")
-	}
-	if len(ipsecProtected(c)) > 0 || c.IPsec != nil && len(c.IPsec.MapBindings) > 0 {
-		out = append(out, "IPsec: the tunnels are negotiated again; their traffic is held meanwhile, not sent in clear")
 	}
 	out = append(out, r.bfd.liveSlow()...)
 	for _, b := range r.allBGP() {

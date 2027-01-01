@@ -58,14 +58,18 @@ func noteTunnel(name, cmds string) {
 	liveTunnels.made[name] = cmds
 }
 
-// tunnelsToHandOver are the tunnels that can go on. A protected one cannot: its SAs end
-// with this process, and its device is what keeps the packets in (ipsec_gre.go).
+// tunnelsToHandOver are the tunnels that can go on. A protected one only goes on with its
+// SAs, and handOverIPsec adds it.
 func tunnelsToHandOver(c *Config) map[string]string {
+	return tunnelsMade(c, func(g *GREConfig) bool { return !g.greProtected() })
+}
+
+func tunnelsMade(c *Config, which func(*GREConfig) bool) map[string]string {
 	liveTunnels.Lock()
 	defer liveTunnels.Unlock()
 	out := map[string]string{}
 	for _, ic := range c.Interfaces {
-		if cmds := liveTunnels.made[ic.Name]; ic.GRE != nil && cmds != "" && !ic.GRE.greProtected() {
+		if cmds := liveTunnels.made[ic.Name]; ic.GRE != nil && cmds != "" && which(ic.GRE) {
 			out[ic.Name] = cmds
 		}
 	}
@@ -87,11 +91,12 @@ func allLiveTunnels() map[string]string {
 
 // setLiveTunnels notes what the previous process left, of the tunnels c still has.
 func setLiveTunnels(m map[string]string, c *Config) {
+	ipsec := ipsecLiveOn()
 	liveTunnels.Lock()
 	defer liveTunnels.Unlock()
 	liveTunnels.left = map[string]string{}
 	for _, ic := range c.Interfaces {
-		if cmds := m[ic.Name]; ic.GRE != nil && cmds != "" && !ic.GRE.greProtected() {
+		if cmds := m[ic.Name]; ic.GRE != nil && cmds != "" && (ipsec || !ic.GRE.greProtected()) {
 			liveTunnels.left[ic.Name] = cmds
 		}
 	}
@@ -104,4 +109,19 @@ func liveTunnel(name string) bool {
 	defer liveTunnels.Unlock()
 	_, ok := liveTunnels.left[name]
 	return ok
+}
+
+// liveTunnelIs: the device waits, and these commands made it.
+func liveTunnelIs(name, cmds string) bool {
+	liveTunnels.Lock()
+	defer liveTunnels.Unlock()
+	had, ok := liveTunnels.left[name]
+	return ok && had == cmds
+}
+
+// dropLiveTunnel has the cleanup remove the device.
+func dropLiveTunnel(name string) {
+	liveTunnels.Lock()
+	defer liveTunnels.Unlock()
+	delete(liveTunnels.left, name)
 }

@@ -233,7 +233,8 @@ func (r *Router) cmapShieldUnit() *unit {
 		if err != nil {
 			return err
 		}
-		return s.set(maps, cmapOwnAddrs(c, conns))
+		own := cmapOwnAddrs(c, conns)
+		return s.set(maps, append(own, ipsecLiveAddrs()...))
 	}
 	u := &unit{name: "crypto-map-shield", class: classResource, spec: cmapShieldSpec}
 	u.start = func(c *Config) error {

@@ -203,6 +203,7 @@ type ikeConn struct {
 	peers     map[string]map[netip.Addr]bool // of a template: what each tunnel's NHRP wants
 	tmpl      *ikeConn                       // the template this came from
 	tentative bool                           // the peer has not authenticated yet
+	liveUntil time.Time                      // taken over: its source address may be late (ike_live.go)
 	peer      ikeID
 	unwanted  time.Time
 
@@ -249,10 +250,12 @@ type ikeSA struct {
 	ni, nr    []byte
 	initMsg   []byte // our first message, which AUTH covers
 	peerInit  []byte
+	authOffer *childOffer // of the IKE_AUTH request
 	cookie    []byte
 	restarts  int
 	peerID    ikeID
 	peerAuth  string
+	certs     [][]byte     // the peer's, for a recheck in another process (ike_live.go)
 	recheck   func() error // whether the peer's certificate is revoked, asked at recheckAt
 	recheckAt time.Time
 	parked    func(now time.Time) // IKE_AUTH goes on here when a check has its answer
@@ -404,6 +407,10 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.syncHosts()
+	e.configure(list, g)
+}
+
+func (e *ikeEngine) configure(list []ikeConnConf, g ikeGlobals) {
 	e.glob = g
 	now := e.env.Now()
 	want := map[string]bool{}
@@ -602,6 +609,8 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 		switch {
 		case errors.Is(err, errNotYet): // nothing is known to have changed: ask again at the next tick
 			a, c.checked = c.local, time.Time{}
+		case err != nil && now.Before(c.liveUntil):
+			a = c.local // the interface is being set up again
 		case err != nil:
 			if c.localErr != err.Error() {
 				c.localErr = err.Error()
@@ -1604,7 +1613,7 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 		if err != nil {
 			return err
 		}
-		sa.recheck, sa.recheckAt = recheck, sa.e.env.Now().Add(ikeRecheck)
+		sa.recheck, sa.recheckAt, sa.certs = recheck, sa.e.env.Now().Add(ikeRecheck), ikeCertsOf(ps)
 	} else {
 		if method != ikeAuthShared {
 			return fmt.Errorf("the peer %s did not authenticate with a pre-shared key", id)
@@ -1672,6 +1681,7 @@ func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 	}
 	ps = append(ps, x.payloads(nil)...)
 	sa.nextOut = 1
+	sa.authOffer = x
 	sa.request(ikeAuth, ps, func(ps []ikePayload) { sa.authResponse(ps, x) })
 }
 
@@ -1807,7 +1817,7 @@ func (sa *ikeSA) established() {
 	sa.created = sa.e.env.Now()
 	sa.hear(sa.created)
 	sa.schedule(sa.created)
-	sa.initMsg, sa.peerInit = nil, nil
+	sa.initMsg, sa.peerInit, sa.authOffer = nil, nil, nil
 	if c.conf.GKM.Member == "" { // a member has got nowhere until it is registered
 		c.fails, c.lastErr = 0, ""
 	}

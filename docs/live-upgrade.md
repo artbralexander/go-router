@@ -65,13 +65,18 @@ CLI and web sessions end and can log in again at once.
 | EIGRP, Babel, RIP and RIPng, also in VRFs | go on where they were; the neighbors [notice nothing](#routing-protocols-other-than-bgp) |
 | LDP sessions and every MPLS label this router gave out | [handed over](mpls.md#live-upgrade); labelled traffic goes on |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
+| IPsec: protected tunnels, GRE, DMVPN, crypto maps, VPN clients | handed over with their keys; no peer notices ([ipsec.md](ipsec.md#live-upgrade)) |
 | PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
 - RSVP-TE.
-- IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
+- LDP, RIP, EIGRP, Babel and the IGPs in VRFs, when the other version is 0.11 or older: also on the
+  way back to one.
+- IPsec, when the other version cannot take it over (the command says so) or the previous one hung:
+  the tunnels are negotiated again. Their traffic waits, and is never sent in clear. [GETVPN](getvpn.md)
+  always begins again.
 - L2TP version 2 sessions, and all sessions of a PPPoE server with
   [AAA method lists](aaa.md#ppp-users): the users dial again.
 - NAT64, 464XLAT, MAP, DS-Lite and 6rd. Their interfaces are made again. Connections through
