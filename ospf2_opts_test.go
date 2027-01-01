@@ -364,11 +364,10 @@ func TestOSPFNeighborAddressChange(t *testing.T) {
 	defer r1.mu.Unlock()
 	i := r1.areas[0].ifaces[0]
 	old := i.nbrs[ip("10.0.12.2")]
-	moved := *old
-	moved.addr, moved.state = ip("10.0.12.9"), nbrLoading
-	i.nbrs[moved.addr] = &moved
+	moved := &ospfNbr{ifc: old.ifc, rid: old.rid, prio: old.prio, options: old.options, last: old.last, addr: ip("10.0.12.9"), state: nbrLoading}
+	i.nbrs[moved.addr] = moved
 	r1.spfDirty = false
-	r1.setNbrState(&moved, nbrFull)
+	r1.setNbrState(moved, nbrFull)
 	if !r1.spfDirty {
 		t.Error("no SPF for the new address")
 	}

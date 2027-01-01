@@ -108,6 +108,28 @@ core "conf t" "interface eth0" "ip rip authentication mode md5 auth-length rfc" 
 wait_for 30 "the right key, FRR with the RFC's digest length" has via k4 172.30.1.0/24
 wait_for 30 "and at core" ripd_has 172.31.1.0/24
 
+echo "== a crash =="
+crash() { docker exec rip-go sh -c 'touch /hold; kill -9 $(pidof bgprouter)'; }
+plant() { docker exec rip-go ip route add "$@"; }
+check "the daemon is killed" crash
+check "its routes stay in the kernel" has via k4 10.86.60.0/24
+check "RIPng's too" has via k6 2001:db8:860::/48
+core "conf t" "no ip route 10.86.60.0/24 Null0" "no ipv6 route 2001:db8:860::/48 Null0" >/dev/null 2>&1
+plant 198.18.8.0/24 via 10.87.2.3 vrf red proto 189
+docker exec rip-go ip -6 route add 2001:db8:7::/48 dev eth1 vrf red proto 190
+plant 198.18.9.0/24 via 10.87.1.3 proto 99
+docker exec rip-go rm /hold
+wait_for 30 "the next start: what has gone meanwhile is removed" hasnt via k4 10.86.60.0/24
+wait_for 5 "RIPng" hasnt via k6 2001:db8:860::/48
+wait_for 5 "vrf red" hasnt via k4 vrf red 198.18.8.0/24
+wait_for 5 "RIPng in vrf red" hasnt dev k6 vrf red 2001:db8:7::/48
+check "another protocol's route stays" has via k4 198.18.9.0/24
+docker exec rip-go ip route del 198.18.9.0/24
+wait_for 30 "what core still has is back" has 'via 10.87.1.3' k4 10.86.0.1
+wait_for 30 "and ce's in vrf red" has 'via 10.87.2.3' k4 vrf red 10.86.0.1
+wait_for 30 "and core's IPv6 network" has via k6 2001:db8:861::/64
+core "conf t" "ip route 10.86.60.0/24 Null0" "ipv6 route 2001:db8:860::/48 Null0" >/dev/null 2>&1
+
 echo "== version 1 =="
 ce "conf t" "interface eth0" "no ip rip authentication mode" "no ip rip authentication key-chain" "router rip" "version 1" >/dev/null 2>&1
 conf "interface eth1" "no ip rip authentication mode text" "no ip rip authentication key-chain CEKEY" "router rip" "address-family ipv4 vrf red" "version 1" >/dev/null 2>&1

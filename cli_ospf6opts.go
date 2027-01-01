@@ -95,7 +95,6 @@ func (o *OSPF6) ClearNeighbors(who, ifn string) int {
 			if who != "" && u32ToAddr(rid).String() != who {
 				continue
 			}
-			x.helper = false
 			o.nbrDown(x)
 			delete(i.nbrs, rid)
 			n, cleared = n+1, true

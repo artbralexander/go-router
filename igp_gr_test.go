@@ -313,7 +313,8 @@ func TestOSPFGracefulRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		bcast bool
-	}{{"point-to-point", false}, {"broadcast, restarting DR", true}} {
+		bfd   bool // r1's BFD session with r2 ends with r1's process
+	}{{"point-to-point", false, false}, {"broadcast, restarting DR", true, false}, {"BFD", false, true}, {"broadcast, BFD", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			l := newOSPFLab(t)
@@ -334,6 +335,11 @@ func TestOSPFGracefulRestart(t *testing.T) {
 			pre := r2.lsdb[lsaKey{lsaRouter, r1.rid, r1.rid, 0}].Seq
 			r2.mu.Unlock()
 
+			var bfd *BFD
+			if tc.bfd {
+				eventually(t, 10*time.Second, "r2 full", func() bool { return ospfFull(r2) == 1 })
+				bfd = bfdOnOSPF(t, r2)
+			}
 			defer noFailure(t, r2.mrib)()
 			if n := r1.graceStop(gr.period(), graceReasonRestart, time.Second); n != 1 {
 				t.Fatalf("grace LSAs sent on %d interfaces", n)
@@ -347,6 +353,9 @@ func TestOSPFGracefulRestart(t *testing.T) {
 			lost := grWatch(r2.route, done, "10.1.1.1/32")
 			stop1()
 			l1.wg.Wait()
+			if tc.bfd {
+				bfdSet(bfd, bfdDown, false, bfdUp)
+			}
 			time.Sleep(5 * time.Second) // past r2's 4 s dead interval
 
 			l2, _ := grSubLab(t, l)
@@ -500,6 +509,8 @@ func TestOSPF6GracefulRestart(t *testing.T) {
 	r1 := mk(l1)
 	ospf6WantRoute(t, r2, "2001:db8:1::1/128", 10)
 	ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
+	eventually(t, 10*time.Second, "r2 full", func() bool { return ospf6Full(r2) == 1 })
+	bfd := bfdOnOSPF6(t, r2)
 	defer noFailure(t, r2.mrib)()
 	if n := r1.graceStop(gr.period(), graceReasonRestart, time.Second); n != 1 {
 		t.Fatalf("grace LSAs sent on %d interfaces", n)
@@ -510,6 +521,7 @@ func TestOSPF6GracefulRestart(t *testing.T) {
 	lost := grWatch(r2.route, done, "2001:db8:1::1/128")
 	stop1()
 	l1.wg.Wait()
+	bfdSet(bfd, bfdDown, false, bfdUp) // it ends with r1's process
 	time.Sleep(5 * time.Second)
 	l2, _ := grSubLab6(t, l)
 	l2.prep = func(o *OSPF6) {

@@ -352,10 +352,12 @@ func (s *ISIS) helpRestart(c *isisCircuit, a *isisAdj, h *helloInfo, level int) 
 			s.log.Info("graceful restart: neighbor is back", "if", c.ifc.Name, "nbr", s.name(a.sys))
 		}
 		a.helping, a.rrAt = false, time.Time{}
+		a.excused.Store(false)
 		return false
 	}
 	first := !a.helping
 	a.helping = true
+	a.excused.Store(true)
 	if r.flags&restartRR == 0 { // it will go away: its hello has the hold time to wait
 		if first {
 			s.log.Info("graceful restart: neighbor announces a restart", "if", c.ifc.Name, "nbr", s.name(a.sys), "within", h.hold)

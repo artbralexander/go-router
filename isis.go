@@ -301,12 +301,13 @@ type isisAdj struct {
 	areas   [][]byte
 	ctype   uint8
 	bfdStop []func()
-	seenUs  bool      // broadcast: our MAC is listed in the neighbor's hello
-	mt6     bool      // the neighbor takes part in the IPv6 topology on this link (isis_mt.go)
-	helping bool      // it is restarting, and we keep the adjacency (isis_gr.go)
-	rrAt    time.Time // helping: its last request for the databases
-	ra      bool      // it confirmed our restart, or that one is planned
-	tlv3way bool      // point-to-point: its hellos have the three-way option, so extCirc is known
+	seenUs  bool        // broadcast: our MAC is listed in the neighbor's hello
+	mt6     bool        // the neighbor takes part in the IPv6 topology on this link (isis_mt.go)
+	helping bool        // it is restarting, and we keep the adjacency (isis_gr.go)
+	excused atomic.Bool // helping, for BFD's callback, which must not wait for the lock
+	rrAt    time.Time   // helping: its last request for the databases
+	ra      bool        // it confirmed our restart, or that one is planned
+	tlv3way bool        // point-to-point: its hellos have the three-way option, so extCirc is known
 }
 
 type tlv struct {

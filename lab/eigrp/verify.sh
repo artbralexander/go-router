@@ -93,6 +93,24 @@ docker pause eigrp-core >/dev/null
 wait_for 25 "core frozen" hasnt '10\.89\.1\.3 ' on go "show ip eigrp neighbors"
 docker restart -t 5 eigrp-peer >/dev/null 2>&1
 wait_for 30 "peer restarts: its routes return" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
+wait_for 30 "and its static" has via k4 go 10.88.60.0/24
+crash() { docker exec eigrp-go sh -c 'touch /hold; kill -9 $(pidof bgprouter)'; }
+check "go's daemon is killed" crash
+check "its routes stay in the kernel" has via k4 go 10.88.60.0/24
+conf peer "no ip route 10.88.60.0 255.255.255.0 Null0"
+docker exec eigrp-go ip route add 198.18.8.0/24 via 10.89.3.3 vrf red proto 192
+docker exec eigrp-go ip -6 route add 2001:db8:7::/48 dev eth1 proto 192
+docker exec eigrp-go ip route add 198.18.9.0/24 via 10.89.2.3 proto 99
+docker exec eigrp-go rm /hold
+wait_for 30 "the next start: what has gone meanwhile is removed" hasnt via k4 go 10.88.60.0/24
+wait_for 5 "vrf red" hasnt via k4 go vrf red 198.18.8.0/24
+wait_for 5 "IPv6" hasnt dev k6 go 2001:db8:7::/48
+check "another protocol's route stays" has via k4 go 198.18.9.0/24
+docker exec eigrp-go ip route del 198.18.9.0/24
+wait_for 40 "what peer still has is back" has 'via 10.89.2.3 dev eth1' k4 go 10.88.0.3
+wait_for 40 "in vrf red" has 'via 10.89.3.3 dev eth2' k4 go vrf red 10.88.0.1
+wait_for 40 "IPv6" has 'via fe80::.* dev eth1' k6 go 2001:db8:88::3
+conf peer "ip route 10.88.60.0 255.255.255.0 Null0"
 docker unpause eigrp-core >/dev/null
 wait_for 40 "core returns" has 'via 10.89.1.3' k4 go 172.30.9.0/24
 conf go "no router eigrp 100"

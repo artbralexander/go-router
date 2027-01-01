@@ -325,7 +325,14 @@ func (s *ISIS) bfdSync(c *isisCircuit, a *isisAdj) {
 		return
 	}
 	watch := func(peer, local netip.Addr) {
-		a.bfdStop = append(a.bfdStop, s.bfd.Watch(peer, local, c.ifc.Name, false, "", func(up bool) {
+		bfd, dev := s.bfd, c.ifc.Name
+		a.bfdStop = append(a.bfdStop, bfd.Watch(peer, local, dev, false, "", func(up bool) {
+			// A neighbor that restarts gracefully takes its BFD session down with it, unless
+			// its BFD does not depend on the process that restarts (RFC 5882 section 4.3). Its
+			// hold time still runs.
+			if !up && a.excused.Load() && !bfd.failedWithout(peer, local, dev, false) {
+				return
+			}
 			fail(!up)
 			if up {
 				return
@@ -333,7 +340,7 @@ func (s *ISIS) bfdSync(c *isisCircuit, a *isisAdj) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			for _, x := range c.adjs {
-				if x == a && a.state == adjUp && !a.helping {
+				if x == a && a.state == adjUp {
 					s.log.Warn("bfd down, dropping adjacency", "if", c.ifc.Name, "nbr", s.name(a.sys))
 					s.adjDown(c, a)
 				}

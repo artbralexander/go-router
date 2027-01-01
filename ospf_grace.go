@@ -9,10 +9,16 @@ import (
 // floods a Grace-LSA (link-local opaque type 3) naming a grace period. While the period
 // runs we keep the adjacency in our router LSA and keep our routes, although the
 // neighbor stops sending hellos. Helper mode ends when the Grace-LSA is flushed or its
-// period runs out, whichever comes first.
+// period runs out, whichever comes first, and with the adjacency: a neighbor in Down is
+// never helped, because our hellos do not list it there and we would ignore its own, so
+// that neither side could begin again.
 //
-// The restarting side is not implemented: a reload of this router tears its adjacencies
-// down and re-forms them (the data plane keeps forwarding on the kernel routes).
+// Its BFD session ends with the restart when its BFD runs in the process that restarts.
+// That is no failure (RFC 5882 section 4.3); the loss counts only when the neighbor has not
+// begun again by the end of helper mode. A neighbor whose BFD says that it does not depend on
+// the control plane (C bit) has stopped forwarding: helper mode ends with the session.
+//
+// The restarting side is in ospf_gr.go and ospf6_gr.go.
 
 const (
 	graceOpaqueID  = 3 << 24 // opaque type 3 with instance 0
@@ -78,9 +84,8 @@ func (o *OSPF) graceFor(n *ospfNbr, l *ospfLSA) {
 		return
 	}
 	if l.Age() == maxAge {
-		if n.helper {
-			o.exitHelper(n, "grace LSA flushed")
-		}
+		n.bfdLost = false // it is back, and its BFD session will be
+		o.exitHelper(n, "grace LSA flushed")
 		return
 	}
 	period, ok := gracePeriod(l.body())
@@ -95,6 +100,7 @@ func (o *OSPF) graceFor(n *ospfNbr, l *ospfLSA) {
 		o.log.Info("graceful restart: helping neighbor", "nbr", u32ToAddr(n.rid), "period", left.Round(time.Second))
 	}
 	n.helper, n.helperUntil = true, time.Now().Add(left)
+	n.helping.Store(true)
 }
 
 // exitHelper ends helper mode for n. Caller holds mu.
@@ -102,9 +108,15 @@ func (o *OSPF) exitHelper(n *ospfNbr, why string) {
 	if !n.helper {
 		return
 	}
-	n.helper = false
+	lost := n.bfdLost
+	n.helper, n.bfdLost = false, false
+	n.helping.Store(false)
 	o.log.Info("graceful restart: helper mode ended", "nbr", u32ToAddr(n.rid), "why", why)
 	o.dirty, o.spfDirty = true, true
+	if lost { // no excuse any more
+		o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
+		o.nbrDown(n)
+	}
 }
 
 // ---- OSPFv3 (RFC 5187): the Grace-LSA has type 0x000B and the same TLVs.
@@ -117,6 +129,7 @@ func (o *OSPF6) graceReceived6(n *ospf6Nbr, l *lsa6) {
 		return
 	}
 	if l.Age() == ospf6MaxLSAAge {
+		n.bfdLost = false
 		o.exitHelper6(n, "grace LSA flushed")
 		return
 	}
@@ -132,13 +145,20 @@ func (o *OSPF6) graceReceived6(n *ospf6Nbr, l *lsa6) {
 		o.log.Info("graceful restart: helping neighbor", "nbr", u32ToAddr(n.rid), "period", left.Round(time.Second))
 	}
 	n.helper, n.helperUntil = true, time.Now().Add(left)
+	n.helping.Store(true)
 }
 
 func (o *OSPF6) exitHelper6(n *ospf6Nbr, why string) {
 	if !n.helper {
 		return
 	}
-	n.helper = false
+	lost := n.bfdLost
+	n.helper, n.bfdLost = false, false
+	n.helping.Store(false)
 	o.log.Info("graceful restart: helper mode ended", "nbr", u32ToAddr(n.rid), "why", why)
 	o.dirty, o.spfDirty = true, true
+	if lost { // no excuse any more
+		o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
+		o.nbrDown(n)
+	}
 }

@@ -103,6 +103,7 @@ type bfdSession struct {
 	remoteDesiredTx    uint32
 	remoteEchoRx       uint32 // the peer's Required Min Echo RX Interval; 0 = no echo loopback
 	remoteDemand       bool   // the peer asked us to stop periodic control packets
+	remoteCPI          bool   // the peer's BFD goes on without its control plane (C bit)
 
 	// echo function and demand mode (see bfd_echo.go)
 	echoOn, demand         bool
@@ -486,6 +487,17 @@ func (b *BFD) IsUp(peer, local netip.Addr, iface string, multi bool) bool {
 	return s != nil && s.state == bfdUp
 }
 
+// failedWithout reports whether a session that went down says that the peer does not forward
+// any more, whatever its control plane does: the peer's BFD does not depend on that (the C bit,
+// RFC 5882 section 4.3), and the peer has not just switched the session off. Without the C bit a
+// neighbor that restarts gracefully takes its BFD session down with it.
+func (b *BFD) failedWithout(peer, local netip.Addr, iface string, multi bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[bfdKey{peer, local, iface, multi}]
+	return s != nil && s.remoteCPI && s.remoteState != bfdAdminDown
+}
+
 // pathState is IsUp with the time the session takes to notice that its peer is gone.
 func (b *BFD) pathState(k bfdKey) (up bool, detect time.Duration) {
 	b.mu.Lock()
@@ -661,7 +673,7 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 	s.lastRx = now
 	s.remoteDisc, s.remoteState, s.remoteDiag = p.MyDisc, p.State, p.Diag
 	s.remoteMult, s.remoteMinRx, s.remoteDesiredTx = p.DetectMult, p.RequiredMinRx, p.DesiredMinTx
-	s.remoteEchoRx, s.remoteDemand = p.EchoRx, p.Demand
+	s.remoteEchoRx, s.remoteDemand, s.remoteCPI = p.EchoRx, p.Demand, p.CPI
 	if p.Final && s.polling {
 		s.polling = false
 		s.opTx = s.advTx

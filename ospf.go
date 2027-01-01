@@ -177,6 +177,8 @@ type ospfNbr struct {
 	// kept in our router LSA although it has gone silent
 	helper      bool
 	helperUntil time.Time
+	helping     atomic.Bool // helper, for BFD's callback, which must not wait for the lock
+	bfdLost     bool        // BFD went down meanwhile, and no exchange has begun since
 
 	since   time.Time // of the last state change
 	changes int       // state changes
@@ -803,6 +805,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	}
 	o.srs.dirty = o.srs.dirty || (old >= nbrTwoWay) != (st >= nbrTwoWay) || old == nbrFull || st == nbrFull // sr_ospf.go
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if st < nbrFull {
+		n.bfdLost = false
+	}
 	if st < nbrExStart {
 		o.bfdSync(n) // also of a neighbor that did not get to Full again
 	}
@@ -845,13 +850,23 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 	}
 	index, addr := n.ifc.ifc.Index, n.addr
 	n.bfdAddr = n.addr
-	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, dev, multi, "", func(up bool) {
-		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
-		if up {
+	peer, local, bfd := n.addr, n.ifc.ifc.Addr, o.bfd
+	n.bfdStop = bfd.Watch(peer, local, dev, multi, "", func(up bool) {
+		// A neighbor that restarts gracefully takes its BFD session down with it (ospf_grace.go)
+		helping := n.helping.Load()
+		excused := helping && !up && !bfd.failedWithout(peer, local, dev, multi)
+		if !excused {
+			o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
+		}
+		if up && !helping {
 			return
 		}
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		if up || excused && n.helper {
+			n.bfdLost = !up && n.state == nbrFull
+			return
+		}
 		if n.state > nbrDown {
 			o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
 			o.nbrDown(n)
@@ -860,6 +875,8 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 }
 
 func (o *OSPF) nbrDown(n *ospfNbr) {
+	n.bfdLost = false
+	o.exitHelper(n, "neighbor down") // or its hellos would be ignored until the grace period ends
 	o.setNbrState(n, nbrDown)
 	o.clearLists(n)
 	delete(n.ifc.rxKey, n.addr)

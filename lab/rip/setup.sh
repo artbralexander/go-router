@@ -22,7 +22,15 @@ for i in eth0 eth1; do
 	ip link set "$i" up
 done
 if [ "$1" = go ]; then
-	exec bgprouter -config /etc/bgprouter/config.cfg
+	# a child, so that verify.sh can kill it (-9) while the kernel keeps its routes; /hold keeps
+	# the next one from starting
+	trap 'kill -TERM $pid; wait $pid; exit' TERM
+	while :; do
+		bgprouter -config /etc/bgprouter/config.cfg &
+		pid=$!
+		wait $pid || true
+		while [ -e /hold ]; do sleep 0.2; done
+	done
 fi
 ip link add dum0 type dummy
 ip link set dum0 up

@@ -293,7 +293,6 @@ func (o *OSPF) ClearNeighbors(who netip.Addr) int {
 			if who.IsValid() && a != who && u32ToAddr(x.rid) != who {
 				continue
 			}
-			x.helper = false
 			o.nbrDown(x)
 			delete(i.nbrs, a)
 			n, cleared = n+1, true
