@@ -5,7 +5,7 @@ Which one fits depends on what changes:
 
 | What changes | Command | Traffic |
 |---|---|---|
-| The router software | [`reload live`](#new-router-software-reload-live) | goes on: the lab loses no packet |
+| The router software | [`reload live`](#new-router-software-reload-live) | goes on, except for [what starts again](#new-router-software-reload-live); the lab loses no packet |
 | A fix inside the running kernel | [`install patch`](#kernel-fixes-live-patches) | goes on |
 | The kernel or anything else of the image, with a second router beside this one | [`system mode maintenance`](#a-new-kernel-with-two-routers), then `reload` | moved to the other router first |
 | The same with one router | [`reload fast`](#a-new-kernel-with-one-router-reload-fast) | stops while the new kernel starts |
@@ -125,6 +125,13 @@ BFD off, before `reload live`.
 OSPF exchanges its databases again after the upgrade. A neighbor that ends its BFD session for
 that and begins a new one, as bgprouter did before 0.4.0, makes the adjacency go down for some
 seconds. Upgrade such neighbors first, or take BFD off the OSPF interface.
+
+Versions up to 0.11.1 sometimes do not take over one of several BFD sessions that were handed to
+them. About six seconds after the switch the neighbor then sees that session go down, and with it
+possibly the others to the same address: static routes and BGP lose traffic for some seconds, OSPF
+for up to a hello interval more. The version that starts decides this, so an upgrade from 0.11.1 to a
+newer one is not affected, but going back to 0.11.1 during the trial, or restarting it with
+`reload live`, is.
 
 ### Routing protocols other than BGP
 

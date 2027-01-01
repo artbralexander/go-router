@@ -211,6 +211,8 @@ func (b *BFD) resume(s *bfdSession, now time.Time) {
 		return
 	}
 	if o := b.byDisc[l.My]; o != nil && o != s {
+		b.log.Warn("live upgrade: BFD session not taken over, the neighbor will see it go down", "peer", l.Peer, "iface", l.Iface,
+			"reason", "its discriminator is in use")
 		return
 	}
 	delete(b.byDisc, s.myDisc)
@@ -218,7 +220,7 @@ func (b *BFD) resume(s *bfdSession, now time.Time) {
 	b.byDisc[s.myDisc] = s
 	b.nextDisc = max(b.nextDisc, l.My+1)
 	s.remoteDisc, s.remoteMult, s.remoteMinRx, s.remoteDesiredTx = l.Remote, l.Mult, l.MinRx, l.Tx
-	s.remoteEchoRx, s.remoteDemand = l.EchoRx, l.Demand
+	s.remoteEchoRx, s.remoteDemand, s.heardDisc = l.EchoRx, l.Demand, l.Remote
 	s.state, s.remoteState = bfdUp, bfdUp
 	s.upSince, s.upCount = time.Unix(l.UpSince, 0), 1
 	s.advTx = l.AdvTx

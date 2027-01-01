@@ -1702,7 +1702,8 @@ VRF is noticed about a second later.
 - **Two sessions with one peer:** BGP and static routes name no interface and OSPF and IS-IS
   do, so between two bgprouters each has a session of its own. When the peer begins one of
   them again, its first packets do not say which. They are given to the session that has
-  become silent; while both are heard, they are ignored, for at most one and a half intervals.
+  become silent. While both are heard, they are ignored, for at most one and a half intervals. They are also ignored
+  when this router has dropped its end of that session a moment ago and only the other one is left.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
   next hop is up and withdraws it when the session goes down.

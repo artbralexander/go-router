@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/netip"
 	"sort"
@@ -98,6 +99,7 @@ type bfdSession struct {
 	state, remoteState uint8
 	diag, remoteDiag   uint8
 	myDisc, remoteDisc uint32
+	heardDisc          uint32 // the last remoteDisc; stays when the peer is lost
 	remoteMult         uint8
 	remoteMinRx        uint32
 	remoteDesiredTx    uint32
@@ -156,6 +158,7 @@ type BFD struct {
 	sessions map[bfdKey]*bfdSession
 	byDisc   map[uint32]*bfdSession
 	nextDisc uint32
+	ended    map[bfdEnded]time.Time // sessions of the peers that have none here any more
 	nextCli  int
 	profiles map[string]BFDProfile
 
@@ -175,12 +178,22 @@ type BFD struct {
 	warned  map[bfdWarnKey]time.Time
 }
 
+// bfdEnded is a peer's session whose counterpart here was dropped. A router with two sessions to
+// this one (BGP names no interface, OSPF does) goes on sending for it, soon without a
+// discriminator of ours: that is no news about the other session.
+type bfdEnded struct {
+	peer netip.Addr
+	disc uint32
+}
+
+const bfdEndedKeep = time.Minute // after the last packet
+
 func newBFD(cfg *BFDConfig) *BFD {
 	if cfg == nil {
 		cfg = &BFDConfig{}
 	}
 	b := &BFD{cfg: cfg, log: slog.With("proto", "bfd"), sessions: map[bfdKey]*bfdSession{},
-		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
+		byDisc: map[uint32]*bfdSession{}, ended: map[bfdEnded]time.Time{}, profiles: map[string]BFDProfile{},
 		dial: dialBFD, dialEcho: dialBFDEcho, listen: listenBFD, srcFor: routeSource,
 		vrfOf: deviceVRF, egress: egressDevice, warned: map[bfdWarnKey]time.Time{}, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
 	b.nextDisc = liveBFDAbove(uint32(b.rnd.Int31n(1<<20)) + 1)
@@ -510,6 +523,11 @@ func (b *BFD) pathState(k bfdKey) (up bool, detect time.Duration) {
 }
 
 func (b *BFD) drop(s *bfdSession) {
+	now := time.Now()
+	maps.DeleteFunc(b.ended, func(_ bfdEnded, at time.Time) bool { return now.Sub(at) > bfdEndedKeep })
+	if s.heardDisc != 0 {
+		b.ended[bfdEnded{s.key.peer, s.heardDisc}] = now
+	}
 	delete(b.sessions, s.key)
 	delete(b.byDisc, s.myDisc)
 	if s.sender != nil {
@@ -657,6 +675,14 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 		if same && s.remoteDisc != p.MyDisc && s.state != bfdDown && now.Sub(s.lastRx) < s.rxLate() {
 			s = nil
 		}
+		// the same when this router has dropped its end of the peer's other session
+		e := bfdEnded{src, p.MyDisc}
+		if at, ok := b.ended[e]; ok && now.Sub(at) < bfdEndedKeep {
+			b.ended[e] = now
+			if s != nil && s.remoteDisc != p.MyDisc && s.state != bfdDown {
+				s = nil
+			}
+		}
 	}
 	if s == nil || s.state == bfdAdminDown {
 		b.mu.Unlock()
@@ -672,6 +698,7 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 	s.rxCount++
 	s.lastRx = now
 	s.remoteDisc, s.remoteState, s.remoteDiag = p.MyDisc, p.State, p.Diag
+	s.heardDisc = p.MyDisc
 	s.remoteMult, s.remoteMinRx, s.remoteDesiredTx = p.DetectMult, p.RequiredMinRx, p.DesiredMinTx
 	s.remoteEchoRx, s.remoteDemand, s.remoteCPI = p.EchoRx, p.Demand, p.CPI
 	if p.Final && s.polling {
