@@ -59,6 +59,7 @@ func (w *ikeWire) look(b []byte) {
 // succeed is "reload live" as far as the engine is concerned; away is how long it takes.
 func succeed(t testing.TB, old *ikeEngine, away func(), list []ikeConnConf, g ikeGlobals, maps []cmapConf) (*ikeEngine, *liveIKE) {
 	t.Helper()
+	old.mu.Lock()
 	h := old.handOver()
 	b, err := json.Marshal(h)
 	if err != nil {
@@ -287,6 +288,7 @@ func TestIKELiveLostAndDamaged(t *testing.T) {
 		t.Error("the IKE SA was not kept")
 	}
 
+	d.e.mu.Lock()
 	good, _ := json.Marshal(d.e.handOver())
 	rnd := mrand.New(mrand.NewSource(1))
 	var tree any
@@ -473,7 +475,28 @@ func (d *dmNode) succeed() {
 	for j := range c.Ring {
 		c.Ring[j].Local, c.Ring[j].Remote = slices.Clone(c.Ring[j].Local), slices.Clone(c.Ring[j].Remote)
 	}
-	d.ike, _ = succeed(d.net.t, d.ike, nil, []ikeConnConf{c}, d.ike.glob, nil)
+	t := d.net.t
+	old := d.e
+	old.mu.Lock()
+	b, err := json.Marshal(old.handOver(d.net.now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ike, _ = succeed(t, d.ike, nil, []ikeConnConf{c}, d.ike.glob, nil)
+	var l liveNHRP
+	if err := json.Unmarshal(b, &l); err != nil {
+		t.Fatal(err)
+	}
+	neigh, routes := maps.Clone(d.neigh), maps.Clone(d.routes)
+	d.e = newNHRPEngine(old.name, old.cfg, old.self, old.nbma, old.multipoint, netip.Addr{}, d, d.net.now)
+	d.e.sec = old.sec
+	if !d.e.takeOver(l, d.net.now) {
+		t.Fatal("nhrp did not take over")
+	}
+	d.e.tick(d.net.now)
+	if !reflect.DeepEqual(neigh, d.neigh) || !reflect.DeepEqual(routes, d.routes) {
+		t.Errorf("%s: neighbours %v, were %v; routes %v, were %v", d.name, d.neigh, neigh, d.routes, routes)
+	}
 }
 
 func TestDMVPNLive(t *testing.T) {

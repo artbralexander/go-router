@@ -76,6 +76,9 @@ func ipsecSetShield(ipsecShield, bool) error                           { return 
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
 func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
+func cleanXFRMBut(*xfrmKept) (int, error)                              { return 0, errNotLinux }
+func liveUDPFDOf(net.PacketConn) (int, error)                          { return -1, errNotLinux }
+func liveUDPOf(int, bool, string) (net.PacketConn, error)              { return nil, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 
 var errNotLinux = errors.New("only supported on Linux")

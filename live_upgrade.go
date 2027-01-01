@@ -58,6 +58,10 @@ type liveHandover struct {
 	PPP      []livePPP     `json:"ppp,omitempty"`
 	// Troubled are the components that did not work before: no reason to go back
 	Troubled []string `json:"troubled,omitempty"`
+	// Takes: what the program that wrote this takes over itself, for the way back
+	Takes []string   `json:"takes,omitempty"`
+	IPsec *liveIPsec `json:"ipsec,omitempty"` // ipsec_live.go
+	NHRP  []liveNHRP `json:"nhrp,omitempty"`
 }
 
 // liveRequest asks run() to hand over to another program.
@@ -65,6 +69,7 @@ type liveRequest struct {
 	program string
 	target  string
 	back    string
+	takes   []string // what the program takes over beyond liveFormat (liveTakes)
 }
 
 var liveRequests = make(chan liveRequest, 1)
@@ -137,6 +142,7 @@ func takeLiveHandover() *liveHandover {
 	}
 	setLiveBGP(bgp)
 	setLiveBFD(h.BFD)
+	setLiveIPsec(h.IPsec, h.NHRP)
 	setLiveKept(h.Gateways, h.PPP)
 	kept := map[int]bool{}
 	for _, p := range h.PPP {
@@ -205,7 +211,7 @@ func (h *liveHandover) liveConfig() *Config {
 // before anything was stopped.
 func (r *Router) liveSwitch(req liveRequest) error {
 	c := r.config()
-	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c)}
+	h := liveHandover{Format: liveFormat, From: version, Target: req.target, Previous: liveSelf(), Back: req.back, Tunnels: tunnelsToHandOver(c), Takes: liveTakes}
 	if r.super != nil {
 		h.Troubled = r.super.troubled()
 	}
@@ -242,6 +248,7 @@ func (r *Router) liveSwitch(req liveRequest) error {
 	for _, g := range h.Gateways {
 		keep[g.FD] = true
 	}
+	r.handOverIPsec(&h, req.takes, keep)
 	for i := range h.BGP {
 		fd, err := liveFDOf(h.BGP[i].conn)
 		if err != nil {
@@ -289,13 +296,14 @@ func (r *Router) allBGP() []*BGP {
 
 // liveProbe is what "bgprouter system live-check" prints.
 type liveProbe struct {
-	Live    int    `json:"live"`
-	Version string `json:"version"`
+	Live    int      `json:"live"`
+	Version string   `json:"version"`
+	Takes   []string `json:"takes,omitempty"` // liveTakes
 }
 
 // checkLiveProgram asks the program whether it understands this version's handover and
 // the configuration.
-func checkLiveProgram(ctx context.Context, program, config string) (string, error) {
+func checkLiveProgram(ctx context.Context, program, config string) (liveProbe, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, "system", "live-check")
@@ -305,15 +313,15 @@ func checkLiveProgram(ctx context.Context, program, config string) (string, erro
 	out, err := cmd.Output()
 	var p liveProbe
 	if e := json.Unmarshal(out, &p); e != nil || p.Live == 0 {
-		return "", fmt.Errorf("the version cannot take over from a running one: use \"reload\" (%s)", liveLine(errs.String()))
+		return p, fmt.Errorf("the version cannot take over from a running one: use \"reload\" (%s)", liveLine(errs.String()))
 	}
 	if p.Live != liveFormat {
-		return p.Version, fmt.Errorf("version %s has another form of the handover: use \"reload\"", p.Version)
+		return p, fmt.Errorf("version %s has another form of the handover: use \"reload\"", p.Version)
 	}
 	if err != nil {
-		return p.Version, fmt.Errorf("version %s refuses the running configuration: %s", p.Version, liveLine(errs.String()))
+		return p, fmt.Errorf("version %s refuses the running configuration: %s", p.Version, liveLine(errs.String()))
 	}
-	return p.Version, nil
+	return p, nil
 }
 
 func liveLine(s string) string {
@@ -323,7 +331,7 @@ func liveLine(s string) string {
 
 // runLiveCheck is the other side: the configuration is on in.
 func runLiveCheck(in io.Reader, out io.Writer) error {
-	if err := json.NewEncoder(out).Encode(liveProbe{Live: liveFormat, Version: version}); err != nil {
+	if err := json.NewEncoder(out).Encode(liveProbe{Live: liveFormat, Version: version, Takes: liveTakes}); err != nil {
 		return err
 	}
 	b, err := io.ReadAll(in)
@@ -355,18 +363,18 @@ func (r *Router) liveReload(ctx context.Context, u *upgrader, out io.Writer) err
 	} else if found {
 		next = self + ".next"
 	}
-	v, err := checkLiveProgram(ctx, next, renderIOS(r.config()))
+	p, err := checkLiveProgram(ctx, next, renderIOS(r.config()))
 	if err != nil {
 		if next != self {
 			_ = os.Remove(next)
 		}
 		return err
 	}
-	for _, l := range r.liveLosses() {
+	for _, l := range append(r.liveLosses(), ipsecLosses(r.config(), p.Takes)...) {
 		fmt.Fprintf(out, "Warning: %s\n", l)
 	}
-	fmt.Fprintf(out, "Version %s takes over from %s. Forwarding goes on; this session ends.\n", printable(v), version)
-	time.AfterFunc(500*time.Millisecond, func() { liveRequests <- liveRequest{program: next, target: self} })
+	fmt.Fprintf(out, "Version %s takes over from %s. Forwarding goes on; this session ends.\n", printable(p.Version), version)
+	time.AfterFunc(500*time.Millisecond, func() { liveRequests <- liveRequest{program: next, target: self, takes: p.Takes} })
 	return nil
 }
 
@@ -475,7 +483,7 @@ func (r *Router) liveStarted() {
 				return // the next run goes on with the trial
 			}
 			slog.Error("live upgrade: the new version is not healthy, going back", "err", err)
-			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error()}
+			liveRequests <- liveRequest{program: h.Previous, target: h.Target, back: "version " + version + ": " + err.Error(), takes: h.Takes}
 			return
 		}
 		select {
@@ -588,11 +596,11 @@ func (r *Router) liveLosses() []string {
 	if ps, _ := c.pppSessions(); slices.ContainsFunc(ps, func(p PPPoEConfig) bool { return p.Role == "server" && p.aaa }) {
 		out = append(out, "PPPoE server with AAA method lists: its users are disconnected and dial again")
 	}
+	if p := planGKM(c); len(p.Servers)+len(p.Members) > 0 {
+		out = append(out, "GETVPN: members register again, and a key server makes new keys; traffic is held meanwhile")
+	}
 	if c.VPDN != nil {
 		out = append(out, "L2TP sessions of users are dialed again")
-	}
-	if len(ipsecProtected(c)) > 0 || c.IPsec != nil && len(c.IPsec.MapBindings) > 0 {
-		out = append(out, "IPsec: the tunnels are negotiated again; their traffic is held meanwhile, not sent in clear")
 	}
 	out = append(out, r.bfd.liveSlow()...)
 	for _, b := range r.allBGP() {

@@ -149,6 +149,10 @@ func (r *Router) startIPsecLink(uname string, c *Config, ic *InterfaceConf) erro
 			return err
 		}
 		mtu = ipsecMTU(ipsecOuterMTU, x.Remote.Is6() || x.Outer6, x.ESP)
+		// of an earlier run, which knew the outer interface: syncMTU looks again
+		if links, _ := xfrmLinks(execRunner); links[name].Alias == ipsecAlias && links[name].MTU >= 576 {
+			mtu = min(mtu, links[name].MTU)
+		}
 	}
 	if err := ensureXfrmLink(name, ipsecIfIDs(c)[name], ic.GRE.VRF, mtu, execRunner); err != nil {
 		return fmt.Errorf("ipsec: %w", err)
@@ -391,12 +395,13 @@ func ipsecStartup(c *Config) {
 	}
 	// GRE devices that a crash left are protected by policies only: they go first, with
 	// guards for what is routed through them
+	keep := ipsecLiveStart(c) // of a live upgrade: these stay, with their policies
 	r0 := &Router{}
 	r0.ipsecGuard(all)
 	if err := cleanGRE(execRunner); err != nil {
 		slog.Warn("GRE cleanup", "err", err)
 	}
-	if n, err := cleanXFRM(); err != nil {
+	if n, err := cleanXFRMBut(keep); err != nil {
 		slog.Warn("ipsec cleanup", "err", err)
 	} else if n > 0 {
 		slog.Info("ipsec: removed the SAs and policies of an earlier run", "entries", n)
@@ -461,6 +466,7 @@ type ipsecRunner struct {
 	tables   map[uint32]string // routing table -> VRF
 	guardRIB func(vrf string) *MainRIB
 	guards   ipsecGuardList
+	live     *liveIPsec // the SAs of the previous process, for the first configure (ipsec_live.go)
 	// replaced in tests
 	listen func(at netip.AddrPort, dev string, encap bool) (net.PacketConn, error)
 	run    l2Runner
@@ -510,10 +516,14 @@ func (x *ipsecRunner) configure(c *Config) error {
 	}
 	vrfs := x.vrfs
 	x.mu.Unlock()
-	x.moveSockets(old, vrfs, func() {
+	change := func() {
 		x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
 		x.engine.ConfigureMaps(maps)
-	})
+	}
+	if x.live != nil {
+		change = x.resume(conns, ikeGlobals{}.of(c.IPsec), maps)
+	}
+	x.moveSockets(old, vrfs, change)
 	x.mapTick()
 	x.syncMTU()
 	x.pools.set(c, conns)
@@ -859,6 +869,12 @@ func (r *Router) ipsecUnit() *unit {
 		for _, w := range ipsecWarnings(c) {
 			slog.Warn(w, "proto", "ipsec")
 		}
+		defer func() {
+			if ipsecLiveOn() && r.st.ipsec.Load() == nil {
+				ipsecLiveFailed(c)
+			}
+			ipsecLiveSettle()
+		}()
 		k, closeKernel, err := newIPsecKernel()
 		if err != nil {
 			r.st.ipsecProblem.Store(err.Error())
@@ -871,6 +887,7 @@ func (r *Router) ipsecUnit() *unit {
 		x.engine.env.EAP = r.eapBackend(x.tickSoon)
 		x.shield = r.st.cmapShield.Load
 		warnAccess(c)
+		x.takeLive()
 		if err := x.configure(c); err != nil {
 			closeKernel()
 			return err

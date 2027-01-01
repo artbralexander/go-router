@@ -362,11 +362,9 @@ func (pkiCertStore) recheck(name string, id ikeID, certs [][]byte, at time.Time)
 
 // ---------------------------------------------------------------- the process that ends
 
-// handOver stops the engine and describes it. It returns with the engine's lock held, and
-// nobody gets it any more: what was written down here must stay true until the process is
-// replaced.
+// handOver describes the engine. The caller holds its lock, and nobody gets it any more:
+// what is written down here must stay true until the process is replaced.
 func (e *ikeEngine) handOver() *liveIKE {
-	e.mu.Lock()
 	now := e.env.Now()
 	k := liveClock{now}
 	h := &liveIKE{At: now, Secret: [2][]byte{bytes.Clone(e.secret[0][:]), bytes.Clone(e.secret[1][:])}, SecAt: k.out(e.secAt),
