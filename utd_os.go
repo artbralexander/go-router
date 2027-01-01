@@ -62,6 +62,8 @@ func (utdSystem) Memory() (total, available int) {
 // Prepare makes the directories. The engine writes into two of them only, and reads the
 // others, for which the directories above must let it pass.
 func (utdSystem) Prepare(files map[string]string) error {
+	// the engine has no right to load them; what is missing shows when it does not get ready
+	_ = exec.Command("modprobe", "-a", "-q", "nfnetlink_queue", "nfnetlink_log", "nft_queue", "nft_log").Run()
 	var errs []error
 	for _, d := range []string{utdRunDir, utdState} {
 		errs = append(errs, os.MkdirAll(d, 0o755), os.Chmod(d, 0o755))

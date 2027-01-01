@@ -2602,6 +2602,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An application is `ssl` | Its server name is not in the table: find it with `monitor ip nbar host A`, add `ip nbar custom NAME composite server-name ...` |
 | Policy routing sends the first connection to an application the ordinary way | Nothing was known when its first packet came. Hosts that use the router's DNS server are recognised by its answer ([nbar.md](nbar.md#policy-routing)) |
 | `nfnetlink_log: ...` in the log, component `nbar` retrying | The kernel lacks `nfnetlink_log` or `nf_conntrack_netlink`, or another program holds log group 187 |
+| Intrusion detection inspects nothing | `show utd engine standard status` says why: a line that is missing, no signatures, not enough memory, an engine that ends. The same reasons are in the log, from `intrusion detection: ...` |
+| `intrusion detection: the engine ended: ...` (WARN, with `effect` and `again_in`) | The engine crashed, hung or used more than `memory-limit`; the router starts it again. Repeatedly out of memory: choose fewer signatures or raise `memory-limit` ([intrusion-detection.md](intrusion-detection.md#memory)). `effect` says what the traffic does meanwhile |
+| `intrusion detection: new signatures are not used` (WARN, with `err`) | A new set was refused, or checking it needs more memory than is free. Those in use stay. Correct the set or the choice, then `utd signature update` |
+| `intrusion detection: the engine does not keep up` (WARN) | More traffic than the threads can read. Inspect fewer interfaces, choose fewer signatures, raise `cpu-threads` if CPUs are idle |
+| Connections to one site fail since `threat protection` | `show utd engine standard logging events`: a `drop` with that address. If it is harmless: `signature id SID alert` or `disable` |
+| All traffic of an interface stops after a start of the router | `fail close`: nothing passes until the signatures are loaded, or while there are none |
+| A signature with `$HOME_NET` or `$EXTERNAL_NET` never matches | `home-network`: public addresses inside are not in the default |
+| Downloads are slower with `utd enable` | Inspected interfaces are not offloaded, and each packet is read ([measurements](intrusion-detection.md#measurements)) |
 | RESTCONF answers 403 or 404 to everything | `show restconf`: it needs `restconf` and `ip http secure-server`. A user with a parser view, or whose level `privilege` changes, cannot use it. |
 | NETCONF clients cannot connect to port 830 | `show netconf-yang status`: it needs `netconf-yang`, `ip ssh server` and an SSH user, and a firewall rule for the port where SSH needs one. More in [netconf.md](netconf.md#when-it-does-not-work). |
 | `write memory` or a change is refused: locked by session `netconf-N` | A NETCONF client holds the lock. `show netconf-yang sessions`; `clear netconf-yang session N` ends it. |

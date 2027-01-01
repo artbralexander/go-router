@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs inside a privileged alpine container (see vm/build.sh).
-# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso,
+# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/suricata.sh, /in/iso,
 # /in/upgrade-keys (public keys the image accepts upgrades from; never a private one)
 # Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2, the upgrade package
 # bgprouter.upg (unsigned, see vm/sign.sh) and the installer bgprouter.iso, both with a
@@ -23,6 +23,8 @@ cp /etc/apk/repositories $R/etc/apk/repositories # the release of this container
 # the firmware blobs a virtual machine never loads.
 apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc kexec-tools \
   iproute2 iputils tcpdump nftables ppp-pppoe ppp-l2tp ppp-radius rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen openssh-client-default syslinux mtools ${EXTRA_PKGS:-} >/dev/null
+# the intrusion detection engine, which runs only when it is configured
+sh /in/suricata.sh $R
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
 install -m 0755 /in/routershell $R/usr/local/bin/routershell
