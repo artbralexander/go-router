@@ -29,7 +29,7 @@ v() { vtysh -N "$1" -c "$2"; }
 cli() { ns r bgprouter cli -c "$1"; }
 diags=0
 diag() {
-  diags=$((diags+1)); [ $diags -le 3 ] || return 0
+  local n; diags=$((diags+1)); [ $diags -le 3 ] || return 0
   { cli "show mpls ldp neighbor"; cli "show mpls ldp bindings"; cli "show reload live"; ns r ip -f mpls route; ns r ip route
     for n in pe1 p; do v $n "show mpls ldp neighbor"; done
     grep -E 'WARN|ERROR|live' /var/log/r.log | tail -25; } 2>&1 | cut -c1-200 | sed 's/^/    | /'
@@ -62,7 +62,7 @@ frr() { # NAME N  ("IF ADDRESS")...
       echo "interface $1"; echo " ip ospf area 0"; echo " ip ospf network point-to-point"; echo " ip ospf hello-interval 1"; echo " ip ospf dead-interval 10"
     done
     echo "interface lo"; echo " ip ospf area 0"
-    echo "router ospf"; echo " ospf router-id 192.0.2.$n"; echo " capability opaque"; echo " graceful-restart helper enable"
+    echo "router ospf"; echo " ospf router-id 192.0.2.$n"; echo " capability opaque"; echo " graceful-restart helper enable"; echo exit # "mpls ldp" is also an OSPF command
     echo "mpls ldp"; echo " router-id 192.0.2.$n"; echo " neighbor 192.0.2.2 password s3cret"
     echo " address-family ipv4"; echo "  discovery transport-address 192.0.2.$n"
     for x in $IFS_LDP; do echo "  interface $x"; done
@@ -110,6 +110,7 @@ for n in pe1 p pe2; do vtysh -N $n -f /etc/frr/$n/frr.conf >/var/log/vtysh-$n.lo
 
 cat >/etc/r.conf <<'C'
 hostname r
+ip http server 127.0.0.1:8099
 router-id 192.0.2.2
 ip routing
 vrf definition red
@@ -168,12 +169,14 @@ wait_for 10 "r swaps its label $L toward pe2" sh -c "ip netns exec r ip -f mpls 
 ns r tcpdump -p -c 4 -lni eth1 mpls >/tmp/cap 2>/dev/null & c=$!
 sleep 1; ns h1 ping -c4 -i 0.2 10.81.2.10 >/dev/null; sleep 1; kill $c 2>/dev/null
 check "the transit packets carry r's label" grep -q "label $L," /tmp/cap
+[ $fail = 0 ] || { echo "  FAIL  the network is not up: nothing was measured"; echo "LDP LIVE TEST DONE"; exit 1; }
 sleep 12 # databases and bindings settle
 
 seconds() { # NEIGHBOR-NS: the uptime of its session with r in seconds
   v $1 "show mpls ldp neighbor" | awk '$2 == "192.0.2.2" {split($NF, t, ":"); print t[1]*3600 + t[2]*60 + t[3]}'
 }
 state() { # what must be the same before and after
+  local n
   cli "show mpls ldp bindings" | grep -E 'lib entry|local binding|^ *[0-9.]+/' ; ns r ip -f mpls route show | sort; ns r ip route show vrf red | sort
   ns r ip route show | grep -v '^default' | sort
   for n in pe1 p; do v $n "show mpls ldp binding" | grep 192.0.2.2; done
@@ -215,13 +218,13 @@ grep -E 'labels confirmed|took_ms' /var/log/r.log | cut -c1-200 | sed 's/^/    /
 
 if [ "$RETURN" = 1 ]; then
   echo "== a version that is not healthy goes back =="
-  # somebody takes the BGP port in the moment in which no process has it
+  # somebody takes the web server's port in the moment in which no process has it
   goback() {
     cli "reload live"
-    ( end=$((SECONDS+20)); while [ $SECONDS -lt $end ]; do ns r nc -l -p 179 >/dev/null 2>&1 </dev/null; sleep 0.02; done ) &
+    ( while [ ! -e /tmp/nc.stop ]; do ns r nc -l -s 127.0.0.1 -p 8099 >/dev/null 2>&1 </dev/null; sleep 0.02; done ) &
     sleep 15; live "trial" && ok "the new version is on trial" || { bad "the new version is on trial"; cli "show reload live" | sed 's/^/    /'; }
     for _ in $(seq 1 130); do live returned && break; sleep 1; done
-    pkill -x nc
+    touch /tmp/nc.stop; pkill -x nc
   }
   measure "return" 170 goback
   check "the version before is back" live returned
