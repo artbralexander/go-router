@@ -188,7 +188,7 @@ the site**: an anchor that has lost `wg-enroll.json` makes a peer of every site 
 neighbor. So a missing session is a reason to ask although the tunnel is up. Such a request asks to keep the tunnel. When
 the answer says that the anchor still had it, something else stops the session (maximum-prefix, damping, a neighbor that is
 shut down), and the site asks again only after 10 seconds, then 20, and so on up to 5 minutes, without a new
-handshake. A session that lasted a minute starts this over; one that flaps does not. So an anchor that loses its state
+handshake. A session that lasted 15 seconds starts this over; one that flaps does not. So an anchor that loses its state
 while the session has been held down for long is asked after up to 6 minutes. After an answer the site
 dials at once.
 

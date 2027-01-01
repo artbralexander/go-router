@@ -424,7 +424,7 @@ const (
 	enrollStall       = 90 * time.Second  // nothing received: the other end may have forgotten us
 	enrollSession     = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
 	enrollSessionMax  = 5 * time.Minute   // between requests when it does know us, and there is still no session
-	enrollStable      = 60 * time.Second  // a session that lasted: its end is news
+	enrollStable      = 15 * time.Second  // a session that lasted: its end is news
 	enrollIdle        = 24 * time.Hour    // a site gone for longer gives way when the table is full
 	enrollReserve     = 10 * time.Minute  // clock written to disk ahead of its use
 	enrollOutstanding = 4
