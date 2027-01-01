@@ -1545,8 +1545,9 @@ Sections: `basic` (both roles, IPv4 and IPv6, show commands), `suites` (every en
 and group in both roles against strongSwan), `mtu`, `nat` (either end behind one), `rekey`
 (under traffic, no packet may be lost), `failures` (peer killed, wrong key), `change`
 (configuration changes with and without effect on the SAs), `cert`, `vrf` (two bgprouters,
-IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed, full stop,
-with a default route that would take the traffic out in clear). The router's outside link is
+IPv6 outside in a front-door VRF, BGP inside), `stop` (daemon stopped, killed, full stop,
+with a default route that would take the traffic out in clear) and `live` (`reload live` under pings
+every 10 ms, of which none may be lost, among rekeyings, and killed half way). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
 
 ```sh
@@ -1557,7 +1558,8 @@ runs `cmap.sh`: [crypto maps](ipsec.md#crypto-maps) against strongSwan and betwe
 Sections: `basic` (on demand, IPv4 and IPv6, rekeying), `nat`, `selectors` (a peer that
 narrows, deny lines, ports), `change` (configuration changes, policies flushed by hand, an
 interface made anew, clear traffic from the peer), `stop` (restarts and kills), `failover`,
-`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface) and `vrf`.
+`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface), `vrf` and `live`
+(`reload live` without a lost ping, with a static and a dynamic entry).
 Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
@@ -1582,20 +1584,22 @@ between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spok
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
 certificates, addresses, spoofing, lockout, rekeying), `mobike` (a client
-changes between two networks, with and without NAT, under traffic) and `radius` (FreeRADIUS: MSCHAPv2,
+changes between two networks, with and without NAT, under traffic), `live` (`reload live` of a hub, a spoke
+and a VPN server without a lost ping) and `radius` (FreeRADIUS: MSCHAPv2,
 EAP-TLS, Session-Timeout, users' own addresses and pools, accounting records with a dead server
 and at the router's stop, CoA and Disconnect). No router may have sent GRE or an inner packet in clear.
 
-Three Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
+Four Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
 `TestCMapKernel` (two gateways with crypto maps under constant traffic through start, policy
-changes, crash, restart, loss of the peer and of the link: no packet may leave in clear) and
-`TestMobikeKernel` (an SA that moves keeps its counters). `GRE_KERNEL=1` makes a missing
+changes, `reload live`, crash, restart, loss of the peer and of the link: no packet may leave in clear,
+and no ESP sequence number twice), `TestMobikeKernel` (an SA that moves keeps its counters) and
+`TestLiveIPsecPoliciesKernel` (a live upgrade finds the policies it keeps). `GRE_KERNEL=1` makes a missing
 requirement a failure:
 
 ```sh
 docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
   'apt-get -qq update; apt-get -qqy install nftables iproute2 iputils-ping
-   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel" .'
+   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel|TestLiveIPsecPoliciesKernel" .'
 ```
 
 ## MPLS forwarding backends
@@ -2375,6 +2379,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `reload live` says `the version cannot take over from a running one` or `has another form of the handover` | One of the two versions is from before live upgrades, or they hand over differently. Use `reload`. |
 | `show reload live` says `returned from a version that failed` | The new version crashed, hung (`it hangs while it starts`), could not start (`it did not start`), or a component that worked before did not work within two minutes; the old one runs again, and the reason follows. |
 | `reload live` warns that a BFD neighbor `does not confirm a longer detection time` | It did not answer a Poll Sequence, so it may see the router as down for a moment and drop what depends on BFD. Use longer timers there, or no BFD, during the upgrade ([live-upgrade.md](live-upgrade.md#bfd)). |
+| `live upgrade: ipsec does not go on` or `an ike sa ends` in the log | After `reload live` the IPsec tunnels, or that one, are negotiated again; the traffic is held meanwhile. Expected when settings changed or the other version cannot take IPsec over ([ipsec.md](ipsec.md#live-upgrade)). `ipsec is stuck`: the old process did not let go of its SAs within 5 seconds, because it waited for the kernel: look for errors before it |
 | `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
 | `reload live` cost traffic | The command's warnings name what starts again. Check also that OSPF and IS-IS have `nsf ietf` and that their neighbors help (`show ip ospf neighbor`). |
 | `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |

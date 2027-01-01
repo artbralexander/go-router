@@ -123,7 +123,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [Carrier-grade NAT](cgnat.md#what-linux-cannot-do) | not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | [IPv4 over IPv6](ipv4-over-ipv6.md) | `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |
 | [6rd](tunnels.md#6rd) | not possible with Linux: `suffix-len` |
-| [Live upgrade](live-upgrade.md) | handing over what [starts again](live-upgrade.md#new-router-software-reload-live): VPP, IPsec, L2TP, LDP, RSVP-TE, RIP, EIGRP, Babel, IGPs in VRFs, pseudowires, MACsec, vPC and others; a new kernel version without an outage on one router, which Linux cannot do |
+| [Live upgrade](live-upgrade.md) | handing over what [starts again](live-upgrade.md#new-router-software-reload-live): VPP, GETVPN, L2TP, LDP, RSVP-TE, RIP, EIGRP, Babel, IGPs in VRFs, pseudowires, MACsec, vPC and others; a new kernel version without an outage on one router, which Linux cannot do |
 | [PTP](ptp.md#what-is-left-out) | G.8275.2 and unicast negotiation, 802.1AS, transparent clocks, authentication |
 | [RESTCONF](restconf.md#what-is-not-there) | `openconfig-bgp`: with what the router can fill in, most of it would be deviations |
 | [NETCONF](netconf.md#what-it-supports) | XPath filters, NACM |

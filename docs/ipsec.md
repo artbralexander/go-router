@@ -949,6 +949,8 @@ lifetime. A full stop (`rc-service bgprouter stop`) removes everything, guards i
 the machine is no longer a router then, but if something else gives it a default route
 and forwarding stays on, traffic would follow that.
 
+**`reload live`** is not such a stop: see [below](#live-upgrade).
+
 **Shutting the tunnel.** While a tunnel is configured and `shutdown`, guards refuse its own
 networks and the destinations of static routes through it (unlike on IOS, where they would
 follow the default route). Another route for the same prefix, over a second tunnel say, is
@@ -957,6 +959,41 @@ used as usual. Routes from BGP or OSPF are not covered: use one of the two remed
 Removing the tunnel or its routes is your decision to stop using it: no guards are made,
 and those left from a shutdown or a restart go at once, so mind where the traffic goes
 then.
+
+## Live upgrade
+
+With [`reload live`](live-upgrade.md) the next version of the router software goes on with the
+SAs of the previous one. There is nothing to configure, and the peers notice nothing: no SA is
+negotiated, the kernel's SAs and policies are not touched, and packets keep flowing through them
+while the software is replaced. This covers tunnel interfaces, GRE and DMVPN with what NHRP has
+learned, crypto maps, and VPN clients with their addresses and their accounting.
+
+```
+router# reload live
+router# show logging | include live upgrade
+... live upgrade: nhrp goes on proto=nhrp if=Tunnel0 mappings=3 shortcuts=0
+... live upgrade: ipsec goes on ike_sas=4 ended=0
+```
+
+`ended` counts the IKE SAs that the new version did not take; the lines before it say why.
+
+What begins again:
+
+- a negotiation that has only just begun, and a VPN client that is typing its password or whose
+  certificate is being checked: it must try again;
+- a tunnel whose settings the new version reads differently, and every tunnel when the other
+  version cannot take IPsec over (0.11 and older): `reload live` warns about that before it begins;
+- all of it, when the new version hangs at its start and the previous one comes back without its help,
+  or when the process is killed in between;
+- [GETVPN](getvpn.md) and [L2TP over IPsec](l2tp.md#with-ipsec).
+
+Beginning again is what every restart does: the traffic waits behind the policies, shields and
+guards described above, and none of it leaves in clear. A RADIUS server may get an accounting
+record twice, if its answer was on the way; session ID and time are the same.
+
+The keys go from one process to the other in a file that only root can read, in the directory of
+the API socket, a file system in memory on the VM image. The new process deletes it as soon as it
+has read it, and so does any later start that finds one.
 
 ## Checking and troubleshooting
 
@@ -1112,6 +1149,27 @@ itself. Other vendors are untested.
   The second starts again if a still newer SA comes, from the next IKE SA for example.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
+- **Live upgrade** ([ike_live.go](../ike_live.go), [ipsec_live.go](../ipsec_live.go)). The old
+  process takes the locks of NHRP, the engine and the accounting for good, in the order in which
+  they call each other, and only then writes down what they hold: nothing it has written can
+  become untrue, and no message leaves afterwards. That matters most for two numbers, the next
+  message ID and the nonce counter of AES-GCM, which must not be used twice with a key. A request
+  without an answer goes along as the bytes that were sent, and is repeated as such; so does the
+  last answer, for a peer that did not get it. The ESP SAs stay in the kernel, which counts their
+  sequence numbers itself.
+  The new process must not remove what goes on when it cleans up after its predecessor, so it does
+  that with the handover in hand (`cleanXFRMBut`): named SAs and policies stay. A device of a
+  protected GRE tunnel stays only if its shield is known and stays too; else it goes first, as
+  after a crash. The sockets are inherited, with what the peers have sent meanwhile, and the
+  engine is locked until it has the SAs, so that no packet meets an engine that does not know them.
+  Each SA is compared with the kernel at the end: one whose ESP SA has expired is renewed. The
+  settings of a connection go along as a hash, and a connection with another hash begins again.
+  Times are handed over relative to the moment, so a step of the clock ages nothing.
+  A version says by name what it takes over (`liveTakes`, `ipsec-1`). Another form of the handover
+  needs another name, and a version without the name gets nothing of IPsec. `ike_live_test.go`
+  replaces routers at random moments of exchanges over a network that loses and repeats packets,
+  and looks for a nonce or message ID that is used twice; a new field of the engine fails
+  `TestIKELiveEveryField` until somebody has decided what becomes of it.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.
 - Messages are parsed only after the cheap checks (known peer address, except with MOBIKE, SPI, message ID in
   the window), and nothing unauthenticated changes a running SA. Authentication data is
