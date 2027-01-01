@@ -36,8 +36,10 @@ type meshWorld struct {
 	quiet bool
 	// real: workers, enrollment and handshakes at the pace of the real ones (wgmesh_restart_test.go),
 	// for measuring; otherwise everything is done a hundred times a second
-	real  bool
-	shook map[string]time.Time // real: when a device last called a peer, or lost it
+	real bool
+	// refuse is the error of every new session, for wgmesh_doctor_test.go
+	refuse error
+	shook  map[string]time.Time // real: when a device last called a peer, or lost it
 	// the Internet between NATs (wgmesh_nat_mesh_test.go); nil: nobody has one
 	net     *natSim
 	natKind simNATKind
@@ -67,6 +69,8 @@ type meshNode struct {
 	flows   map[string]*natFlow
 	relay   *mnRelay
 	relayOf *mnRelayConf
+
+	failOS func(op string) error // what the kernel refuses
 
 	crashed          bool // the kernel has still what the last process made
 	passed, enrolled time.Time
@@ -216,7 +220,7 @@ func (x *meshNode) boot() *meshNode {
 	}
 	b.log = discardLogger()
 	ctx, stop := context.WithCancel(context.Background())
-	fake := &wgFakeOS{t: t, now: time.Now, devs: map[string]*wgFakeDev{}, routes: map[string]bool{}, files: map[string][]byte{}, asked: map[string]int{}, ribs: map[string]*MainRIB{}}
+	fake := &wgFakeOS{t: t, now: time.Now, devs: map[string]*wgFakeDev{}, routes: map[string]bool{}, files: map[string][]byte{}, asked: map[string]int{}, ribs: map[string]*MainRIB{}, fail: x.failOS}
 	vs := newVRFs(b, b.pol, nil, x.id)
 	vs.log = discardLogger()
 	for i := range c.VRFs {
@@ -412,6 +416,10 @@ func (c *meshConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: c.remote.AsSl
 func (x *meshNode) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	w := x.w
 	w.mu.Lock()
+	if w.refuse != nil {
+		defer w.mu.Unlock()
+		return nil, w.refuse
+	}
 	y := w.nodes[to.Addr()]
 	route := func(a, b *meshNode) bool {
 		for r := range a.k.routes {
