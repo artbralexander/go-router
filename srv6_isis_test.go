@@ -250,36 +250,39 @@ func TestSRv6ISISMultiTopology(t *testing.T) {
 					t.Errorf("locator %+v", l)
 				}
 			}
-			// which TLV each SID is in
-			r[0].s.mu.Lock()
-			defer r[0].s.mu.Unlock()
-			sids := map[uint8]int{}
-			for id, l := range r[0].s.lv[2].lsdb {
-				if sysOfLSP(id) != r[2].s.sys {
-					continue
-				}
-				text := strings.Join(r[0].s.describeLSP(l), "\n")
-				if mode == "on" && !strings.Contains(text, "SRv6 Locator: fc00:0:3::/48 (Metric: 0, Algorithm: 0) in ipv6-unicast") {
-					t.Error(text)
-				}
-				if want := 2 * len(mts); strings.Count(text, "SRv6 adjacency SID") != want {
-					t.Errorf("want %d End.X lines:\n%s", want, text)
-				}
-				for _, x := range parseTLVs(l.raw[27:]) {
-					if x.t == tlvExtISReach || x.t == tlvMTISReach {
-						i := &isisSRv6Info{}
-						i.add([]tlv{x}, r[0].s.name)
-						sids[x.t] += len(i.Adj)
-					}
-				}
-			}
+			// which TLV each SID is in: the second topology's may come with a later LSP
 			want := map[uint8]int{}
 			for _, mt := range mts {
 				want[map[uint16]uint8{0: tlvExtISReach, mtIPv6: tlvMTISReach}[mt]] = 2
 			}
-			if sids[tlvExtISReach] != want[tlvExtISReach] || sids[tlvMTISReach] != want[tlvMTISReach] {
-				t.Errorf("End.X SIDs per TLV: %v, want %v", sids, want)
-			}
+			var why string
+			defer func() {
+				if t.Failed() {
+					t.Log(why)
+				}
+			}()
+			eventually(t, 20*time.Second, "r3's LSP with its End.X SIDs in every topology", func() bool {
+				r[0].s.mu.Lock()
+				defer r[0].s.mu.Unlock()
+				sids, lines, text := map[uint8]int{}, 0, ""
+				for id, l := range r[0].s.lv[2].lsdb {
+					if sysOfLSP(id) != r[2].s.sys {
+						continue
+					}
+					x := strings.Join(r[0].s.describeLSP(l), "\n")
+					text, lines = text+x+"\n", lines+strings.Count(x, "SRv6 adjacency SID")
+					for _, x := range parseTLVs(l.raw[27:]) {
+						if x.t == tlvExtISReach || x.t == tlvMTISReach {
+							i := &isisSRv6Info{}
+							i.add([]tlv{x}, r[0].s.name)
+							sids[x.t] += len(i.Adj)
+						}
+					}
+				}
+				why = fmt.Sprintf("End.X SIDs per TLV: %v, want %v; %d lines\n%s", sids, want, lines, text)
+				return lines == 2*len(mts) && sids[tlvExtISReach] == want[tlvExtISReach] && sids[tlvMTISReach] == want[tlvMTISReach] &&
+					(mode != "on" || strings.Contains(text, "SRv6 Locator: fc00:0:3::/48 (Metric: 0, Algorithm: 0) in ipv6-unicast"))
+			})
 		})
 	}
 }
