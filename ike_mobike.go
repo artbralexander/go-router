@@ -131,23 +131,31 @@ func (sa *ikeSA) testPath() {
 	}
 }
 
-func (sa *ikeSA) runPath(ask askFunc) {
+// ikePathTest is a secret on its way to a new address and back.
+type ikePathTest struct {
+	to     ikePath
+	secret []byte
+}
+
+func (sa *ikeSA) runPath(t *ikeTask, ask func(uint8, []ikePayload)) {
 	if sa.trying == nil {
 		return
 	}
-	to, secret := *sa.trying, sa.e.random(16)
-	ask(ikeInfo, []ikePayload{ikeNotify{Type: ikeNCookie2, Data: secret}.payload()}, func(_ []ikePayload, ns ikeNotifies) {
-		n, ok := ns.get(ikeNCookie2)
-		switch {
-		case !ok || subtle.ConstantTimeCompare(n.Data, secret) != 1:
-			sa.close("the client did not prove its new address")
-		case sa.trying == nil:
-		case *sa.trying != to:
-			sa.testPath() // it moved again: this secret may have been seen at either address
-		default:
-			sa.relocate(to)
-		}
-	})
+	t.test = &ikePathTest{*sa.trying, sa.e.random(16)}
+	ask(ikeInfo, []ikePayload{ikeNotify{Type: ikeNCookie2, Data: t.test.secret}.payload()})
+}
+
+func (sa *ikeSA) pathAnswer(x *ikePathTest, ns ikeNotifies) {
+	n, ok := ns.get(ikeNCookie2)
+	switch {
+	case !ok || subtle.ConstantTimeCompare(n.Data, x.secret) != 1:
+		sa.close("the client did not prove its new address")
+	case sa.trying == nil:
+	case *sa.trying != x.to:
+		sa.testPath() // it moved again: this secret may have been seen at either address
+	default:
+		sa.relocate(x.to)
+	}
 }
 
 // relocate takes ESP to a path that has been tested. The policies change between the

@@ -73,6 +73,11 @@ func (m *cmapState) conn(entry int) *ikeConn {
 func (e *ikeEngine) ConfigureMaps(list []cmapConf) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.configureMaps(list)
+	e.syncMaps(e.env.Now(), true)
+}
+
+func (e *ikeEngine) configureMaps(list []cmapConf) {
 	old := e.maps
 	e.maps = nil
 	for _, conf := range list {
@@ -94,7 +99,6 @@ func (e *ikeEngine) ConfigureMaps(list []cmapConf) {
 			c.cmap = e.maps[i]
 		}
 	}
-	e.syncMaps(e.env.Now(), true)
 }
 
 func (e *ikeEngine) newMap(conf cmapConf, was *cmapState) *cmapState {

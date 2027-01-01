@@ -503,6 +503,20 @@ type ikeTask struct {
 	report bool
 	flow   *cmapFlow // taskNewChild of a crypto map
 	gkm    string    // taskGroup, taskLeaveGroup: the group
+
+	// what its request asked for: the answer needs it, perhaps in another process
+	// (ike_live.go), so it is here and not in a closure
+	offer *childOffer  // taskNewChild, taskRekeyChild
+	rekey *ikeRekeying // taskRekeyIKE
+	test  *ikePathTest // taskPath
+}
+
+// ikeRekeying is the IKE SA that a rekeying of ours asks for.
+type ikeRekeying struct {
+	spi   ikeSPI
+	ni    []byte
+	dh    *ikeDH
+	offer []ikeProposal
 }
 
 func (sa *ikeSA) busyWith(kind int, ch *childSA) bool {
@@ -561,21 +575,49 @@ func (sa *ikeSA) pump(now time.Time) {
 	}
 }
 
+// then is what is done with the answer to a task's request.
+func (sa *ikeSA) then(done func([]ikePayload, ikeNotifies)) func([]ikePayload) {
+	return func(ps []ikePayload) {
+		sa.doing = nil
+		ns, err := parseIKENotifies(ps)
+		if err != nil {
+			sa.kill("malformed answer")
+			return
+		}
+		done(ps, ns)
+	}
+}
+
+// answer is then for a task whose state is all in it.
+func (sa *ikeSA) answer(t *ikeTask) func([]ikePayload) {
+	return sa.then(func(ps []ikePayload, ns ikeNotifies) { sa.answered(t, ps, ns) })
+}
+
+func (sa *ikeSA) answered(t *ikeTask, ps []ikePayload, ns ikeNotifies) {
+	switch t.kind {
+	case taskDeleteIKE:
+		sa.kill("deleted")
+	case taskDeleteChild:
+		if t.child != nil && slices.Contains(sa.children, t.child) {
+			sa.removeChild(t.child, true)
+		}
+	case taskNewChild, taskRekeyChild:
+		sa.childAnswer(t, t.offer, ps, ns)
+	case taskRekeyIKE:
+		sa.rekeyed(t, ps, ns)
+	case taskPath:
+		sa.pathAnswer(t.test, ns)
+	}
+}
+
 func (sa *ikeSA) run(t *ikeTask) {
-	ask := func(exchange uint8, ps []ikePayload, done func([]ikePayload, ikeNotifies)) {
-		sa.request(exchange, ps, func(ps []ikePayload) {
-			sa.doing = nil
-			ns, err := parseIKENotifies(ps)
-			if err != nil {
-				sa.kill("malformed answer")
-				return
-			}
-			done(ps, ns)
-		})
+	ask := func(exchange uint8, ps []ikePayload) { sa.request(exchange, ps, sa.answer(t)) }
+	group := func(exchange uint8, ps []ikePayload, done func([]ikePayload, ikeNotifies)) {
+		sa.request(exchange, ps, sa.then(done))
 	}
 	switch t.kind {
 	case taskAlive:
-		ask(ikeInfo, nil, func([]ikePayload, ikeNotifies) {})
+		ask(ikeInfo, nil)
 		if sa.pending != nil { // the interval between tries is part of the configuration
 			sa.pending.max = ikeDPDTries
 			sa.pending.every = sa.conn.conf.Life.DPDTry
@@ -584,7 +626,7 @@ func (sa *ikeSA) run(t *ikeTask) {
 			}
 		}
 	case taskDeleteIKE:
-		ask(ikeInfo, []ikePayload{ikeDelete{Proto: ikeProtoIKE}.payload()}, func([]ikePayload, ikeNotifies) { sa.kill("deleted") })
+		ask(ikeInfo, []ikePayload{ikeDelete{Proto: ikeProtoIKE}.payload()})
 		if sa.pending != nil {
 			sa.pending.max = ikeDeleteTries
 		}
@@ -593,24 +635,21 @@ func (sa *ikeSA) run(t *ikeTask) {
 		if t.child != nil {
 			spi = t.child.spiIn
 		}
-		ask(ikeInfo, []ikePayload{ikeDelete{Proto: ikeProtoESP, SPIs: []uint32{spi}}.payload()}, func([]ikePayload, ikeNotifies) {
-			if t.child != nil && slices.Contains(sa.children, t.child) {
-				sa.removeChild(t.child, true)
-			}
-		})
+		ask(ikeInfo, []ikePayload{ikeDelete{Proto: ikeProtoESP, SPIs: []uint32{spi}}.payload()})
 	case taskNewChild, taskRekeyChild:
 		sa.runChild(t, ask)
 	case taskRekeyIKE:
 		sa.runRekey(t, ask)
 	case taskGroup:
-		sa.runGKM(t, ask)
+		sa.runGKM(t, group)
 	case taskLeaveGroup:
-		sa.runLeave(t, ask)
+		sa.runLeave(t, group)
 	case taskPath:
-		sa.runPath(ask)
+		sa.runPath(t, ask)
 	}
 }
 
+// askFunc is for the tasks of a group, which are not handed over.
 type askFunc func(exchange uint8, ps []ikePayload, done func([]ikePayload, ikeNotifies))
 
 // ---------------------------------------------------------------- child SAs, asking
@@ -839,7 +878,7 @@ func (sa *ikeSA) childFailed(err error) {
 	sa.childFails++
 }
 
-func (sa *ikeSA) runChild(t *ikeTask, ask askFunc) {
+func (sa *ikeSA) runChild(t *ikeTask, ask func(uint8, []ikePayload)) {
 	old := t.child
 	if old != nil && (old.closing || old.replaced || !slices.Contains(sa.children, old)) {
 		return
@@ -872,7 +911,8 @@ func (sa *ikeSA) runChild(t *ikeTask, ask askFunc) {
 	if old != nil {
 		front = append(front, ikeNotify{Proto: ikeProtoESP, SPI: spiBytes(old.spiIn), Type: ikeNRekeySA}.payload())
 	}
-	ask(ikeCreateChild, x.payloads(front), func(ps []ikePayload, ns ikeNotifies) { sa.childAnswer(t, x, ps, ns) })
+	t.offer = x
+	ask(ikeCreateChild, x.payloads(front))
 }
 
 func (sa *ikeSA) childAnswer(t *ikeTask, x *childOffer, ps []ikePayload, ns ikeNotifies) {
@@ -1142,7 +1182,7 @@ func (sa *ikeSA) answerChild(ps []ikePayload, ns ikeNotifies, first bool, old *c
 func (sa *ikeSA) heir(initiator bool, spiI, spiR ikeSPI, suite ikeSuite, ni, nr, shared []byte) *ikeSA {
 	n := &ikeSA{e: sa.e, conn: sa.conn, initiator: initiator, spiI: spiI, spiR: spiR, suite: suite, ni: ni, nr: nr,
 		local: sa.local, remote: sa.remote, natLocal: sa.natLocal, natRemote: sa.natRemote, frag: sa.frag, mobike: sa.mobike,
-		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, recheck: sa.recheck, recheckAt: sa.recheckAt, authed: sa.authed}
+		sigHashes: sa.sigHashes, peerID: sa.peerID, peerAuth: sa.peerAuth, certs: sa.certs, recheck: sa.recheck, recheckAt: sa.recheckAt, authed: sa.authed}
 	seed := ikePRF(sa.suite.PRF, sa.keys.D, shared, ni, nr)
 	clear(shared)
 	if !n.derive(seed) {
@@ -1212,7 +1252,7 @@ func (sa *ikeSA) newIKESPI() ikeSPI {
 	}
 }
 
-func (sa *ikeSA) runRekey(t *ikeTask, ask askFunc) {
+func (sa *ikeSA) runRekey(t *ikeTask, ask func(uint8, []ikePayload)) {
 	if sa.state != saUp {
 		return
 	}
@@ -1229,41 +1269,46 @@ func (sa *ikeSA) runRekey(t *ikeTask, ask askFunc) {
 	offer := ikeOffer(sa.conn.conf.IKE, ikeProtoIKE, spi[:], nil)
 	ps := []ikePayload{{Type: ikePSA, Body: encodeIKESA(offer)}, {Type: ikePNonce, Body: ni},
 		{Type: ikePKE, Body: encodeIKEKE(group, dh.Public)}}
-	ask(ikeCreateChild, ps, func(ps []ikePayload, ns ikeNotifies) {
-		defer dh.wipe()
-		n, err := sa.rekeyAnswer(t, spi, ni, dh, offer, ps, ns)
-		theirs := sa.successor
-		sa.successor = nil
-		if theirs != nil && theirs.state != saUp {
-			theirs = nil
+	t.rekey = &ikeRekeying{spi, ni, dh, offer}
+	ask(ikeCreateChild, ps)
+}
+
+// rekeyed handles the answer to a rekeying of ours.
+func (sa *ikeSA) rekeyed(t *ikeTask, ps []ikePayload, ns ikeNotifies) {
+	x := t.rekey
+	defer x.dh.wipe()
+	n, err := sa.rekeyAnswer(t, x.spi, x.ni, x.dh, x.offer, ps, ns)
+	theirs := sa.successor
+	sa.successor = nil
+	if theirs != nil && theirs.state != saUp {
+		theirs = nil
+	}
+	switch {
+	case sa.state != saUp:
+		// "clear" in the meantime: the new SA goes too
+		if n != nil {
+			n.close("cleared")
 		}
-		switch {
-		case sa.state != saUp:
-			// "clear" in the meantime: the new SA goes too
-			if n != nil {
-				n.close("cleared")
-			}
-			if theirs != nil {
-				theirs.close("cleared")
-			}
-		case n != nil && (theirs == nil || string(n.minNonce) > string(theirs.minNonce)):
-			sa.moveTo(n)
-			sa.close("rekeyed")
-			if theirs != nil {
-				// the peer deletes it, unless our answer got lost with the old SA
-				theirs.unusedAt = sa.e.env.Now().Add(ikeContactRecent)
-			}
-		case theirs != nil:
-			sa.moveTo(theirs) // and the peer deletes this one
-			if n != nil {
-				n.close("both ends rekeyed at once")
-			}
-		case err != nil:
-			sa.e.log(sa.conn).Warn("ike sa not rekeyed", "err", err)
-			sa.conn.lastErr, sa.conn.errAt = err.Error(), sa.e.env.Now()
-			sa.rekeyAt = sa.e.env.Now().Add(sa.e.jitter(ikeRekeyRetry))
+		if theirs != nil {
+			theirs.close("cleared")
 		}
-	})
+	case n != nil && (theirs == nil || string(n.minNonce) > string(theirs.minNonce)):
+		sa.moveTo(n)
+		sa.close("rekeyed")
+		if theirs != nil {
+			// the peer deletes it, unless our answer got lost with the old SA
+			theirs.unusedAt = sa.e.env.Now().Add(ikeContactRecent)
+		}
+	case theirs != nil:
+		sa.moveTo(theirs) // and the peer deletes this one
+		if n != nil {
+			n.close("both ends rekeyed at once")
+		}
+	case err != nil:
+		sa.e.log(sa.conn).Warn("ike sa not rekeyed", "err", err)
+		sa.conn.lastErr, sa.conn.errAt = err.Error(), sa.e.env.Now()
+		sa.rekeyAt = sa.e.env.Now().Add(sa.e.jitter(ikeRekeyRetry))
+	}
 }
 
 // rekeyAnswer returns the new SA, or nil and an error, or nil and nil when it will be
