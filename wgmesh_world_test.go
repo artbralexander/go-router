@@ -34,6 +34,10 @@ type meshWorld struct {
 	block func(x, y *meshNode, dev string) bool
 	// quiet: nobody sends anything in a tunnel but keepalives that the worker asks for
 	quiet bool
+	// real: workers, enrollment and handshakes at the pace of the real ones (wgmesh_restart_test.go),
+	// for measuring; otherwise everything is done a hundred times a second
+	real  bool
+	shook map[string]time.Time // real: when a device last called a peer, or lost it
 	// the Internet between NATs (wgmesh_nat_mesh_test.go); nil: nobody has one
 	net     *natSim
 	natKind simNATKind
@@ -63,6 +67,9 @@ type meshNode struct {
 	flows   map[string]*natFlow
 	relay   *mnRelay
 	relayOf *mnRelayConf
+
+	crashed          bool // the kernel has still what the last process made
+	passed, enrolled time.Time
 }
 
 // meshOS is wgFakeOS with loopbacks and the wire.
@@ -233,6 +240,10 @@ func (x *meshNode) boot() *meshNode {
 	wk := newWGWorker(m, time.Now())
 	k := &meshOS{wgFakeOS: fake, x: x, shakes: map[string]map[[32]byte]int{}}
 	wk.os = &meshDisk{k}
+	if x.crashed {
+		fake.devs, fake.routes, fake.next, fake.table, k.lo = x.k.devs, x.k.routes, x.k.next, x.k.table, x.k.lo
+		x.crashed = false
+	}
 	b.attachMesh(m)
 	go b.Run(ctx)
 	go vs.Run(ctx)
@@ -312,8 +323,10 @@ func (w *meshWorld) step() {
 		f()
 	}
 	for _, x := range w.nodes {
-		if x.up {
+		if x.up && w.due(x, now) {
 			x.m.enroll.tick(now)
+		}
+		if x.up && w.turn(x, now) {
 			x.wk.pass(now)
 		}
 	}
@@ -367,7 +380,7 @@ func (w *meshWorld) wire(now time.Time) {
 						p.RxBytes++
 						continue
 					}
-					if w.block != nil && w.block(x, y, dev) || w.quiet && d.calls[p.PublicKey] == 0 {
+					if w.block != nil && w.block(x, y, dev) || w.quiet && d.calls[p.PublicKey] == 0 || w.real && !w.calls(x, dev, p, now) {
 						continue
 					}
 					// x calls y: it needs y's address, and no NAT may be in front of y unless y
