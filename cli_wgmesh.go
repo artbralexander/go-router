@@ -108,6 +108,9 @@ func (c *cliCtx) showWGSites() error {
 		if s.NextKey != "" {
 			extra += ", next key " + s.NextKey
 		}
+		if s.List != 0 {
+			extra += fmt.Sprintf(", revocation list %d", s.List)
+		}
 		fmt.Fprintf(c.out, "    Certificate serial %d expires %s (in %s), advertisement %s old, from %s%s\n", s.Serial, s.Expires.UTC().Format(time.RFC3339), days(s.CertRemaining), s.AdvertAge, s.From, extra)
 	}
 	return nil

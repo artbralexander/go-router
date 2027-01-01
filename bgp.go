@@ -870,6 +870,7 @@ type session struct {
 	wgRefresh            bool
 	wgIn                 map[netip.Addr]*wgLearned
 	wgOut                map[netip.Addr][]byte
+	wgLists              map[[8]byte]*wgCRL // revocation lists that the neighbor has (wgmesh_crl.go)
 	peer                 *Peer
 	conn                 net.Conn
 	outbound             bool

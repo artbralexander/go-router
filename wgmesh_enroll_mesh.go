@@ -25,27 +25,32 @@ import (
 func (m *wgMesh) enrollConf(local *wgSiteAdvert, key secretKey) *enrollConf {
 	c := m.cfg.WGMesh
 	conf := &enrollConf{ID: m.id, ASN: m.b.cfg.ASN, Cert: local.Cert, Priv: key, Pub: local.PublicKey, Trust: m.trust,
-		DiscoveryOnly: c.DiscoveryOnly, Server: c.role() == wgRoleAnchor, MaxSites: c.maxSites()}
-	for _, a := range c.Anchors {
+		DiscoveryOnly: c.DiscoveryOnly, Issuer: m.issuer, Server: c.role() == wgRoleAnchor, MaxSites: c.maxSites(), Anchors: c.enrollAnchors(local.PublicKey)}
+	return conf
+}
+
+// enrollAnchors are the anchors to ask, without this router itself.
+func (m *WGMeshConfig) enrollAnchors(own [32]byte) (out []enrollAnchorConf) {
+	for _, a := range m.Anchors {
 		addr, err := netip.ParseAddr(a.Address)
 		raw, kerr := base64.StdEncoding.DecodeString(a.Key)
-		if err != nil || kerr != nil || len(raw) != 32 || [32]byte(raw) == local.PublicKey {
+		if err != nil || kerr != nil || len(raw) != 32 || [32]byte(raw) == own {
 			continue
 		}
 		pub, port := [32]byte(raw), a.Port
 		if port == 0 {
 			port = defaultWGListenPort
 		}
-		i := slices.IndexFunc(conf.Anchors, func(x enrollAnchorConf) bool { return x.Key == pub })
+		i := slices.IndexFunc(out, func(x enrollAnchorConf) bool { return x.Key == pub })
 		if i < 0 {
-			i = len(conf.Anchors)
-			conf.Anchors = append(conf.Anchors, enrollAnchorConf{Key: pub})
+			i = len(out)
+			out = append(out, enrollAnchorConf{Key: pub})
 		}
-		x := &conf.Anchors[i]
+		x := &out[i]
 		x.Asks = append(x.Asks, netip.AddrPortFrom(addr.Unmap(), uint16(a.enrollPort())))
 		x.Tunnel = append(x.Tunnel, netip.AddrPortFrom(addr.Unmap(), uint16(port)))
 	}
-	return conf
+	return out
 }
 
 // followSites hands enrollment the keys that sites and anchors have rotated to. Only what a
@@ -198,6 +203,10 @@ func (r *Router) meshStatus(now time.Time) wgLocalStatus {
 		return st
 	}
 	st.Enrollment = m.enroll.status(now)
+	st.Renewal, st.Issuer = m.renewal.Load(), m.issuerSt.Load()
+	m.b.mu.Lock()
+	st.Lists = m.trust.listStatus()
+	m.b.mu.Unlock()
 	if c.WGMesh != nil && c.WGMesh.role() == wgRoleAnchor {
 		st.Enrollment.Port = c.WGMesh.enrollPort()
 		if run := m.runner.Load(); run != nil {

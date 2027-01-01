@@ -20,6 +20,9 @@ type wgLocalStatus struct {
 	Reasons     []string
 	Overlays    []wgOverlayStatus
 	Enrollment  *wgEnrollStatus `json:",omitempty"` // of the running mesh (wgmesh_enroll_mesh.go)
+	Renewal     *wgRenewStatus  `json:",omitempty"` // of our certificate (wgmesh_renew.go)
+	Issuer      *wgIssuerStatus `json:",omitempty"`
+	Lists       []wgListStatus  `json:",omitempty"` // revocation lists in force (wgmesh_crl.go)
 	Warnings    []string        `json:",omitempty"`
 	incomplete  bool            // the configuration lacks something: no attempt can succeed
 }
@@ -183,7 +186,8 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil {
 		return nil, fmt.Errorf("cannot load signing key")
 	}
-	s.Cert, err = keys.certificate(m.Certificate)
+	trust := m.trustFor(keys)
+	s.Cert, err = keys.siteCertificate(m.Certificate, &trust, now)
 	if err != nil {
 		return nil, fmt.Errorf("cannot load site certificate")
 	}
@@ -199,11 +203,10 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 			return nil, fmt.Errorf("the next WireGuard key is unusable")
 		}
 		s.NextKey = &nk
-		if s.NextCert, err = keys.certificate(m.NextCertificate); err != nil {
+		if s.NextCert, err = keys.siteCertificate(m.NextCertificate, &trust, now); err != nil {
 			return nil, fmt.Errorf("cannot load the next certificate")
 		}
 	}
-	trust := m.trust()
 	s.sign(sign, m.tunnelType())
 	cert, err := trust.acceptSite(s, m.tunnelType(), now)
 	if err != nil {
@@ -243,6 +246,8 @@ func (c *cliCtx) showWGMesh() error {
 		}
 		fmt.Fprintf(c.out, "  VRF %s, port %d: %s\n", row.Name, row.Port, msg)
 	}
+	c.showWGCertificate(st.Renewal, st.Issuer)
+	c.showWGLists(st.Lists)
 	c.showWGEnrollment(st.Enrollment, st.Warnings)
 	return nil
 }

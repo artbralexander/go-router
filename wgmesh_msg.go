@@ -258,6 +258,16 @@ func (s *wgSiteAdvert) container(withSig, withObserved bool) []byte {
 	return b
 }
 
+// pathPart is what of an advertisement may move a tunnel: not its number and certificates.
+func (s *wgSiteAdvert) pathPart() []byte {
+	c := *s
+	c.Cert, c.NextCert, c.Extra, c.Endpoints = nil, nil, nil, slices.Clone(s.Endpoints)
+	for i := range c.Endpoints {
+		c.Endpoints[i].Seq = 0
+	}
+	return c.container(false, false)
+}
+
 func (s *wgSiteAdvert) signedBytes(tunnelType uint16) []byte {
 	b := []byte("bgprouter-wgmesh-v1\x00")
 	b = binary.BigEndian.AppendUint16(b, tunnelType)

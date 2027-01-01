@@ -49,6 +49,7 @@ type wgWorker struct {
 	routes   map[wgTunnelRoute]bool
 	choices  map[string]*wgChoice
 	previous []byte
+	paths    []byte // previous without what does not concern any path
 	state    wgDiskState
 	loaded   bool
 	rot      *wgRotation // the rotation in progress; persisted by sequence
@@ -86,6 +87,8 @@ type wgDiskState struct {
 	Rotation *wgRotation `json:",omitempty"`
 	Identity string      `json:",omitempty"` // name of the key in Local
 	Retired  *wgRetired  `json:",omitempty"`
+	// Lists has the number of the newest revocation list seen of each root
+	Lists map[string]uint64 `json:",omitempty"`
 }
 
 // wgRetired is the identity key before the last change. An anchor still takes enrollments
@@ -154,6 +157,8 @@ func (w *wgWorker) pass(now time.Time) {
 	m := w.wgMesh
 	m.takeConfig(w)
 	w.followConfig()
+	w.listPass()
+	w.certPass(now)
 	v := &wgView{control: map[netip.Addr]uint32{}, members: map[netip.Addr]wgMember{}, links: map[string]map[netip.Addr]int{}}
 	if err := w.tick(v, now); err != nil {
 		v = &wgView{problem: err.Error()}
@@ -365,7 +370,8 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	w.b.mu.Lock()
 	highest := maps.Clone(w.highest)
 	w.b.mu.Unlock()
-	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone(), Identity: w.identity, Retired: w.state.Retired}
+	s.Extra = w.trust.listExtra()
+	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone(), Identity: w.identity, Retired: w.state.Retired, Lists: w.trust.listNumbers(w.state.Lists)}
 	if next.Local.Key != s.PublicKey {
 		if w.state.Identity != "" {
 			next.Retired = &wgRetired{w.state.Identity, next.Local.Key, now.Add(enrollRetired).Unix()}
@@ -373,6 +379,10 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 		next.Local.Epoch++
 		if next.Local.Epoch == 0 {
 			return fmt.Errorf("mesh key epoch exhausted")
+		}
+		// A site that joined again with new keys begins above what the others remember of it.
+		if c, _, _, err := parseCert(s.Cert); err == nil && !c.joined().IsZero() {
+			next.Local.Epoch = max(next.Local.Epoch, uint32(c.joined().Unix()))
 		}
 		next.Local.Key = s.PublicKey
 	}
@@ -408,7 +418,8 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 		}
 		w.state = next
 	}
-	if changed {
+	if paths := s.pathPart(); !bytes.Equal(w.paths, paths) { // a renewed certificate moves no tunnel
+		w.paths = paths
 		clear(w.choices)
 	}
 	w.previous = s.container(false, false)
@@ -930,6 +941,7 @@ func (m *wgMesh) takeConfig(w *wgWorker) {
 		return
 	}
 	m.b.mu.Lock()
+	n.trust.keepLists(m.trust.Lists)
 	trust := !reflect.DeepEqual(m.trust, n.trust)
 	m.cfg, m.trust = n.cfg, n.trust
 	if trust {

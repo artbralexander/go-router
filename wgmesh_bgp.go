@@ -98,8 +98,14 @@ type wgMesh struct {
 	cacheOK bool                     // the persisted cache has been read
 	wake    chan struct{}
 	enroll  *wgEnroll
-	runner  atomic.Pointer[enrollRunner]
-	nat     *natSite // relay and hole punching (wgmesh_nat_mesh.go)
+	// newLists came from neighbors and are not in force yet; protected by b.mu (wgmesh_crl.go)
+	newLists map[[8]byte]*wgCRL
+	issuer   *wgIssuer    // of this anchor; worker only (wgmesh_renew.go)
+	book     *wgTokenBook // worker; its contents are protected by enroll.mu
+	renewal  atomic.Pointer[wgRenewStatus]
+	issuerSt atomic.Pointer[wgIssuerStatus]
+	runner   atomic.Pointer[enrollRunner]
+	nat      *natSite // relay and hole punching (wgmesh_nat_mesh.go)
 	// relayConf is what the worker lets an anchor's relay do, relayRun the relay's unit
 	relayConf atomic.Pointer[mnRelayConf]
 	relayRun  atomic.Pointer[relayRunner]
@@ -307,6 +313,10 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	}()
 	if !n.Prefix.IsSingleIP() {
 		why = "not a host route"
+		if n.Prefix.Bits() == 0 {
+			why = m.takeList(s, n, a)
+			valid = why == ""
+		}
 		return
 	}
 	id := n.Prefix.Addr()
@@ -430,6 +440,7 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 		if !s.peer.cfg.discovery() {
 			continue
 		}
+		m.sendLists(s)
 		sent := map[netip.Addr][]byte{}
 		// self: we are the next hop, our site ID. Discovery routes are never forwarded, and
 		// receivers ignore it. A route-server relay keeps the originator's.

@@ -142,7 +142,7 @@ func (m *wgMesh) loadCache(path string, now time.Time) {
 		a := &pathAttrs{Origin: originIGP, TunnelEncap: r.Attr}
 		a.prepend(r.ASN)
 		site, cert, v, why := m.verifyAdvert(id, a, now)
-		if why != "" || m.trust.Revoked[cert.Serial] {
+		if why != "" || !m.trust.holds(cert, now) {
 			slog.Info("wireguard mesh: cached site dropped", "site", id, "reason", why)
 			continue
 		}

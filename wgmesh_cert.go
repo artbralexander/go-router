@@ -12,6 +12,9 @@ package main
 // signature covers the bytes before it exactly as received, so fields added later are
 // covered without re-encoding. Unknown field types below 128 are skipped; from 128 they
 // are critical, and a certificate with an unknown critical field is rejected.
+//
+// A certificate that an issuer renewed contains the root's part whole and begins with another
+// field (wgmesh_issuer.go).
 
 import (
 	"crypto/ed25519"
@@ -35,6 +38,7 @@ const (
 	certNotAfter  = 8
 	certRootID    = 9
 	certASN       = 10 // optional: the site's ASN (one ASN per site, section 20)
+	certRenew     = 11 // optional: until when an issuer may prolong the certificate
 	certSignature = 127
 
 	certRoleSpoke  = 1
@@ -54,6 +58,9 @@ type wgCert struct {
 	NotAfter  time.Time
 	RootID    [8]byte // names the root key that signed it (rootKeyID)
 	ASN       uint32  // 0 = not bound to an ASN
+
+	RenewUntil time.Time // zero: no issuer may prolong it
+	chain      *wgChain  // of a certificate from an issuer: how it follows from the root
 }
 
 // rootKeyID is the first 8 bytes of the SHA-256 of a root public key.
@@ -72,13 +79,24 @@ func (c *wgCert) tbs() []byte {
 	for _, rt := range c.RTs {
 		b = appendInner(b, certRT, binary.BigEndian.AppendUint64(nil, rt))
 	}
-	b = appendInner(b, certNotBefore, binary.BigEndian.AppendUint64(nil, uint64(c.NotBefore.Unix())))
-	b = appendInner(b, certNotAfter, binary.BigEndian.AppendUint64(nil, uint64(c.NotAfter.Unix())))
+	b = appendCertTime(b, certNotBefore, c.NotBefore)
+	b = appendCertTime(b, certNotAfter, c.NotAfter)
 	b = appendInner(b, certRootID, c.RootID[:])
 	if c.ASN != 0 {
 		b = appendInner(b, certASN, binary.BigEndian.AppendUint32(nil, c.ASN))
 	}
+	if !c.RenewUntil.IsZero() {
+		b = appendCertTime(b, certRenew, c.RenewUntil)
+	}
 	return b
+}
+
+func certTime(x []byte) time.Time {
+	return time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
+}
+
+func appendCertTime(b []byte, typ uint8, t time.Time) []byte {
+	return appendInner(b, typ, binary.BigEndian.AppendUint64(nil, uint64(t.Unix())))
 }
 
 func certSignedBytes(tbs []byte) []byte {
@@ -96,37 +114,49 @@ func issueCert(c wgCert, root ed25519.PrivateKey) []byte {
 // signed part as received.
 func parseCert(b []byte) (_ *wgCert, _ []byte, _ []byte, err error) {
 	defer recoverInput("wg-mesh certificate", &err)
+	if len(b) > 0 && b[0] == certBase {
+		return parseIssuedCert(b)
+	}
+	c, seen, tbs, sig, err := parseCertFields(b)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, need := range []uint8{certSerial, certSiteID, certWGKey, certSignKey, certRole, certNotBefore, certNotAfter, certRootID} {
+		if !seen[need] {
+			return nil, nil, nil, fmt.Errorf("%w: field %d missing", errCert, need)
+		}
+	}
+	return c, tbs, sig, nil
+}
+
+// parseCertFields reads the fields of a certificate that the root signed, up to its signature.
+func parseCertFields(b []byte) (*wgCert, map[uint8]bool, []byte, []byte, error) {
 	c := &wgCert{}
 	seen := map[uint8]bool{}
 	all := b
 	for len(b) > 0 {
 		if len(b) < 3 {
-			return nil, nil, nil, errCert
+			return nil, nil, nil, nil, errCert
 		}
 		typ, l := b[0], int(binary.BigEndian.Uint16(b[1:]))
 		if len(b) < 3+l {
-			return nil, nil, nil, errCert
+			return nil, nil, nil, nil, errCert
 		}
 		x := b[3 : 3+l]
 		if typ == certSignature {
 			if l != ed25519.SignatureSize || len(b) != 3+l {
-				return nil, nil, nil, errCert // the signature is last
+				return nil, nil, nil, nil, errCert // the signature is last
 			}
 			tbs := all[:len(all)-len(b)]
-			for _, need := range []uint8{certSerial, certSiteID, certWGKey, certSignKey, certRole, certNotBefore, certNotAfter, certRootID} {
-				if !seen[need] {
-					return nil, nil, nil, fmt.Errorf("%w: field %d missing", errCert, need)
-				}
-			}
-			return c, tbs, slices.Clone(x), nil
+			return c, seen, tbs, slices.Clone(x), nil
 		}
 		if seen[typ] && typ != certRT {
-			return nil, nil, nil, errCert
+			return nil, nil, nil, nil, errCert
 		}
 		seen[typ] = true
-		fixed := map[uint8]int{certSerial: 8, certWGKey: 32, certSignKey: 32, certRole: 1, certRT: 8, certNotBefore: 8, certNotAfter: 8, certRootID: 8, certASN: 4}
+		fixed := map[uint8]int{certSerial: 8, certWGKey: 32, certSignKey: 32, certRole: 1, certRT: 8, certNotBefore: 8, certNotAfter: 8, certRootID: 8, certASN: 4, certRenew: 8}
 		if n, ok := fixed[typ]; ok && l != n {
-			return nil, nil, nil, errCert
+			return nil, nil, nil, nil, errCert
 		}
 		switch typ {
 		case certSerial:
@@ -134,7 +164,7 @@ func parseCert(b []byte) (_ *wgCert, _ []byte, _ []byte, err error) {
 		case certSiteID:
 			a, ok := netip.AddrFromSlice(x)
 			if !ok {
-				return nil, nil, nil, errCert
+				return nil, nil, nil, nil, errCert
 			}
 			c.SiteID = a
 		case certWGKey:
@@ -146,55 +176,94 @@ func parseCert(b []byte) (_ *wgCert, _ []byte, _ []byte, err error) {
 		case certRT:
 			c.RTs = append(c.RTs, binary.BigEndian.Uint64(x))
 		case certNotBefore:
-			c.NotBefore = time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
+			c.NotBefore = certTime(x)
 		case certNotAfter:
-			c.NotAfter = time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
+			c.NotAfter = certTime(x)
 		case certRootID:
 			c.RootID = [8]byte(x)
+		case certRenew:
+			c.RenewUntil = certTime(x)
 		case certASN:
 			c.ASN = binary.BigEndian.Uint32(x)
 		default:
 			if typ >= 128 {
-				return nil, nil, nil, fmt.Errorf("%w: unknown critical field %d", errCert, typ)
+				return nil, nil, nil, nil, fmt.Errorf("%w: unknown critical field %d", errCert, typ)
 			}
 		}
 		b = b[3+l:]
 	}
-	return nil, nil, nil, fmt.Errorf("%w: no signature", errCert)
+	return nil, nil, nil, nil, fmt.Errorf("%w: no signature", errCert)
 }
 
-// meshTrust is what a site trusts: root keys and revoked serials.
+// meshTrust is what a site trusts: root keys and revoked serials, typed here or on the lists
+// that the roots signed (wgmesh_crl.go).
 type meshTrust struct {
 	Roots   []ed25519.PublicKey
 	Revoked map[uint64]bool
+	Lists   map[[8]byte]*wgCRL // by root; never changed, only replaced
 }
 
-// verifyCert checks a certificate against the trusted roots at time now.
-func (t *meshTrust) verifyCert(b []byte, now time.Time) (*wgCert, error) {
+func (t *meshTrust) root(id [8]byte) ed25519.PublicKey {
+	for _, r := range t.Roots {
+		if rootKeyID(r) == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// revokedSerial: a list governs only what its own root signed.
+func (t *meshTrust) revokedSerial(root [8]byte, serial uint64) bool {
+	return t.Revoked[serial] || t.Lists[root].has(serial)
+}
+
+// authentic checks everything about a certificate that time and revocations do not change.
+func (t *meshTrust) authentic(b []byte) (*wgCert, error) {
 	c, tbs, sig, err := parseCert(b)
 	if err != nil {
 		return nil, err
 	}
-	var root ed25519.PublicKey
-	for _, r := range t.Roots {
-		if rootKeyID(r) == c.RootID {
-			root = r
-			break
-		}
-	}
+	root := t.root(c.RootID)
 	switch {
 	case root == nil:
 		return nil, fmt.Errorf("certificate %d: signed by an unknown root", c.Serial)
-	case !ed25519.Verify(root, certSignedBytes(tbs), sig):
-		return nil, fmt.Errorf("certificate %d: bad signature", c.Serial)
-	case now.Before(c.NotBefore):
-		return nil, fmt.Errorf("certificate %d: not valid before %s", c.Serial, c.NotBefore.Format(time.RFC3339))
-	case !now.Before(c.NotAfter):
-		return nil, fmt.Errorf("certificate %d: expired %s", c.Serial, c.NotAfter.Format(time.RFC3339))
-	case t.Revoked[c.Serial]:
-		return nil, fmt.Errorf("certificate %d: revoked", c.Serial)
 	case c.Role != certRoleSpoke && c.Role != certRoleAnchor:
 		return nil, fmt.Errorf("certificate %d: unknown role %d", c.Serial, c.Role)
+	case c.chain != nil:
+		if err := c.chain.check(c, root, tbs, sig); err != nil {
+			return nil, fmt.Errorf("certificate %d: %w", c.Serial, err)
+		}
+	case !ed25519.Verify(root, certSignedBytes(tbs), sig):
+		return nil, fmt.Errorf("certificate %d: bad signature", c.Serial)
+	}
+	return c, nil
+}
+
+// current says why an authentic certificate is not good at time now.
+func (t *meshTrust) current(c *wgCert, now time.Time) error {
+	switch {
+	case now.Before(c.NotBefore):
+		return fmt.Errorf("certificate %d: not valid before %s", c.Serial, c.NotBefore.Format(time.RFC3339))
+	case !now.Before(c.NotAfter):
+		return fmt.Errorf("certificate %d: expired %s", c.Serial, c.NotAfter.Format(time.RFC3339))
+	case t.revokedSerial(c.RootID, c.Serial):
+		return fmt.Errorf("certificate %d: revoked", c.Serial)
+	case c.chain != nil && t.revokedSerial(c.RootID, c.chain.Issuer.Serial):
+		return fmt.Errorf("certificate %d: its issuer (serial %d) is revoked", c.Serial, c.chain.Issuer.Serial)
+	case c.chain != nil && c.chain.Issued.After(now.Add(issuerClockSlack)):
+		return fmt.Errorf("certificate %d: issued in the future, %s", c.Serial, c.chain.Issued.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// verifyCert checks a certificate against the trusted roots at time now.
+func (t *meshTrust) verifyCert(b []byte, now time.Time) (*wgCert, error) {
+	c, err := t.authentic(b)
+	if err == nil {
+		err = t.current(c, now)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return c, nil
 }
@@ -202,8 +271,7 @@ func (t *meshTrust) verifyCert(b []byte, now time.Time) (*wgCert, error) {
 // holds tells whether a certificate that was verified once is still good: neither the time nor
 // the trusted roots nor the revoked serials have changed that.
 func (t *meshTrust) holds(c *wgCert, now time.Time) bool {
-	return now.Before(c.NotAfter) && !now.Before(c.NotBefore) && !t.Revoked[c.Serial] &&
-		slices.ContainsFunc(t.Roots, func(r ed25519.PublicKey) bool { return rootKeyID(r) == c.RootID })
+	return t.root(c.RootID) != nil && t.current(c, now) == nil
 }
 
 // acceptSite applies section 18.3 to a received advertisement: valid certificate,

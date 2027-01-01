@@ -65,6 +65,7 @@ type WGMeshConfig struct {
 	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
 	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
 	Relay           *WGRelayConf     `json:"relay,omitempty"`          // of an anchor (wgmesh_relay_conf.go); nil: off
+	Issuer          *WGIssuerConf    `json:"issuer,omitempty"`         // of an anchor (wgmesh_issuer.go); nil: off
 	NATRelayOnly    bool             `json:"nat_relay_only,omitempty"` // behind NAT: never punch
 	NATOff          bool             `json:"nat_off,omitempty"`        // behind NAT: neither relay nor punch
 	// Key rotation: the next WireGuard key and its certificate are announced, and after
@@ -74,6 +75,26 @@ type WGMeshConfig struct {
 	NextCertificate string `json:"next_certificate,omitempty"`
 	RotationDelay   int    `json:"rotation_delay,omitempty"`
 	QoSPreClassify  bool   `json:"qos_pre_classify,omitempty"` // qos_preclass.go
+}
+
+// WGIssuerConf is "issuer key NAME certificate NAME": this anchor prolongs the certificates of
+// sites and takes join tokens, as far as the root allows it.
+type WGIssuerConf struct {
+	Key         string `json:"key"`         // key store: ed25519 key
+	Certificate string `json:"certificate"` // key store: certificate of the issuer
+}
+
+// issuerProblem says why an issuer line means nothing. It never stops the mesh.
+func (m *WGMeshConfig) issuerProblem() string {
+	switch {
+	case m.Issuer == nil:
+		return ""
+	case m.SharedSecretKey != "":
+		return "\"issuer\" means nothing with \"shared-secret\": every site makes its own certificate"
+	case m.role() != wgRoleAnchor:
+		return "\"issuer\" means nothing here: only an anchor is asked for certificates (\"role anchor\")"
+	}
+	return ""
 }
 
 // WGDirectConf is "direct-peering": automatic eBGP sessions between sites that offer them.
@@ -318,6 +339,9 @@ func (c *Config) validateWGMesh() error {
 	}
 	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
 		return e("next-identity key is the current key")
+	}
+	if i := m.Issuer; i != nil && (!keyNameRE.MatchString(i.Key) || !keyNameRE.MatchString(i.Certificate)) {
+		return e("issuer: give the names of its key and its certificate in the key store")
 	}
 	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate, m.NextIdentityKey, m.NextCertificate, m.SharedSecretKey} {
 		if k != "" && !keyNameRE.MatchString(k) {
@@ -582,6 +606,9 @@ func (c *Config) wgMeshWarnings() (out []string) {
 	if p := c.wgRelayProblem(); p != "" {
 		out = append(out, p)
 	}
+	if c.WGMesh != nil && c.WGMesh.issuerProblem() != "" {
+		out = append(out, c.WGMesh.issuerProblem())
+	}
 	if c.BGP == nil {
 		return out
 	}
@@ -737,6 +764,14 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 		kw("endpoint", "Endpoints this site advertises",
 			kw("advertise", "Advertise an endpoint", endpoint("ipv4"), endpoint("ipv6")).many()),
 		relayNode(),
+		kw("issuer", "This anchor renews the certificates of sites and takes join tokens",
+			kw("key", "Ed25519 key of the issuer in the key store",
+				param("WORD", "Key name",
+					kw("certificate", "The issuer's certificate, signed by the root",
+						param("WORD", "Name in the key store").set(meshSet(func(m *WGMeshConfig, t []string) error {
+							m.Issuer = &WGIssuerConf{t[2], t[4]}
+							return nil
+						})))))),
 		kw("nat-traversal", "Paths to other sites behind NAT, over an anchor's relay and by hole punching (default on)",
 			kw("relay-only", "Use the relay and never punch: no other site is told this one's public address").set(meshSet(func(m *WGMeshConfig, t []string) error {
 				m.NATRelayOnly, m.NATOff = true, false
@@ -940,6 +975,9 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 		w(1, "%s", line)
 	}
 	m.Relay.render(w)
+	if m.Issuer != nil {
+		w(1, "issuer key %s certificate %s", m.Issuer.Key, m.Issuer.Certificate)
+	}
 	switch {
 	case m.NATOff:
 		w(1, "no nat-traversal")

@@ -83,7 +83,7 @@ func (m *wgMesh) rejectCounts() map[string]uint64 {
 func (m *wgMesh) warnExpiry(now time.Time) {
 	check := func(who string, c *wgCert) {
 		left := c.NotAfter.Sub(now)
-		if left > certWarnWindow {
+		if left > expiryWarning(c) {
 			delete(m.warned, who)
 			return
 		}
@@ -190,6 +190,18 @@ func (m *wgMesh) metrics(now time.Time) string {
 
 	m.natMetrics(&b, head, now)
 
+	m.b.mu.Lock()
+	lists := m.trust.listStatus()
+	m.b.mu.Unlock()
+	head("bgprouter_wg_revocation_list", "gauge", "Number of the revocation list in force, by root.")
+	for _, l := range lists {
+		fmt.Fprintf(&b, "bgprouter_wg_revocation_list{root=\"%s\"} %d\n", l.Root, l.Number)
+	}
+	if i := m.issuerSt.Load(); i != nil && i.Serial != 0 {
+		head("bgprouter_wg_issuer_expiry_seconds", "gauge", "Seconds until the certificate of this anchor's issuer expires.")
+		fmt.Fprintf(&b, "bgprouter_wg_issuer_expiry_seconds %.0f\n", i.Expires.Sub(now).Seconds())
+	}
+
 	configured, established := m.b.directCount()
 	head("bgprouter_wg_direct_sessions", "gauge", "Automatic direct eBGP sessions.")
 	fmt.Fprintf(&b, "bgprouter_wg_direct_sessions{state=\"configured\"} %d\nbgprouter_wg_direct_sessions{state=\"established\"} %d\n", configured, established)
@@ -238,6 +250,7 @@ type wgSiteStatus struct {
 	ASN, Epoch                             uint32
 	Serial                                 uint64
 	Stale, Direct                          bool
+	List                                   uint64 `json:",omitempty"` // number of the revocation list that it has in force
 	Expires                                time.Time
 	CertRemaining, AdvertAge               time.Duration
 }
@@ -272,6 +285,7 @@ func (m *wgMesh) sites(now time.Time) wgSites {
 		if !r.at.IsZero() {
 			row.AdvertAge = now.Sub(r.at).Round(time.Second)
 		}
+		row.List = r.site.listOf(r.cert.RootID)
 		if r.site.NextKey != nil {
 			row.NextKey = keyFingerprint(r.site.NextKey[:])
 		}

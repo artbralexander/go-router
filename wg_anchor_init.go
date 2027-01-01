@@ -25,6 +25,7 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 	root := fs.String("root-key", "", "")
 	shared := fs.Bool("shared-secret", false, "")
 	relay := fs.Bool("relay-vpn-routes", false, "")
+	issuer := fs.Bool("issuer", false, "")
 	if err := parse(); err != nil {
 		return err
 	}
@@ -36,6 +37,8 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 		return errors.New("give the public root key with -root-key, or -shared-secret with the secret on standard input")
 	case err != nil || !id.IsGlobalUnicast() || id.Zone() != "" || id.Is4In6():
 		return fmt.Errorf("-site-id %q is not a unicast address", *site)
+	case *issuer && *shared:
+		return errors.New("-issuer is for a mesh with a root key: with a shared secret every site makes its own certificate")
 	case *asn > 0xffffffff:
 		return errors.New("-asn is at most 4294967295")
 	}
@@ -61,6 +64,9 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 	w(" role anchor")
 	if !*relay {
 		w(" discovery-only")
+	}
+	if *issuer {
+		w(" issuer key ISSUER certificate ISSUER-CERT")
 	}
 	addrs := strings.Split(*address, ",")
 	for _, s := range addrs {
@@ -127,14 +133,27 @@ func anchorInit(fs *flag.FlagSet, parse func() error, in io.Reader, out io.Write
 			return err
 		}
 	}
+	issuerPub := ""
+	if *issuer {
+		if issuerPub, err = key("ISSUER", keyKindEd25519); err != nil {
+			return err
+		}
+	}
 	if err := atomicWriteFile(*path, []byte(renderIOS(c)), 0o600); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Configuration: %s\n\n", *path)
 	if !*shared {
+		renew := ""
+		if *issuer {
+			renew = " -renew-for 43800h"
+			fmt.Fprintf(out, "0. The issuer, which renews certificates and takes join tokens. On the machine that has the root key:\n\n"+
+				"   bgprouter mesh issuer issue -dir ./issuer -root ROOT -serial %d -key %s > issuer.b64\n\n   and here:\n\n"+
+				"   bgprouter mesh issuer import -dir %s ISSUER-CERT < issuer.b64\n\n", now.Unix()+1, issuerPub, ks.dir)
+		}
 		fmt.Fprintf(out, "1. On the machine that has the root key, make the anchor's certificate:\n\n"+
-			"   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial %d -site %s -role anchor -asn %d -wg %s -sign %s -valid 8760h > anchor.b64\n\n"+
-			"2. Import it here, then start the anchor:\n\n   bgprouter mesh cert import -dir %s SITE < anchor.b64\n\n", now.Unix(), id, *asn, wg, sign, ks.dir)
+			"   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial %d -site %s -role anchor -asn %d -wg %s -sign %s -valid 8760h%s > anchor.b64\n\n"+
+			"2. Import it here, then start the anchor:\n\n   bgprouter mesh cert import -dir %s SITE < anchor.b64\n\n", now.Unix(), id, *asn, wg, sign, renew, ks.dir)
 	}
 	fmt.Fprintf(out, "Open the UDP ports %d (WireGuard) and %d (enrollment), and, when this host has a packet filter,\nTCP port 179 on the interface wg-ctl. Each site needs:\n\n   wireguard mesh\n", defaultWGListenPort, defaultWGEnrollPort)
 	for _, a := range addrs {

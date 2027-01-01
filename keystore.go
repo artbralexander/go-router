@@ -16,7 +16,8 @@ package main
 //
 // wireguard and ed25519 hold the 32-byte private key (ed25519: the seed), preshared the
 // 32-byte symmetric key of a WireGuard peer; cert holds a
-// root-signed site certificate (public, kept here so it is managed like the keys).
+// root-signed site certificate (public, kept here so it is managed like the keys), issuer and
+// crl the certificate of an issuer and a revocation list of the mesh.
 
 import (
 	"crypto/ecdh"
@@ -41,6 +42,7 @@ const (
 	keyKindEd25519   = "ed25519"
 	keyKindCert      = "cert"
 	keyKindPreshared = "preshared" // symmetric key of a WireGuard peer
+	keyKindIssuer    = "issuer"    // certificate of an issuer of the mesh (wgmesh_issuer.go)
 )
 
 var keyNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -135,6 +137,10 @@ func (s *keyStore) importKey(name, kind, b64 string) (storedKey, error) {
 		}
 	case keyKindCert:
 		if _, _, _, err := parseCert(data); err != nil {
+			return storedKey{}, err
+		}
+	case keyKindIssuer:
+		if _, _, _, err := parseIssuerCert(data); err != nil {
 			return storedKey{}, err
 		}
 	default:
@@ -240,7 +246,7 @@ func parseKeyFile(name, text string) (string, []byte, error) {
 		if len(data) != 32 {
 			return "", nil, fmt.Errorf("key %s: wrong length", name)
 		}
-	case keyKindCert:
+	case keyKindCert, keyKindIssuer, keyKindCRL:
 	case keyKindRSA, keyKindEC: // PKI key pairs, PKCS#8 (pki.go)
 		if _, err := pkiPublicInfo(data); err != nil {
 			return "", nil, fmt.Errorf("key %s: malformed %s key", name, kind)
@@ -299,6 +305,18 @@ func (s *keyStore) certificate(name string) ([]byte, error) {
 	return data, nil
 }
 
+// issuerCertificate loads the certificate of an issuer of the mesh.
+func (s *keyStore) issuerCertificate(name string) ([]byte, error) {
+	kind, data, err := s.read(name)
+	if err != nil {
+		return nil, err
+	}
+	if kind != keyKindIssuer {
+		return nil, fmt.Errorf("key %s is a %s key, not an issuer's certificate", name, kind)
+	}
+	return data, nil
+}
+
 // info describes a key for the API: public part and fingerprint, never the secret.
 func (s *keyStore) info(name string) storedKey {
 	k := storedKey{Name: name}
@@ -322,6 +340,10 @@ func (s *keyStore) info(name string) storedKey {
 	case keyKindCert:
 		if c, _, _, err := parseCert(data); err == nil {
 			pub = c.WGKey[:]
+		}
+	case keyKindIssuer:
+		if c, _, _, err := parseIssuerCert(data); err == nil {
+			pub = c.Key[:]
 		}
 	case keyKindRSA, keyKindEC: // pki.go
 		if p, err := pkiPublicInfo(data); err == nil {
