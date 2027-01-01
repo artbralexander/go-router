@@ -322,6 +322,13 @@ func labAttacker(a netip.Addr) bool {
 	return a.Is4() && a.As4()[0] == 172 && a.As4()[2] == 231 && a.As4()[3] >= 66
 }
 
+var labNet4, labNet6 = netip.MustParsePrefix("172.29.231.0/24"), netip.MustParsePrefix("2001:db8:231::/64")
+
+// labUnderlay: an address of one of the lab's routers.
+func labUnderlay(a netip.Addr) bool {
+	return (labNet4.Contains(a) || labNet6.Contains(a)) && !labAttacker(a)
+}
+
 func (c *labCapture) frame(frame []byte) {
 	p := parseLabPacket(frame)
 	c.seen["frames"]++
@@ -352,8 +359,10 @@ func (c *labCapture) frame(frame []byte) {
 		c.seen["WireGuard handshakes"]++
 	case p.proto == 17:
 		c.seen["WireGuard packets"]++
-	case p.proto == 1 && (p.icmp == 0 || p.icmp == 8), p.proto == 58 && (p.icmp == 128 || p.icmp == 129):
-		c.seen["pings of \"test wireguard mesh\""]++ // to an anchor or site that does not answer
+	case (p.proto == 1 && (p.icmp == 0 || p.icmp == 8) || p.proto == 58 && (p.icmp == 128 || p.icmp == 129)) && len(frame) == 14+100 && labUnderlay(p.src) && labUnderlay(p.dst):
+		// "test wireguard mesh" pings an anchor or site that does not answer, with 100 octets. A
+		// customer's ping has other addresses, and the lab's another size.
+		c.seen["pings of the test command"]++
 	case p.proto == 1 && (p.icmp == 3 || p.icmp == 5 || p.icmp == 11), p.proto == 58 && (p.icmp <= 4 || p.icmp >= 130 && p.icmp <= 137 || p.icmp == 143), p.proto == 2:
 		// The kernel's own: errors and redirects (a site still sends to the address that another
 		// has given up), neighbor discovery, group membership. Searched for secrets like the rest.
@@ -420,6 +429,9 @@ func TestWGLabCapture(t *testing.T) {
 		{"TCP", ip4(6, a, b, l4(1, 2)), "TCP"},
 		{"another port", ip4(17, a, b, l4(1, 2)), "UDP"},
 		{"customer ping", ip4(1, a, b, []byte{8, 0, 0, 0}), "protocol 1 type 8"},
+		{"customer ping of 100 octets", ip4(1, "10.44.2.1", "10.44.3.1", append([]byte{8, 0, 0, 0}, make([]byte, 76)...)), "protocol 1 type 8"},
+		{"ping of the test command", ip4(1, a, b, append([]byte{8, 0, 0, 0}, make([]byte, 76)...)), ""},
+		{"ping of the test command with a site ID", ip4(1, a, b, append([]byte{8, 0, 0, 0}, append(make([]byte, 72), site.AsSlice()...)...)), "readable site"},
 		{"site ID inside", ip4(17, b, a, l4(40000, 51819, append(hello, site.AsSlice()...)...)), "readable site"},
 		{"site ID as address", ip4(1, "10.255.9.2", a, []byte{3, 3, 0, 0}), "readable site"},
 		{"the hostile host's own", ip4(17, evil, a, l4(40000, 51819, site.AsSlice()...)), ""},

@@ -501,7 +501,7 @@ func (x *meshNode) forwards(p string, y *meshNode) bool {
 		return false
 	}
 	key, ok := x.k.allowed("wg-red", pfx(p))
-	if !ok || key != y.key("wg-red") {
+	if !ok || y.k.devs["wg-red"] == nil || key != y.key("wg-red") {
 		return false
 	}
 	rib := x.vs.lookup("red").mrib
