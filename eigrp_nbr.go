@@ -240,7 +240,7 @@ func (r *EIGRP) sendAll(l []*eNbr, op uint8, payload func(*eNbr) [][]byte) {
 	for _, n := range r.nbrs { // a pending neighbor would get it out of order
 		onLink += int(btou(n.i == i))
 	}
-	if same && len(l) > 1 && onLink == len(l) && len(i.static) == 0 && len(all[0]) == 1 {
+	if same && i.conn != nil && len(l) > 1 && onLink == len(l) && len(i.static) == 0 && len(all[0]) == 1 {
 		o := eOut{op: op, seq: r.nextSeq(), tlvs: all[0][0], tries: 1, first: r.now()}
 		for _, n := range l {
 			c := o
@@ -265,7 +265,7 @@ func (r *EIGRP) pumpAll() {
 
 // pump sends the first packet of a queue, or sends it again when its time has come.
 func (r *EIGRP) pump(n *eNbr) {
-	if len(n.q) == 0 {
+	if len(n.q) == 0 || n.i.conn == nil { // taken over, the socket is still to come
 		return
 	}
 	o, now := n.q[0], r.now()
@@ -341,7 +341,9 @@ func (r *EIGRP) watchBFD(n *eNbr) {
 			return
 		}
 		r.mu.Lock()
-		r.nbrDown(n, "BFD peer down", false)
+		if r.started { // else another process goes on (eigrp_live.go)
+			r.nbrDown(n, "BFD peer down", false)
+		}
 		r.mu.Unlock()
 		r.wake()
 	})
@@ -592,6 +594,7 @@ func (r *EIGRP) tick() {
 		}
 	}
 	r.stuck(now)
+	r.liveTick(now) // eigrp_live.go
 }
 
 // stuck looks after active routes (section 4.4.1): a neighbor that does not reply within

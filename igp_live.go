@@ -16,6 +16,7 @@ package main
 // ============================================================================
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -26,6 +27,7 @@ import (
 type liveIGPs struct {
 	Grace  []liveGrace                `json:"grace,omitempty"`  // instances in VRFs that restart gracefully
 	Redist map[string][]liveRoute     `json:"redist,omitempty"` // by VRF, see live_redist.go
+	State  map[string]json.RawMessage `json:"state,omitempty"`  // by unit: protocols that go on where they were (dv_live.go)
 }
 
 // liveGrace is an instance that has told its neighbors to wait.
@@ -52,12 +54,13 @@ func setLiveIGPs(h *liveIGPs) {
 	liveIGP.Lock()
 	liveIGP.h = h
 	liveIGP.Unlock()
+	setLiveStates(h.State)
 }
 
 // igpHandOver is the old process's side. The IGPs of the default table, and with them those
 // in VRFs, have been told before (igpGracefulStop); grace is what that returned.
 func (r *Router) igpHandOver(grace []liveGrace) *liveIGPs {
-	return &liveIGPs{Grace: grace, Redist: r.redistHandOver()}
+	return &liveIGPs{Grace: grace, State: r.statesHandOver(), Redist: r.redistHandOver()}
 }
 
 // eachVRFGrace calls stop for each OSPF and IS-IS instance in a VRF.
@@ -124,6 +127,7 @@ func (s *shamLinks) away(before []netip.Addr) bool {
 // liveGRPrepare makes the restarts of the instances in VRFs ready to be taken, after
 // igpGRPrepare has done so for the default table.
 func liveGRPrepare(c *Config, kernel func(table uint32) func(proto string) ([]grKey, error), del func(proto string) func(grKey) error) {
+	liveStatesPrepare(c, kernel, del) // dv_live.go
 	liveIGP.Lock()
 	var gs []liveGrace
 	if liveIGP.h != nil {

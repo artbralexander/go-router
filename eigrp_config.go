@@ -589,7 +589,9 @@ func (r *Router) eigrpUnits(vrf string) []*unit {
 						return nil, err
 					}
 				}
-				return newEIGRP(vrf, eigrpRunOf(c, vrf, v6), rib), nil
+				p := newEIGRP(vrf, eigrpRunOf(c, vrf, v6), rib)
+				p.live = takeLiveState(name) // dv_live.go
+				return p, nil
 			},
 			func(p *EIGRP, b *BFD) { p.mu.Lock(); p.bfd = b; p.mu.Unlock() },
 			func(run *eigrpRun) []string { return run.policyRefs() })

@@ -140,6 +140,7 @@ type eigrpNode struct {
 	name string
 	rib  *MainRIB
 	ifs  []dvIface
+	late int // so many sockets are still to come: the kernel has not answered
 }
 
 type eigrpLink struct {
@@ -177,8 +178,16 @@ func namedRun(v6 bool) *eigrpRun {
 
 func (w *eigrpNet) node(run *eigrpRun) *eigrpNode {
 	k := len(w.nodes)
-	n := &eigrpNode{name: fmt.Sprint("r", k), rib: newMainRIB(nil)}
+	n := &eigrpNode{name: fmt.Sprint("r", k)}
 	run.RID = netip.AddrFrom4([4]byte{1, 1, 1, byte(k + 1)})
+	w.process(n, run)
+	w.nodes = append(w.nodes, n)
+	return n
+}
+
+// process makes a router's process, its first or the next one.
+func (w *eigrpNet) process(n *eigrpNode, run *eigrpRun) {
+	n.rib = newMainRIB(nil)
 	n.EIGRP = newEIGRP("", run, n.rib)
 	n.sync, n.log = true, slog.New(slog.NewTextHandler(io.Discard, nil))
 	n.EIGRP.now = func() time.Time { return w.now }
@@ -186,6 +195,10 @@ func (w *eigrpNet) node(run *eigrpRun) *eigrpNode {
 	n.scan = func() []dvIface { return slices.Clone(n.ifs) }
 	n.speed = func(string) int { return 0 }
 	n.open = func(d *dvIface, _ bool) (eigrpConn, error) {
+		if n.late > 0 {
+			n.late--
+			return nil, errNotYet
+		}
 		for _, l := range w.links {
 			for _, e := range l.ends {
 				if e.n == n && n.ifs[e.ix].Name == d.Name {
@@ -195,8 +208,6 @@ func (w *eigrpNet) node(run *eigrpRun) *eigrpNode {
 		}
 		return nil, fmt.Errorf("no link")
 	}
-	w.nodes = append(w.nodes, n)
-	return n
 }
 
 func (n *eigrpNode) addIf(name, addr string) int {
@@ -588,7 +599,7 @@ func TestEIGRPLANClassicAndNamed(t *testing.T) {
 func TestEIGRPRandomNetworks(t *testing.T) {
 	t.Parallel()
 	for seed := int64(1); seed <= int64(envInt("LAB_ITER", 30)); seed++ {
-		eigrpRandomNetwork(t, seed)
+		eigrpRandomNetwork(t, seed, nil)
 		if t.Failed() {
 			return
 		}
@@ -614,7 +625,8 @@ func (n *eigrpNode) explain(p netip.Prefix, now time.Time) string {
 	return s
 }
 
-func eigrpRandomNetwork(t *testing.T, seed int64) {
+// eigrpRandomNetwork changes links at random moments, and calls more, if any, after each.
+func eigrpRandomNetwork(t *testing.T, seed int64, more func(w *eigrpNet, loops func())) {
 	w := newEIGRPNet(t, seed)
 	v6 := seed%2 == 0
 	n := 3 + w.rng.Intn(7)
@@ -727,6 +739,9 @@ func eigrpRandomNetwork(t *testing.T, seed int64) {
 	for k := 0; k < 8; k++ {
 		l := w.links[w.rng.Intn(len(w.links))]
 		l.set(!l.up)
+		if more != nil {
+			more(w, loops)
+		}
 		w.run(time.Duration(w.rng.Intn(20_000)) * time.Millisecond)
 	}
 	w.loss = 0

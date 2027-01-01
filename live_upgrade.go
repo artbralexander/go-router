@@ -462,6 +462,7 @@ func (r *Router) liveStarted() {
 		slog.Info("live upgrade: running", "version", version, "from", h.From, "took_ms", took)
 		time.AfterFunc(time.Minute, dropLiveBGP)
 		go r.liveRedistEnd() // igp_live.go
+		dropLiveStates()
 		if h.Back != "" {
 			slog.Error("live upgrade: back on this version", "reason", h.Back)
 			_ = os.Remove(h.Target + ".next")

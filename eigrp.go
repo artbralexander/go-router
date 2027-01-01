@@ -84,6 +84,7 @@ type EIGRP struct {
 	noMet   map[string]bool
 	warned  map[string]bool
 	started bool
+	live    *liveState // eigrp_live.go
 
 	lastScan time.Time
 	rx       chan eRx
@@ -157,7 +158,9 @@ func (r *EIGRP) Run(ctx context.Context) error {
 }
 
 func (r *EIGRP) begin() {
-	r.seq = uint32(r.rng(1 << 24)) // not the numbers of the time before a restart
+	if !r.takeOver() { // eigrp_live.go
+		r.seq = uint32(r.rng(1 << 24)) // not the numbers of the time before a restart
+	}
 	r.started = true
 	r.watchIfaces()
 	r.updateLocal()
@@ -176,8 +179,11 @@ func (r *EIGRP) shutdown() {
 	r.mu.Lock()
 	r.goodbye()
 	r.reset()
+	l := r.live
+	r.live = nil
 	r.mu.Unlock()
 	r.mrib.Flush(r.cfg.AF.proto())
+	l.done(r.mrib) // dv_live.go
 }
 
 // wake makes the main loop flush after a change from outside of it.
@@ -233,6 +239,9 @@ func (r *EIGRP) watchIfaces() {
 		speed, known := r.speedOf(d.Name)
 		if !known { // no answer yet is not an answer: neighbors would be told a wrong metric
 			r.lastScan = time.Time{}
+			if i := r.ifs[d.Name]; i != nil && i.Index == d.Index { // taken over (eigrp_live.go)
+				seen[d.Name], links[d.Index] = true, i.link
+			}
 			continue
 		}
 		link := r.linkOf(&d, speed)
