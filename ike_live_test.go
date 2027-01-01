@@ -132,7 +132,9 @@ func TestIKELiveGoesOn(t *testing.T) {
 			n.drop = func(_ int, p ikePacket) bool { w.look(p.Data); return false }
 			n.until(20*time.Second, "tunnel", n.settled)
 			d := n.ends[0]
-			ups := d.conn().upCount // two when both ends have begun at once
+			// two SAs, one of which went, when both ends have begun at once
+			ups, lost := d.conn().upCount, func() [4]int { a, b := n.ends[0].k, n.ends[1].k; return [4]int{a.gaps, b.gaps, a.hasty, b.hasty} }
+			before := lost()
 			for i := range 5 {
 				sas, pol, up := maps.Clone(d.k.sas), maps.Clone(d.k.policies), d.conn().upCount
 				sent := n.sent
@@ -147,8 +149,8 @@ func TestIKELiveGoesOn(t *testing.T) {
 			}
 			first := d.conn().sas[0].children[0].spiIn
 			n.until(2*time.Hour, "rekey", func() bool { return n.settled() && d.conn().sas[0].children[0].spiIn != first })
-			if d.conn().upCount != ups || d.k.gaps+n.ends[1].k.gaps+d.k.hasty+n.ends[1].k.hasty != 0 {
-				t.Errorf("%d times up, before the upgrades %d, %d gaps, %d hasty\n%s", d.conn().upCount, ups, d.k.gaps, d.k.hasty, d.log)
+			if d.conn().upCount != ups || lost() != before {
+				t.Errorf("%d times up, before the upgrades %d; gaps and hasty ends %v, before %v\n%s", d.conn().upCount, ups, lost(), before, d.log)
 			}
 		})
 	}

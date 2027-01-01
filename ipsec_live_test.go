@@ -26,7 +26,7 @@ interface Tunnel1
 interface Tunnel2
  ip address 10.0.0.5 255.255.255.252
  tunnel source 192.0.2.1
- tunnel destination 198.51.100.1
+ tunnel destination 198.51.100.2
  tunnel mode ipsec ipv4
  tunnel protection ipsec profile P
 `

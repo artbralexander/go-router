@@ -100,7 +100,7 @@ func TestLiveIPsecPoliciesKernel(t *testing.T) {
 		defer k.Close()
 		for _, p := range []ipsecPolicies{
 			{Tunnel: "Tunnel1", IfID: 0x42000001, Reqid: 1, Local: at("192.0.2.1"), Remote: at("198.51.100.1"), V4: true, V6: true},
-			{Tunnel: "Virtual-Access1", IfID: 0x42000002, Reqid: 2, Local: at("2001:db8::1"), Remote: at("2001:db8::2"), V4: true, V6: true, Hosts: []netip.Addr{at("10.9.0.2"), at("2001:db8:9::2")}},
+			{Tunnel: "Virtual-Access1", IfID: 0x42000002, Reqid: 2, Local: at("2001:db8::1"), Remote: at("2001:db8::2"), V4: true, V6: true, Hosts: []netip.Addr{at("10.9.0.2"), at("2001:db8:9::2")}, Nets: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24"), netip.MustParsePrefix("2001:db8:1::/64")}},
 		} {
 			if err := k.SetPolicies(p); err != nil {
 				return err
