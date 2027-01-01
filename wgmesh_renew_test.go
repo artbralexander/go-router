@@ -490,7 +490,7 @@ func TestWGMeshRevocationList(t *testing.T) {
 	c.boot()
 	// it has list 2 on its disk and no session over which a newer one could come: the operator
 	// imports it there as well
-	w.wait("why it is idle", func() bool { r := c.renewal(); return r != nil && strings.Contains(r.Reason, "revoked") })
+	w.wait("why it is idle", func() bool { return strings.Contains(c.renewal().Reason, "revoked") })
 	if number(c) != 2 || a.sees(c) {
 		t.Errorf("the site has list %d", number(c))
 	}
