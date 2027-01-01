@@ -758,9 +758,9 @@ func (t *wgTester) anchor(ctx context.Context, a wgAnchorStatus, c enrollAnchorC
 			}
 		}
 		t.add(step, wgTestFailed, "enrollment fails: "+a.Reason, do, state)
-	case !hs && errors.Is(ask, syscall.ECONNREFUSED):
+	case errors.Is(ask, syscall.ECONNREFUSED):
 		t.add(step, wgTestFailed, fmt.Sprintf("the host %s answers that its UDP port %d is closed: no anchor listens there", at.Addr(), at.Port()), "start the anchor, or correct address and port in the \"anchor\" line", "ICMP port unreachable, in answer to one datagram", state)
-	case !hs && reach != "":
+	case reach != "":
 		t.add(step, wgTestFailed, fmt.Sprintf("packets to %s do not arrive: %s", at.Addr(), reach), "check the way there with \"traceroute\" and the address in the \"anchor\" line", "the answer to one datagram", state)
 	case !hs && a.Answered.IsZero():
 		t.silent(ctx, step, at, onIt, state)
@@ -783,7 +783,7 @@ func (t *wgTester) anchor(ctx context.Context, a wgAnchorStatus, c enrollAnchorC
 		}
 		t.add(step, wgTestUnknown, fmt.Sprintf("the anchor answers enrollments, but no WireGuard handshake completes on UDP port %s", port), fmt.Sprintf("let UDP %s through every firewall between the two, in both directions. WireGuard says nothing to packets that it refuses, so it can also be a key: %s", port, onIt), how...)
 	case !a.Session:
-		t.session(step, a, state, onIt)
+		t.session(ctx, step, at, a, state, onIt)
 	}
 	return false
 }
@@ -851,17 +851,28 @@ func (t *wgTester) traffic(site, dev string) string {
 }
 
 // session: the tunnel is there and BGP is not.
-func (t *wgTester) session(step string, a wgAnchorStatus, state, onIt string) {
+func (t *wgTester) session(ctx context.Context, step string, at netip.AddrPort, a wgAnchorStatus, state, onIt string) {
 	id, _ := netip.ParseAddr(a.Site)
 	n, ok := t.bgp[id]
 	how := []string{state, t.traffic(a.Site, "wg-ctl")}
+	tunnel := "the control tunnel is up"
+	if !strings.Contains(strings.ToLower(n.LastError), "refused") { // that is an answer from inside of it
+		// A handshake says that it worked then. The anchor may have gone since.
+		tunnel = "the control tunnel worked " + t.ago(a.LastHandshake)
+		if alive, text := t.echo(ctx, at.Addr()); alive {
+			how = append(how, text)
+		} else if ok {
+			t.silent(ctx, step, at, onIt, append(how, fmt.Sprintf("the BGP session with %s is gone: %s", a.Site, orStr(n.LastError, n.State)))...)
+			return
+		}
+	}
 	switch {
 	case !ok:
-		t.add(step, wgTestUnknown, "the control tunnel is up, but this router has no BGP neighbor "+a.Site+" yet", "run the test again in some seconds", how...)
+		t.add(step, wgTestUnknown, tunnel+", but this router has no BGP neighbor "+a.Site+" yet", "run the test again in some seconds", how...)
 	case n.LastError != "":
-		t.add(step, wgTestFailed, fmt.Sprintf("the control tunnel is up, but the BGP session with %s is not (%s): %s", a.Site, n.State, n.LastError), bgpAdvice(n.LastError, onIt), append(how, "the last error of the session")...)
+		t.add(step, wgTestFailed, fmt.Sprintf("%s, but the BGP session with %s is not up (%s): %s", tunnel, a.Site, n.State, n.LastError), bgpAdvice(n.LastError, onIt), append(how, "the last error of the session")...)
 	default:
-		t.add(step, wgTestUnknown, fmt.Sprintf("the control tunnel is up, but the BGP session with %s is not (%s), and no error is known", a.Site, n.State), onIt, how...)
+		t.add(step, wgTestUnknown, fmt.Sprintf("%s, but the BGP session with %s is not up (%s), and no error is known", tunnel, a.Site, n.State), onIt, how...)
 	}
 }
 

@@ -400,7 +400,19 @@ func TestWGMeshDoctorTwoSides(t *testing.T) {
 			}
 			return false
 		})
-		m.b.doctor(doctor{}, "").first(t, "anchor 192.0.2.1:51819", "failed", "the control tunnel is up, but the BGP session with 10.255.0.1 is not", "the other side has no neighbor")
+		m.b.doctor(doctor{}, "").first(t, "anchor 192.0.2.1:51819", "failed", "the control tunnel is up, but the BGP session with 10.255.0.1 is not up", "the other side has no neighbor")
+	})
+	t.Run("the anchor has gone", func(t *testing.T) {
+		m := start(t, nil)
+		m.w.wait("the session", func() bool { return len(m.b.sessions()) == 1 })
+		m.a.halt(true)
+		m.w.wait("its end", func() bool { return len(m.b.sessions()) == 0 })
+		const step = "anchor 192.0.2.1:51819"
+		// its last handshake is fresh: that alone must not count as a tunnel that is up
+		m.b.doctor(doctor{dead: true}, "").first(t, step, "unknown", "the anchor does not answer", "on the anchor, run its test")
+		m.b.doctor(doctor{shot: map[int]error{51819: syscall.ECONNREFUSED}}, "").first(t, step, "failed", "port 51819 is closed", "start the anchor")
+		m.b.doctor(doctor{shot: map[int]error{51819: syscall.EHOSTUNREACH}}, "").first(t, step, "failed", "do not arrive", "traceroute")
+		m.b.doctor(doctor{}, "").first(t, step, "failed", "but the BGP session with 10.255.0.1 is not up", "on the anchor, run its test")
 	})
 	t.Run("revoked here", func(t *testing.T) {
 		m := start(t, func(m *mesh) {
