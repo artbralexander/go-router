@@ -41,7 +41,7 @@ upgrade() { # ROUTER [rekeying]: "reload live" under the flows. They lose nothin
   grep Warning /tmp/live.out | sed 's/^/       /'
   [ $(grep -c 'live upgrade: ipsec goes on' /tmp/$u_.log) -gt $g_ ] && ok "$u_: $(grep 'live upgrade: ipsec goes on' /tmp/$u_.log | tail -1 | grep -o 'ike_sas=.*')" || bad "$u_: IPsec goes on" "$(grep 'live upgrade' /tmp/$u_.log | tail -5)"
   [ -n "${2:-}" ] || { [ -n "$a_" ] && [ "$a_" = "$(sas $u_)" ] && ok "$u_: the kernel has the same SAs" || bad "$u_: the kernel has the same SAs" "$a_ -- $(sas $u_)"; }
-  wait $FLOWPIDS
+  [ -z "$FLOWPIDS" ] || wait $FLOWPIDS # without an argument it waits for strongSwan too
   for f_ in $FLOWS; do
     l_=$(awk '/packets transmitted/{print $1 - $4}' /tmp/flow.$f_)
     [ "${l_:-none}" = 0 ] && ok "$u_ upgraded: $f_ lost nothing" || bad "$u_ upgraded: $f_ lost nothing" "$(tail -3 /tmp/flow.$f_)"
