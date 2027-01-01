@@ -1152,7 +1152,7 @@ timers; the time a real router takes to boot comes on top):
 | Site | process crash | 0 to 1 | 0 to 1 |
 | Site | power loss | 6 to 27 | 1 to 3 |
 | Anchor with the relay of two sites behind NAT | clean stop | 5 to 14 | below 1 |
-| Site behind NAT | clean stop | 0 to 2 | 0 to 2, over the relay; a hole is punched again within 15 |
+| Site behind NAT | clean stop | 0 to 3 | 0 to 3, over the relay; a hole is punched again within 20 |
 
 - While the only anchor is down, the VPN routes learned from it are gone with its session. A second anchor or
   `direct-peering` keeps them ([Losing every anchor](wg-mesh.md#losing-every-anchor)).
