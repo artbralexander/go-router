@@ -383,6 +383,11 @@ func (r *Router) liveReload(ctx context.Context, u *upgrader, out io.Writer) err
 		return err
 	} else if found {
 		next = self + ".next"
+	} else if fileExists(self + ".back") { // "install previous" after a live upgrade
+		next = self + ".next"
+		if err := copyProgram(self+".back", next); err != nil {
+			return err
+		}
 	}
 	p, err := checkLiveProgram(ctx, next, renderIOS(r.config()))
 	if err != nil {
@@ -493,6 +498,7 @@ func (r *Router) liveStarted() {
 		if h.Back != "" {
 			slog.Error("live upgrade: back on this version", "reason", h.Back)
 			_ = os.Remove(h.Target + ".next")
+			_ = os.Remove(h.Target + ".back")
 		}
 	}
 	if !trial {
@@ -518,8 +524,13 @@ func (r *Router) liveStarted() {
 		if !alarm.end() {
 			return
 		}
+		if h.Target != "" && liveSelf() != h.Target {
+			system.keepImage()
+		}
 		if err := acceptLive(liveSelf(), h.Target); err != nil {
 			slog.Error("live upgrade: cannot keep the new version for the next start", "err", err)
+		} else if h.Target != "" {
+			_ = os.Remove(h.Target + ".back")
 		}
 		live.Lock()
 		live.st.State = "accepted"

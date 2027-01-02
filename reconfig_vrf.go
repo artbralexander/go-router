@@ -55,6 +55,10 @@ func (r *Router) startVRFs(c *Config) error {
 	}
 	r.vrfs = m
 	r.onStop("vrfs", func() { m.stop(); r.vrfs = nil })
+	if g := r.gr; g != nil {
+		g.vrfs.Store(m)
+		r.onStop("vrfs", func() { g.vrfs.Store(nil) })
+	}
 	r.launch("vrfs", "vrf route leaking", m.Run)
 	// VPN routes follow the default table (their transport) and the kernel's
 	// MPLS, which may come up later (mpls_bgp.go)

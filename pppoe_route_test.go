@@ -378,3 +378,60 @@ func TestPPPoEDefaultFollowsKernelEvents(t *testing.T) {
 		t.Error("the stopped follower is still registered")
 	}
 }
+
+// After a live upgrade the session and its route are those of the previous process.
+func TestPPPoEDefaultLeftByThisRouter(t *testing.T) {
+	const table = 1002
+	msg := func(r Route, tb uint32, proto byte) []byte {
+		d := routeMsg(rtmNewRoute, &r, tb)
+		if proto != 0 {
+			d[5] = proto
+		}
+		if r.Prefix.Addr().Is6() {
+			d = rtattr(d, rtaPriority, nlU32(1024))
+		}
+		return d
+	}
+	for _, p := range pppDefaults {
+		gw := ip("192.0.2.1")
+		if p.Addr().Is6() {
+			gw = ip("fe80::1")
+		}
+		mine := Route{Prefix: p, Proto: protoPPPoE, Ifindex: 5}
+		with := func(f func(r *Route)) Route { r := mine; f(&r); return r }
+		ours := msg(mine, table, 0)
+		elsewhere := msg(with(func(r *Route) { r.NextHop = gw }), rtTableMain, 0)
+		for _, c := range []struct {
+			what string
+			dump [][]byte
+			want bool
+		}{
+			{"ours", [][]byte{ours}, true},
+			{"ours, next to other tables", [][]byte{elsewhere, ours}, true},
+			{"nothing", nil, false},
+			{"another table only", [][]byte{elsewhere}, false},
+			{"pppd or ip route add", [][]byte{msg(mine, table, 3)}, false},
+			{"a router advertisement", [][]byte{msg(with(func(r *Route) { r.NextHop = gw }), table, 9)}, false},
+			{"a static gateway", [][]byte{msg(with(func(r *Route) { r.NextHop = gw }), table, 0)}, false},
+			{"another device", [][]byte{msg(with(func(r *Route) { r.Ifindex = 6 }), table, 0)}, false},
+			{"a discard route", [][]byte{msg(with(func(r *Route) { r.Type = "blackhole" }), table, 0)}, false},
+			{"ours and another one", [][]byte{ours, msg(with(func(r *Route) { r.Ifindex = 6 }), table, 0)}, false},
+			{"another metric", [][]byte{ours, rtattr(msg(with(func(r *Route) { r.NextHop = gw }), table, 16), rtaPriority, nlU32(200))}, true},
+		} {
+			if got := pppDefaultLeft(c.dump, &mine, table); got != c.want {
+				t.Errorf("%s, %s: taken over %v, want %v", p, c.what, got, c.want)
+			}
+		}
+		// BGP's default of before a restart gives way, as it does when BGP has learned it again
+		g := newGRRestart(&Config{BGP: &BGPConfig{}}, true, []grKey{{table, p}}, nil)
+		grNote.Store(g)
+		b := [][]byte{msg(with(func(r *Route) { r.Proto, r.NextHop = "bgp", gw }), table, 0)}
+		if !pppDefaultLeft(b, &mine, table) {
+			t.Errorf("%s: a stale BGP default is taken for a foreign one", p)
+		}
+		g.stop(false)
+		if pppDefaultLeft(b, &mine, table) {
+			t.Errorf("%s: a BGP default nobody knows is taken over", p)
+		}
+	}
+}

@@ -180,7 +180,7 @@ func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp m
 		lfib:  map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
 	l.dpw.bulk = true
-	l.labels.Store(&ldpLabels{})
+	l.labels.Store(liveLDPBound()) // after a live upgrade those of the previous process (ldp_live.go)
 	if dp != nil {
 		mrib.SetLabeler(l.label)
 	}

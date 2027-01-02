@@ -72,6 +72,9 @@ func (c *cliCtx) showBoot() error {
 		if slot == s.Default {
 			marks = append(marks, "default")
 		}
+		if slot == s.Slot && s.Trial {
+			marks = append(marks, "on trial: becomes the default when it proves healthy")
+		}
 		if slot == s.Next {
 			marks = append(marks, "boots once at the next reload")
 		}
@@ -79,7 +82,13 @@ func (c *cliCtx) showBoot() error {
 		if len(marks) > 0 {
 			note = "  [" + strings.Join(marks, ", ") + "]"
 		}
+		if slot == s.Slot && s.Router != "" {
+			note += "  with router version " + s.Router + ", taken over live"
+		}
 		fmt.Fprintf(c.out, "Slot %s: %s%s\n", slot, v, note)
+	}
+	if s.Back != "" {
+		fmt.Fprintf(c.out, "The next \"reload live\" or \"reload\" goes back to router version %s\n", s.Back)
 	}
 	if s.Failed != "" {
 		fmt.Fprintf(c.out, "%% The last upgrade failed: %s\n", s.Failed)

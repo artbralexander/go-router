@@ -40,13 +40,15 @@ def variant(version, key, broken=""):
         manifest = json.loads(t.extractfile("manifest.json").read())
     if broken == "initramfs":  # the kernel starts, finds no root file system and panics
         files["initramfs"] = b"nothing of use" * 100
-    if broken == "binary":
+    if broken in ("binary", "other"):  # "other" runs like the original and is another file
         script, out = b"#!/bin/sh\nexit 1\n", io.BytesIO()
         with tarfile.open(fileobj=io.BytesIO(files["rootfs.tar.gz"])) as old, \
                 tarfile.open(fileobj=out, mode="w:gz", compresslevel=1, format=tarfile.GNU_FORMAT) as new:
             for m in old:
                 data = old.extractfile(m) if m.isreg() else None
                 if m.name.endswith("usr/local/bin/bgprouter"):
+                    if broken == "other":
+                        script = data.read() + b"another build"
                     m.size, data = len(script), io.BytesIO(script)
                 new.addfile(m, data)
         files["rootfs.tar.gz"] = out.getvalue()
@@ -144,6 +146,7 @@ def main():
     variant("next", key)
     variant("panics", key, "initramfs")
     variant("broken", key, "binary")
+    variant("later", key, "other")
     shutil.copy("/in/patch.klp", "/work/unsigned.klp")
     for k, name in ((key, "fix"), (stranger, "foreign")):
         shutil.copy("/in/patch.klp", "/work/%s.klp" % name)
@@ -198,6 +201,32 @@ def main():
     check("reload live: " + p.text(), p.lost == 0)
     vm.wait("and is accepted", "bgprouter cli -c 'show reload live'", "State:           accepted", 150)
     vm.wait("the patch stayed", "bgprouter cli -c 'show install patch'", "active, kept")
+
+    print("== the next version without a restart in between, and back ==", flush=True)
+    program = "md5sum /usr/local/bin/bgprouter"
+    first = vm.sh(program)
+    vm.cli("delete flash:next.upg")
+    out = vm.cli("install %slater.upg" % url, "show boot")
+    check("it replaces the one that waits for its first boot", "Installed. Version later" in out and "Version next, which waited" in out
+          and "Slot b: later  [boots once at the next reload]" in out, out)
+    with Ping() as p:
+        vm.cli("reload live")
+        time.sleep(3)  # until then the old process may answer
+        vm.wait("it is accepted", "bgprouter cli -c 'show reload live'", "State:           accepted", 150)
+    check("no packet is lost: " + p.text(), p.lost == 0)
+    later = vm.sh(program)
+    check("it is installed in the running slot", later != first and ".image" in vm.sh("ls /usr/local/bin"), later)
+    out = vm.cli("install previous", "show boot")
+    check("install previous goes back to the router before", "goes back to version" in out and "boots once" not in out, out)
+    with Ping() as p:
+        vm.cli("reload live")
+        time.sleep(3)  # until then the old process may answer
+        vm.wait("the one before is accepted", "bgprouter cli -c 'show reload live'", "State:           accepted", 150)
+    check("no packet is lost: " + p.text(), p.lost == 0)
+    check("it is the program from before", vm.sh(program) == first and "goes back" not in vm.cli("show boot"))
+    vm.cli("delete flash:later.upg")
+    out = vm.cli("install %snext.upg" % url, "install previous", "show boot", "install previous", "show boot")
+    check("a version that waits can be cancelled and chosen again", "does not boot any more" in out and out.count("boots once") == 1, out)
 
     print("== another kernel ==", flush=True)
     with Ping() as p:

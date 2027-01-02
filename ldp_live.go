@@ -433,6 +433,18 @@ func liveLDPLabels(c *Config, m *MainRIB) {
 	})
 }
 
+// liveLDPBound are the labels LDP starts with: until adopt is called, a route must not
+// lose the label it has.
+func liveLDPBound() *ldpLabels {
+	liveLDPBox.Lock()
+	defer liveLDPBox.Unlock()
+	if liveLDPBox.h == nil {
+		return &ldpLabels{}
+	}
+	labels := liveLDPBox.h.tables(nil).remoteLabels()
+	return &labels
+}
+
 // takeLiveLDP returns the handover, once.
 func takeLiveLDP() *liveLDP {
 	liveLDPBox.Lock()
@@ -526,6 +538,7 @@ func (l *LDP) adopt(h *liveLDP, prot *ldpProtConf) {
 	defer l.mu.Unlock()
 	if h.ID != l.id || h.Transport != l.transport {
 		l.log.Warn("live upgrade: LDP sessions start again", "reason", "another router ID or transport address")
+		l.labels.Store(&ldpLabels{})
 		for i := range h.Sessions {
 			h.Sessions[i].refuse(h.ID)
 		}
@@ -702,7 +715,7 @@ var liveLabelsLeft atomic.Pointer[liveLabels]
 func (r *Router) adoptLiveLabels(c *Config) {
 	if h := liveLabelsLeft.Swap(nil); h != nil {
 		r.labels.adoptLive(h)
-		time.AfterFunc(liveLabelsKept, r.labels.dropLive)
+		time.AfterFunc(liveLabelsKept(c), r.labels.dropLive)
 	}
 	liveLDPLabels(c, r.mrib)
 }

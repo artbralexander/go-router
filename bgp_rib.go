@@ -929,6 +929,7 @@ func (b *BGP) recompute(n nlri) {
 	if d == nil {
 		return
 	}
+	b.grTouch(n) // bgp_grhold.go
 	usable := d.paths
 	if b.damp != nil || b.nhTrack {
 		usable = make([]*bgpPath, 0, len(d.paths))

@@ -128,7 +128,7 @@ func TestLiveBGPLongLived(t *testing.T) {
 	c := conf()
 	p.replace(c, func(b *BGP) {
 		g := newGRRestart(&Config{BGP: c}, true, nil, nil)
-		t.Cleanup(g.stop)
+		t.Cleanup(func() { g.stop(false) })
 		g.join(b)
 		g.seal()
 		o, _ := (&session{peer: b.peerAt(ip("127.0.0.2"))}).ourOpen()
@@ -179,7 +179,7 @@ func TestLiveBGPListenRange(t *testing.T) {
 			routed = selected(b.mrib, "10.20.0.0/16") != nil
 			return k.fn(x)
 		})
-		t.Cleanup(g.stop)
+		t.Cleanup(func() { g.stop(false) })
 		g.join(b)
 		g.seal()
 	})
@@ -224,7 +224,7 @@ func TestLiveBGPWaitsForOtherInstances(t *testing.T) {
 	c := &BGPConfig{Networks: []string{"10.10.0.0/16"}, Neighbors: liveNeighbor()}
 	p.replace(c, func(b *BGP) {
 		g := newGRRestart(&Config{BGP: c}, true, nil, nil)
-		t.Cleanup(g.stop)
+		t.Cleanup(func() { g.stop(false) })
 		g.join(b)
 		g.join(vrf) // its neighbor is slow
 	})

@@ -461,13 +461,13 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	if host && *cfg.InstallRoutes && cfg.BGP != nil {
 		marker := grTakeMarker(cfg.API)
 		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
-		kept, err := grKernelRoutes(grTables(cfg))
+		kept, old, err := grKernelRoutes(grTables(cfg))
 		if err != nil {
 			slog.Warn("graceful restart: cannot read the kernel routes", "err", err)
 		}
 		del, closeDel := grKernelDeleter()
 		gr = newGRRestart(cfg, marker, kept, func(k grKey) error { return del(k) })
-		gr.onDone = closeDel
+		gr.onDone, gr.old = closeDel, old
 		grNote.Store(gr)
 	}
 	if host && *cfg.InstallRoutes {
@@ -493,8 +493,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.st.vrfNums = vrfNums
 	saveVRFNumbers(cfg.API, vrfNums)
 	r.adoptLiveLabels(cfg) // ldp_live.go
+	r.mrib.awaitLabels(cfg.MPLS != nil && len(cfg.MPLS.Interfaces) > 0 || cfg.srIGP())
 	r.sr = newSR(r.labels, r.mrib, mplsFwdLDP{r.mfwd})
-	r.sr.bgpWaits = r.gr.waits // bgp_prefixsid.go
+	r.sr.bgpWaits = func() bool { return r.gr.waits() || r.gr.holds() } // bgp_prefixsid.go
 	r.te = newTE(r.labels, mplsFwdLDP{r.mfwd})
 	r.te.attachRIB(r.mrib)
 	r.mrib.SetPolicies(r.sr.policyPaths) // srte.go
@@ -529,13 +530,14 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		cancel()
 		r.wg.Wait()
 		r.mrib.Close()
-		r.gr.stop()
+		r.gr.stop(false)
 		return nil, err
 	}
 	routerStarting.Store(false)
 	bootFirst.Store(false)
-	r.gr.seal()       // every BGP instance of the startup has joined
-	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
+	r.startLabels(cfg) // sr_rib.go
+	r.gr.seal()        // every BGP instance of the startup has joined
+	igpGRRelease(cfg)  // kernel routes of an IGP that is no longer configured (igp_gr.go)
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {
@@ -621,7 +623,7 @@ func (r *Router) stop() {
 	r.cancel()
 	r.wg.Wait()
 	r.mrib.Close()
-	r.gr.stop()
+	r.gr.stop(!grExiting.Load())
 }
 
 // checkStarted gives components started by a change a moment to fail (a port in use,

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Boots the VM image under QEMU with a host on each side that pings the other through it
 # every 10 ms, and counts what is lost during a kernel live patch, "reload live",
-# "reload fast" and "reload". About 6 minutes with KVM. After vm/build.sh, from the repo
+# "reload fast" and "reload". About 9 minutes with KVM. After vm/build.sh, from the repo
 # root in Git Bash:
 #   bash vm/livepatch.sh version lab/liveupgrade/patch "a test"
 #   bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/version.klp

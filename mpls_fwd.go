@@ -317,6 +317,15 @@ type mplsFwd struct {
 // routes (graceful restart helpers) still send them.
 const mplsOldKept = 3 * time.Minute
 
+// labelsKept is mplsOldKept, or longer where BGP waits longer for the paths of its routes:
+// a label BGP gave out cannot be written again before its path is known (bgp_grhold.go).
+func (c *Config) labelsKept() time.Duration {
+	if c.BGP == nil {
+		return mplsOldKept
+	}
+	return max(mplsOldKept, grSelectDefer(c.BGP)+10*time.Second)
+}
+
 // adopt remembers what an earlier process left in the kernel's table.
 func (f *mplsFwd) adopt(labels []uint32) {
 	f.mu.Lock()

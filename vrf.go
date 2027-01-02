@@ -12,6 +12,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ============================================================================
@@ -83,6 +84,8 @@ type leakEvent struct {
 	// backup: best is the path behind the best one of the same VPN route (bgp_pic.go)
 	backup bool
 	host   netip.Addr // a host has come to this VTEP or left it
+	// done is closed when every event before this one has been processed (settle)
+	done chan struct{}
 }
 
 type rmacKey struct {
@@ -170,6 +173,16 @@ func (m *VRFs) enqueue(ev leakEvent) {
 	}
 }
 
+// settle waits, but not for ever, until the VRFs have every route BGP gave them so far.
+func (m *VRFs) settle() {
+	done := make(chan struct{})
+	m.enqueue(leakEvent{done: done})
+	select {
+	case <-done:
+	case <-time.After(grSettleWait):
+	}
+}
+
 // Run processes leak events until ctx ends.
 func (m *VRFs) Run(ctx context.Context) error {
 	for {
@@ -196,7 +209,9 @@ func (m *VRFs) drain() {
 		local := false
 		for _, ev := range q {
 			local = local || ev.vrf != nil
-			if ev.host.IsValid() {
+			if ev.done != nil {
+				close(ev.done)
+			} else if ev.host.IsValid() {
 				m.importHost(ev.host)
 			} else if ev.vrf != nil {
 				if m.lookup(ev.vrf.name) != ev.vrf {

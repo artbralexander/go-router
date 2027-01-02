@@ -147,6 +147,18 @@ wait_for 60 "after the redial the PPPoE default is back" only -4 dial0 vrf WAN
 wait_for 15 "and for IPv6" only -6 dial0 vrf WAN
 check "traffic flows again" ping -I WAN -c2 -W2 198.51.100.1
 
+echo "== reload live: the sessions and their routes go on, and the RIB has them"
+index=$(cat /sys/class/net/dial0/ifindex /sys/class/net/dial1/ifindex)
+was=$(wc -l </tmp/client.log)
+check "reload live" cli -c "reload live"
+wait_for 20 "the VRF's default is in the RIB again" shows "show ip route vrf WAN" '^P>\* 0.0.0.0/0 is directly connected, dial0'
+wait_for 20 "and the IPv6 one" shows "show ipv6 route vrf WAN" '^P>\* ::/0 is directly connected, dial0'
+wait_for 20 "and that of the global table" shows "show ip route" '^P>\* 0.0.0.0/0 is directly connected, dial1'
+check "with the same sessions" [ "$(cat /sys/class/net/dial0/ifindex /sys/class/net/dial1/ifindex)" = "$index" ]
+check "no route was taken for a foreign one" sh -c "! tail -n +$((was + 1)) /tmp/client.log | grep -q 'default route not installed'"
+check "one default in the kernel" only -4 dial0 vrf WAN
+check "traffic flows" ping -I WAN -c2 -W2 198.51.100.1
+
 echo "== global table: static routes"
 check "one IPv4 default" only -4 dial1
 check "one IPv6 default" only -6 dial1

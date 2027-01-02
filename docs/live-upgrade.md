@@ -66,7 +66,8 @@ CLI and web sessions end and can log in again at once.
 | LDP sessions and every MPLS label this router gave out | [handed over](mpls.md#live-upgrade); labelled traffic goes on |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
 | IPsec: protected tunnels, GRE, DMVPN, crypto maps, VPN clients | handed over with their keys; no peer notices ([ipsec.md](ipsec.md#live-upgrade)) |
-| PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
+| PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit; the client's [default route](home-router.md#pppoe) too |
+| VPN and labeled routes whose way to the next hop comes back late (an LDP, OSPF or IS-IS neighbor that started again) | the old route [forwards until then](routing.md#routes-that-wait-for-a-path) |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
@@ -106,6 +107,50 @@ another form: use `reload` for that upgrade.
 When the new version cannot read the handover, it starts as after a crash: it closes the BGP
 sessions it inherited, uses the saved configuration and is not on trial. The log says `the handover
 is not readable`, and the next start of the router runs the installed version.
+
+### Afterwards: the next version, or back
+
+`reload live` replaces only the router software in the running slot. `show boot` then shows both:
+
+```
+router# show boot
+Slot a: 0.13.0  [running, default]  with router version 0.14.0, taken over live
+Slot b: 0.14.0  [boots once at the next reload]
+```
+
+The next `reload`, or a power failure, starts slot b, with the new kernel and system, on trial. If
+that fails, slot a comes back with the router software it has now. You need not do it soon:
+
+- **The next version:** `install` it and `reload live` again, as often as you like. It replaces the one
+  that waits in slot b.
+- **Back to the version before:** `install previous`, then `reload live` (no outage) or `reload`. Slot b
+  no longer boots. The version before reads the running configuration first. If it does not understand
+  a line, the command says so and changes nothing: remove that line, save, and try again.
+- **Back after the `reload`:** `install previous` starts slot a again, with the router software of its
+  own image.
+
+**On 0.12 and older** `install` and `install previous` refuse this state with `trial boot pending or in
+progress`. The next version cannot be installed until the one that waits has booted or is given up:
+
+- With an outage: `reload`, wait until `show boot` says `[running, default]` for the new slot, then
+  `install SOURCE` and `reload live`.
+- Without one, from the Linux shell of the router as root. The first line is for a router started by
+  BIOS, the second for UEFI (`ls /sys/firmware/efi` exists). Then continue in the CLI at once:
+
+  ```sh
+  extlinux --clear-once /boot && rm /boot/trial
+  { printf '# GRUB Environment Block\n'; head -c 999 /dev/zero | tr '\0' '#'; } > /boot/grubenv && sync && rm /boot/trial
+  ```
+
+  ```
+  router# install SOURCE
+  router# reload live
+  ```
+
+On the new version there is nothing to repair. It takes the image that waits, also one that an older
+version has installed, for what it is. An older version did not note which router software belongs to
+the image of the running slot; the new one finds out from the version numbers, and when it cannot (two
+or more live upgrades under old versions), `install previous` after a `reload` starts that slot with the router software it has.
 
 ### BFD
 
