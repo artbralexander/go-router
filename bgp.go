@@ -684,7 +684,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		}
 	}
 	s := &session{
-		peer: p, conn: conn, outbound: outbound,
+		peer: p, conn: conn, outbound: outbound, made: time.Now(),
 		done: make(chan struct{}), qsig: make(chan struct{}, 1),
 		adjOut:   map[nlri]struct{}{},
 		families: map[afiSafi]bool{},
@@ -769,6 +769,12 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	// Reconnect at once only after losing an established session: a peer that
 	// keeps rejecting our OPEN must be retried at the connect-retry interval.
 	if !wasEst {
+		if s.outlived.Load() {
+			select {
+			case p.kick <- struct{}{}:
+			default:
+			}
+		}
 		return
 	}
 	if d := p.dampOscillation(err); d > 0 {
@@ -868,6 +874,8 @@ type session struct {
 	extNHVPN, noExtNHVPN bool // the same for VPNv4 routes; it was logged that they cannot (srv6_bgp.go)
 	mdns                 bool
 	wgRefresh            bool
+	made                 time.Time
+	outlived             atomic.Bool // the other end was restarted since it was made (wgmesh_resume.go)
 	wgIn                 map[netip.Addr]*wgLearned
 	wgOut                map[netip.Addr][]byte
 	wgLists              map[[8]byte]*wgCRL // revocation lists that the neighbor has (wgmesh_crl.go)

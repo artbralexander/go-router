@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
 	"time"
 )
@@ -55,8 +54,8 @@ func newEnrollRunner(e *wgEnroll, path string) *enrollRunner {
 }
 
 func (r *enrollRunner) load(now time.Time) {
-	data, err := os.ReadFile(r.path)
-	if errors.Is(err, os.ErrNotExist) {
+	data, err := readMeshFile(r.path)
+	if data == nil && err == nil {
 		return
 	}
 	f := &enrollFile{}
@@ -65,7 +64,7 @@ func (r *enrollRunner) load(now time.Time) {
 	}
 	if err != nil {
 		// nothing in it is needed to work: sites enroll again
-		slog.Warn("wireguard mesh: the enrollment state is ignored", "file", r.path, "err", err)
+		meshFileDamaged(r.path, err)
 		return
 	}
 	r.e.load(f, now)

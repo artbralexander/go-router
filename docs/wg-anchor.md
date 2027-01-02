@@ -259,6 +259,7 @@ seconds, `show bgp summary` on the anchor has one session per site.
 | `... -config FILE` | Another place; the keys are in `keys` beside it. |
 | `bgprouter anchor check [-config FILE]` | Whether the anchor would run this configuration. Status 78 if not. |
 | `bgprouter anchor health [-api SOCKET]` | Whether sites can enroll with the running anchor. Status 1 and the reason if not. |
+| `bgprouter anchor test [-site ID] [-api SOCKET]` | [Checks the whole chain](wg-mesh.md#troubleshooting), or what concerns one site, and says what is wrong first and what to do. It changes nothing. Status 1 if something is wrong. `test wireguard mesh` in the CLI is the same. |
 | `bgprouter cli` | The usual CLI: `show wireguard mesh`, `show bgp summary`, `configure terminal`, `write memory`. In a container: `docker exec -it bgprouter-anchor bgprouter cli`. |
 
 **Health** is what the image's health check asks. It fails when no site can enroll: the certificate is missing, not valid
@@ -296,7 +297,7 @@ Restart it with systemd or Docker.
 | UDP ports 51819 and 51820 on all addresses, TCP port 179 on the site ID only | while it runs |
 | UDP ports 52000 to 52063, on the addresses that it advertises, or on all when the server does not have them itself (NAT, Docker) | while it runs with `relay`; without that line none of them is open |
 | `/run/bgprouter`: the CLI's socket | while it runs |
-| `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json`, `wg-issuer.json` with an issuer | stays |
+| `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json`, `wg-paths.json`, `wg-issuer.json` with an issuer | stays |
 
 Nothing else: it sets no kernel parameter (forwarding stays as it is), no other interface, address, route or rule, no
 default route, no host name, DNS server, time, user or SSH setting, no other nftables table. It removes nothing that it finds, not at the start and not at the end.
@@ -331,6 +332,10 @@ rm -r /etc/bgprouter /usr/local/bin/bgprouter /etc/systemd/system/bgprouter-anch
 Back up `/etc/bgprouter`. Without its key `WG` every site needs a new `anchor` line.
 
 ## Troubleshooting
+
+Start with `bgprouter anchor test`, in a container `docker exec bgprouter-anchor bgprouter anchor test`. When one site does not get
+in, add `-site ID`: the anchor says nothing over the network about a request that it refuses, but here it tells which
+one and why. [More about the command](wg-mesh.md#troubleshooting).
 
 | Symptom | Cause and remedy |
 |---|---|

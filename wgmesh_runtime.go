@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net"
 	"net/netip"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -49,7 +48,7 @@ type wgWorker struct {
 	routes   map[wgTunnelRoute]bool
 	choices  map[string]*wgChoice
 	previous []byte
-	paths    []byte // previous without what does not concern any path
+	pathPart []byte // previous without what does not concern any path
 	state    wgDiskState
 	loaded   bool
 	rot      *wgRotation // the rotation in progress; persisted by sequence
@@ -76,6 +75,9 @@ type wgWorker struct {
 	bfdWas   map[string]bool           // BFD was up over the path in use
 	offers   map[netip.Addr]mnAnchor   // relays of enrolled anchors, also while their sessions are down
 	relayed  map[netip.Addr][]mnDevice // the devices of the sites enrolled here
+
+	paths  wgPathStore              // wgmesh_resume.go
+	shaken map[netip.Addr]time.Time // the last handshake of each peer in wg-ctl
 
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
@@ -131,6 +133,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	}
 	w := newWGWorker(m, time.Now())
 	defer w.cleanup()
+	defer func() { w.stopping(time.Now()) }()
 	defer m.startEnrollment(ctx)()
 	defer m.nat.start(ctx)()
 	ticker := time.NewTicker(time.Second)
@@ -341,15 +344,17 @@ func (w *wgWorker) cleanup() {
 	clear(w.inherited)
 }
 
-func (w *wgWorker) loadState(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+func (w *wgWorker) loadState(path string) {
+	data, err := readMeshFile(path)
+	if err == nil && data != nil {
+		err = json.Unmarshal(data, &w.state)
 	}
-	if err == nil {
-		if err := json.Unmarshal(data, &w.state); err != nil {
-			return fmt.Errorf("read mesh epochs: %w", err)
-		}
+	if err != nil {
+		// Our own versions go on rising without it (sequence), and those of the others are in
+		// the site cache too.
+		w.state = wgDiskState{}
+		meshFileDamaged(path, err)
+	} else if data != nil {
 		w.rot = w.state.Rotation.clone()
 		w.b.mu.Lock()
 		for id, v := range w.state.Highest {
@@ -361,13 +366,13 @@ func (w *wgWorker) loadState(path string) error {
 		w.b.mu.Unlock()
 	}
 	w.loaded = true
-	return nil
 }
 
 // Store only public key versions. Persist a fresh sequence before publication,
 // including after a restart with a clock behind its previous value.
 func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	w.b.mu.Lock()
+	boundHighest(w.highest, w.view.Load().sites)
 	highest := maps.Clone(w.highest)
 	w.b.mu.Unlock()
 	s.Extra = w.trust.listExtra()
@@ -376,7 +381,11 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 		if w.state.Identity != "" {
 			next.Retired = &wgRetired{w.state.Identity, next.Local.Key, now.Add(enrollRetired).Unix()}
 		}
-		next.Local.Epoch++
+		if next.Local.Epoch++; w.state.Local.Epoch == 0 {
+			// Nothing is known of an earlier life of this site. The others may know a key and an
+			// epoch of it, which must be older than ours.
+			next.Local.Epoch = uint32(max(now.Unix(), 1))
+		}
 		if next.Local.Epoch == 0 {
 			return fmt.Errorf("mesh key epoch exhausted")
 		}
@@ -418,8 +427,8 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 		}
 		w.state = next
 	}
-	if paths := s.pathPart(); !bytes.Equal(w.paths, paths) { // a renewed certificate moves no tunnel
-		w.paths = paths
+	if part := s.pathPart(); !bytes.Equal(w.pathPart, part) { // a renewed certificate moves no tunnel
+		w.pathPart = part
 		clear(w.choices)
 	}
 	w.previous = s.container(false, false)
@@ -431,10 +440,11 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 // there is nothing yet to keep.
 func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	dir := filepath.Dir(w.keys.dir)
-	if path := filepath.Join(dir, "wg-mesh-state.json"); !w.loaded {
-		if err := w.loadState(path); err != nil {
-			return err // without the versions seen, an old advertisement would be believed
-		}
+	if !w.loaded {
+		w.loadState(filepath.Join(dir, "wg-mesh-state.json"))
+	}
+	if !w.paths.loaded {
+		w.paths.load(w.pathsFile(), now)
 	}
 	cachePath := filepath.Join(dir, "wg-site-cache.json")
 	if !w.cacheOK {
@@ -465,6 +475,9 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		return err
 	}
 	v.sites = w.exchange(local, now)
+	if err := w.paths.keep(w.pathsFile(), w.sys().save, now, false); err != nil {
+		w.note("wg-paths.json", err)
+	}
 	if err := w.saveCache(cachePath, now); err != nil {
 		w.note("wg-site-cache.json", err)
 	}
@@ -659,8 +672,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		active[name] = true
 		state := old[q.PublicKey]
 		conflict := remote.IsValid() && slices.Contains(lost[id], netip.PrefixFrom(remote, remote.BitLen()))
+		mine := p.vrf != "" && remote.IsValid() && p.address.IsValid() && remote == p.address.Addr()
 		var sense wgSense
-		if p.vrf != "" && !conflict && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
+		if p.vrf != "" && !conflict && !mine && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
 			k := bfdKey{peer: remote, local: p.address.Addr(), iface: p.name}
 			watch, ok := w.watches[name]
 			if !ok || watch.key != k {
@@ -683,8 +697,14 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		} else if own.IsValid() || calls { // no choice: the address that it enrolled us at, or it calls us
 			ch = &wgChoice{fixed: true}
 			w.choices[name] = ch
-			ep, up = own, !state.LastHandshake.IsZero() && now.Sub(state.LastHandshake) < wgFresh && (!sense.bfd || sense.up)
+			if ep = own; !ep.IsValid() && !state.Endpoint.IsValid() {
+				ep = w.paths.last(name, q.PublicKey, now) // it need not wait for the site's call
+			}
+			up = !state.LastHandshake.IsZero() && now.Sub(state.LastHandshake) < wgFresh && (!sense.bfd || sense.up)
 		} else {
+			if state.LastHandshake.IsZero() {
+				sense.last = w.paths.last(name, q.PublicKey, now)
+			}
 			ch, ep, up = wgChoose(w.choices, w.cfg.WGMesh, p.name, id.String(), opts, state, sense, now)
 		}
 		if ch.poke {
@@ -710,10 +730,17 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 			row.State, row.Problem = "address conflict", "another site has the tunnel address "+remote.String()+" too"
 			up = false
 		}
+		if mine { // everything to the site would stay here
+			row.State, row.Problem, up = "address conflict", "this router has the tunnel address "+remote.String()+" too", false
+		}
 		if outside {
 			row.State, row.Problem, up = "device not in its VRF", "the device is not in vrf "+p.vrf, false
 		}
+		if up && !helped && (ch.fixed || !ch.worked.IsZero()) {
+			w.paths.works(name, p.name, id, q.PublicKey, state.Endpoint, now)
+		}
 		if p.vrf == "" {
+			w.heardAgain(id, state.LastHandshake, now)
 			row.rekeying = w.rekeying(id, q.PublicKey, up, now)
 			up = up || row.rekeying
 		}

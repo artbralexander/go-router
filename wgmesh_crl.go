@@ -356,7 +356,8 @@ func (w *wgWorker) listPass() {
 			}
 			m.b.mu.Unlock()
 		}
-		if err == nil && (disk == nil || best.newer(disk)) {
+		// A file that cannot be read is replaced, too: a list must not be lost with the next restart.
+		if err != nil || disk == nil || best.newer(disk) {
 			if err := m.keys.replace(crlName(id), keyKindCRL, best.raw); err != nil {
 				w.note("revocation list", fmt.Errorf("list %d is in force, but cannot be stored: %w", best.Number, err))
 			}

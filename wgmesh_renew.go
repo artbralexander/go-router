@@ -270,12 +270,12 @@ func (e *wgEnroll) certAsk(from enrollFrom, msg []byte, now time.Time) (string, 
 	if !e.allowed(from.Addr.Addr(), now) {
 		return "rate-limited", "too many requests"
 	}
-	if c.Issuer == nil {
-		return "no-issuer", "a certificate was asked for, and this anchor has no issuer"
-	}
 	o, err := openEnroll(wgCertRequest, ids[i].Priv, ids[i].Pub, msg)
 	if err != nil {
 		return "undecryptable", err.Error()
+	}
+	if c.Issuer == nil {
+		return "no-issuer", certClaim(o) + "it asks for a certificate, and this anchor has no issuer"
 	}
 	res, raw, why := "renewed", []byte(nil), ""
 	if o.Info.Join {
@@ -291,17 +291,31 @@ func (e *wgEnroll) certAsk(from enrollFrom, msg []byte, now time.Time) (string, 
 	if err != nil {
 		return "not-" + res, err.Error()
 	}
+	if c, _, _, err := parseCert(raw); err == nil {
+		e.refusals.taken(refusalKind("not-"+res), c.SiteID.String(), "")
+	}
 	if e.send != nil {
 		e.send(from, answer)
 	}
 	return res, ""
 }
 
+// certClaim is the site that asks for a certificate, as it says: for a message.
+func certClaim(o *enrollOpened) string {
+	if !o.Info.Join {
+		return enrollClaim(o.Info.Cert)
+	}
+	if q, err := parseJoinRequest(o.Info.Cert); err == nil {
+		return "site " + q.Grant.SiteID.String() + ": "
+	}
+	return ""
+}
+
 func (e *wgEnroll) certRenew(from enrollFrom, o *enrollOpened, now time.Time) ([]byte, string) {
 	c := e.conf
 	cert, err := c.Trust.authentic(o.Info.Cert)
 	if err != nil {
-		return nil, err.Error()
+		return nil, certClaim(o) + err.Error()
 	}
 	id := cert.SiteID
 	last := e.seen[id]
@@ -310,7 +324,7 @@ func (e *wgEnroll) certRenew(from enrollFrom, o *enrollOpened, now time.Time) ([
 	}
 	switch {
 	case cert.WGKey != o.Static:
-		return nil, "certificate is for another WireGuard key"
+		return nil, fmt.Sprintf("site %s: certificate is for another WireGuard key", id)
 	case cert.ASN != 0 && cert.ASN != o.Info.ASN:
 		return nil, fmt.Sprintf("site %s: the AS %d is not the certificate's", id, o.Info.ASN)
 	case o.Info.Time <= last:
@@ -353,13 +367,13 @@ func (e *wgEnroll) certJoin(from enrollFrom, o *enrollOpened, now time.Time) ([]
 	}
 	switch {
 	case q.binding.WGKey != o.Static:
-		return nil, "the token was bound to another WireGuard key"
+		return nil, fmt.Sprintf("site %s: the token was bound to another WireGuard key", id)
 	case id == c.ID || q.Grant.ASN == c.ASN:
 		return nil, fmt.Sprintf("site %s: the token has the site ID or the AS of this anchor", id)
 	case !id.IsGlobalUnicast() || id.Is4In6() || id.Is4() != c.ID.Is4():
-		return nil, "the token's site ID is not a unicast address of our family"
+		return nil, fmt.Sprintf("site %s: the token's site ID is not a unicast address of our family", id)
 	case e.issuing.book == nil || e.issuing.save == nil:
-		return nil, "the record of used tokens cannot be read"
+		return nil, fmt.Sprintf("site %s: this anchor cannot read its record of used tokens (%s)", id, tokenBookFile)
 	}
 	joined, changed, err := e.issuing.book.use(q, now)
 	if err != nil {

@@ -114,6 +114,7 @@ if section image "the image, with only NET_ADMIN"; then
   wait_for 30 "healthy with it" has '^healthy$' health two
   wait_for 90 "unhealthy when it has expired" has '^unhealthy$' health two
   check "and says why" has 'certificate' docker exec "$tag-two" bgprouter anchor health
+  check "the test command, too" has 'the certificate expired' docker exec "$tag-two" bgprouter anchor test
   drop two
 
   check "another anchor" init a3 10.255.9.3 4200000103 192.0.2.1
@@ -121,6 +122,7 @@ if section image "the image, with only NET_ADMIN"; then
   start three a3 --network "container:$tag-holder"
   wait_for 30 "unhealthy while another program has the enrollment port" has '^unhealthy$' health three
   check "and says so" has 'enrollment port 51819' docker exec "$tag-three" bgprouter anchor health
+  check "the test command names the port and what to do" has 'another program has the UDP port' docker exec "$tag-three" bgprouter anchor test
   drop three; drop holder
 fi
 
@@ -222,6 +224,11 @@ if section join "sites join through the image"; then
   wait_for 60 "their customer networks reach each other" png
   check "the anchor passes no VPN routes on" hasnt '10\.44\.' cli anchor1 "show bgp ipv4 vpn"
   check "the anchor is healthy" has '^healthy$' health anchor1
+  atest() { local c=$1; shift; docker exec "$tag-$c" bgprouter anchor test "$@" 2>&1; }
+  check "\"anchor test\" finds nothing wrong, and ends with status 0" atest anchor1
+  check "nor about a site" atest anchor1 -site 10.255.9.12
+  check "a site that never came: it says so" has 'no enrollment of the site has arrived' atest anchor1 -site 10.255.9.99
+  check "and ends with status 1" not atest anchor1 -site 10.255.9.99
 fi
 
 # The source address and port matter: limits per source, and what the anchor knows of a site's NAT.

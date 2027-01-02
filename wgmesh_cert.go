@@ -217,6 +217,17 @@ func (t *meshTrust) revokedSerial(root [8]byte, serial uint64) bool {
 	return t.Revoked[serial] || t.Lists[root].has(serial)
 }
 
+// revokedBy says who has revoked a serial, "" when nobody has.
+func (t *meshTrust) revokedBy(root [8]byte, serial uint64) string {
+	switch l := t.Lists[root]; {
+	case t.Revoked[serial]:
+		return "by \"trust revoke serial\" here"
+	case l.has(serial):
+		return fmt.Sprintf("by list %d of the root", l.Number)
+	}
+	return ""
+}
+
 // authentic checks everything about a certificate that time and revocations do not change.
 func (t *meshTrust) authentic(b []byte) (*wgCert, error) {
 	c, tbs, sig, err := parseCert(b)
@@ -244,12 +255,18 @@ func (t *meshTrust) current(c *wgCert, now time.Time) error {
 	switch {
 	case now.Before(c.NotBefore):
 		return fmt.Errorf("certificate %d: not valid before %s", c.Serial, c.NotBefore.Format(time.RFC3339))
+	case t.revokedSerial(c.RootID, c.Serial): // before the end: no renewal helps then
+		return fmt.Errorf("certificate %d: revoked %s", c.Serial, t.revokedBy(c.RootID, c.Serial))
 	case !now.Before(c.NotAfter):
-		return fmt.Errorf("certificate %d: expired %s", c.Serial, c.NotAfter.Format(time.RFC3339))
-	case t.revokedSerial(c.RootID, c.Serial):
-		return fmt.Errorf("certificate %d: revoked", c.Serial)
+		more := ""
+		if now.Before(c.RenewUntil) {
+			more = ", and no issuer has renewed it"
+		} else if !c.RenewUntil.IsZero() {
+			more = ", and so has the time that the root approved"
+		}
+		return fmt.Errorf("certificate %d: expired %s%s", c.Serial, c.NotAfter.Format(time.RFC3339), more)
 	case c.chain != nil && t.revokedSerial(c.RootID, c.chain.Issuer.Serial):
-		return fmt.Errorf("certificate %d: its issuer (serial %d) is revoked", c.Serial, c.chain.Issuer.Serial)
+		return fmt.Errorf("certificate %d: its issuer (serial %d) is revoked %s", c.Serial, c.chain.Issuer.Serial, t.revokedBy(c.RootID, c.chain.Issuer.Serial))
 	case c.chain != nil && c.chain.Issued.After(now.Add(issuerClockSlack)):
 		return fmt.Errorf("certificate %d: issued in the future, %s", c.Serial, c.chain.Issued.Format(time.RFC3339))
 	}

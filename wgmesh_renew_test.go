@@ -335,8 +335,8 @@ func TestSiteCertificateChoice(t *testing.T) {
 
 // ---------------------------------------------------------------- whole routers
 
-// recert gives a router another certificate of the root.
-func (x *meshNode) recert(change func(*wgCert)) *meshNode {
+// resign changes the certificate of a router and has the root sign it again.
+func (x *meshNode) resign(change func(*wgCert)) *meshNode {
 	x.w.t.Helper()
 	raw, err := x.keys.certificate("SITE")
 	if err != nil {
@@ -382,9 +382,9 @@ func (x *meshNode) renewal() wgRenewStatus {
 func TestWGMeshRenewsWithoutInterruption(t *testing.T) {
 	t.Parallel()
 	w := newMeshWorld(t)
-	a := w.node(1, meshAnchorText, meshIssuerLine).issuer().recert(short(25 * time.Second)).boot()
-	b := w.node(2, meshSpokeText, a.anchorLine()).recert(short(25 * time.Second)).boot()
-	c := w.node(3, meshSpokeText, a.anchorLine()).recert(short(25 * time.Second)).boot()
+	a := w.node(1, meshAnchorText, meshIssuerLine).issuer().resign(short(25 * time.Second)).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine()).resign(short(25 * time.Second)).boot()
+	c := w.node(3, meshSpokeText, a.anchorLine()).resign(short(25 * time.Second)).boot()
 	all := []*meshNode{a, b, c}
 	ends := time.Now().Add(25 * time.Second)
 	b.lan("10.44.2.0/24")
@@ -432,8 +432,8 @@ func TestWGMeshRenewsAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	w := newMeshWorld(t)
 	a := w.node(1, meshAnchorText, meshIssuerLine, "trust revoke serial 3").issuer().boot()
-	c := w.node(3, meshSpokeText, a.anchorLine()).recert(short(-time.Minute)).boot()
-	b := w.node(2, meshSpokeText, a.anchorLine()).recert(short(-time.Minute)).boot()
+	c := w.node(3, meshSpokeText, a.anchorLine()).resign(short(-time.Minute)).boot()
+	b := w.node(2, meshSpokeText, a.anchorLine()).resign(short(-time.Minute)).boot()
 	w.wait("the site", func() bool { return a.sees(b) && b.sees(a) })
 	if c.renewal().Issuer != 0 || a.sees(c) {
 		t.Error("the revoked site is back")

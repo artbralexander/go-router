@@ -158,6 +158,8 @@ func (e *wgEnroll) status(now time.Time) *wgEnrollStatus {
 		}
 		row.Line = a.lineText()
 		switch {
+		case e.conf == nil:
+			row.State, row.Reason = "idle", "nothing is asked while the mesh is idle"
 		case !a.Heard && !a.down(now):
 			if !a.session && row.Reason == "" {
 				row.Reason = "the tunnel is up, but there is no BGP session with the anchor"
@@ -225,6 +227,7 @@ func (r *Router) meshStatus(now time.Time) wgLocalStatus {
 
 func (r *Router) registerMeshAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("GET /api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) { js(w, r.meshStatus(time.Now())) })
+	r.registerMeshTest(mux) // wgmesh_doctor_run.go
 	mux.HandleFunc("GET /api/wgmesh/relay", func(w http.ResponseWriter, _ *http.Request) { js(w, r.relayStatus()) })
 	mux.HandleFunc("POST /api/wgmesh/enrollment/clear", func(w http.ResponseWriter, q *http.Request) {
 		id, err := netip.ParseAddr(q.URL.Query().Get("site"))

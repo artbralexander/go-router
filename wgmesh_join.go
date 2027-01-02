@@ -750,7 +750,7 @@ func meshJoinExchange(vrf string, to netip.AddrPort, ask func() ([]byte, error),
 			}
 		}
 	}
-	return fmt.Errorf("no answer on UDP port %d. An anchor does not say why it refuses a token: it may be used, expired or revoked, or for another issuer. \"show wireguard mesh\" on the anchor names the reason", to.Port())
+	return fmt.Errorf("no answer on UDP port %d. An anchor does not say why it refuses a token: it may be used, expired or revoked, or for another issuer. On the anchor, \"test wireguard mesh\" (\"bgprouter anchor test\") names the reason and what to do", to.Port())
 }
 
 // joinApply adds lines to the running configuration and saves it.

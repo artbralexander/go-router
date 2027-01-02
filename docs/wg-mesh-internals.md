@@ -312,7 +312,7 @@ the site**: an anchor that has lost `wg-enroll.json` makes a peer of every site 
 neighbor. So a missing session is a reason to ask although the tunnel is up. Such a request asks to keep the tunnel. When
 the answer says that the anchor still had it, something else stops the session (maximum-prefix, damping, a neighbor that is
 shut down), and the site asks again only after 10 seconds, then 20, and so on up to 5 minutes, without a new
-handshake. A session that lasted a minute starts this over; one that flaps does not. So an anchor that loses its state
+handshake. A session that lasted 15 seconds starts this over; one that flaps does not. So an anchor that loses its state
 while the session has been held down for long is asked after up to 6 minutes. After an answer the site
 dials at once.
 
@@ -408,7 +408,7 @@ An anchor needs neither VRFs nor other protocols. With `role anchor` and no over
 | UDP ports 52000 to 52063 | only with `relay`, or as configured with `relay port` |
 | TCP port 179 | on every address, as with every BGP speaker; a [small anchor](wg-anchor.md#what-it-changes-on-the-server) listens on the site ID only |
 | An ip rule at preference 970 and `net.ipv4.udp_l3mdev_accept` | only with `vrf NAME` |
-| `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | beside its configuration |
+| `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json`, `wg-paths.json` | beside its configuration |
 
 It installs no default or customer routes and turns no forwarding on for the mesh. A clean stop takes back
 all but the files.
@@ -622,10 +622,11 @@ the log says `a part works again`, and only then is the same failure news again.
 | What fails | What happens |
 |---|---|
 | Our certificate has expired or is revoked, its root is gone, the identity key is gone, the mesh is no longer configured | The mesh goes **idle**: its devices, routes and the nft table are removed. The reason is `Problem`. What the kernel does not remove is tried again in each pass; the nft table goes last. |
-| `wg-mesh-state.json` cannot be read, or the devices or the nft table cannot be opened, at the start | Idle until it works. There is nothing to keep yet, and without the stored versions an old advertisement would be believed. |
+| The devices or the nft table cannot be opened, at the start | Idle until it works. There is nothing to keep yet. |
+| A state file cannot be read at the start | It is put aside as `FILE.damaged`, with a warning, and the mesh starts [without it](#10-persistent-state). |
 | A new advertisement cannot be made (WAN address gone, signing key or certificate file unreadable, a route target that the certificate does not allow) | The last one stays in force, and with it the tunnels, as long as its certificate is valid. |
 | `wg-mesh-state.json` cannot be written | The same: a sequence number that is not on the disk is not sent to anybody. |
-| `wg-site-cache.json` cannot be written | Only the cache is old. |
+| `wg-site-cache.json` or `wg-paths.json` cannot be written | Only the file is old. |
 | The next key of a [rotation](#key-rotation) is refused | The current key goes on alone, and the site does not switch. The delay counts from the announcement that could be made. |
 | A device cannot be read | What worked at the last look goes on while BFD, or a handshake under 180 seconds old, vouches for it. Peers that are no longer in the plan are removed unseen. |
 | A device cannot be made, or somebody else has one of that name | Only its VRF (or, for `wg-ctl`, the control sessions) is without a tunnel. |
@@ -670,7 +671,35 @@ advertisement stays in force.
   clock that has gone backwards after a restart cannot produce a lower number.
 - It has the number of the newest revocation list of each root, too.
 - On restart the highest versions are reloaded, so a replayed old advertisement is still
-  rejected.
+  rejected. At most 16384 are kept; those of sites that are not here and were silent longest go first.
+- Without the file (a new site, a damaged file) the first epoch is the time in seconds. So a site that was
+  installed again, with the same site ID and a new key, is newer than what the others remember of it. The highest
+  versions of the others come back from the site cache.
+
+All files of the mesh are written atomically, readable for root only, and hold nothing secret. What is read is
+checked as if it came from the network, a file larger than 64 MB is not read, and a damaged one is renamed to
+`FILE.damaged` and logged.
+
+| File | Holds | Written | Lost |
+|---|---|---|---|
+| `wg-mesh-state.json` | Our version, the highest of every site, a key rotation in progress, the identity before | before an advertisement is published | A rotation begins again with its delay. |
+| `wg-site-cache.json` | [The sites](#the-site-cache) | when a site changes, else every 5 minutes | Sites are unknown until an anchor sends them. |
+| `wg-enroll.json` | The anchors' identities and our last request; on an anchor the enrolled sites | [with the enrollment](#enrollment) | Everybody enrolls again, which takes a second or two. |
+| `wg-paths.json` | Where each tunnel worked last | 10 seconds after a change, at most once a minute, else every 5 minutes, and at a clean stop | Sites are not called, they have to call. |
+
+### Where the tunnels worked
+
+`wg-paths.json` ([wgmesh_resume.go](../wgmesh_resume.go)) has for each device and site the site's public key, the endpoint that the
+kernel had while the tunnel worked, and when that was. An entry is used only for a peer that is in the plan
+anyway, with the same key, and for an hour. So it can bring nobody back: who is revoked, expired or not enrolled has no peer.
+
+- A peer whose address nobody tells us (an enrolled site at its anchor, a site behind NAT at one with a public address) gets
+  the endpoint when the kernel has none. With it, WireGuard calls at once.
+- [The choice of a path](#11-choosing-a-path) begins with the endpoint that worked, if the site still advertises it, instead of the
+  preferred one. If nothing answers there, the preferred one follows after 10 seconds.
+
+Paths over a relay and punched holes are not stored: the port belongs to a registration at the anchor that is made again in any
+case, and a hole is punched again beside the traffic over the relay.
 
 Beside it, on an anchor with an issuer, is `wg-issuer.json`, the [record of used tokens](#join-tokens). The key store has the
 renewed certificate (`NAME.renewed`) and the revocation lists (`mesh-crl-ROOT`).
@@ -1231,6 +1260,44 @@ dropped, so the mesh asks every mesh neighbor for them again when it starts
 (`BGP.attachMesh`), and also when the trusted roots, the revoked serials or the shared secret
 change. It uses route refresh; a neighbor without it gets a new session.
 
+What a restarted router knows is in [the files of the mesh](#10-persistent-state). The rest it learns again: BGP
+sessions and VPN routes, registrations at relays, punched holes, handshakes. Two things would make that slow, and are
+avoided:
+
+- **Nobody calls.** A site whose address an anchor does not know has to call it, and the site's kernel notices only after 15 seconds
+  of silence that the anchor lost the tunnel. So a router calls by itself
+  [where the tunnel worked last](#where-the-tunnels-worked).
+- **The survivor holds a dead BGP session.** After a power loss nobody has closed it, and it is in the way of the new one until the hold time
+  ends. A new handshake in `wg-ctl` is the sign: the worker then sends a keepalive on the old session, which the
+  restarted router answers with a reset, or, when there is no session, connects at once and not at its next retry
+  (`heardAgain`). The same sign ends a connection that has not become a session: a site calls again as soon as the anchor
+  says that it stops, the anchor's kernel may still take the call, and then nobody answers it and nobody ends it (TCP
+  noticed after 15 seconds; seen in some restarts in the lab). It also asks the anchor's relay whether the registration still holds.
+
+Seconds from the start of the router's process until traffic passes in both directions and every session is up again
+(`TestWGMeshRestartOutage*`: whole routers and real BGP sessions over a simulated WireGuard that keeps the kernel's
+timers; the time a real router takes to boot comes on top):
+
+| Restarted | How it ended | Before | Now |
+|---|---|---|---|
+| Anchor | clean stop | 12 to 16 | below 1 |
+| Anchor | process crash | below 1 | below 1 |
+| Anchor | power loss | 5 to 25 | 2 |
+| Site | clean stop | 1 to 2 | 1 to 2 |
+| Site | process crash | 0 to 1 | 0 to 1 |
+| Site | power loss | 6 to 27 | 1 to 3 |
+| Anchor with the relay of two sites behind NAT | clean stop | 5 to 14 | below 1 |
+| Site behind NAT | clean stop | 0 to 3 | 0 to 3, over the relay; a hole is punched again within 20 |
+
+- While the only anchor is down, the VPN routes learned from it are gone with its session. A second anchor or
+  `direct-peering` keeps them ([Losing every anchor](wg-mesh.md#losing-every-anchor)).
+- A router that loses its power in the first 10 seconds after a tunnel has come up does not remember it yet, and takes as long as
+  before.
+- After a crash the tunnels are there, but the customers' AllowedIPs only return with the routes: BGP of the mesh
+  has no graceful restart.
+- [`reload live`](live-upgrade.md) does not hand over the mesh's sessions: its neighbors exist only after the worker's first pass,
+  and its routes are admitted only with the advertisements that this pass has checked. The mesh starts as after a crash.
+
 ## 13. Security properties
 
 | Threat | Defence |
@@ -1298,6 +1365,8 @@ originator's.
 | Enrollment: Noise test vector, replays, lost packets, restarts, clocks, floods, rotation | `TestEnroll*`, in simulated time |
 | Whole routers that enroll, over real BGP sessions and a simulated WireGuard | `TestWGMesh*` in `wgmesh_world_test.go` |
 | Configurations from before enrollment | `TestWGOld*`, `testdata/config-compat/v0.5.0-wg-mesh-*` |
+| The command `test wireguard mesh`: each fault that it must name, in whole routers; what it asks the kernel is made up | `TestWGMeshDoctor*`, `TestWGMeshRefusalsBounded` |
+| What a restart costs and keeps: stop, crash and power loss of anchor and site, with limits (`LAB_FULL=1`: every combination); damaged files | `TestWGMeshRestart*`, `TestWGPathsLoad`, `TestWGPathsWrites`, `TestWGPathResumes`, `TestWGHeardAgain`, `TestWGMeshDamagedFiles` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |
 | Key rotation | `TestWGRotation*`; switches that one device sees before the others, several sites at once, a site that goes back, a dead control tunnel, tunnels without traffic: `TestWGMeshSiteSwitchesKey`, `TestWGMeshSiteReturnsToOldKey`, `TestWGSwitch*` |
