@@ -443,6 +443,7 @@ func cliTree() *cliNode {
 				natShowNode(),
 				nbarShowNode(), // nbar_unit.go
 			),
+			utdShowNode(), // intrusion detection (cli_utd.go)
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
 					kw("brief", "Brief peer list").do(func(c *cliCtx, _ []string) error { return c.showBFDBrief() }),
@@ -635,6 +636,7 @@ func cliTree() *cliNode {
 			loggingClearNode(), // system area (cli_system.go)
 			callHomeClearNode(),
 			historyClearNode(),
+			utdClearNode(),
 		),
 		clockExecNode(),
 		ptpExecNode(), // cli_ptp.go
@@ -644,7 +646,7 @@ func cliTree() *cliNode {
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode(), dot1xExecNode()).with(callHomeExecNodes()...).with(udldResetNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), utdExecNode(), dnsBlockExecNode(), dot1xExecNode()).with(callHomeExecNodes()...).with(udldResetNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

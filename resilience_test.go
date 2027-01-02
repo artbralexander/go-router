@@ -143,6 +143,7 @@ func wireParsers() map[string]func([]byte) {
 		"wg-mesh enrollment":      func(b []byte) { parseEnrollInfo(b) },
 		"gnmi":                    gnmiFuzz, // gnmi_test.go
 		"application recognition": nbarFuzz, // nbar_test.go
+		"intrusion detection":     utdFuzz,  // utd_test.go
 		"vpc":                     vpcFuzz,  // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {

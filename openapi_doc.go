@@ -106,6 +106,8 @@ const ctQuery = "family proto address source destination port sport dport zone n
 
 // apiParams explains the query parameters.
 var apiParams = map[string]string{
+	"class":          "Class of signatures, such as trojan-activity",
+	"contains":       "A word of the message",
 	"session":        "Number of a NETCONF session (show netconf-yang sessions), or local ID of an L2TP session in its tunnel",
 	"site":           "Site ID of the WireGuard mesh, an address",
 	"remote":         "Address of the peer",
@@ -300,6 +302,11 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/nbar/applications":     {Sum: "Applications that can be recognised", Out: []NBARApplication{}},
 	"POST /api/nbar/clear":           {Sum: "Start the traffic statistics by application again", Query: "interface", Out: apiCleared{}},
 	"POST /api/nbar/names":           {Sum: "Server names as connections are recognised (a stream; local socket only)", Body: "json", In: nbarNamesReq{}, Out: apiLines{}},
+	"GET /api/utd":                   {Sum: "Intrusion detection: state, engine, signatures, traffic and counts of alerts", Out: UTDStatus{}},
+	"GET /api/utd/events":            {Sum: "The last alerts of intrusion detection, newest first", Query: "limit", Out: []UTDEvent{}},
+	"GET /api/utd/signatures":        {Sum: "Signatures in use", Query: "id class contains", Out: UTDSignatures{}},
+	"POST /api/utd/clear":            {Sum: "Forget the alerts, or count from zero (what: events or statistics)", Query: "what!", Out: apiOK{}},
+	"POST /api/utd/update":           {Sum: "Read the signature sets now", Query: "name force", Out: map[string]int{}},
 	"GET /api/sflow":                 {Sum: "sFlow agent", Out: SFlowStatus{}},
 	"GET /api/tftp-server":           {Sum: "TFTP server", Out: TFTPStats{}},
 	"GET /api/event-manager":         {Sum: "Event manager applets", Out: []EEMStatus{}},

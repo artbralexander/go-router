@@ -606,6 +606,10 @@ func (r *Router) liveLosses() []string {
 	}
 	out = append(out, r.ldp.liveRisks()...) // ldp_live.go
 	starts(c.TE != nil, "RSVP-TE")
+	if c.utdOn() {
+		out = append(out, "the intrusion detection engine starts again: until it has loaded its signatures, "+
+			map[bool]string{true: "the traffic of inspected interfaces is dropped (fail close)", false: "traffic is not inspected"}[c.UTD.FailClose && c.UTD.threat().protects()])
+	}
 	stops := func(on bool, what string) {
 		if on {
 			out = append(out, what+" starts again: its traffic stops until it is back")
