@@ -220,6 +220,7 @@ func applySSH(c *SSHConfig) error {
 }
 
 func applySSHListen(*SSHConfig) error { return errNotLinux }
+func vrfDeviceNames() []string        { return nil }
 func sshRunning() bool                { return false }
 
 func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }

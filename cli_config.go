@@ -326,7 +326,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		return errors.Is(err, errExit), nil
 	case "no":
 		s.record(line)
-		notes := sessionNotes(s.tree)
+		notes := s.notes()
 		s.negate(s.c.nameLine(rest))
 		s.sessionNote(notes)
 	case "default":
@@ -337,7 +337,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 			break
 		}
 		s.record(line)
-		notes := sessionNotes(s.tree)
+		notes := s.notes()
 		s.set(s.c.nameLine(line))
 		s.sessionNote(notes)
 	}

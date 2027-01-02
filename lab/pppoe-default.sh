@@ -115,7 +115,12 @@ check "show ipv6 route vrf WAN lists it" shows "show ipv6 route vrf WAN" '^P>\* 
 check "traffic uses it" ping -I WAN -c2 -W2 198.51.100.1
 session=$(cat /sys/class/net/dial0/ifindex)
 conf "vrf definition WAN" "route-target import 65000:1" >/dev/null
-wait_for 10 "LAN's default is leaked into WAN" shows "show ip route vrf WAN" '^V.* 0.0.0.0/0 '
+wait_for 10 "LAN's connected network is leaked into WAN" shows "show ip route vrf WAN" '^V.* 192.0.2.0/24 '
+sleep 3
+check "its static default is not: nothing redistributes it" hides "show ip route vrf WAN" '^V.* 0.0.0.0/0 '
+check "show vrf leaks says why" shows "show vrf leaks WAN" 'static routes of LAN are not leaked to WAN'
+conf "vrf definition LAN" "export static" >/dev/null
+wait_for 10 "with export static LAN's default is leaked into WAN" shows "show ip route vrf WAN" '^V.* 0.0.0.0/0 '
 sleep 3
 check "the route-target edit did not redial the session" sh -c "[ \"\$(cat /sys/class/net/dial0/ifindex)\" = $session ]"
 check "the PPPoE default still forwards" only -4 dial0 vrf WAN

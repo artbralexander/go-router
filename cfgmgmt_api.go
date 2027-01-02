@@ -74,7 +74,7 @@ func (r *Router) configSource(name string, req *http.Request) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		c, err := configFromBytes(b)
+		c, err := configFromFile(b)
 		if err != nil {
 			return "", fmt.Errorf("the startup configuration does not load: %v", err)
 		}
@@ -103,7 +103,7 @@ func (r *Router) configSource(name string, req *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c, err := configFromBytes(b)
+	c, err := configFromFile(b)
 	if err != nil {
 		return "", fmt.Errorf("%s: %v", p, err)
 	}
@@ -182,7 +182,7 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 			return
 		}
 		s := string(b)
-		if cfg, err := configFromBytes(b); err == nil {
+		if cfg, err := configFromFile(b); err == nil {
 			s = renderIOS(cfg)
 		} else {
 			w.Header().Set("X-Config-Error", strings.ReplaceAll(err.Error(), "\n", " "))
@@ -328,14 +328,14 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 		var err error
 		if body != nil {
 			if body, err = r.restoreSecrets(body); err == nil {
-				cfg, err = configFromBytes(body)
+				cfg, err = configFromFile(body)
 			}
 		} else {
 			var s string
 			if s, err = r.configSource(from, req); err == nil {
 				var b []byte
 				if b, err = r.restoreSecrets([]byte(s)); err == nil {
-					cfg, err = parseIOS(string(b))
+					cfg, err = configFromFile(b)
 				}
 			}
 		}
@@ -492,7 +492,7 @@ func (r *Router) registerConfigAPI(mux *apiMux) {
 		if p := req.URL.Query().Get("path"); err == nil && p != "" {
 			var s string
 			if s, err = r.configSource(p, req); err == nil {
-				cfg, err = parseIOS(s)
+				cfg, err = configFromFile([]byte(s))
 				body = []byte(s)
 			}
 		}

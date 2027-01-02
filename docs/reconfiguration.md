@@ -24,7 +24,7 @@ Every change is logged. Anything that interrupts something is logged at `WARN` w
 unit, the reason and the class:
 
 ```
-level=WARN msg="configuration change disrupts" unit="vrf red" action=restart class=2 reason="the VRF's RD, route targets, label, table or VNI changed"
+level=WARN msg="configuration change disrupts" unit="vrf red" action=restart class=2 reason="the VRF's RD, label, table or VNI, or the route targets that go with a VNI, changed"
 ```
 
 To see what a change would do before making it, use [commit mode](#commit-mode) and
@@ -108,7 +108,7 @@ Classes:
 | BFD profiles and configured peers | 1 | Up sessions renegotiate timers with a poll sequence and stay up |
 | VRF added or removed | 2 | Only that VRF and what is in it |
 | VRF static routes, neighbors, networks, redistribution, import and export maps | 1 | |
-| Route targets of a VRF without `rd`, `vni` and `wireguard-overlay` ([local leaking](vrf-vpn.md#local-route-leaking)) | 1 | Only leaked and imported routes |
+| Route targets of a VRF without `vni`, `wireguard-overlay` and multicast VPN | 1 | The routes are exported and imported again; sessions, interfaces and PPPoE clients of the VRF stay |
 | VRF RD, route targets (other VRFs), label, table, VNI | 2 | That VRF is rebuilt, sessions included |
 | GRE tunnel | 2 | That tunnel |
 | `interface LoopbackN` added or removed | 1 | Only that device; other loopbacks stay |

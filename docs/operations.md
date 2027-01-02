@@ -1429,6 +1429,12 @@ second router with the running configuration in a namespace of its own and compa
 addresses, every routing table, ip rules and interface sysctls. A failure prints the
 difference: `boot` lines are missing here, `here` lines should not be there.
 
+`lab/vpnlocal/inside.sh` (same command with `/lab/vpnlocal/inside.sh`, or `bash lab/test.sh
+containers:vpnlocal`) has two PEs with a host behind each. It reaches a PE's own addresses in
+the VRF, of an interface and of a loopback, IPv4 and IPv6, from the host behind the other PE
+over the VPN label: pings, TCP connections and TCP resets. It needs a kernel with MPLS and is
+skipped without one.
+
 Log lines of the interfaces area: `interface left the VRF if=IF vrf=NAME`, a WARN `cannot
 take the interface out of the VRF` (tried again with the next change), `interface has no
 link-local address and the kernel makes none: adding it`, `link state changed interface=IF state=up|down flaps=N`
@@ -1766,6 +1772,14 @@ after a failure, and the pings lost during a graceful restart and `reload live`.
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).
+
+## IPv6 next hop lab
+
+`bash lab/nhlinklocal/verify.sh` (in the private daemon, after `docker compose build`; about
+a minute; suite `interop:nhlinklocal`) has an iBGP session between loopbacks and a directly
+connected one with FRR. Routes of our own (`network`) and with `next-hop-self` must reach the
+first with the global address alone and be used there, and the second with the link-local
+address as well.
 
 ## BGP unnumbered lab
 
@@ -2167,6 +2181,10 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | After a VRF was removed or the VRFs were reordered, the hosts of other VRFs have no internet through NAT, or `set vrf` leads to the wrong VRF, until the router restarts | A fault of versions up to 0.3.0 for VRFs without `table N`: compare `ip rule show pref 990` and `nft list table ip bgprouter_nat` (`ct ... zone`) with the tables of `ip -d link show type vrf`. On such a version restart the daemon, or type `table N` in every VRF. Later versions keep a VRF's number ([vrf-vpn.md](vrf-vpn.md#table-numbers)); there the three must always agree |
 | Web logins or SSH CLI sessions refused after `aaa new-model`; `show aaa servers` shows timeouts or `last error` | Servers unreachable (VRF, source interface, the server does not know the router), a wrong key, or a RADIUS server that sends no Message-Authenticator (BlastRADIUS: upgrade it). Lists ending in `local` fall back only when no server answers. See [aaa.md](aaa.md#troubleshooting). |
 | Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
+| A static route of one VRF is missing in another that imports its route target | `show vrf leaks` counts `static routes of A are not leaked to B`. Add `redistribute static` to `address-family ipv4 vrf A`, or `export static` to `vrf definition A`. See [vrf-vpn.md](vrf-vpn.md#local-route-leaking). |
+| The log says `no IPv6 address for the next hop of IPv6 routes` | The session exchanges IPv6 routes, but the interface with our end of it has no global IPv6 address, and the neighbor is not on that link, where the link-local address would do. Give that interface (often the loopback of `update-source`) an IPv6 address, or set `neighbor X next-hop-ipv6`. |
+| An FRR neighbor between loopbacks shows our IPv6 routes as rejected, with a next hop `fe80::...` | Releases up to 0.12.0 sent the link-local address of the loopback along. Upgrade; until then `set ipv6 next-hop global X` in the outbound route-map. See [routing.md](routing.md#neighbor-options). |
+| SSH does not answer on an `ip ssh listen-address` | `show ip ssh` names the ones that no interface has; those are left out. Each is used in the table (VRF) of the interface that has it, and joined as soon as it appears. Releases up to 0.12.0 listened in the global table only unless `ip ssh server vrf` was set, and sshd did not start at all when one of several addresses was missing. |
 | SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. Add `ip ssh server vrf default` to keep the global table. |
 | A service (SSH, DNS, NTP, web, SNMP, TFTP) does not answer in one VRF | Its show command (`show ip ssh`, `show dns`, `show ntp status`, `show ip http server status`, `show snmp`, `show tftp-server`) lists the VRFs it answers in. `waiting: no such VRF`: the name is misspelled or the VRF is not configured. If the VRF is not listed, add the `... vrf NAME` line; `nft list table inet bgprouter_svcvrf` counts what was dropped for that reason. See [system.md](system.md#services-in-vrfs). |
 | Internal names resolve to public answers for clients of a VRF; the log says `a name of a split DNS view was asked from another vrf`, `show dns` counts `view vrf mismatch` | The split-DNS entry serves the clients of its view's own VRF only. Add `restrict source vrf NAME` (or `any`) to the entry, or define the view in the clients' VRF. See [dns.md](dns.md#split-dns-views-ios-xe). |

@@ -789,7 +789,7 @@ func (c *cliCtx) copyConfig(from, to string) error {
 			text, err = c.getText("/api/config/file?" + url.Values{"path": {from}}.Encode())
 			if err == nil && isJSONConfig([]byte(text)) {
 				var cfg *Config
-				if cfg, err = parseConfig([]byte(text)); err == nil {
+				if cfg, err = configFromFile([]byte(text)); err == nil {
 					text = renderIOS(cfg)
 				}
 			}

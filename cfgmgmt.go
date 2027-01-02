@@ -850,7 +850,7 @@ func loadStartup(path string) (*Config, error) {
 			if err != nil {
 				return nil, err
 			}
-			return parseIOS(text)
+			return configFromFile([]byte(text))
 		}
 	}
 	for i := len(revs) - 1; i >= 0; i-- {

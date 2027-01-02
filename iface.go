@@ -273,58 +273,6 @@ func ipv6Addrs(addrs []net.Addr) (global []netip.Prefix, ll netip.Addr) {
 	return global, ll
 }
 
-// localAddrsFor finds the interface that owns address a and returns its first IPv4
-// address, first global IPv6 address, IPv6 link-local address and index.
-func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
-	ifs, err := net.Interfaces()
-	if err != nil {
-		return
-	}
-	for _, ifc := range ifs {
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		owns := false
-		var c4 netip.Addr
-		for _, x := range addrs {
-			ipn, ok := x.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(ipn.IP)
-			if !ok {
-				continue
-			}
-			ip = ip.Unmap()
-			if ip == a {
-				owns = true
-			}
-			// 127.0.0.1 is on lo beside the real addresses and is no next hop
-			if ip.Is4() && !c4.IsValid() && !ip.IsLoopback() {
-				c4 = ip
-			}
-		}
-		if !owns {
-			continue
-		}
-		g, l := ipv6Addrs(addrs)
-		if a.Is4() {
-			v4 = a
-		} else {
-			v4 = c4
-		}
-		if len(g) > 0 {
-			v6 = g[0].Addr()
-		}
-		if a.Is6() && !a.IsLinkLocalUnicast() {
-			v6 = a
-		}
-		return v4, v6, l, ifc.Index
-	}
-	return
-}
-
 // resolveIface6 finds an interface by name for OSPFv3: it needs a link-local
 // address, but no IPv4 address.
 // pendingIface6 is resolveIface6 for a service that can wait: an interface that exists

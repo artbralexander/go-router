@@ -3,7 +3,7 @@ package main
 // Local route leaking between VRFs (docs/vrf-vpn.md#local-route-leaking): a VRF
 // imports the routes of every other VRF on this router whose export route targets
 // it imports, as IOS and FRR do, without BGP or MPLS. The routes of the source
-// VRF's table (connected, static, IGP, BGP from its CEs) are copied into the
+// VRF's table (connected, IGP, BGP from its CEs; static ones by vrfleak_static.go) are copied into the
 // importing VRF's RIB as protocol "leak", distance 200 (like VPN routes), with the
 // source's gateways and interfaces, so the kernel or VPP forwards them straight
 // out of the other VRF's interface. Routes imported from elsewhere (VPN, EVPN,
@@ -35,6 +35,7 @@ type leakPair struct {
 	Src, Dst             string
 	ExportMap, ImportMap string
 	RTs                  []string // the route targets they share
+	Statics              bool     // static routes too that BGP does not have (vrfleak_static.go)
 }
 
 // leakPairs lists the local leaks the configuration asks for.
@@ -62,7 +63,8 @@ func leakPairs(c *Config) []leakPair {
 				}
 			}
 			if len(shared) > 0 {
-				out = append(out, leakPair{Src: src.Name, Dst: dst.Name, ExportMap: src.ExportMap, ImportMap: dst.ImportMap, RTs: shared})
+				out = append(out, leakPair{Src: src.Name, Dst: dst.Name, ExportMap: src.ExportMap, ImportMap: dst.ImportMap, RTs: shared,
+					Statics: src.ExportStatic != nil && *src.ExportStatic})
 			}
 		}
 	}
@@ -159,9 +161,10 @@ type vrfLeaker struct {
 	pairs  []leakPair
 	rts    map[string][]uint64 // export route targets per source, for the maps
 	pol    *routePolicy
-	counts map[string]int           // leaked routes per importing VRF
-	leaked map[string][]LeakedRoute // per importing VRF
-	bgpIn  map[string]*leakBGPIn    // paths imported into each VRF's BGP (vrfleak_bgp.go)
+	held   map[string]map[string]int // static routes not leaked, per importing VRF and source
+	counts map[string]int            // leaked routes per importing VRF
+	leaked map[string][]LeakedRoute  // per importing VRF
+	bgpIn  map[string]*leakBGPIn     // paths imported into each VRF's BGP (vrfleak_bgp.go)
 	dsts   map[string]*MainRIB
 	kick   chan struct{}
 	cancel context.CancelFunc
@@ -170,7 +173,7 @@ type vrfLeaker struct {
 
 func newVRFLeaker(ribOf func(string) *MainRIB) *vrfLeaker {
 	return &vrfLeaker{ribOf: ribOf, log: slog.With("proto", "vrf-leak"), kick: make(chan struct{}, 1),
-		counts: map[string]int{}, dsts: map[string]*MainRIB{}, leaked: map[string][]LeakedRoute{}, bgpIn: map[string]*leakBGPIn{}}
+		held: map[string]map[string]int{}, counts: map[string]int{}, dsts: map[string]*MainRIB{}, leaked: map[string][]LeakedRoute{}, bgpIn: map[string]*leakBGPIn{}}
 }
 
 func (l *vrfLeaker) configure(ctx context.Context, c *Config) {
@@ -302,6 +305,7 @@ func (l *vrfLeaker) sync() {
 		want := map[netip.Prefix]*Route{}
 		bgpWant := map[netip.Prefix]leakBGPPath{}
 		var list []LeakedRoute
+		held := map[string]int{}
 		pairs := byDst[dst]
 		sort.Slice(pairs, func(i, j int) bool { return pairs[i].Src < pairs[j].Src })
 		for _, pr := range pairs {
@@ -320,11 +324,15 @@ func (l *vrfLeaker) sync() {
 				if !leakable(r) || want[r.Prefix] != nil {
 					continue // the first source (by name) wins a prefix several export
 				}
+				best := sb[r.Prefix]
+				if r.Proto == "static" && best == nil && !pr.Statics {
+					held[pr.Src]++
+					continue
+				}
 				lr := leakRoute(sm, r)
 				if lr == nil {
 					continue
 				}
-				best := sb[r.Prefix]
 				a, ok := leakFilter(l.pol, pr, r, lr, best, l.rts[pr.Src])
 				if !ok {
 					continue
@@ -348,7 +356,7 @@ func (l *vrfLeaker) sync() {
 		}
 		dm.Replace("leak", want)
 		l.dsts[dst] = dm
-		l.counts[dst] = len(want)
+		l.counts[dst], l.held[dst] = len(want), held
 		sort.Slice(list, func(i, j int) bool { return list[i].Prefix < list[j].Prefix })
 		l.leaked[dst] = list
 		var db *BGP
@@ -418,6 +426,8 @@ type LeakStatus struct {
 	ExportMap string   `json:"export_map,omitempty"`
 	ImportMap string   `json:"import_map,omitempty"`
 	Routes    int      `json:"routes"` // leaked routes in the importing VRF (from all its sources)
+	// static routes that stay in From: not in its BGP, and no "export static"
+	StaticsHeld int `json:"statics_held,omitempty"`
 }
 
 func (l *vrfLeaker) status() []LeakStatus {
@@ -429,7 +439,7 @@ func (l *vrfLeaker) status() []LeakStatus {
 	defer l.mu.Unlock()
 	counts := maps.Clone(l.counts)
 	for _, p := range l.pairs {
-		out = append(out, LeakStatus{From: p.Src, To: p.Dst, RTs: p.RTs, ExportMap: p.ExportMap, ImportMap: p.ImportMap, Routes: counts[p.Dst]})
+		out = append(out, LeakStatus{From: p.Src, To: p.Dst, RTs: p.RTs, ExportMap: p.ExportMap, ImportMap: p.ImportMap, Routes: counts[p.Dst], StaticsHeld: l.held[p.Dst][p.Src]})
 	}
 	return out
 }

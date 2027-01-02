@@ -1597,7 +1597,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ImportMap = t[2]; return nil })))),
 		kw("export", "VRF export",
 			kw("map", "Route-map based VRF export",
-				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil }))),
+			kw("static", "Leak static routes to the VRFs that import this one, also when BGP does not have them").
+				set(vrfSet(func(v *VRFConfig, t []string) error { on := t[0] != "no"; v.ExportStatic = &on; return nil })).negatable()),
 		kw("snmp", "SNMP parameters of this VRF",
 			kw("context", "SNMP context that shows this VRF",
 				param("WORD", "Context name").set(vrfSet(func(v *VRFConfig, t []string) error { v.SNMPContext = t[2]; return nil })))),
@@ -3536,10 +3538,11 @@ func ifaceLess(a, b string) bool {
 
 // ---------------------------------------------------------------- loading
 
-// configFromBytes parses either configuration format.
+// configFromBytes parses a configuration that somebody sends, in either format. Stored
+// ones, which an older release may have written, take configFromFile.
 func configFromBytes(data []byte) (*Config, error) {
 	if isJSONConfig(data) {
-		return parseConfig(data)
+		return configFromFile(data) // nobody types JSON: what is missing is what older releases did
 	}
 	return parseIOS(string(data))
 }
@@ -3580,6 +3583,13 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		}
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
+		}
+		if s := v.ExportStatic; s != nil { // vrfleak_static.go
+			if *s {
+				w(1, "export static")
+			} else {
+				w(1, "no export static")
+			}
 		}
 		if v.SNMPContext != "" {
 			w(1, "snmp context %s", v.SNMPContext)

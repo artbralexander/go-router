@@ -133,11 +133,27 @@ func TestVPNExportAnyOrder(t *testing.T) {
 				op = "remove vrf " + name
 				m.remove(st.v)
 				delete(vrfs, name)
-			case k == 2 && st != nil: // a changed route target restarts the VRF
+			case k == 2 && st != nil: // in place, or with a restart (a VRF with a VNI)
 				rts := pickRTs()
+				if rnd.Intn(2) == 0 {
+					op = fmt.Sprint("route targets of ", name, " ", rts, ", with a restart")
+					m.remove(st.v)
+					start(name, rts)
+					break
+				}
+				if rnd.Intn(4) == 0 {
+					rts = nil
+				}
 				op = fmt.Sprint("route targets of ", name, " ", rts)
-				m.remove(st.v)
-				start(name, rts)
+				vc := *st.v.cfg
+				vc.RouteTargets = rts
+				np, err := vc.params(65000, ip("1.1.1.1"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.retarget(st.v, np)
+				st.v.cfg, st.rts = &vc, rts
+				m.releak()
 			case (k == 3 || k == 4) && st != nil:
 				op = fmt.Sprint("route ", p, " in ", name)
 				st.routes[p] = true
@@ -196,6 +212,9 @@ func TestVPNExportAnyOrder(t *testing.T) {
 					continue
 				}
 				for p := range st.routes {
+					if len(st.rts) == 0 {
+						break // exported to nobody
+					}
 					var rts []string
 					for _, x := range st.rts {
 						rts = append(rts, "RT:"+x)

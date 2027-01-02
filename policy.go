@@ -1214,6 +1214,12 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 				a.NextHop, a.LinkLocal = s.linkLocalOnly()
 			}
 		case r.nhUnchanged:
+			if nh := best.Attrs.NextHop; best.src != nil && !s.sameLink(best.src) { // bgp_link.go
+				if nh.IsValid() && !nh.IsLinkLocalUnicast() {
+					a.NextHop, a.LinkLocal = nh, netip.Addr{}
+				}
+				break // a link-local address alone means nothing there: ours stays
+			}
 			a.NextHop, a.LinkLocal = best.Attrs.NextHop, best.Attrs.LinkLocal
 			if n.Fam.is6p() && !a.NextHop.IsValid() {
 				a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}

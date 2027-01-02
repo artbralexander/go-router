@@ -222,6 +222,49 @@ interface dial1
 	}
 }
 
+// Other VRFs, and the route targets of the client's own, leave the session alone.
+func TestPPPoEStaysWhenVRFsChange(t *testing.T) {
+	g := newModelRig(t, `router-id 192.0.2.1
+vrf definition WAN
+ rd 65001:2
+ route-target import 65001:200
+!
+interface dial0
+ vrf forwarding WAN
+ source interface eth0
+ ppp chap hostname alice
+!
+router bgp 65001
+ neighbor 192.0.2.9 remote-as 65001
+ address-family vpnv4
+  neighbor 192.0.2.9 activate
+ exit-address-family
+ address-family ipv4 vrf WAN
+  redistribute connected
+ exit-address-family
+`)
+	for _, lines := range [][]string{
+		{"vrf definition A", "rd 65001:3", "route-target both 65001:3", "end"}, // sorts before WAN
+		{"vrf definition WAN", "route-target import 65001:3", "end"},
+		{"vrf definition WAN", "route-target export 65001:200", "end"},
+		{"vrf definition WAN", "no route-target import 65001:200", "end"},
+		{"vrf definition A", "export static", "end"},
+		{"no vrf definition A", "end"},
+	} {
+		g.m.take()
+		g.mustApply(t, lines...)
+		log := g.m.take()
+		if len(log) == 0 {
+			t.Errorf("%q: no unit changed", lines)
+		}
+		for _, l := range log {
+			if strings.Contains(l, "pppoe") || strings.Contains(l, "vrf WAN") && !strings.HasPrefix(l, "update") {
+				t.Errorf("%q: %s", lines, l)
+			}
+		}
+	}
+}
+
 func TestMWANOwnsPPPoEDefault(t *testing.T) {
 	c := &Config{MultiWAN: &MultiWANConfig{Uplinks: []WANUplink{{Name: "A", Interface: "dial0", NextHop: "interface"}}}}
 	if !mwanOwnsDefault(c, "dial0", false) || mwanOwnsDefault(c, "dial0", true) || mwanOwnsDefault(c, "dial1", false) || mwanOwnsDefault(&Config{}, "dial0", false) {
@@ -266,6 +309,7 @@ func TestVPPPPPoEDefault(t *testing.T) {
 func TestVRFLeakWithoutDefaults(t *testing.T) {
 	c, err := parseIOS(`router-id 192.0.2.1
 vrf definition LAN
+ export static
  route-target export 65000:200
 vrf definition WAN
  import map NO-DEFAULT

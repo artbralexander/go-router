@@ -113,7 +113,7 @@ func (r *Router) identity(c *Config, name string) string {
 	if err != nil {
 		return err.Error()
 	}
-	if localTargetsOnly(&v) {
+	if targetsInPlace(&v) {
 		p.importRT, p.exportRT = nil, nil
 	}
 	b, _ := json.Marshal([]any{p.table, p.label, p.rd.String(), p.vpn, p.evpnRD.String(), rtStrings(p.exportRT),
@@ -121,11 +121,12 @@ func (r *Router) identity(c *Config, name string) string {
 	return string(b)
 }
 
-// localTargetsOnly: the VRF has no RD, VNI or WireGuard mesh, so its route targets only
-// say what VRFs of this router leak to each other (the vrf-leak unit) and which VPN
-// routes it imports. They change in place: restarting the VRF would drop its routes and
-// redial its PPPoE sessions.
-func localTargetsOnly(v *VRFConfig) bool { return v.RD == "" && v.VNI == 0 && v.WG == nil }
+// targetsInPlace: the route targets of a VRF change under its routes (VRFs.retarget):
+// restarting the VRF would drop them, its sessions and its PPPoE clients. Not with a VNI, a
+// WireGuard mesh or multicast VPN, which take more from the route targets.
+func targetsInPlace(v *VRFConfig) bool {
+	return v.VNI == 0 && v.WG == nil && v.MVPN == nil && v.MVPN6 == nil
+}
 
 func (r *Router) vrfUnit(name string) *unit {
 	uname := "vrf " + name
@@ -138,7 +139,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		},
 		restart: func(old, new *Config) string {
 			if r.identity(old, name) != r.identity(new, name) {
-				return "the VRF's RD, route targets, label, table or VNI changed"
+				return "the VRF's RD, label, table or VNI, or the route targets that go with a VNI, changed"
 			}
 			if a, b := r.vrfSpecOf(old, name), r.vrfSpecOf(new, name); a.BGP != nil && b.BGP != nil {
 				return bgpRestartReason(a.BGP, b.BGP)
@@ -154,18 +155,15 @@ func (r *Router) vrfUnit(name string) *unit {
 		}
 		i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
 		vc := c.VRFs[i]
-		p := v.p
-		if localTargetsOnly(&vc) {
-			np, err := vc.params(0, c.routerID)
+		if targetsInPlace(&vc) {
+			p, err := vc.params(0, c.routerID)
 			if err != nil {
 				return err
 			}
-			p = np
-			r.vrfs.global.rtcVRF(p.importRT, 1)
-			r.vrfs.global.rtcVRF(v.p.importRT, -1)
+			r.vrfs.retarget(v, p)
 		}
 		r.vrfs.mu.Lock()
-		v.cfg, v.p, v.hostRoutes, v.gw, v.border = &vc, p, c.vrfHostRoutes(name), c.vrfGateways(name), c.borderPlan()
+		v.cfg, v.hostRoutes, v.gw, v.border = &vc, c.vrfHostRoutes(name), c.vrfGateways(name), c.borderPlan()
 		r.vrfs.syncFabricHosts()
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)

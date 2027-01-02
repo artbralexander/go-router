@@ -395,6 +395,17 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   neighbors ([BGP unnumbered](#bgp-unnumbered)).
 - **IPv6 next hops to internal peers:** a route learned with a global and a link-local
   next hop is passed to iBGP peers with the global address alone.
+- **Our own link-local address as next hop** (RFC 2545): routes with this router as next hop
+  (its own, to eBGP neighbors, with `next-hop-self`) carry it beside the global address only
+  when the neighbor shares a link with us: its address is in a subnet of the interface that
+  has our address, is link-local itself, is routed directly to that interface (a host
+  address on a tunnel), or the neighbor is an [interface neighbor](#bgp-unnumbered).
+  A neighbor between loopbacks or over several hops gets the global address alone. Up to
+  0.12.0 it got the link-local address of our loopback too, and FRR, which prefers that one,
+  rejected the routes. With IPv6 routes over an IPv4 session the same is decided by the IPv4
+  addresses. A next hop set with `next-hop-ipv6` or `set ipv6 next-hop global` that is not
+  an address of ours goes alone too. If the interface has no IPv6 address that the neighbor
+  can use, the log says so when the session comes up, and the routes are not sent.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
 - **password:** TCP MD5 signatures (RFC 2385), for sessions either end opens, in every
