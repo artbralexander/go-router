@@ -1412,6 +1412,12 @@ second router with the running configuration in a namespace of its own and compa
 addresses, every routing table, ip rules and interface sysctls. A failure prints the
 difference: `boot` lines are missing here, `here` lines should not be there.
 
+`lab/vpnlocal/inside.sh` (same command with `/lab/vpnlocal/inside.sh`, or `bash lab/test.sh
+containers:vpnlocal`) has two PEs with a host behind each. It reaches a PE's own addresses in
+the VRF, of an interface and of a loopback, IPv4 and IPv6, from the host behind the other PE
+over the VPN label: pings, TCP connections and TCP resets. It needs a kernel with MPLS and is
+skipped without one.
+
 Log lines of the interfaces area: `interface left the VRF if=IF vrf=NAME`, a WARN `cannot
 take the interface out of the VRF` (tried again with the next change), `interface has no
 link-local address and the kernel makes none: adding it`, `link state changed interface=IF state=up|down flaps=N`

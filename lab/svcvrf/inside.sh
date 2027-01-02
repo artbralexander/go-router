@@ -179,6 +179,9 @@ kill $pid; wait $pid 2>/dev/null; pkill -x sshd
 
 section "SSH listen addresses in several tables, without a VRF line"
 base >/tmp/r.conf
+# the last section left VRF C's address on c0: here it must be nowhere yet
+ip addr show dev c0
+ip addr flush dev c0 scope global
 start
 wait_for 30 "sshd runs" sh -c 'ss -ltn | grep -q ":22 "'
 out=$(cfg "ip ssh listen-address 192.0.2.1" "ip ssh listen-address 198.51.100.1" "ip ssh listen-address 2001:db8:3::1" "ip ssh listen-address 10.88.0.1")

@@ -439,6 +439,7 @@ s_containers() {
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
+      vpnlocal) list+=("one_container vpnlocal/inside.sh") ;;
       routing) list+=("docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/routing.sh") ;;
       # it installs net-snmp-tools, so it needs a network
       monitoring) list+=("docker run --rm -v '$PWD/lab/monitoring:/m' -w /m -e CGO_ENABLED=0 golang:1.24-alpine go build -o collector collector.go && docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/monitoring.sh") ;;
