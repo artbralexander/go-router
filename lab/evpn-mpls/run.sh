@@ -26,7 +26,7 @@ mkdir -p "$work/in" "$work/out"
 docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -v bgprouter-gocache:/root/.cache/go-build -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
   go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
-  cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
+  cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$root"/vm/suricata.sh "$work/in/"
   mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"
   docker run --rm --privileged -e EXTRA_PKGS="frr ethtool python3" -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.25 sh /mkimage.sh >/dev/null
