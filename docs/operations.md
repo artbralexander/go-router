@@ -31,20 +31,26 @@ the ordinary unicast routing table.
 
 `show wireguard mesh` starts with this site and goes on with [enrollment](wg-mesh.md#configure-the-routers).
 A spoke lists each anchor: `enrolling`, `enrolled` or `enrolling again` (the tunnel or the session was
-lost), the last reason and whether the BGP session is up. An anchor lists its enrolled sites, its
+lost), the last reason and whether the BGP session is up. All are `idle` while this site's own mesh is, for example because its
+certificate has ended. An anchor lists its enrolled sites, its
 requests by result, and the last one that it refused. Nothing invalid is ever answered, so a spoke
 only sees `no answer`; the reason is at the anchor.
 
 | Result of a request | Meaning |
 |---|---|
 | `accepted` | The site is a peer of `wg-ctl` and was answered. |
-| `malformed` | Not a request, or made with another anchor key: a wrong `anchor ... key`, or a scan. |
+| `malformed` | Not a request, or made with another anchor key: a wrong `anchor ... key`, or a scan. `test wireguard mesh` tells the two apart. |
 | `rate-limited` | More than 2 a second (20 at once) from one address or IPv6 /64, or 100 a second in total. |
 | `undecryptable` | Made for this anchor, but damaged or forged. |
 | `certificate` | Expired, revoked, of another root, for another key, AS or site ID family. |
 | `replayed` | Not newer than the site's last request: recorded and sent again, or the site lost its state and its clock is behind. `clear wireguard mesh enrollment SITE-ID` helps the latter. |
-| `clock` | The site's clock is past the end of its certificate. |
+| `clock` | The site's clock is more than a day past the end of its certificate. |
 | `duplicate-key` | Another site has the same WireGuard key. |
+| `renewed` | The site's certificate was prolonged by this anchor's issuer. |
+| `joined` | A new site came with a join token, or asked again with the same keys. |
+| `not-renewed` | The certificate was not prolonged: no approval of the root (`-renew-for`), or it is over, revoked, a recorded request, the issuer can go no further, or it is too early: the certificate still lasts longer than what this issuer gives. `test wireguard mesh` has the reasons of the last hour. |
+| `not-joined` | The token is used, expired, revoked, for another issuer, or the record of used tokens cannot be read. `test wireguard mesh` says which, and what to do. |
+| `no-issuer` | A certificate was asked for, and this anchor has no `issuer` that works. |
 | `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
 | `idle` | The anchor's own mesh is not ready. |
 
@@ -1540,11 +1546,11 @@ the defaults. The commit is the last one of the router's code in the run.
 | `DUAL=1`, the preferred path blocked in both directions | fac536ff | 8 to 16 | 3.5 s |
 | `DUAL=1`, blocked in one direction | fac536ff | 13 and 22 | 4.7 s |
 | `DUAL=1`, return to the preferred path | fac536ff | 0 | 0.2 s |
-| `RESTART=1`, the anchor restarts | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 9 to 15 | 3.3 s |
-| `RESTART=1`, the anchor is killed and starts after 5 seconds | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 41 to 52 | 10.8 s |
-| `RESTART=1`, a site's enrollment is cleared | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 0 to 2 | 0.6 s |
-| `RESTART=1`, the anchor loses `wg-enroll.json` | ed7d8b7e; fac536ff with `V6=1` or `UNDERLAY=1` | 50 and 51 | 10.7 s |
-| `RESTART=1 DIRECT=1`, all four | cc1bfbe4 | 0 | 0.2 s |
+| `RESTART=1`, the anchor restarts | bd701575, be3f8dda | 9 and 10 | 2.3 s |
+| `RESTART=1`, the anchor is killed and starts after 5 seconds | bd701575, be3f8dda | 36 to 40 | 8.4 s |
+| `RESTART=1`, a site's enrollment is cleared | bd701575, be3f8dda | 3 to 7 | 1.6 s |
+| `RESTART=1`, the anchor loses `wg-enroll.json` | be3f8dda, 21 restarts | 9 to 20 | 4.3 s |
+| `RESTART=1 DIRECT=1`, all four | bd701575 | 0 | 0.2 s |
 | `ANCHOR=1`, `ANCHOR=before` | cc1bfbe4 | 0 of about 320 | 0.2 s |
 | `ROTATE=1`, also with `SHARED=1` | cc1bfbe4 | 1 to 7 | 1.2 s |
 | `NAT=1`, another public address, also with `V6=1` | 69711773 and, with `V6=1`, ed7d8b7e | 0 or 1 | 0.4 s |
@@ -2600,12 +2606,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Log line `the host routes of another fabric need a hard reset` | The neighbor supports no route refresh, so it cannot send its type 2 routes again: `clear ip bgp NEIGHBOR`. |
 | A type 5 route with `GW:` in `show bgp l2vpn evpn` is not in the VRF's table | With `enable-resolve-overlay-index` its gateway must be reachable in the VRF: `show ip route vrf NAME GATEWAY`. The host route comes from the type 2 route with the L3VNI of the VTEP the gateway is behind ([vrf-vpn.md](vrf-vpn.md#a-gateway-address-in-type-5-routes)). |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
+| Anything about the WireGuard mesh does not work | `test wireguard mesh`, or `test wireguard mesh site ID` for one other site; on a small anchor `bgprouter anchor test`. It names the first fault and [what to do](wg-mesh.md#troubleshooting). |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
-| `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json` or `wg-site-cache.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
+| `show wireguard mesh paths` has `Problem:` lines, or the log says `wireguard mesh: a part does not work, the rest goes on` | The line names the device, site or file and the error. It is tried again every second, and the other tunnels go on. `wg-mesh-state.json`, `wg-site-cache.json` or `wg-paths.json`: the disk is full or read-only; the site keeps its last advertisement, and a change of its address does not reach the others until the file can be written. `advertisement`: `show wireguard mesh` has the reasons. A device name: `ip -d link show DEVICE`; a device of that name without the alias `bgprouter:wg-mesh` is somebody else's and is left alone. |
 | A mesh tunnel stays on the second-choice path (IPv4), or changes between paths | The log has `wireguard mesh: path changed` with the reason, `show wireguard mesh paths` the next probe and its backoff (up to an hour after repeated failures). VRF tunnels go back only after `wg-ctl` has. `the probe failed` on a VRF device while `wg-ctl` is on the preferred path: that VRF's UDP port is blocked there. `no answer` again and again: neither path works. |
 | `wireguard mesh: a part does not work` names `nftables` | Something else deletes or edits the table `inet bgprouter_wg`, often a firewall script with `flush ruleset`. It is loaded again within a second; let the script replace only its own tables. |
 | `the small anchor does not run: ...`, exit status 78 | `bgprouter anchor` got a configuration with lines for a router. More on it: [wg-anchor.md](wg-anchor.md#troubleshooting). |
-| The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, the configuration is incomplete, or `wg-mesh-state.json` beside the `keys` directory cannot be read. A damaged state file is never replaced by itself: it is what protects against replayed advertisements. Restore it, or remove it knowingly. |
+| The mesh is idle, `show wireguard mesh paths` says why | This site's certificate has expired or is revoked, its identity key is gone, or the configuration is incomplete. |
+| `wireguard mesh: a damaged file is put aside` | A state file could not be read, after a disk error for example. The mesh runs without it and learns its contents again, and the file is kept as `FILE.damaged` for you to look at. Nothing else is to be done, but look at the disk. Revocation lists are not in these files. `wg-issuer.json` is never put aside: see `no join token is taken` below. |
 | `show wireguard mesh` on a spoke: `Anchor ...: enrolling`, `no answer` | The anchor's enrollment port (UDP 51819, `enrollment port`) must be open from here, `anchor ... key` must be the anchor's current public key, and the anchor must accept the certificate: its `show wireguard mesh` counts requests by result and shows the last refusal. No count at all means that no packet arrives. |
 | `show wireguard mesh` on a spoke: `Anchor ...: enrolled, no BGP session` for longer than some seconds | The tunnel works, and the anchor's enrollment was asked: something holds the session. On both ends, `show ip bgp neighbors` for the other's site ID says what: maximum-prefix (`automatic-sessions maximum-prefix`), a session that flapped and waits, a neighbor that is shut down, a firewall on `wg-ctl`. The spoke keeps asking, at most every 5 minutes when the anchor answers, and leaves the tunnel alone. |
 | ... `it answered, but the tunnel does not come up` | The anchor's WireGuard port (UDP 51820) is closed, or the `port` of the `anchor` line is wrong. |
@@ -2617,6 +2625,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Relayed mesh traffic is slow or loses packets | `show wireguard mesh relay` on the anchor counts what a rate limit dropped for each pair: raise `relay rate-limit`. A control plane policy (`show policy-map control-plane`) limits these packets too. |
 | A session of the mesh closes for `maximum-prefix` and returns after 5 minutes | The other side sends more than `automatic-sessions maximum-prefix` routes. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
+| A mesh certificate does not renew itself: `Renewal:` in `show wireguard mesh` | `the root has not approved renewals`: it was issued without `-renew-for`. `no answer yet`: no anchor of the `anchor` lines has an issuer that works, or it refuses; `test wireguard mesh` there has the reason. `last renewal that the root approved`: issue the next certificate by hand ([wg-mesh.md](wg-mesh.md#certificates-that-renew-themselves)). |
+| `Issuer:` in `show wireguard mesh` has a problem | `ends soon`: give the issuer a new certificate. `no join token is taken`: `wg-issuer.json` is damaged: put it back from a backup, or delete it and make new tokens (all older ones are refused then, used or not). Renewals go on. |
+| `bgprouter mesh join` gets no answer | UDP 51819 of the anchor, the time of the new site, and `test wireguard mesh` on the anchor, which lists the refused tokens. Running it again is harmless. |
+| `the key store has only number N` or `is gone from the key store` in `show wireguard mesh paths` | The revocation list on the disk is older than one that was in force. A neighbor sends the newer one by itself; without neighbors import it again. |
+| A revoked mesh site is still there | `show wireguard mesh sites` has the number of the list of each router. A router without the new one has no session, or runs a version from before lists. A typed `trust revoke` counts only where it is typed. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |

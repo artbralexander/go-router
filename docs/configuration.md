@@ -4842,6 +4842,7 @@ wireguard mesh
  endpoint advertise ipv4 nat          ! instead: no public address; this site calls, nobody can call it
  no nat-traversal                     ! two sites behind NAT: no relay and no hole punching (default: both)
  nat-traversal relay-only             ! or: use a relay, never punch
+ issuer key ISSUER certificate ISSUER-CERT ! on an anchor: renew certificates, take join tokens; off without it
  relay                                ! on an anchor: connect sites that are both behind NAT; off without it
  relay rendezvous-only                ! with relay: only help them to punch holes
  relay port 52000 count 64            ! UDP ports, defaults
@@ -4881,6 +4882,11 @@ Every anchor needs a public address. A site can be behind NAT
 ([two sites behind NAT](wg-mesh.md#two-sites-behind-nat)): that and hole punching are no `path-preference`,
 they are used by themselves where no other path exists. `relay` on a router that is no anchor, or with a
 port that something else uses, is accepted and has no effect; the log and `show wireguard mesh` say why.
+
+`issuer` names an Ed25519 key and the certificate that the root gave it, both in the key store. With it the anchor
+[renews the sites' certificates](wg-mesh.md#certificates-that-renew-themselves) and takes
+[join tokens](wg-mesh.md#add-a-site-with-a-token). On a router that is no anchor, or with `shared-secret`, it is accepted and has no
+effect, with a warning. Without valid files the anchor works as one without the line, and `show wireguard mesh` says why.
 
 **JSON:** `wireguard_mesh` at the top level, and `wireguard_overlay` on a VRF.
 

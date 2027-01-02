@@ -26,6 +26,7 @@ import (
 //
 //	capture FILE...                 what crossed the underlay: ports, readable secrets
 //	enroll KIND COUNT ANCHOR:PORT   requests of an identity in /lab/hostile.json
+//	certify KIND COUNT ANCHOR:PORT  requests to renew the certificate of such an identity
 //	random COUNT ANCHOR:PORT        datagrams of any size, some with a correct header or code
 //	flood SECONDS RATE ANCHOR:PORT ADDRESS...  requests with a correct code and garbage inside
 //	replay FILE SITE ANCHOR:PORT    the requests that the address SITE sent, from here
@@ -50,7 +51,7 @@ func labJSON(name string, v any) error {
 }
 
 func labTool(cmd string, args []string, out io.Writer) error {
-	need := map[string]int{"capture": 1, "enroll": 3, "random": 2, "flood": 4, "replay": 3}[cmd]
+	need := map[string]int{"capture": 1, "enroll": 3, "certify": 3, "random": 2, "flood": 4, "replay": 3}[cmd]
 	if need == 0 || len(args) < need {
 		return fmt.Errorf("unknown command or too few arguments: %s %v", cmd, args)
 	}
@@ -91,12 +92,12 @@ func labTool(cmd string, args []string, out io.Writer) error {
 		return fmt.Errorf("the anchor's key: %v", err)
 	}
 	anchor := [32]byte(raw)
-	request := func(kind string) ([]byte, error) {
+	request := func(typ byte, kind string) ([]byte, error) {
 		h, ok := hostiles[kind]
 		if !ok {
 			return nil, fmt.Errorf("no identity %q", kind)
 		}
-		msg, _, err := sealEnrollRequest(secretKey(h.Key), anchor, enrollInfo{Time: uint64(time.Now().UnixMilli()), ASN: h.ASN, Cert: h.Cert}, nil)
+		msg, _, err := sealEnroll(typ, secretKey(h.Key), anchor, enrollInfo{Time: uint64(time.Now().UnixMilli()), ASN: h.ASN, Cert: h.Cert}, nil)
 		return msg, err
 	}
 	garbage := func() []byte { // passes the check that costs one hash
@@ -109,13 +110,17 @@ func labTool(cmd string, args []string, out io.Writer) error {
 	var msgs [][]byte
 	gap, to, from := 50*time.Millisecond, "", []string{""}
 	switch cmd {
-	case "enroll":
+	case "enroll", "certify":
+		typ := byte(enrollRequest)
+		if cmd == "certify" {
+			typ = wgCertRequest
+		}
 		n, err := strconv.Atoi(args[1])
 		if err != nil {
 			return err
 		}
 		for range n {
-			msg, err := request(args[0])
+			msg, err := request(typ, args[0])
 			if err != nil {
 				return err
 			}
@@ -322,6 +327,13 @@ func labAttacker(a netip.Addr) bool {
 	return a.Is4() && a.As4()[0] == 172 && a.As4()[2] == 231 && a.As4()[3] >= 66
 }
 
+var labNet4, labNet6 = netip.MustParsePrefix("172.29.231.0/24"), netip.MustParsePrefix("2001:db8:231::/64")
+
+// labUnderlay: an address of one of the lab's routers.
+func labUnderlay(a netip.Addr) bool {
+	return (labNet4.Contains(a) || labNet6.Contains(a)) && !labAttacker(a)
+}
+
 func (c *labCapture) frame(frame []byte) {
 	p := parseLabPacket(frame)
 	c.seen["frames"]++
@@ -352,6 +364,10 @@ func (c *labCapture) frame(frame []byte) {
 		c.seen["WireGuard handshakes"]++
 	case p.proto == 17:
 		c.seen["WireGuard packets"]++
+	case (p.proto == 1 && (p.icmp == 0 || p.icmp == 8) || p.proto == 58 && (p.icmp == 128 || p.icmp == 129)) && len(frame) == 14+100 && labUnderlay(p.src) && labUnderlay(p.dst):
+		// "test wireguard mesh" pings an anchor or site that does not answer, with 100 octets. A
+		// customer's ping has other addresses, and the lab's another size.
+		c.seen["pings of the test command"]++
 	case p.proto == 1 && (p.icmp == 3 || p.icmp == 5 || p.icmp == 11), p.proto == 58 && (p.icmp <= 4 || p.icmp >= 130 && p.icmp <= 137 || p.icmp == 143), p.proto == 2:
 		// The kernel's own: errors and redirects (a site still sends to the address that another
 		// has given up), neighbor discovery, group membership. Searched for secrets like the rest.
@@ -418,6 +434,9 @@ func TestWGLabCapture(t *testing.T) {
 		{"TCP", ip4(6, a, b, l4(1, 2)), "TCP"},
 		{"another port", ip4(17, a, b, l4(1, 2)), "UDP"},
 		{"customer ping", ip4(1, a, b, []byte{8, 0, 0, 0}), "protocol 1 type 8"},
+		{"customer ping of 100 octets", ip4(1, "10.44.2.1", "10.44.3.1", append([]byte{8, 0, 0, 0}, make([]byte, 76)...)), "protocol 1 type 8"},
+		{"ping of the test command", ip4(1, a, b, append([]byte{8, 0, 0, 0}, make([]byte, 76)...)), ""},
+		{"ping of the test command with a site ID", ip4(1, a, b, append([]byte{8, 0, 0, 0}, append(make([]byte, 72), site.AsSlice()...)...)), "readable site"},
 		{"site ID inside", ip4(17, b, a, l4(40000, 51819, append(hello, site.AsSlice()...)...)), "readable site"},
 		{"site ID as address", ip4(1, "10.255.9.2", a, []byte{3, 3, 0, 0}), "readable site"},
 		{"the hostile host's own", ip4(17, evil, a, l4(40000, 51819, site.AsSlice()...)), ""},

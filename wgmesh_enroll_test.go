@@ -464,11 +464,18 @@ func TestEnrollAnchorLostState(t *testing.T) {
 
 // "clear wireguard mesh enrollment" of a site that works: it is back within seconds.
 func TestEnrollClearLiveSite(t *testing.T) {
-	for _, cached := range []bool{false, true} {
+	for i := range 4 {
+		young, cached := i > 1, i%2 == 1
 		w := newEnWorld(t)
 		a := w.node(1, certRoleAnchor)
 		s := w.node(2, certRoleSpoke, a)
 		w.run(90 * time.Second)
+		if young { // the anchor was restarted: it knew the site before the session was back
+			a.noBGP = true
+			w.run(5 * time.Second)
+			a.noBGP = false
+			w.run(20 * time.Second)
+		}
 		w.wantSession(s, a, 0)
 		if cached {
 			a.cache = map[netip.Addr][32]byte{s.conf.ID: s.conf.Pub}
@@ -477,7 +484,7 @@ func TestEnrollClearLiveSite(t *testing.T) {
 		a.e.forgetSite(s.conf.ID)
 		w.run(200 * time.Millisecond)
 		took := w.wantSession(s, a, 5*time.Second)
-		t.Logf("cached %v: a session after %v, %d requests", cached, took, w.sent-n)
+		t.Logf("young %v, cached %v: a session after %v, %d requests", young, cached, took, w.sent-n)
 		if cached && w.shakes != shakes {
 			t.Error("the tunnel was made anew although the anchor still had it")
 		}

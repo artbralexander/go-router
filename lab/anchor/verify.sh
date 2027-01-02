@@ -5,6 +5,7 @@
 #   anchor 1   the image on a Docker bridge with published ports, as the document says
 #   anchor 2   the image in a network of its own
 #   anchor 3   a full router
+#   issuer     the image with "init -issuer": site 18 joins with a token, and certificates of a minute are renewed
 #   relay      the image again, with "relay" and its ports published, for sites 14 and 15 behind NATs
 #   site 12, 13   full routers in "the Internet", the bridge labout of the Docker host, which is
 #              not a Docker network. Site 12 reaches anchor 1 over IPv4, site 13 over IPv6
@@ -40,13 +41,14 @@ ns() { local n=$1; shift; docker exec "$tag-host" nsenter -t "$(pid "$n")" -n "$
 health() { docker inspect -f '{{.State.Health.Status}}' "$tag-$1"; }
 mesh() { docker run --rm -i -v "$tag-issuer:/issuer" "$img" mesh "$@"; } # the machine with the root key
 # init VOLUME ID ASN ADDRESSES [CERTIFICATE'S LIFETIME [OPTIONS]]: an anchor as in the document, with
-# the command that init prints. Sets key, its public WireGuard key.
+# the command that init prints. Sets key, its public WireGuard key, and said, all that init prints.
 init() {
   local v=$1 id=$2 asn=$3 at=$4 valid=${5:-8760h} o issue
   shift 4; [ $# -eq 0 ] || shift
   o=$(docker run --rm -v "$tag-$v:/etc/bgprouter" "$img" anchor init -address "$at" -site-id "$id" -asn "$asn" -root-key "$rootkey" "$@" 2>&1) ||
     { printf '%s\n' "$o"; return 1; }
-  issue=$(sed -n 's/^ *bgprouter mesh \(cert issue .*\) > anchor.b64$/\1/p' <<<"$o" | sed "s|\./issuer|/issuer|; s|-valid 8760h|-valid $valid|")
+  said=$o
+  issue=$(sed -n 's/^ *bgprouter mesh \(cert issue .*\) > anchor.b64$/\1/p' <<<"$o" | sed "s|\./issuer|/issuer|; s/-valid [0-9]*h/-valid $valid/")
   key=$(sed -n 's/^ *anchor .* key \(.*\)$/\1/p' <<<"$o" | head -n 1)
   [ -n "$issue" ] && [ -n "$key" ] || { printf '%s\n' "$o"; return 1; }
   mesh $issue | docker run --rm -i -v "$tag-$v:/etc/bgprouter" "$img" mesh cert import SITE
@@ -112,6 +114,7 @@ if section image "the image, with only NET_ADMIN"; then
   wait_for 30 "healthy with it" has '^healthy$' health two
   wait_for 90 "unhealthy when it has expired" has '^unhealthy$' health two
   check "and says why" has 'certificate' docker exec "$tag-two" bgprouter anchor health
+  check "the test command, too" has 'the certificate expired' docker exec "$tag-two" bgprouter anchor test
   drop two
 
   check "another anchor" init a3 10.255.9.3 4200000103 192.0.2.1
@@ -119,6 +122,7 @@ if section image "the image, with only NET_ADMIN"; then
   start three a3 --network "container:$tag-holder"
   wait_for 30 "unhealthy while another program has the enrollment port" has '^unhealthy$' health three
   check "and says so" has 'enrollment port 51819' docker exec "$tag-three" bgprouter anchor health
+  check "the test command names the port and what to do" has 'another program has the UDP port' docker exec "$tag-three" bgprouter anchor test
   drop three; drop holder
 fi
 
@@ -220,6 +224,11 @@ if section join "sites join through the image"; then
   wait_for 60 "their customer networks reach each other" png
   check "the anchor passes no VPN routes on" hasnt '10\.44\.' cli anchor1 "show bgp ipv4 vpn"
   check "the anchor is healthy" has '^healthy$' health anchor1
+  atest() { local c=$1; shift; docker exec "$tag-$c" bgprouter anchor test "$@" 2>&1; }
+  check "\"anchor test\" finds nothing wrong, and ends with status 0" atest anchor1
+  check "nor about a site" atest anchor1 -site 10.255.9.12
+  check "a site that never came: it says so" has 'no enrollment of the site has arrived' atest anchor1 -site 10.255.9.99
+  check "and ends with status 1" not atest anchor1 -site 10.255.9.99
 fi
 
 # The source address and port matter: limits per source, and what the anchor knows of a site's NAT.
@@ -245,6 +254,9 @@ fi
 if section replace "a new container is the same anchor"; then
   topology
   quiet_wait 90 joined 1
+  # run alone, the sites have only just joined: without the anchor they can only go on with what they have
+  wait_for 90 "the sites have their session with each other" est s12 13
+  wait_for 30 "and their networks" png
   id=$(docker inspect -f '{{.Id}}' "$tag-anchor1")
   docker stop "$tag-anchor1" >/dev/null
   wait_for 3 "docker stop tells the sites: both sessions end at once" gone 1
@@ -282,6 +294,45 @@ if section pair "several anchors: small ones, and a small and a full one"; then
   wait_for 90 "a small anchor takes over from the full one" joined 2
   check "their networks still reach each other" png
   start anchor1 t1 --network "$tag-net" "${published[@]}"
+fi
+
+# ---- certificates that renew themselves, and a token -------------------------------------
+if section issuer "the image as an issuer: a site joins with a token, and certificates of a minute are renewed"; then
+  internet
+  check "init -issuer, certificate for 60 seconds" init i1 10.255.9.7 4200000107 172.29.240.23 60s -issuer
+  isscmd=$(sed -n 's/^ *bgprouter mesh \(issuer issue .*\) > issuer.b64$/\1/p' <<<"$said" | sed 's|\./issuer|/issuer|')
+  isskey=${isscmd##* }
+  issuer() { mesh $isscmd -valid 1h -lifetime 60s | docker run --rm -i -v "$tag-i1:/etc/bgprouter" "$img" mesh issuer import ISSUER-CERT; }
+  check "the issuer, with the command that init printed" issuer
+  start issuer i1 --network none; plug issuer 23
+  wait_for 30 "it is healthy" has '^healthy$' health issuer
+  check "and says what it is" has 'Issuer [0-9]+, key .*prolongs by 1m0s' cli issuer "show wireguard mesh"
+  token=$(mesh token create -dir /issuer -root ROOT -issuer "$isskey" -site 10.255.9.18 -asn 4200000118 -rt 65000:100 -anchor "172.29.240.23,$key" -direct-peering)
+  check "a token" test "${token%%.*}" = bgpmesh1
+  docker volume create "$tag-s18" >/dev/null
+  echo "router-id 10.255.9.18" > "$LAB_OUT/site18.cfg"
+  router s18 s18 "$LAB_OUT/site18.cfg"; plug s18 18
+  quiet_wait 30 cli s18 "show version"
+  join() { docker exec -i "$tag-s18" bgprouter mesh join -source-interface eth0 "$@" <<<"$token" 2>&1; }
+  check "a router that has nothing but an address joins with one command" has '^Joined as site 10\.255\.9\.18' join -apply
+  t0=$SECONDS
+  wait_for 60 "it has its session" est s18 7
+  check "and the configuration is saved" has 'certificate SITE' cli s18 "show startup-config"
+  wait_for 90 "the site's certificate is renewed by itself" has 'our certificate was renewed' logs s18
+  wait_for 90 "the anchor's own, too" has 'our certificate was renewed' logs issuer
+  t0=$((SECONDS - t0)); [ $t0 -ge 75 ] || sleep $((75 - t0))
+  check "after the end of the first certificates the session is there" est s18 7
+  check "it was never interrupted" hasnt 'session down' logs s18
+  check "the anchor is healthy" has '^healthy$' health issuer
+  docker stop "$tag-issuer" >/dev/null; drop issuer
+  start issuer i1 --network none; plug issuer 23
+  wait_for 90 "a new container of the anchor" est s18 7
+  check "the token is not good for other keys, there either" has 'no answer' join -dir /tmp/other
+  check "the anchor says why" has 'not-joined' cli issuer "show wireguard mesh"
+  check "its test command, too, with what to do" has 'join token: refused: .*the token has been used already' docker exec "$tag-issuer" bgprouter anchor test
+  leaks() { { logs s18; logs issuer; cli s18 "show running-config" "show wireguard mesh"; cli issuer "show running-config" "show wireguard mesh"; } | grep -cF "${token:9:40}"; }
+  same "the token is in no log and no output" 0 "$(leaks)"
+  drop s18; drop issuer
 fi
 
 # ---- the relay -----------------------------------------------------------------------

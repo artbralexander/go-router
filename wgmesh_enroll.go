@@ -74,6 +74,7 @@ type enrollInfo struct {
 	DiscoveryOnly bool
 	Next          bool
 	Keep          bool
+	Join          bool // wgmesh_renew.go
 	Cert          []byte
 }
 
@@ -90,6 +91,9 @@ func (i enrollInfo) bytes() ([]byte, error) {
 	}
 	if i.Keep {
 		flags |= enFlagKeep
+	}
+	if i.Join {
+		flags |= enFlagJoin
 	}
 	var b []byte
 	b = appendInner(b, enTime, binary.BigEndian.AppendUint64(nil, i.Time))
@@ -124,7 +128,7 @@ func parseEnrollInfo(b []byte) (i enrollInfo, err error) {
 			i.ASN = binary.BigEndian.Uint32(x)
 		case enFlags:
 			i.DiscoveryOnly, i.Next = x[0]&enFlagDiscoveryOnly != 0, x[0]&enFlagNext != 0
-			i.Keep = x[0]&enFlagKeep != 0
+			i.Keep, i.Join = x[0]&enFlagKeep != 0, x[0]&enFlagJoin != 0
 		case enCert:
 			i.Cert = bytes.Clone(x)
 		default:
@@ -223,6 +227,7 @@ func enrollMAC(anchor [32]byte, msg []byte) []byte {
 
 // enrollPending is a request whose answer has not come.
 type enrollPending struct {
+	typ    byte // of the request; its answer has the next one
 	noise  *noiseState
 	e, s   *ecdh.PrivateKey
 	anchor [32]byte
@@ -232,6 +237,10 @@ type enrollPending struct {
 
 // sealEnrollRequest makes a request to an anchor. eph is nil but in tests.
 func sealEnrollRequest(priv secretKey, anchor [32]byte, info enrollInfo, eph *ecdh.PrivateKey) ([]byte, *enrollPending, error) {
+	return sealEnroll(enrollRequest, priv, anchor, info, eph)
+}
+
+func sealEnroll(typ byte, priv secretKey, anchor [32]byte, info enrollInfo, eph *ecdh.PrivateKey) ([]byte, *enrollPending, error) {
 	plain, err := info.bytes()
 	if err != nil {
 		return nil, nil, err
@@ -245,13 +254,13 @@ func sealEnrollRequest(priv secretKey, anchor [32]byte, info enrollInfo, eph *ec
 			return nil, nil, err
 		}
 	}
-	msg := enrollHeader(enrollRequest)
+	msg := enrollHeader(typ)
 	s, body, err := noiseInit(append([]byte(enrollPrologue), msg...), static, eph, anchor, plain)
 	if err != nil {
 		return nil, nil, err
 	}
 	msg = append(msg, body...)
-	return append(msg, enrollMAC(anchor, msg)...), &enrollPending{noise: s, e: eph, s: static, anchor: anchor, keep: info.Keep}, nil
+	return append(msg, enrollMAC(anchor, msg)...), &enrollPending{typ: typ, noise: s, e: eph, s: static, anchor: anchor, keep: info.Keep}, nil
 }
 
 // noiseInit writes the first message of the pattern IK: e, es, s, ss.
@@ -292,13 +301,14 @@ func (s *noiseState) noiseRespond(eph *ecdh.PrivateKey, e, static, payload []byt
 
 // enrollCheap is the check that costs one hash: the size, the header and the code that only
 // somebody who knows the anchor's public key can make.
-func enrollCheap(pub [32]byte, msg []byte) bool {
-	return len(msg) == enrollRequestLen && bytes.Equal(msg[:4], enrollHeader(enrollRequest)) &&
+func enrollCheap(typ byte, pub [32]byte, msg []byte) bool {
+	return len(msg) == enrollRequestLen && bytes.Equal(msg[:4], enrollHeader(typ)) &&
 		hmac.Equal(enrollMAC(pub, msg[:len(msg)-16]), msg[len(msg)-16:])
 }
 
 // enrollOpened is a request that was decrypted: the sender holds the key Static.
 type enrollOpened struct {
+	typ    byte
 	Static [32]byte
 	Info   enrollInfo
 	noise  *noiseState
@@ -307,14 +317,18 @@ type enrollOpened struct {
 }
 
 func openEnrollRequest(priv secretKey, pub [32]byte, msg []byte) (*enrollOpened, error) {
-	if !enrollCheap(pub, msg) {
+	return openEnroll(enrollRequest, priv, pub, msg)
+}
+
+func openEnroll(typ byte, priv secretKey, pub [32]byte, msg []byte) (*enrollOpened, error) {
+	if !enrollCheap(typ, pub, msg) {
 		return nil, errEnroll
 	}
 	static, err := ecdh.X25519().NewPrivateKey(priv[:])
 	if err != nil {
 		return nil, err
 	}
-	o := &enrollOpened{e: bytes.Clone(msg[4:36])}
+	o := &enrollOpened{typ: typ, e: bytes.Clone(msg[4:36])}
 	s := newNoise(append([]byte(enrollPrologue), msg[:4]...), pub)
 	s.mixHash(o.e)
 	if err := s.mixDH(static, o.e); err != nil {
@@ -348,14 +362,14 @@ func (o *enrollOpened) reply(info enrollInfo) ([]byte, error) {
 		return nil, err
 	}
 	s := *o.noise
-	msg := enrollHeader(enrollReply)
+	msg := enrollHeader(o.typ + 1)
 	s.mixHash(msg)
 	body, err := s.noiseRespond(eph, o.e, o.Static[:], plain)
 	return append(msg, body...), err
 }
 
 func (p *enrollPending) open(msg []byte) (enrollInfo, error) {
-	if len(msg) != enrollReplyLen || !bytes.Equal(msg[:4], enrollHeader(enrollReply)) {
+	if len(msg) != enrollReplyLen || !bytes.Equal(msg[:4], enrollHeader(p.typ+1)) {
 		return enrollInfo{}, errEnroll
 	}
 	s := *p.noise // a forged answer must not spoil the state for the real one
@@ -417,16 +431,19 @@ func enrollSource(a netip.Addr) netip.Addr {
 // ---------------------------------------------------------------- engine
 
 const (
-	enrollFirstRetry  = time.Second
-	enrollMaxRetry    = 30 * time.Second
-	enrollCalm        = 5 * time.Second   // a new doubt starts the retries over at most this often
-	enrollTunnelDead  = 180 * time.Second // WireGuard drops its keys then
-	enrollStall       = 90 * time.Second  // nothing received: the other end may have forgotten us
-	enrollSession     = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
-	enrollSessionMax  = 5 * time.Minute   // between requests when it does know us, and there is still no session
-	enrollStable      = 60 * time.Second  // a session that lasted: its end is news
-	enrollIdle        = 24 * time.Hour    // a site gone for longer gives way when the table is full
-	enrollReserve     = 10 * time.Minute  // clock written to disk ahead of its use
+	enrollFirstRetry = time.Second
+	enrollMaxRetry   = 30 * time.Second
+	enrollCalm       = 5 * time.Second   // a new doubt starts the retries over at most this often
+	enrollTunnelDead = 180 * time.Second // WireGuard drops its keys then
+	enrollStall      = 90 * time.Second  // nothing received: the other end may have forgotten us
+	enrollSession    = 10 * time.Second  // a tunnel without a BGP session for longer: the other end may not know us
+	enrollSessionMax = 5 * time.Minute   // between requests when it does know us, and there is still no session
+	enrollStable     = 15 * time.Second  // a session that lasted: its end is news
+	enrollIdle       = 24 * time.Hour    // a site gone for longer gives way when the table is full
+	enrollReserve    = 10 * time.Minute  // clock written to disk ahead of its use
+	// enrollClockSlack: each restart puts the time of a site's requests up to enrollReserve ahead
+	// of its clock, so they may be past the end of a certificate that has not ended.
+	enrollClockSlack  = 24 * time.Hour
 	enrollOutstanding = 4
 	enrollRetired     = 30 * 24 * time.Hour // how long an anchor answers with its key of before
 )
@@ -458,6 +475,7 @@ type enrollConf struct {
 	Also          []enrollIdentity
 	Trust         meshTrust
 	DiscoveryOnly bool
+	Issuer        *wgIssuer // it prolongs certificates and takes join tokens; nil: no
 	Server        bool
 	MaxSites      int
 	Anchors       []enrollAnchorConf
@@ -525,7 +543,8 @@ type enrollAnchor struct {
 
 // enrollFile is the state on disk. Certificates are checked again when it is read.
 type enrollFile struct {
-	Clock   uint64            `json:"clock"` // no request with a later time was sent
+	Clock   uint64            `json:"clock"`         // no request with a later time was sent
+	Now     uint64            `json:"now,omitempty"` // what our clock said then
 	Sites   []enrollRecord    `json:"sites,omitempty"`
 	Seen    map[string]uint64 `json:"seen,omitempty"` // newest request of sites that lost their place
 	Anchors []enrollAnchor    `json:"anchors,omitempty"`
@@ -554,6 +573,7 @@ type wgEnroll struct {
 	answers map[netip.Addr]enrollAnswer
 	clock   uint64 // time of the last request
 	ceiling uint64 // written to disk
+	real    uint64 // the latest time that our clock had at a request
 	renews  uint64
 	dirty   bool
 
@@ -563,7 +583,11 @@ type wgEnroll struct {
 	known   enrollBucket // addresses of enrolled sites, which a flood must not crowd out
 	members map[netip.Addr]int
 	counts  map[string]uint64
-	refused string // the last request that was refused, for the operator
+	refused string     // the last request that was refused, for the operator
+	cert    certClient // wgmesh_renew.go
+	issuing certIssuing
+
+	refusals wgRefusals // the last ones of each site (wgmesh_doctor.go)
 
 	send    func(to enrollFrom, msg []byte) // answers
 	ask     func(to netip.AddrPort, msg []byte) error
@@ -583,6 +607,12 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c == nil {
+		for _, a := range e.anchors { // the devices are gone, and with them tunnels and sessions
+			if a.session || a.handshake.After(a.doubt) {
+				a.session, a.pending = false, nil
+				a.doubted(now)
+			}
+		}
 		e.conf = nil
 		clear(e.answers)
 		return
@@ -598,7 +628,7 @@ func (e *wgEnroll) configure(c *enrollConf, now time.Time) {
 	same := e.checked != nil && e.checked.ID == c.ID && e.checked.ASN == c.ASN && reflect.DeepEqual(e.checked.Trust.Roots, c.Trust.Roots)
 	e.conf, e.checked = c, c
 	check := func(cert *wgCert, raw []byte, key [32]byte, asn uint32, role uint8) (*wgCert, string) {
-		if same && now.After(cert.NotBefore) && now.Before(cert.NotAfter) && !c.Trust.Revoked[cert.Serial] {
+		if same && c.Trust.current(cert, now) == nil {
 			return cert, ""
 		}
 		return e.accept(raw, key, asn, role, now)
@@ -759,25 +789,32 @@ func (e *wgEnroll) request(from enrollFrom, msg []byte, now time.Time) string {
 	defer e.mu.Unlock()
 	res, why := e.requestLocked(from, msg, now)
 	e.counts[res]++
-	if res != "accepted" && res != "malformed" {
+	if res != "accepted" && res != "renewed" && res != "joined" && res != "malformed" {
 		// rate-limited ones would hide the reason that matters
 		if res != "rate-limited" || e.refused == "" {
 			e.refused = fmt.Sprintf("%s from %s, %s: %s", now.UTC().Format(time.RFC3339), from.Addr, res, why)
 		}
+		e.refusals.add(enrollRefusal(from.Addr, res, why, now))
 		slog.Debug("wireguard mesh: enrollment refused", "from", from.Addr, "result", res, "reason", why)
 	}
 	return res
 }
 
 func (e *wgEnroll) requestLocked(from enrollFrom, msg []byte, now time.Time) (string, string) {
+	if len(msg) == enrollRequestLen && bytes.Equal(msg[:4], enrollHeader(wgCertRequest)) {
+		return e.certAsk(from, msg, now)
+	}
 	c := e.conf
 	if c == nil || !c.Server {
 		return "idle", "the mesh is idle"
 	}
 	id := enrollIdentity{Priv: c.Priv, Pub: c.Pub}
-	if !enrollCheap(c.Pub, msg) {
-		i := slices.IndexFunc(c.Also, func(x enrollIdentity) bool { return enrollCheap(x.Pub, msg) })
+	if !enrollCheap(enrollRequest, c.Pub, msg) {
+		i := slices.IndexFunc(c.Also, func(x enrollIdentity) bool { return enrollCheap(enrollRequest, x.Pub, msg) })
 		if i < 0 {
+			if len(msg) == enrollRequestLen && bytes.Equal(msg[:4], enrollHeader(enrollRequest)) { // for the operator's test
+				e.refusals.add(enrollRefusal(from.Addr, "other-key", "the request is sealed to another key than this anchor's", now))
+			}
 			return "malformed", ""
 		}
 		id = c.Also[i]
@@ -792,7 +829,7 @@ func (e *wgEnroll) requestLocked(from enrollFrom, msg []byte, now time.Time) (st
 	o.next = id.Next
 	cert, why := e.accept(o.Info.Cert, o.Static, o.Info.ASN, 0, now)
 	if why != "" {
-		return "certificate", why
+		return "certificate", enrollClaim(o.Info.Cert) + why
 	}
 	return e.admit(from, o, cert, now)
 }
@@ -808,8 +845,8 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	if o.Info.Time <= last {
 		return "replayed", fmt.Sprintf("site %s: not newer than its last request (recorded and sent again, or its clock went back)", id)
 	}
-	if o.Info.Time > uint64(cert.NotAfter.UnixMilli()) {
-		return "clock", fmt.Sprintf("site %s: its clock is past the end of its certificate", id)
+	if o.Info.Time > uint64(cert.NotAfter.Add(enrollClockSlack).UnixMilli()) {
+		return "clock", fmt.Sprintf("site %s: its clock is more than a day past the end of its certificate", id)
 	}
 	for other, r := range e.sites {
 		if r.Key == o.Static && other != id {
@@ -846,6 +883,7 @@ func (e *wgEnroll) admit(from enrollFrom, o *enrollOpened, cert *wgCert, now tim
 	delete(e.seen, id)
 	e.answers[id] = enrollAnswer{to: from, req: o, renew: r.renew}
 	e.dirty = true
+	e.refusals.taken("enrollment", id.String(), "")
 	e.wake()
 	return "accepted", ""
 }
@@ -890,6 +928,9 @@ func (e *wgEnroll) installed(id netip.Addr, renew uint64, kept bool) {
 func (e *wgEnroll) answer(from netip.AddrPort, msg []byte, now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(msg) == enrollReplyLen && bytes.Equal(msg[:4], enrollHeader(wgCertReply)) {
+		return e.certAnswer(msg, now)
+	}
 	if e.conf == nil || len(msg) != enrollReplyLen {
 		return false
 	}
@@ -1032,6 +1073,7 @@ func (a *enrollAnchor) down(now time.Time) bool {
 func (e *wgEnroll) tick(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.certTick(now)
 	if e.conf == nil {
 		return
 	}
@@ -1092,7 +1134,10 @@ func (a *enrollAnchor) keys() [][32]byte {
 	return out
 }
 
-func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error {
+// stampLocked gives a request a time that is later than that of any before, also of those that
+// this router sent before it was restarted.
+func (e *wgEnroll) stampLocked(now time.Time) (uint64, error) {
+	e.real = max(e.real, uint64(max(0, now.UnixMilli())))
 	t := max(e.clock+1, uint64(max(0, now.UnixMilli())))
 	if t > e.ceiling {
 		c := t + uint64(enrollReserve/time.Millisecond)
@@ -1100,13 +1145,21 @@ func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error
 			f := e.fileLocked()
 			f.Clock = c
 			if err := e.reserve(f); err != nil {
-				return fmt.Errorf("cannot save the enrollment clock: %w", err)
+				return 0, fmt.Errorf("cannot save the enrollment clock: %w", err)
 			}
 			e.dirty = false
 		}
 		e.ceiling = c
 	}
 	e.clock = t
+	return t, nil
+}
+
+func (e *wgEnroll) askLocked(a *enrollAnchor, key [32]byte, now time.Time) error {
+	t, err := e.stampLocked(now)
+	if err != nil {
+		return err
+	}
 	msg, p, err := sealEnrollRequest(e.conf.Priv, key, enrollInfo{Time: t, ASN: e.conf.ASN, DiscoveryOnly: e.conf.DiscoveryOnly, Keep: key == a.Key && !a.down(now), Cert: e.conf.Cert}, nil)
 	if err != nil {
 		return err
@@ -1298,7 +1351,7 @@ func (e *wgEnroll) file(always bool) *enrollFile {
 }
 
 func (e *wgEnroll) fileLocked() *enrollFile {
-	f := &enrollFile{Clock: e.ceiling, Seen: map[string]uint64{}}
+	f := &enrollFile{Clock: e.ceiling, Now: e.real, Seen: map[string]uint64{}}
 	for _, r := range e.sites {
 		f.Sites = append(f.Sites, *r)
 	}
@@ -1317,7 +1370,7 @@ func (e *wgEnroll) fileLocked() *enrollFile {
 func (e *wgEnroll) load(f *enrollFile, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.clock, e.ceiling = f.Clock, f.Clock
+	e.clock, e.ceiling, e.real = f.Clock, f.Clock, f.Now
 	for i := range f.Sites {
 		r := f.Sites[i]
 		c, _, _, err := parseCert(r.Cert)

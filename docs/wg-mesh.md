@@ -49,6 +49,7 @@ One run is one scenario. Pick it with an environment variable, or run the tests 
 | `RESTART=1` | The anchor restarts, is killed, has the enrollment of a live site cleared, and restarts without `wg-enroll.json`. It measures the time until every session and route is back. With `DIRECT=1` the traffic must not stop. |
 | `NAT=1` | Site 3 is [behind NAT](#a-site-behind-nat). The public address of the NAT router changes, and the BGP sessions must survive it. |
 | `lab/wgmesh/relay.sh` in place of `verify.sh` | [Two sites behind NAT](#two-sites-behind-nat) and two anchors with `relay`: from the relay to the direct path and back, a key rotation, a dead anchor, a dead site, symmetric NATs, a revoked site, `qos pre-classify` on both paths, and IPv6 behind firewalls, with the time that traffic stands still. |
+| `CERTS=1` | Certificates that last two minutes: [renewed by the anchor](#certificates-that-renew-themselves) under traffic, and after they have ended; a new site [with a token](#add-a-site-with-a-token); a [revocation list](#revoke-a-certificate) given to one router; another host that asks for certificates with bad, recorded and used requests. |
 | `HOSTILE=1` | Another host sends random datagrams, certificates of an unknown root, revoked and expired ones, recorded requests of real sites, and a flood. It must get no answer, and nothing may change; a site that restarts in the flood must get in. |
 
 These change the mesh of any scenario:
@@ -107,8 +108,165 @@ bgprouter mesh cert import SITE < site.b64
 
 The daemon verifies the signature, validity interval, revocation list, role,
 site ID, keys, ASN binding and allowed targets. Keep clocks synchronized.
-Renew under a new certificate name before expiry, update the configuration,
-and distribute `trust revoke serial N` when a certificate must be withdrawn.
+
+A certificate that was made like this ends after `-valid` (720 h), and has to be renewed by hand before:
+issue one with a new serial, import it under a new name and change `certificate NAME`. The next sections
+say how certificates renew themselves, how a site joins without this exchange of keys, and how a
+certificate is withdrawn everywhere.
+
+### Certificates that renew themselves
+
+An anchor can be an **issuer**. It prolongs the certificates of sites, and can do nothing else with them:
+the root has signed what each site may do and until when it may be prolonged. The root key stays offline.
+Without an issuer everything works as before.
+
+1. On the anchor make a key for the issuer. The root key must never be on an anchor.
+
+   ```sh
+   bgprouter mesh key generate ed25519 ISSUER
+   ```
+
+2. On the offline machine let the root approve it, with a serial that no certificate has:
+
+   ```sh
+   bgprouter mesh issuer issue -dir ./issuer -root ROOT -serial 9001 \
+     -key "$ISSUER_PUBLIC" -valid 8760h -lifetime 720h > issuer.b64
+   ```
+
+   `-lifetime` (default 720h, from 1m) is how long a renewed certificate lasts. `-valid` (default
+   8760h) is how long the issuer may work.
+   A site asks at most ten days before its certificate ends, and the issuer answers only when it can
+   give more time than is left. With a lifetime below ten days, the first renewal of a long
+   certificate therefore comes that lifetime before its end, and until then the test command of the
+   site warns that no anchor has answered.
+
+3. On the anchor import that and turn it on:
+
+   ```sh
+   bgprouter mesh issuer import ISSUER-CERT < issuer.b64
+   ```
+
+   ```
+   wireguard mesh
+    role anchor
+    issuer key ISSUER certificate ISSUER-CERT
+   ```
+
+4. Issue the sites' certificates with `-renew-for`: until when, from now, the root approves renewals.
+
+   ```sh
+   bgprouter mesh cert issue -dir ./issuer -root ROOT -serial 102 \
+     -site 10.255.0.2 -role spoke -asn 4200000002 -wg "$WG_PUBLIC" -sign "$SIGN_PUBLIC" \
+     -rt 65000:100 -valid 720h -renew-for 43800h > site.b64
+   ```
+
+A site asks the anchors of its `anchor` lines when the last third of its certificate begins, at most ten days
+before the end, and repeats that until one answers. The new certificate has the same serial, keys and rights,
+and no tunnel or session notices the change. A site that was away until its certificate had ended renews it
+when it is back, as long as the approval lasts. The anchor renews its own certificate the same way, and
+one issuer is enough for several anchors; two are better, each with its own key and serial.
+
+`show wireguard mesh` says when the certificate ends, when it renews itself, and why it does not:
+
+```
+  Certificate 102 ends 2027-03-02T09:00:00Z, renewed 2027-01-31T09:00:00Z by issuer 9001
+    Renews itself in 491h12m0s, until 2031-12-30T09:00:00Z
+```
+
+Without `-renew-for` a certificate is never prolonged. The renewed one is in the key store as
+`SITE.renewed`; the file that you imported stays as it is. When you import another certificate under the
+name, that one is used.
+
+**What you have to remember:** the issuer's own certificate ends, too, and nothing that it signs lasts longer.
+`show wireguard mesh` on the anchor and the metric `bgprouter_wg_issuer_expiry_seconds` say when. Make a new one
+for the same key with a new serial, import it under a new name, and change the `issuer` line.
+
+**A stolen issuer key** can prolong certificates that the root has approved, until `-renew-for`, and nothing
+more: it makes no site, and changes no right of one. Revoke the issuer's serial. All certificates that it has signed
+are refused from then on. Sites with a certificate of the root that is still valid go on with that one. The others
+renew with another issuer if they have such a certificate, or need a new token or certificate.
+
+### Add a site with a token
+
+With an issuer, a new site needs no exchange of keys. The offline machine makes a **token**, and the
+site turns it into its keys, certificate and configuration. The token names the site ID, role, AS and route
+targets; the site cannot change them.
+
+```sh
+# on the offline machine
+bgprouter mesh token create -dir ./issuer -root ROOT -issuer "$ISSUER_PUBLIC" \
+  -site 10.255.0.9 -asn 4200000009 -rt 65000:100 \
+  -anchor "203.0.113.115,$ANCHOR_PUBLIC" > token.txt
+```
+
+```sh
+# on the new site, which has an address, a route to the anchor and the right time
+bgprouter mesh join -apply < token.txt
+```
+
+That makes the keys `WG` and `SIGN`, asks the anchor, stores the certificate as `SITE`, adds the block `wireguard
+mesh` and `router bgp` to the running configuration and saves it. Without `-apply` it prints the lines. What is left
+to do are the VRFs. No private key leaves the site, and the token itself is not sent either: the site signs its keys with it.
+
+| Option of `token create` | |
+|---|---|
+| `-anchor ADDRESS,KEY[,PORT[,ENROLLMENT-PORT]]` | An anchor of the new site, up to 8 times. Only one that has the issuer can take the token. |
+| `-valid 24h` | How long the token can be used, 1m to 720h. |
+| `-uses 1` | How often, up to 16. Each use makes new keys for **the same** site, for one that is installed again. |
+| `-renew-for 8760h` | Until when, from now, the site's certificates are renewed. |
+| `-role spoke`, `-serial N` | The serial is made from the time unless given. |
+| `-direct-peering` | Puts `direct-peering` into the site's configuration: for anchors that are `discovery-only`. |
+
+| Option of `join` | |
+|---|---|
+| `-source-interface IF`, `-vrf VRF` | The uplink. Without them it is the way to the anchor. |
+| `-nat`, `-address A[,A6]` | The site is behind NAT, or has a fixed public address. Without them a private address on the uplink means NAT. |
+| `-keys PREFIX`, `-dir DIR` | Other names, another key store. |
+
+**A token is a secret.** Who has it first is the site. Send it as you would a password, and delete it afterwards.
+It is read from standard input only, so that it is not in the list of processes. `mesh token show < token.txt`
+says what it is good for, without showing it. A token that got lost is stopped by revoking its serial.
+
+If `join` got no answer, run it again: it uses the same keys, and the anchor knows them. An anchor never tells
+a stranger why it refuses. On the anchor, [`test wireguard mesh`](#troubleshooting) lists the tokens it refused in the last
+hour, with the reason and what to do.
+
+The anchor remembers used tokens in `wg-issuer.json` beside its configuration, as hashes. When that file is
+lost, tokens from before are refused, and so are those made in the first five minutes after. When it is damaged, all are, used or not:
+put it back from a backup, or delete it and make new tokens. Unlike the [other files of the mesh](#verify-operation) it is never put
+aside by itself, because an empty one would make old tokens good again. With several issuers each
+token is good at one of them only, the one of `-issuer`.
+
+To **replace a router** whose disk is gone or was stolen, revoke its serial and make a token for the same site ID with a new one.
+
+### Revoke a certificate
+
+The root signs a numbered list of all revoked serials. Import it at **any one** router: it goes from
+neighbor to neighbor and is in force in the whole mesh within seconds.
+
+```sh
+bgprouter mesh crl issue -dir ./issuer -root ROOT -revoke 102,117 > list.b64   # offline
+bgprouter mesh crl import < list.b64                                           # on any router
+```
+
+Each list replaces the one before. `crl issue` starts with the last one, which it keeps beside the root key, adds `-revoke`,
+takes out `-remove`, and counts the number up. `show wireguard mesh` has the list in force, and `show
+wireguard mesh sites` the number that each site has. That a site is listed there with an older number means
+that the new list has not reached it.
+
+- **Who signs:** only the root. No anchor, issuer or site can revoke another.
+- **An older list** is never taken again, neither from a neighbor nor after a restart.
+- **A list does not end.** When no newer one comes, the last one stays in force. A router that has none works with its
+  `trust revoke` lines. So a mesh that cannot get a list goes on; it also means that a router that is cut off from
+  all others does not hear of a revocation until it is back. Short certificate lifetimes limit that time.
+- **Size:** about 700 serials when they are made from the time, as those of tokens are, and up to 3000 small ones in a row. Take out serials whose certificates could not be renewed any more anyway.
+- **To take a revocation back**, issue a list with `-remove N`, and import it at the revoked site, too: it has no session
+  over which the list could reach it.
+- If the offline machine has lost its last list, give `-number` above the one that `show wireguard mesh` has,
+  and all serials with `-revoke`.
+
+`trust revoke serial N` still works, on the router where it is typed, in addition to the list. It is the quick way without the root key,
+and the only one with a shared secret.
 
 ### Less secure: a shared secret instead of an offline root
 
@@ -459,12 +617,84 @@ unaffected: they are the inside of the tunnels.
    prefixes must point to `wg-red`. Inspect the IPv6 table with
    `ip -6 route show vrf red`.
 
-The daemon needs a writable configuration directory for `wg-mesh-state.json`.
-It stores public key epochs and sequence numbers there. Preserve this file
-across restarts. A changed local public key advances the epoch. A changed
+The daemon needs a writable configuration directory for its
+[state files](wg-mesh-internals.md#10-persistent-state). Preserve them across restarts: with them a
+restarted router goes on where it was. None is needed to start. A damaged one is put aside as
+`FILE.damaged` with a warning in the log, and the router learns its contents again. That loses no revocation: the list is in the key
+store. Only the [record of used tokens](#add-a-site-with-a-token) is left where it is. A changed local public key advances the epoch. A changed
 advertisement advances the sequence even if the clock goes backwards.
 A receiver discards older versions and expires certificates without waiting
 for another BGP update.
+
+## Troubleshooting
+
+Ask the router first:
+
+```text
+test wireguard mesh                       this site, its anchors, and a look at every other site
+test wireguard mesh site 10.255.0.3       the same, and then everything up to that site
+bgprouter anchor test [-site ID]          the same on a small anchor
+```
+
+It goes through the chain in order and says at the first thing that is wrong what it is, how it knows, and what to do:
+
+```text
+WireGuard mesh test of site 10.255.0.2 (spoke), toward site 10.255.0.3
+  ok       configuration: site 10.255.0.2, spoke, control port 51820, 1 anchor line
+  ok       clock: the clock says 2026-05-04T10:00:00Z, and NTP agrees
+  ok       own certificate: valid until 2027-05-01T00:00:00Z
+  ...
+  ok       anchor 192.0.2.1:51819: enrolled with 10.255.0.1, the control tunnel and the BGP session are up
+  ok       advertisement: received from 10.255.0.1 12s ago
+  FAILED   tunnel wg-red: the host 192.0.2.3 answers that its UDP port 51901 is closed
+  -        MTU: not looked at: no tunnel to the site works
+Sent: 1 datagram of 1 octet to 192.0.2.3:51901 (UDP)
+
+The first thing that is wrong is "tunnel wg-red":
+  the host 192.0.2.3 answers that its UDP port 51901 is closed
+  How it knows: last handshake never
+                ICMP port unreachable, in answer to one datagram
+  What to do:   is the site's mesh running, and is it still behind this address? ...
+```
+
+| Step | What it looks at |
+|---|---|
+| configuration | What is missing under `wireguard mesh` and in each VRF's `wireguard-overlay` |
+| clock | NTP, the time this router used before, and the times at which the other sites signed |
+| own certificate, root | Keys and certificate in the key store, site ID, role, AS, route targets, dates, revocation, and whether the root is trusted here |
+| mesh | Whether the worker runs, and what the kernel or the disk refuses |
+| renewal | Whether the certificate [renews itself](#certificates-that-renew-themselves), from when and until when, and why it did not although it is due |
+| revocation list | Which number is in force here, and which sites have another |
+| issuer | On an anchor with one: until when it works, whether it is revoked or not trusted, whether it can take tokens, and whom it refused |
+| own firewall | This router's own rules, evaluated for the mesh's UDP ports |
+| underlay | The address of the source interface, its VRF, and the kernel's route to each anchor |
+| enrollment port | On an anchor: the socket, the requests since the start, and whom it refused and why |
+| anchor ... | Whether UDP gets there, enrollment, the handshake on the WireGuard port, the BGP session |
+| renewal, join token, enrollment | On an anchor, for one site: enrolled, or what it asked for, why that was refused, or never heard of. Also a site that used its token and did not come |
+| advertisement, certificate, VRFs | Whether the site is known here, why its advertisement was refused, whether a VRF is shared |
+| NAT, tunnel ... | Endpoint, hole or relay, handshake, BFD |
+| MTU | Whether a full packet fits the way out, and whether one reaches the site without being fragmented |
+| VPN routes, firewall | Routes received, refused and why, selected and in the kernel; this router's rules for customers' packets |
+
+- **It names a cause only when something shows it:** an error of the kernel, an ICMP answer, a refusal that this router
+  recorded, a rule of its own. Otherwise the line says `UNKNOWN`, with what was measured and what it can be. That happens
+  by design: an anchor does not answer a request that it refuses, and WireGuard is silent toward a wrong key. Then run the
+  command **on the other side**, which knows what it refused.
+- **Certificates end for different reasons, and the advice differs.** Before the time of `-renew-for` is over, a site
+  needs an anchor with an issuer that answers, not the root key. A revoked one needs another serial. An issuer that ends
+  needs a new certificate of its own, and the sites nothing.
+- On a router with the keys of `mesh join` but without `wireguard mesh` in the configuration it says what of the join is missing.
+- `warning` is something that works, or that concerns only a part, such as one of two anchors.
+- **It changes nothing.** What it sends is listed after `Sent:`, at most one octet to the UDP ports of an anchor or site
+  that does not answer, and some pings: one to such a host, up to three inside a tunnel. To other sites it sends only
+  when you name one. One test runs at a time, for at most 30 seconds.
+- It needs the local API socket, so it runs on the router, not from the web UI. The output has public addresses, site IDs
+  and fingerprints, never a key or secret.
+- On the small anchor the exit status is 0 when nothing is wrong and 1 otherwise.
+- `POST /api/wgmesh/test` with `{"site": "ID"}` or `{}` gives the same as JSON ([cli-reference.md](cli-reference.md)).
+
+Refusals are kept in memory, the last 64 (16 for requests without a valid certificate), and are forgotten when the site is accepted or
+this router restarts. More symptoms are in [operations.md](operations.md#troubleshooting), the debug log has every refusal.
 
 ## Forwarding and failure handling
 
@@ -543,8 +773,9 @@ sites that all run a version that understands it.
 advertisement; `show wireguard mesh paths` shows handshakes, probes and stale or rotating sites.
 For monitoring, add `metrics listen 127.0.0.1:9179` under `wireguard mesh` and scrape
 `/metrics` (handshake age, probe results, rejected advertisements by reason, stale sites, direct
-sessions, certificate expiry). The endpoint is not authenticated. The log warns once a day about any
-certificate with less than seven days left, ours included.
+sessions, certificate expiry, number of the revocation list, expiry of the issuer). The endpoint is not authenticated. The log warns once a day about any
+certificate with less than seven days left, ours included; about one that [renews itself](#certificates-that-renew-themselves) only when
+that is long overdue.
 
 ## Rotating a site's WireGuard key
 
@@ -575,8 +806,7 @@ know only the old key and tells them the new one.
 into the line within those 30 days. You can do so before or after the switch. A spoke that was away for
 longer, or a new one with the old line, gets no answer and needs the new line.
 
-Rotate because of a **stolen** key by revoking its certificate as well (`trust revoke serial N` on every
-site), and delete the key from the anchor's key store.
+Rotate because of a **stolen** key by revoking its certificate as well ([a revocation list](#revoke-a-certificate)), and delete the key from the anchor's key store.
 
 ## Losing every anchor
 
@@ -592,7 +822,7 @@ direct session it is dropped, with its tunnels, after `direct-peering stale-site
 can come back; a restart gets the same time from its start, so it can dial from the cache. It is also
 dropped when:
 
-- the certificate of a site expires, or it is added to `trust revoke serial`;
+- the certificate of a site expires, or it is [revoked](#revoke-a-certificate);
 - `site-cache hold` hours (default 24) pass without any anchor;
 - an anchor comes back and says otherwise: fresh advertisements replace stale ones, withdrawals
   and newer versions win.

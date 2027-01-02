@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,11 +31,18 @@ type meshWorld struct {
 	names map[string]*meshNode
 	queue []func()
 	log   []enPacket // all requests ever sent
+	late  int        // connections to routers that are stopping
 	clear int        // attempts to open a session that is not inside a tunnel
 	// block keeps two devices from a new handshake; what they have goes on
 	block func(x, y *meshNode, dev string) bool
 	// quiet: nobody sends anything in a tunnel but keepalives that the worker asks for
 	quiet bool
+	// real: workers, enrollment and handshakes at the pace of the real ones (wgmesh_restart_test.go),
+	// for measuring; otherwise everything is done a hundred times a second
+	real bool
+	// refuse is the error of every new session, for wgmesh_doctor_test.go
+	refuse error
+	shook  map[string]time.Time // real: when a device last called a peer, or lost it
 	// the Internet between NATs (wgmesh_nat_mesh_test.go); nil: nobody has one
 	net     *natSim
 	natKind simNATKind
@@ -63,6 +72,13 @@ type meshNode struct {
 	flows   map[string]*natFlow
 	relay   *mnRelay
 	relayOf *mnRelayConf
+
+	failOS func(op string) error // what the kernel refuses
+	life   *meshLife
+
+	stopping         bool // the next router that calls is heard by the kernel alone
+	crashed          bool // the kernel has still what the last process made
+	passed, enrolled time.Time
 }
 
 // meshOS is wgFakeOS with loopbacks and the wire.
@@ -128,6 +144,7 @@ router bgp %[4]d
 `
 
 func newMeshWorld(t *testing.T) *meshWorld {
+	t.TempDir() // so that the routers' files are removed after the routers have stopped
 	w := &meshWorld{t: t, nodes: map[netip.Addr]*meshNode{}, names: map[string]*meshNode{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -209,7 +226,7 @@ func (x *meshNode) boot() *meshNode {
 	}
 	b.log = discardLogger()
 	ctx, stop := context.WithCancel(context.Background())
-	fake := &wgFakeOS{t: t, now: time.Now, devs: map[string]*wgFakeDev{}, routes: map[string]bool{}, files: map[string][]byte{}, asked: map[string]int{}, ribs: map[string]*MainRIB{}}
+	fake := &wgFakeOS{t: t, now: time.Now, devs: map[string]*wgFakeDev{}, routes: map[string]bool{}, files: map[string][]byte{}, asked: map[string]int{}, ribs: map[string]*MainRIB{}, fail: x.failOS}
 	vs := newVRFs(b, b.pol, nil, x.id)
 	vs.log = discardLogger()
 	for i := range c.VRFs {
@@ -233,11 +250,17 @@ func (x *meshNode) boot() *meshNode {
 	wk := newWGWorker(m, time.Now())
 	k := &meshOS{wgFakeOS: fake, x: x, shakes: map[string]map[[32]byte]int{}}
 	wk.os = &meshDisk{k}
+	if x.crashed {
+		fake.devs, fake.routes, fake.next, fake.table, k.lo = x.k.devs, x.k.routes, x.k.next, x.k.table, x.k.lo
+		x.crashed = false
+	}
 	b.attachMesh(m)
 	go b.Run(ctx)
 	go vs.Run(ctx)
 	x.w.mu.Lock()
 	defer x.w.mu.Unlock()
+	x.life.back()
+	x.life = newMeshLife()
 	x.b, x.m, x.vs, x.wk, x.k, x.stop, x.up = b, m, vs, wk, k, stop, true
 	if x.w.net != nil {
 		x.joinNet()
@@ -262,6 +285,9 @@ func (x *meshNode) halt(polite bool) {
 	x.conns = nil
 	if f := x.m.enroll.file(false); f != nil {
 		_ = newEnrollRunner(newWGEnroll(), filepath.Join(x.dir, "wg-enroll.json")).save(f)
+	}
+	if polite {
+		x.wk.stopping(time.Now())
 	}
 	x.w.mu.Unlock()
 	if polite {
@@ -312,8 +338,10 @@ func (w *meshWorld) step() {
 		f()
 	}
 	for _, x := range w.nodes {
-		if x.up {
+		if x.up && w.due(x, now) {
 			x.m.enroll.tick(now)
+		}
+		if x.up && w.turn(x, now) {
 			x.wk.pass(now)
 		}
 	}
@@ -367,7 +395,7 @@ func (w *meshWorld) wire(now time.Time) {
 						p.RxBytes++
 						continue
 					}
-					if w.block != nil && w.block(x, y, dev) || w.quiet && d.calls[p.PublicKey] == 0 {
+					if w.block != nil && w.block(x, y, dev) || w.quiet && d.calls[p.PublicKey] == 0 || w.real && !w.calls(x, dev, p, now) {
 						continue
 					}
 					// x calls y: it needs y's address, and no NAT may be in front of y unless y
@@ -389,6 +417,11 @@ func (w *meshWorld) wire(now time.Time) {
 type meshConn struct {
 	net.Conn
 	local, remote netip.Addr
+	far           *meshLife // of the router at the other end (wgmesh_restart_test.go)
+
+	until atomic.Int64 // the read deadline
+	over  chan struct{}
+	reset sync.Once
 }
 
 func (c *meshConn) LocalAddr() net.Addr  { return &net.TCPAddr{IP: c.local.AsSlice(), Port: 1} }
@@ -399,7 +432,19 @@ func (c *meshConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: c.remote.AsSl
 func (x *meshNode) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	w := x.w
 	w.mu.Lock()
+	if w.refuse != nil {
+		defer w.mu.Unlock()
+		return nil, w.refuse
+	}
 	y := w.nodes[to.Addr()]
+	if y != nil && !y.up && y.stopping {
+		w.late++
+		w.mu.Unlock()
+		here, there := net.Pipe()
+		w.t.Cleanup(func() { here.Close(); there.Close() })
+		go io.Copy(io.Discard, there)
+		return &meshConn{Conn: here, local: x.id, remote: y.id, far: newMeshLife(), over: make(chan struct{})}, nil
+	}
 	route := func(a, b *meshNode) bool {
 		for r := range a.k.routes {
 			if strings.HasPrefix(r, netip.PrefixFrom(b.id, 32).String()+" ") && strings.Contains(r, "dev wg-ctl") {
@@ -440,10 +485,11 @@ func (x *meshNode) dial(ctx context.Context, to netip.AddrPort) (net.Conn, error
 		return nil, err
 	}
 	w.mu.Lock()
+	mine, its := x.life, y.life
 	x.conns, y.conns = append(x.conns, here), append(y.conns, there)
 	w.mu.Unlock()
-	go p.handleConn(&meshConn{there, y.id, x.id}, false)
-	return &meshConn{here, x.id, y.id}, nil
+	go p.handleConn(&meshConn{Conn: there, local: y.id, remote: x.id, far: mine, over: make(chan struct{})}, false)
+	return &meshConn{Conn: here, local: x.id, remote: y.id, far: its, over: make(chan struct{})}, nil
 }
 
 // ---------------------------------------------------------------- questions
@@ -467,7 +513,7 @@ func (x *meshNode) forwards(p string, y *meshNode) bool {
 		return false
 	}
 	key, ok := x.k.allowed("wg-red", pfx(p))
-	if !ok || key != y.key("wg-red") {
+	if !ok || y.k.devs["wg-red"] == nil || key != y.key("wg-red") {
 		return false
 	}
 	rib := x.vs.lookup("red").mrib

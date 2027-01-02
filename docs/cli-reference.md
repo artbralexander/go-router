@@ -85,6 +85,12 @@ from the `linux` shell:
 
 | Shell command | Description |
 |---|---|
+| `bgprouter mesh key generate\|show\|import` | Keys of a [WireGuard mesh](wg-mesh.md#provision-each-site) in the key store; prints public keys only |
+| `bgprouter mesh cert issue\|import` | Issue a site's certificate with the root key (`-renew-for` lets an issuer renew it); import one |
+| `bgprouter mesh issuer issue\|import` | Approve an [issuer](wg-mesh.md#certificates-that-renew-themselves) with the root key; import its certificate on the anchor |
+| `bgprouter mesh token create\|show` | Make a [join token](wg-mesh.md#add-a-site-with-a-token) with the root key; say what one is good for (read from standard input) |
+| `bgprouter mesh join [-apply]` | Join a mesh with the token on standard input: keys, certificate, configuration |
+| `bgprouter mesh crl issue\|import\|show` | Sign the next [revocation list](wg-mesh.md#revoke-a-certificate) with the root key; import one at any router; show one |
 | `bgprouter anchor [init\|check\|health]` | Run only the [anchor of a WireGuard mesh](wg-anchor.md#commands); make its keys and configuration; check a configuration; can sites enroll? |
 | `bgprouter system install [DISK] [--yes]` | Write the router onto a disk; without `DISK`, list the disks and ask |
 
@@ -1083,10 +1089,11 @@ See [lisp.md](lisp.md).
 | `show crypto pki crls` | Revocation lists and OCSP answers in the cache: CA or certificate, dates, number of revoked certificates, last error ([pki.md](pki.md#revocation)) |
 | `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
 | `show wireguard mesh` | The local site advertisement; [enrollment](operations.md#wireguard-mesh): each anchor and its state, an anchor's enrolled sites and its requests by result; configuration lines that have no effect |
+| `test wireguard mesh [site SITE-ID]` | Go through the whole chain of the mesh, from the configuration to the VPN routes, and say what the first fault is, how it is known and what to do ([troubleshooting](wg-mesh.md#troubleshooting)). Changes nothing, sends a few small packets. On a small anchor also `bgprouter anchor test [-site ID]`. Exec mode, local socket only |
 | `clear wireguard mesh enrollment WORD` | Forget the enrollment of a site (its site ID) on an anchor, with the time of its last request, so that a site whose clock went back can enroll again |
 | `show wireguard mesh paths` | Show WireGuard path health, AllowedIPs and what fails at the moment (`Problem:`); between two sites behind NAT also whether a relay or a punched hole is used, whose relay, and the next attempt |
 | `show wireguard mesh relay` | On an anchor with `relay`: ports, limits, the pairs of sites with their state (waiting, relaying, direct), octets and drops |
-| `show wireguard mesh sites` | Show every known site with certificate expiry |
+| `show wireguard mesh sites` | Show every known site with certificate expiry and the number of the revocation list that it has in force |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
 | `show policy-map control-plane` | The [control plane's policy](qos.md#control-plane-policing): the sessions and neighbors accepted before it, and each class's counters |
@@ -1635,9 +1642,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/mode` | `show system mode`: `mode` (`normal`, `maintenance`), `drained[]`, `holds[]` |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
-| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result) and `Warnings` |
+| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle; `Enrollment` (anchors, enrolled sites, requests by result; `Renewal` of the own certificate, `Issuer` of an anchor, revocation `Lists`) and `Warnings` |
 | `/api/wgmesh/relay` | WireGuard mesh: the relay of an anchor: `Configured`, `Running` or `Problem`, ports, `Limits`, `Pairs`, `Counts`. The state of each path of a site is `NAT` in `/api/wgmesh/paths` |
 | `POST /api/wgmesh/enrollment/clear?site=ID` | WireGuard mesh: forget a site's enrollment and the time of its last request |
+| `POST /api/wgmesh/test` | WireGuard mesh: the check of `test wireguard mesh`. Body `{"site": "ID"}` or `{}`. Answers `site`, `role`, `target`, `result` (`ok`, `failed`, `unknown`), `first` (the index of the first fault in `checks`, -1 without one), `checks` (`step`, `state`, `found`, `how`, `do`) and `sent`. Local socket only; 429 while another test runs |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes; `Problem` when idle, `Problems` for failures that leave the rest running |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
 | `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |

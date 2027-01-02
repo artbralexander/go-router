@@ -85,6 +85,7 @@ type wgMesh struct {
 	keys     *keyStore
 	view     atomic.Pointer[wgView]
 	rejected atomic.Uint64
+	refusals wgRefusals // what was refused lately, for "test wireguard mesh" (wgmesh_doctor.go)
 	rejMu    sync.Mutex
 	warned   map[string]time.Time   // certificate expiry warnings already logged
 	rejBy    map[string]uint64      // rejected advertisements by reason category (wgmesh_metrics.go)
@@ -98,8 +99,14 @@ type wgMesh struct {
 	cacheOK bool                     // the persisted cache has been read
 	wake    chan struct{}
 	enroll  *wgEnroll
-	runner  atomic.Pointer[enrollRunner]
-	nat     *natSite // relay and hole punching (wgmesh_nat_mesh.go)
+	// newLists came from neighbors and are not in force yet; protected by b.mu (wgmesh_crl.go)
+	newLists map[[8]byte]*wgCRL
+	issuer   *wgIssuer    // of this anchor; worker only (wgmesh_renew.go)
+	book     *wgTokenBook // worker; its contents are protected by enroll.mu
+	renewal  atomic.Pointer[wgRenewStatus]
+	issuerSt atomic.Pointer[wgIssuerStatus]
+	runner   atomic.Pointer[enrollRunner]
+	nat      *natSite // relay and hole punching (wgmesh_nat_mesh.go)
 	// relayConf is what the worker lets an anchor's relay do, relayRun the relay's unit
 	relayConf atomic.Pointer[mnRelayConf]
 	relayRun  atomic.Pointer[relayRunner]
@@ -296,17 +303,27 @@ func (b *BGP) askDiscovery() {
 // Discovery never enters the unicast RIB. A rejected replacement withdraws
 // only the candidate from this session, preserving other anchors' copies.
 func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
-	valid, why := false, "malformed"
+	valid, why, what, about := false, "malformed", "advertisement", n.Prefix.Addr().String()
+	if n.Prefix.Bits() == 0 {
+		what, about = "list", ""
+	}
 	defer func() {
 		if !valid {
 			m.rejected.Add(1)
 			m.countReject(why)
+			m.refusals.add(wgRefusal{What: what, Site: about, From: s.peer.addr.String(), Reason: why, At: now})
 			slog.Debug("wireguard mesh: discovery route rejected", "peer", s.peer.addr, "prefix", n.Prefix, "reason", why)
 		}
 		m.signal()
 	}()
 	if !n.Prefix.IsSingleIP() {
 		why = "not a host route"
+		if n.Prefix.Bits() == 0 {
+			why = m.takeList(s, n, a)
+			if valid = why == ""; valid {
+				m.refusals.taken(what, about, s.peer.addr.String())
+			}
+		}
 		return
 	}
 	id := n.Prefix.Addr()
@@ -345,6 +362,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 		s.wgIn = map[netip.Addr]*wgLearned{}
 	}
 	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), at: now}
+	m.refusals.taken("advertisement", id.String(), s.peer.addr.String())
 	valid = true
 }
 
@@ -355,26 +373,44 @@ func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool { return m.vpnSourceAs
 func (m *wgMesh) vpnPath(p *bgpPath) bool { return m.vpnSource(p.src, p.Attrs) }
 
 func (m *wgMesh) vpnSourceAs(s *session, a *pathAttrs, keep bool) bool {
+	return m.vpnWhy(s, a, keep) == ""
+}
+
+// refusedVPN notes why a route was not taken.
+func (m *wgMesh) refusedVPN(s *session, n nlri, a *pathAttrs, now time.Time) {
+	if why := m.vpnWhy(s, a, false); why != "" && a != nil {
+		m.refusals.add(wgRefusal{What: "route", Site: a.NextHop.String(), From: s.peer.addr.String(), Reason: why, At: now, n: n})
+	}
+}
+
+// vpnWhy says why a customer's route from a session is not taken, "" when it is.
+func (m *wgMesh) vpnWhy(s *session, a *pathAttrs, keep bool) string {
 	if a == nil {
-		return false
+		return "it has no attributes"
 	}
 	v := m.view.Load()
 	source := v.sites[a.NextHop]
-	if source == nil || source.asn != a.firstAS() {
-		return false
+	if source == nil {
+		return "its next hop is a site that is not known here"
+	}
+	if source.asn != a.firstAS() {
+		return fmt.Sprintf("it comes from AS %d, and the site is AS %d", a.firstAS(), source.asn)
 	}
 	if keep {
 		sender := v.sites[s.peer.addr]
 		if sender == nil || (s.peer.remoteAS() != 0 && sender.asn != s.peer.remoteAS()) {
-			return false
+			return "its sender is not a known site"
 		}
 	} else if !m.member(s.peer.addr, s.peer.remoteAS()) {
-		return false
+		return "its sender has no tunnel here"
 	}
 	if s.peer.addr != a.NextHop && (!s.peer.cfg.RouteServer || v.sites[s.peer.addr] == nil || v.sites[s.peer.addr].cert.Role != certRoleAnchor) {
-		return false
+		return "its sender speaks for another site and is not an anchor"
 	}
-	return wgMatches(source.site, a.ExtCommunities, nil)
+	if !wgMatches(source.site, a.ExtCommunities, nil) {
+		return "its route targets are in no VRF that the site's advertisement names"
+	}
+	return ""
 }
 
 func wgMatches(site *wgSiteAdvert, cs []uint64, imports map[uint64]bool) bool {
@@ -430,6 +466,7 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 		if !s.peer.cfg.discovery() {
 			continue
 		}
+		m.sendLists(s)
 		sent := map[netip.Addr][]byte{}
 		// self: we are the next hop, our site ID. Discovery routes are never forwarded, and
 		// receivers ignore it. A route-server relay keeps the originator's.

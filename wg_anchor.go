@@ -75,7 +75,7 @@ var anchorLines = map[string][]string{
 		"signing key", "certificate", "site-id", "role anchor", "tunnel-type", "container-subtlv", "listen-port", "enrollment",
 		"automatic-sessions", "discovery-only", "source-interface", "endpoint advertise ipv4 static", "endpoint advertise ipv4 dynamic",
 		"endpoint advertise ipv6 static", "endpoint advertise ipv6 dynamic", "path-preference", "path probe-interval",
-		"keepalive", "site-cache", "anchor", "trust", "metrics listen", "relay"},
+		"keepalive", "site-cache", "anchor", "trust", "metrics listen", "relay", "issuer"},
 	"router bgp": {"bgp default ipv4-unicast", "bgp default route-target filter", "bgp connect-retry", "bgp listen range", "bgp listen limit",
 		"bgp graceful-shutdown", "timers bgp", "neighbor", "exit-address-family", "address-family ipv4 unicast", "address-family ipv6 unicast",
 		"address-family vpnv4", "address-family vpnv6"},
@@ -189,9 +189,11 @@ func anchorAPI(next http.Handler) http.Handler {
 const anchorUsage = `usage:
   bgprouter anchor [-config FILE] [-debug]          run the anchor
   bgprouter anchor init -address A[,A6] -site-id ID -asn N (-root-key KEY | -shared-secret) [options]
-                                                    make its keys and configuration
+                                                    make its keys and configuration; -issuer: it also
+                                                    renews certificates and takes join tokens
   bgprouter anchor check [-config FILE]             would this configuration run?
-  bgprouter anchor health [-api SOCKET]             can sites enroll with the running anchor?`
+  bgprouter anchor health [-api SOCKET]             can sites enroll with the running anchor?
+  bgprouter anchor test [-site ID] [-api SOCKET]    check everything, or what concerns one site, and say what is wrong`
 
 const defaultConfigPath = "/etc/bgprouter/config.json"
 
@@ -254,6 +256,16 @@ func runAnchor(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 		fmt.Fprintln(out, "sites can enroll")
 		return 0
+	case "test":
+		api, site := fs.String("api", apiAddress(), ""), fs.String("site", "", "")
+		if err := parse(); err != nil {
+			return fail(err, 2)
+		}
+		code, err := anchorTest(*api, *site, out)
+		if err != nil {
+			return fail(err, 1)
+		}
+		return code
 	}
 	return fail(errors.New(anchorUsage), 2)
 }

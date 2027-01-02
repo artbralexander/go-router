@@ -253,11 +253,13 @@ seconds, `show bgp summary` on the anchor has one session per site.
 | `bgprouter anchor [-config FILE] [-debug]` | Runs the anchor. The configuration is `/etc/bgprouter/config.json` unless given (the name is historical: it holds the usual configuration text). |
 | `bgprouter anchor init -address A[,A6] -site-id ID -asn N -root-key KEY` | Makes the keys `WG` and `SIGN` and the configuration, and prints the next steps. Existing keys are used, an existing configuration is never replaced. |
 | `... -shared-secret` in place of `-root-key KEY` | [Shared-secret mode](wg-mesh.md#less-secure-a-shared-secret-instead-of-an-offline-root), less secure and without certificates to issue: the secret is read from standard input. |
+| `... -issuer` | The anchor also [renews the sites' certificates and takes join tokens](wg-mesh.md#certificates-that-renew-themselves). Makes the key `ISSUER` and prints one more step for the machine with the root key. |
 | `... -relay-vpn-routes` | Leaves out `discovery-only`: the anchor passes VPN routes on, and sites need no `direct-peering`. |
 | `... -router-id A` | Needed when the site ID is an IPv6 address. |
 | `... -config FILE` | Another place; the keys are in `keys` beside it. |
 | `bgprouter anchor check [-config FILE]` | Whether the anchor would run this configuration. Status 78 if not. |
 | `bgprouter anchor health [-api SOCKET]` | Whether sites can enroll with the running anchor. Status 1 and the reason if not. |
+| `bgprouter anchor test [-site ID] [-api SOCKET]` | [Checks the whole chain](wg-mesh.md#troubleshooting), or what concerns one site, and says what is wrong first and what to do. It changes nothing. Status 1 if something is wrong. `test wireguard mesh` in the CLI is the same. |
 | `bgprouter cli` | The usual CLI: `show wireguard mesh`, `show bgp summary`, `configure terminal`, `write memory`. In a container: `docker exec -it bgprouter-anchor bgprouter cli`. |
 
 **Health** is what the image's health check asks. It fails when no site can enroll: the certificate is missing, not valid
@@ -295,7 +297,7 @@ Restart it with systemd or Docker.
 | UDP ports 51819 and 51820 on all addresses, TCP port 179 on the site ID only | while it runs |
 | UDP ports 52000 to 52063, on the addresses that it advertises, or on all when the server does not have them itself (NAT, Docker) | while it runs with `relay`; without that line none of them is open |
 | `/run/bgprouter`: the CLI's socket | while it runs |
-| `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json` | stays |
+| `/etc/bgprouter`: configuration, its archive, `keys/`, `wg-mesh-state.json`, `wg-site-cache.json`, `wg-enroll.json`, `wg-paths.json`, `wg-issuer.json` with an issuer | stays |
 
 Nothing else: it sets no kernel parameter (forwarding stays as it is), no other interface, address, route or rule, no
 default route, no host name, DNS server, time, user or SSH setting, no other nftables table. It removes nothing that it finds, not at the start and not at the end.
@@ -322,11 +324,18 @@ rm -r /etc/bgprouter /usr/local/bin/bgprouter /etc/systemd/system/bgprouter-anch
 - **Renew the certificate** before it ends: `init` proposes one year, and health fails when it has expired. Issue
   a new one with another serial, import it under a new name and change it in the running anchor:
   `configure terminal`, `wireguard mesh`, `certificate SITE2`, `end`, `write memory`.
+  An anchor made with `init -issuer` renews its own certificate and those of its sites. What is left is the issuer's certificate,
+  once a year: `mesh issuer issue` with a new serial, `mesh issuer import ISSUER-CERT2`, and the line `issuer key ISSUER certificate ISSUER-CERT2`.
+- **Revoke a site:** `bgprouter mesh crl import < list.b64` on the anchor ([revocation lists](wg-mesh.md#revoke-a-certificate)).
 - **Change its key:** as [on any router of the mesh](wg-mesh.md#rotating-a-sites-wireguard-key).
 
 Back up `/etc/bgprouter`. Without its key `WG` every site needs a new `anchor` line.
 
 ## Troubleshooting
+
+Start with `bgprouter anchor test`, in a container `docker exec bgprouter-anchor bgprouter anchor test`. When one site does not get
+in, add `-site ID`: the anchor says nothing over the network about a request that it refuses, but here it tells which
+one and why: an enrollment, a renewal or a join token. It also warns when the issuer's own certificate ends soon. [More about the command](wg-mesh.md#troubleshooting).
 
 | Symptom | Cause and remedy |
 |---|---|
@@ -336,6 +345,7 @@ Back up `/etc/bgprouter`. Without its key `WG` every site needs a new `anchor` l
 | Healthy, but no site enrolls | `show wireguard mesh` on the anchor counts requests and names the last one refused. None at all: UDP 51819 does not get through, at the provider or at the server's packet filter. |
 | Sites enroll, but BGP stays down | UDP 51820 does not get through, or the server's packet filter (`ufw`, `firewalld`) drops TCP port 179 on `wg-ctl`: `ufw allow in on wg-ctl to any port 179 proto tcp`. |
 | Every site comes from the same address, such as 172.17.0.1 | [Docker's proxy](#the-sites-real-addresses). |
+| A site's `mesh join` gets no answer | `bgprouter anchor test` on the anchor names the reason at `join token`, and what to do: the token may be used, expired or revoked, or made for another issuer. `no issuer` means that the line `issuer` is missing or does not work. |
 | Sites behind NAT say `no direct path: both sites are behind NAT, and no anchor offers a relay` | The line `relay` is missing. `show wireguard mesh relay` on the anchor says so, or why it does not run. |
 | `show wireguard mesh relay` says running, but the sites are `not registered` or stay at `No path yet` | UDP 52000 to 52063 do not get through: the provider's firewall, the server's, or ports that Docker does not publish. |
 | `site enrolled` for all, but sites have no routes | The anchor is `discovery-only` and the sites have no `direct-peering`. |

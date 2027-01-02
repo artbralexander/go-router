@@ -54,26 +54,23 @@ func advertAt(t *testing.T, w *wgWorker, path string, now time.Time) *wgSiteAdve
 
 func TestWGRotationEpochSequenceAndDelay(t *testing.T) {
 	w, path, now, k1, k2 := rotationRig(t)
-	if err := w.loadState(path); err != nil {
-		t.Fatal(err)
-	}
+	w.loadState(path)
 	// Announce: the current key stays, the next key and its certificate ride beside it,
 	// marked for the following epoch.
 	a := advertAt(t, w, path, now)
-	if a.PublicKey != k1 || a.NextKey == nil || *a.NextKey != k2 || a.Epoch != 1 || a.NextKeyEpoch != 2 || len(a.NextCert) == 0 {
+	first := uint32(now.Unix()) // of a site without a state file
+	if a.PublicKey != k1 || a.NextKey == nil || *a.NextKey != k2 || a.Epoch != first || a.NextKeyEpoch != first+1 || len(a.NextCert) == 0 {
 		t.Fatalf("announce: key %x next %v epoch %d/%d", a.PublicKey[:2], a.NextKey, a.Epoch, a.NextKeyEpoch)
 	}
 	seq := a.Endpoints[0].Seq
 	// Part of the way through the delay nothing changes, and the sequence does not move.
 	a = advertAt(t, w, path, now.Add(30*time.Second))
-	if a.PublicKey != k1 || a.Epoch != 1 || a.Endpoints[0].Seq != seq {
+	if a.PublicKey != k1 || a.Epoch != first || a.Endpoints[0].Seq != seq {
 		t.Fatal("changed before the delay")
 	}
 	// A restart keeps the announcement time: the delay is not restarted.
 	w2 := &wgWorker{wgMesh: w.wgMesh}
-	if err := w2.loadState(path); err != nil {
-		t.Fatal(err)
-	}
+	w2.loadState(path)
 	if a = advertAt(t, w2, path, now.Add(59*time.Second)); a.PublicKey != k1 {
 		t.Fatal("switched early after a restart")
 	}
@@ -82,21 +79,19 @@ func TestWGRotationEpochSequenceAndDelay(t *testing.T) {
 	}
 	// Cut over: the next key is the key, the epoch moves by one, the sequence moves forward,
 	// and nothing is announced any more.
-	if a.PublicKey != k2 || a.Epoch != 2 || a.NextKey != nil || a.Endpoints[0].Seq <= seq {
+	if a.PublicKey != k2 || a.Epoch != first+1 || a.NextKey != nil || a.Endpoints[0].Seq <= seq {
 		t.Fatalf("cutover: key %x epoch %d next %v seq %d (was %d)", a.PublicKey[:2], a.Epoch, a.NextKey, a.Endpoints[0].Seq, seq)
 	}
 	// The receiver's version rule accepts it, and refuses to go back.
-	old, now2 := wgVersion{Epoch: 1, Key: k1, Seq: seq}, wgVersion{Epoch: 2, Key: k2, Seq: a.Endpoints[0].Seq}
+	old, now2 := wgVersion{Epoch: first, Key: k1, Seq: seq}, wgVersion{Epoch: first + 1, Key: k2, Seq: a.Endpoints[0].Seq}
 	if now2.Epoch <= old.Epoch {
 		t.Fatal("epoch did not advance")
 	}
 	// A restart after the switch stays on the new key even though the configuration still
 	// names the old one.
 	w3 := &wgWorker{wgMesh: w.wgMesh}
-	if err := w3.loadState(path); err != nil {
-		t.Fatal(err)
-	}
-	if a = advertAt(t, w3, path, now.Add(10*time.Minute)); a.PublicKey != k2 || a.Epoch != 2 {
+	w3.loadState(path)
+	if a = advertAt(t, w3, path, now.Add(10*time.Minute)); a.PublicKey != k2 || a.Epoch != first+1 {
 		t.Fatal("went back to the old key after the switch")
 	}
 	// The operator updates the configuration: nothing changes on the wire.
@@ -105,7 +100,7 @@ func TestWGRotationEpochSequenceAndDelay(t *testing.T) {
 	mm.IdentityKey, mm.Certificate, mm.NextIdentityKey, mm.NextCertificate = "MESH-B2", "CERT-B2", "", ""
 	c.WGMesh = &mm
 	w3.cfg = &c
-	if a = advertAt(t, w3, path, now.Add(11*time.Minute)); a.PublicKey != k2 || a.Epoch != 2 || a.NextKey != nil || w3.rot != nil {
+	if a = advertAt(t, w3, path, now.Add(11*time.Minute)); a.PublicKey != k2 || a.Epoch != first+1 || a.NextKey != nil || w3.rot != nil {
 		t.Fatalf("operator catch-up changed the advertisement: epoch %d rot %v", a.Epoch, w3.rot)
 	}
 }

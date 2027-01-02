@@ -163,6 +163,9 @@ func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byt
 		return
 	}
 	if s.peer.cfg.overlay() && (!s.peer.cfg.vpnFamily(n.Fam) || b.mesh == nil || !b.mesh.vpnSource(s, a)) {
+		if b.mesh != nil && s.peer.cfg.vpnFamily(n.Fam) {
+			b.mesh.refusedVPN(s, n, a, time.Now())
+		}
 		b.removePathID(n, s, id)
 		return
 	}

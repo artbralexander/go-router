@@ -141,10 +141,11 @@ func wireParsers() map[string]func([]byte) {
 		"mvpn":                    mvFuzz,   // mvpn_msg_test.go
 		"babel":                   func(b []byte) { fuzzBabel(b) },
 		"wg-mesh enrollment":      func(b []byte) { parseEnrollInfo(b) },
-		"gnmi":                    gnmiFuzz, // gnmi_test.go
-		"application recognition": nbarFuzz, // nbar_test.go
-		"intrusion detection":     utdFuzz,  // utd_test.go
-		"vpc":                     vpcFuzz,  // mlag_run_test.go
+		"wg-mesh certificates":    wgCertFuzz, // wgmesh_join_test.go
+		"gnmi":                    gnmiFuzz,   // gnmi_test.go
+		"application recognition": nbarFuzz,   // nbar_test.go
+		"intrusion detection":     utdFuzz,    // utd_test.go
+		"vpc":                     vpcFuzz,    // mlag_run_test.go
 		"netconf frames": func(b []byte) {
 			for _, chunked := range []bool{false, true} {
 				f := &ncFrames{r: bufio.NewReader(bytes.NewReader(b)), w: io.Discard, chunked: chunked}

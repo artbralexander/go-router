@@ -57,6 +57,8 @@ func (m *WGMeshConfig) trustFor(keys *keyStore) meshTrust {
 		if root, err := sharedRoot(keys, m.SharedSecretKey); err == nil {
 			t.Roots = append(t.Roots, root.Public().(ed25519.PublicKey))
 		}
+	} else if keys != nil {
+		t.loadLists(keys)
 	}
 	return t
 }

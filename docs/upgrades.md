@@ -927,6 +927,23 @@ tunnel, crypto map, remote access session and GETVPN membership.
   forwarder is. A new forwarder waits for it. An older release ignores the community and does not send it:
   until all VTEPs of a segment are upgraded, a change of the forwarder is as it was.
 
+### WireGuard mesh: renewed certificates, join tokens, revocation lists
+
+Configurations, keys and certificates from before work unchanged, and nothing new is on without a line for it. But
+a router from before [refuses a certificate that an issuer has renewed](wg-mesh.md#certificates-that-renew-themselves), and with it
+the site. So **upgrade every router of the mesh before you configure an `issuer`** or make the first join token. Certificates of
+the root with `-renew-for` are understood by both. A router from before also ignores
+[revocation lists](wg-mesh.md#revoke-a-certificate): type `trust revoke serial N` there until it is upgraded.
+
+After a downgrade a router uses the certificate that was imported (the renewed one is a file of its own); it needs a new one of the
+root if that has ended.
+
+### WireGuard mesh: what a restart keeps
+
+The mesh has one more file beside its configuration, `wg-paths.json`. A damaged `wg-mesh-state.json` does not stop the mesh
+any more: a file that cannot be read is renamed to `FILE.damaged` ([wg-mesh.md](wg-mesh.md#verify-operation)). Files from before are read as they
+are, and routers of both versions work together. A downgraded router ignores the new file.
+
 ### WireGuard mesh: discovery inside the tunnel
 
 The mesh used to find its sites over a BGP session on the open Internet, with a second session inside

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -112,16 +111,16 @@ func (m *wgMesh) mergeCache(live map[netip.Addr]*wgLearned, now time.Time) map[n
 // loadCache reads the persisted cache and puts every site that still verifies back.
 func (m *wgMesh) loadCache(path string, now time.Time) {
 	m.cacheOK = true
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("wireguard mesh: site cache unreadable", "err", err)
-		}
+	data, err := readMeshFile(path)
+	if data == nil && err == nil {
 		return
 	}
 	var rows []wgCacheFile
-	if err := json.Unmarshal(data, &rows); err != nil {
-		slog.Warn("wireguard mesh: site cache ignored", "err", err)
+	if err == nil {
+		err = json.Unmarshal(data, &rows)
+	}
+	if err != nil {
+		meshFileDamaged(path, err)
 		return
 	}
 	hold := m.cfg.WGMesh.siteCacheHold()
@@ -142,7 +141,7 @@ func (m *wgMesh) loadCache(path string, now time.Time) {
 		a := &pathAttrs{Origin: originIGP, TunnelEncap: r.Attr}
 		a.prepend(r.ASN)
 		site, cert, v, why := m.verifyAdvert(id, a, now)
-		if why != "" || m.trust.Revoked[cert.Serial] {
+		if why != "" || !m.trust.holds(cert, now) {
 			slog.Info("wireguard mesh: cached site dropped", "site", id, "reason", why)
 			continue
 		}

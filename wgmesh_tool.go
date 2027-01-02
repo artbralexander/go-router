@@ -13,8 +13,11 @@ import (
 // Provisioning runs locally. The offline issuer only receives public keys,
 // and there is no daemon API to retrieve the root or the site's private keys.
 func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) error {
+	if ok, err := meshCertTool(args, in, out, now); ok { // wgmesh_join.go
+		return err
+	}
 	if len(args) < 2 {
-		return fmt.Errorf("expected mesh key generate|show|import or mesh cert issue|import")
+		return fmt.Errorf("expected mesh key generate|show|import, cert issue|import, issuer issue|import, token create|show, crl issue|import|show or join")
 	}
 	op := args[0] + " " + args[1]
 	flags := flag.NewFlagSet("mesh "+op, flag.ContinueOnError)
@@ -23,7 +26,7 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 	var cert wgCert
 	var root, role, site, wg, sign, rts string
 	var asn uint64
-	var validity time.Duration
+	var validity, renew time.Duration
 	if op == "cert issue" {
 		flags.StringVar(&root, "root", "", "offline key name")
 		flags.StringVar(&role, "role", "", "spoke or anchor")
@@ -34,6 +37,7 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 		flags.Uint64Var(&asn, "asn", 0, "site ASN")
 		flags.Uint64Var(&cert.Serial, "serial", 0, "unique serial")
 		flags.DurationVar(&validity, "valid", 30*24*time.Hour, "certificate lifetime")
+		flags.DurationVar(&renew, "renew-for", 0, "how long an issuer may prolong it, from now")
 	}
 	if err := flags.Parse(args[2:]); err != nil {
 		return err
@@ -94,6 +98,12 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 		}
 		cert.ASN = uint32(asn)
 		cert.NotBefore, cert.NotAfter = now, now.Add(validity)
+		if renew != 0 {
+			if renew < validity {
+				return fmt.Errorf("-renew-for counts from now, as -valid does, and must not be shorter")
+			}
+			cert.RenewUntil = now.Add(renew)
+		}
 		id, err := netip.ParseAddr(site)
 		if err != nil || !id.IsGlobalUnicast() || id.Zone() != "" || id.Is4In6() {
 			return fmt.Errorf("invalid site ID")
@@ -127,8 +137,12 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 			return err
 		}
 		raw := issueCert(cert, issuer)
-		if len(raw) > enrollMaxCert {
-			return fmt.Errorf("the certificate would have %d octets, more than the %d that fit an enrollment: use fewer route targets", len(raw), enrollMaxCert)
+		size := len(raw)
+		if renew != 0 {
+			size = issuedSize(3+size, false) // renewed, it must fit, too
+		}
+		if size > enrollMaxCert {
+			return fmt.Errorf("the certificate would have %d octets, more than the %d that fit an enrollment: use fewer route targets", size, enrollMaxCert)
 		}
 		_, err = fmt.Fprintln(out, base64.StdEncoding.EncodeToString(raw))
 		return err
