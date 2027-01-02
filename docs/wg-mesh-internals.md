@@ -181,7 +181,8 @@ the bound keys, site, time. The same token with the same keys gets its answer ag
 first may have been lost; a recorded join request therefore costs an answer that only the site can read, and changes nothing.
 With other keys it is refused once the uses are spent. An entry is dropped 30 days after the token's end, and there are at
 most 4096. The file also has the time when it began: without the file nobody knows what was used, and tokens older
-than its replacement are refused. A file that cannot be read stops the joining, not the renewals.
+than its replacement are refused. A file that cannot be read stops the joining, not the renewals. It is not put aside as the
+[other files](#10-persistent-state) are: a new record would begin by itself, and an operator who puts the old one back has lost nothing.
 
 The time of joining is the first epoch of the site's advertisements, so a site that is installed again with new keys is above
 what the others remember of the old ones.
@@ -213,6 +214,9 @@ anchor. An operator's import is the same: `listPass` reads the file at every pas
 
 Against going back, a router keeps the newest list in memory over configuration changes, on the disk over restarts, and
 its number in `wg-mesh-state.json`, which shows when the file was deleted or replaced: then `show wireguard mesh paths` has a problem line, and the first neighbor repairs it.
+A list in the key store that cannot be read is written again from memory. When the state file is damaged and put aside, only the number is
+lost, and it comes back from the list; when both files are lost at once while the router is down, nothing tells that there was a
+list, until the first neighbor sends it.
 The list that is there stays in force meanwhile: a missing list must not stop the mesh. Somebody who can change these files
 has the site's private keys anyway.
 
@@ -623,7 +627,7 @@ the log says `a part works again`, and only then is the same failure news again.
 |---|---|
 | Our certificate has expired or is revoked, its root is gone, the identity key is gone, the mesh is no longer configured | The mesh goes **idle**: its devices, routes and the nft table are removed. The reason is `Problem`. What the kernel does not remove is tried again in each pass; the nft table goes last. |
 | The devices or the nft table cannot be opened, at the start | Idle until it works. There is nothing to keep yet. |
-| A state file cannot be read at the start | It is put aside as `FILE.damaged`, with a warning, and the mesh starts [without it](#10-persistent-state). |
+| A state file cannot be read at the start | It is put aside as `FILE.damaged`, with a warning, and the mesh starts [without it](#10-persistent-state). Not so `wg-issuer.json`: it stays, and no join token is taken. |
 | A new advertisement cannot be made (WAN address gone, signing key or certificate file unreadable, a route target that the certificate does not allow) | The last one stays in force, and with it the tunnels, as long as its certificate is valid. |
 | `wg-mesh-state.json` cannot be written | The same: a sequence number that is not on the disk is not sent to anybody. |
 | `wg-site-cache.json` or `wg-paths.json` cannot be written | Only the file is old. |
@@ -669,7 +673,7 @@ advertisement stays in force.
 - If our public key changes, the epoch increases.
 - If the advertisement changes, the sequence becomes `max(previous + 1, now in ms)`, so a
   clock that has gone backwards after a restart cannot produce a lower number.
-- It has the number of the newest revocation list of each root, too.
+- It has the number of the newest [revocation list](#revocation-lists) of each root, too. The lists are in the key store.
 - On restart the highest versions are reloaded, so a replayed old advertisement is still
   rejected. At most 16384 are kept; those of sites that are not here and were silent longest go first.
 - Without the file (a new site, a damaged file) the first epoch is the time in seconds. So a site that was
@@ -1365,7 +1369,9 @@ originator's.
 | Enrollment: Noise test vector, replays, lost packets, restarts, clocks, floods, rotation | `TestEnroll*`, in simulated time |
 | Whole routers that enroll, over real BGP sessions and a simulated WireGuard | `TestWGMesh*` in `wgmesh_world_test.go` |
 | Configurations from before enrollment | `TestWGOld*`, `testdata/config-compat/v0.5.0-wg-mesh-*` |
-| The command `test wireguard mesh`: each fault that it must name, in whole routers; what it asks the kernel is made up | `TestWGMeshDoctor*`, `TestWGMeshRefusalsBounded` |
+| The command `test wireguard mesh`: each fault that it must name, in whole routers; what it asks the kernel is made up. Certificates, issuers, tokens and lists are in `wgmesh_doctor_cert_test.go` | `TestWGMeshDoctor*`, `TestWGMeshRefusalsBounded` |
+| Revocation lists and damaged files; an idle site shows no session | `TestWGMeshListSurvivesDamage`, `TestWGMeshIdleShowsNoSession` |
+| Two sites with a session of their own lose no route when the anchor stops | `TestWGMeshAnchorStopsNoGap` |
 | What a restart costs and keeps: stop, crash and power loss of anchor and site, with limits (`LAB_FULL=1`: every combination); damaged files | `TestWGMeshRestart*`, `TestWGPathsLoad`, `TestWGPathsWrites`, `TestWGPathResumes`, `TestWGHeardAgain`, `TestWGMeshDamagedFiles` |
 | Site cache, routes dying with their session | `TestWGSiteCache*`, `TestWGVPNRoutesDieWithSession` |
 | Direct peering (TLV, capability, ASN from the certificate, stale rule, teardown, best path) | `TestWGDirect*`, `TestWGAdvert*` |

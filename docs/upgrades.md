@@ -927,6 +927,12 @@ the root with `-renew-for` are understood by both. A router from before also ign
 After a downgrade a router uses the certificate that was imported (the renewed one is a file of its own); it needs a new one of the
 root if that has ended.
 
+### WireGuard mesh: what a restart keeps
+
+The mesh has one more file beside its configuration, `wg-paths.json`. A damaged `wg-mesh-state.json` does not stop the mesh
+any more: a file that cannot be read is renamed to `FILE.damaged` ([wg-mesh.md](wg-mesh.md#verify-operation)). Files from before are read as they
+are, and routers of both versions work together. A downgraded router ignores the new file.
+
 ### WireGuard mesh: discovery inside the tunnel
 
 The mesh used to find its sites over a BGP session on the open Internet, with a second session inside

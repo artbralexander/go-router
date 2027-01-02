@@ -80,13 +80,13 @@ func TestWGMeshDoctorOwnCertificate(t *testing.T) {
 			x.resign(short(2 * time.Minute))
 			raw, _ := x.keys.certificate("SITE")
 			old, _, _, _ := parseCert(raw)
-			if raw, err = i.renew(raw, old, now); err == nil {
+			if raw, err = i.renew(raw, old, now.Add(-50*time.Minute)); err == nil {
 				err = x.keys.replace("SITE"+keyRenewedSuffix, keyKindCert, raw)
 			}
 			if err != nil {
 				x.w.t.Fatal(err)
 			}
-		}, "", "renewal", "ok", "renews itself from", ""},
+		}, "", "renewal", "warning", "the certificate of the issuer (serial 930) ends at the same time", "on the anchor that has the issuer"},
 		{"later", func(x *meshNode) { x.resign(endsIn(20*time.Hour, 48*time.Hour)) }, "",
 			"renewal", "ok", "renews itself from", ""},
 		{"the last one", func(x *meshNode) { x.resign(endsIn(20*time.Hour, 20*time.Hour)) }, "last renewal",

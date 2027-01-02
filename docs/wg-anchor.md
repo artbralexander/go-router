@@ -335,7 +335,7 @@ Back up `/etc/bgprouter`. Without its key `WG` every site needs a new `anchor` l
 
 Start with `bgprouter anchor test`, in a container `docker exec bgprouter-anchor bgprouter anchor test`. When one site does not get
 in, add `-site ID`: the anchor says nothing over the network about a request that it refuses, but here it tells which
-one and why. [More about the command](wg-mesh.md#troubleshooting).
+one and why: an enrollment, a renewal or a join token. It also warns when the issuer's own certificate ends soon. [More about the command](wg-mesh.md#troubleshooting).
 
 | Symptom | Cause and remedy |
 |---|---|
@@ -345,7 +345,7 @@ one and why. [More about the command](wg-mesh.md#troubleshooting).
 | Healthy, but no site enrolls | `show wireguard mesh` on the anchor counts requests and names the last one refused. None at all: UDP 51819 does not get through, at the provider or at the server's packet filter. |
 | Sites enroll, but BGP stays down | UDP 51820 does not get through, or the server's packet filter (`ufw`, `firewalld`) drops TCP port 179 on `wg-ctl`: `ufw allow in on wg-ctl to any port 179 proto tcp`. |
 | Every site comes from the same address, such as 172.17.0.1 | [Docker's proxy](#the-sites-real-addresses). |
-| A site's `mesh join` gets no answer | The reason is in `show wireguard mesh` on the anchor: `Last refused`, and under `Issuer`. The token may be used, expired or revoked, or made for another issuer; `no-issuer` means that the line `issuer` is missing. |
+| A site's `mesh join` gets no answer | `bgprouter anchor test` on the anchor names the reason at `join token`, and what to do: the token may be used, expired or revoked, or made for another issuer. `no issuer` means that the line `issuer` is missing or does not work. |
 | Sites behind NAT say `no direct path: both sites are behind NAT, and no anchor offers a relay` | The line `relay` is missing. `show wireguard mesh relay` on the anchor says so, or why it does not run. |
 | `show wireguard mesh relay` says running, but the sites are `not registered` or stay at `No path yet` | UDP 52000 to 52063 do not get through: the provider's firewall, the server's, or ports that Docker does not publish. |
 | `site enrolled` for all, but sites have no routes | The anchor is `discovery-only` and the sites have no `direct-peering`. |

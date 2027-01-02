@@ -301,3 +301,45 @@ func TestWGMeshRestartOutageNAT(t *testing.T) {
 		}
 	}
 }
+
+// Two sites with a session of their own lose nothing when the anchor says that it stops: the
+// routes change from its session to theirs without a moment in which one is missing.
+func TestWGMeshAnchorStopsNoGap(t *testing.T) {
+	t.Parallel()
+	steady(t, 2*time.Second, time.Second, func() error {
+		w := newMeshWorld(t)
+		a := w.node(1, meshAnchorText).boot()
+		b := w.node(2, meshSpokeText, a.anchorLine(), "direct-peering").boot()
+		c := w.node(3, meshSpokeText, a.anchorLine(), "direct-peering").boot()
+		b.net()
+		c.net()
+		up := bothWays(b, c)
+		w.wait("traffic and the direct session", func() bool { return up() && len(b.sessions()) == 2 && len(c.sessions()) == 2 })
+		w.realPace()
+		time.Sleep(3 * time.Second)
+		stop := make(chan struct{})
+		gaps := make(chan int)
+		go func() {
+			n := 0
+			for {
+				select {
+				case <-stop:
+					gaps <- n
+					return
+				default:
+				}
+				if !up() {
+					n++
+				}
+				time.Sleep(200 * time.Microsecond)
+			}
+		}()
+		a.halt(true)
+		time.Sleep(10 * time.Second) // longer than BFD and the paths need to look again
+		close(stop)
+		if n := <-gaps; n > 0 {
+			return fmt.Errorf("a route or a tunnel was missing at %d looks", n)
+		}
+		return nil
+	})
+}

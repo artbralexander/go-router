@@ -224,10 +224,13 @@ It is read from standard input only, so that it is not in the list of processes.
 says what it is good for, without showing it. A token that got lost is stopped by revoking its serial.
 
 If `join` got no answer, run it again: it uses the same keys, and the anchor knows them. An anchor never tells
-a stranger why it refuses; its `show wireguard mesh` has the reason of the last refusal.
+a stranger why it refuses. On the anchor, [`test wireguard mesh`](#troubleshooting) lists the tokens it refused in the last
+hour, with the reason and what to do.
 
 The anchor remembers used tokens in `wg-issuer.json` beside its configuration, as hashes. When that file is
-lost, tokens from before are refused, and so are those made in the first five minutes after. When it is damaged, all are: repair or delete it. With several issuers each
+lost, tokens from before are refused, and so are those made in the first five minutes after. When it is damaged, all are, used or not:
+put it back from a backup, or delete it and make new tokens. Unlike the [other files of the mesh](#verify-operation) it is never put
+aside by itself, because an empty one would make old tokens good again. With several issuers each
 token is good at one of them only, the one of `-issuer`.
 
 To **replace a router** whose disk is gone or was stolen, revoke its serial and make a token for the same site ID with a new one.
@@ -613,7 +616,8 @@ unaffected: they are the inside of the tunnels.
 The daemon needs a writable configuration directory for its
 [state files](wg-mesh-internals.md#10-persistent-state). Preserve them across restarts: with them a
 restarted router goes on where it was. None is needed to start. A damaged one is put aside as
-`FILE.damaged` with a warning in the log, and the router learns its contents again. A changed local public key advances the epoch. A changed
+`FILE.damaged` with a warning in the log, and the router learns its contents again. That loses no revocation: the list is in the key
+store. Only the [record of used tokens](#add-a-site-with-a-token) is left where it is. A changed local public key advances the epoch. A changed
 advertisement advances the sequence even if the clock goes backwards.
 A receiver discards older versions and expires certificates without waiting
 for another BGP update.
@@ -655,11 +659,14 @@ The first thing that is wrong is "tunnel wg-red":
 | clock | NTP, the time this router used before, and the times at which the other sites signed |
 | own certificate, root | Keys and certificate in the key store, site ID, role, AS, route targets, dates, revocation, and whether the root is trusted here |
 | mesh | Whether the worker runs, and what the kernel or the disk refuses |
+| renewal | Whether the certificate [renews itself](#certificates-that-renew-themselves), from when and until when, and why it did not although it is due |
+| revocation list | Which number is in force here, and which sites have another |
+| issuer | On an anchor with one: until when it works, whether it is revoked or not trusted, whether it can take tokens, and whom it refused |
 | own firewall | This router's own rules, evaluated for the mesh's UDP ports |
 | underlay | The address of the source interface, its VRF, and the kernel's route to each anchor |
 | enrollment port | On an anchor: the socket, the requests since the start, and whom it refused and why |
 | anchor ... | Whether UDP gets there, enrollment, the handshake on the WireGuard port, the BGP session |
-| enrollment | On an anchor, for one site: enrolled, refused and why, or never heard of |
+| renewal, join token, enrollment | On an anchor, for one site: enrolled, or what it asked for, why that was refused, or never heard of. Also a site that used its token and did not come |
 | advertisement, certificate, VRFs | Whether the site is known here, why its advertisement was refused, whether a VRF is shared |
 | NAT, tunnel ... | Endpoint, hole or relay, handshake, BFD |
 | MTU | Whether a full packet fits the way out, and whether one reaches the site without being fragmented |
@@ -669,6 +676,10 @@ The first thing that is wrong is "tunnel wg-red":
   recorded, a rule of its own. Otherwise the line says `UNKNOWN`, with what was measured and what it can be. That happens
   by design: an anchor does not answer a request that it refuses, and WireGuard is silent toward a wrong key. Then run the
   command **on the other side**, which knows what it refused.
+- **Certificates end for different reasons, and the advice differs.** Before the time of `-renew-for` is over, a site
+  needs an anchor with an issuer that answers, not the root key. A revoked one needs another serial. An issuer that ends
+  needs a new certificate of its own, and the sites nothing.
+- On a router with the keys of `mesh join` but without `wireguard mesh` in the configuration it says what of the join is missing.
 - `warning` is something that works, or that concerns only a part, such as one of two anchors.
 - **It changes nothing.** What it sends is listed after `Sent:`, at most one octet to the UDP ports of an anchor or site
   that does not answer, and some pings: one to such a host, up to three inside a tunnel. To other sites it sends only
