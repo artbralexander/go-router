@@ -66,7 +66,7 @@ func TestIGPLeftoverRoutes(t *testing.T) {
 // Who removes them: an instance that starts, unless a live upgrade has handed over its
 // predecessor's routes, which are still in use.
 func TestDVStartDropsLeftovers(t *testing.T) {
-	c, err := parseIOS("vrf definition red\n rd 65001:1\nrouter-id 192.0.2.1\n")
+	c, err := parseIOS("vrf definition red\nrouter-id 192.0.2.1\n")
 	if err != nil {
 		t.Fatal(err)
 	}
