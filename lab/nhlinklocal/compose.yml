@@ -9,7 +9,7 @@ services:
     privileged: true
     sysctls: ["net.ipv4.ip_forward=1", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
     entrypoint: ["bgprouter", "-config", "/etc/bgprouter/config.cfg"]
-    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    volumes: ["./go.conf:/etc/bgprouter/config.cfg:ro"]
     networks: {n1: {ipv4_address: "10.131.1.2", ipv6_address: "2001:db8:131::2"}}
   fa:
     <<: *frr
