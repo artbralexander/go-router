@@ -135,6 +135,10 @@ Without an issuer everything works as before.
 
    `-lifetime` (default 720h, from 1m) is how long a renewed certificate lasts. `-valid` (default
    8760h) is how long the issuer may work.
+   A site asks at most ten days before its certificate ends, and the issuer answers only when it can
+   give more time than is left. With a lifetime below ten days, the first renewal of a long
+   certificate therefore comes that lifetime before its end, and until then the test command of the
+   site warns that no anchor has answered.
 
 3. On the anchor import that and turn it on:
 

@@ -479,6 +479,12 @@ func (i *wgIssuer) renew(raw []byte, c *wgCert, now time.Time) ([]byte, error) {
 		return nil, fmt.Errorf("the root approved renewals until %s", c.RenewUntil.Format(time.RFC3339))
 	case c.RootID != i.Cert.RootID:
 		return nil, errors.New("the issuer belongs to another root")
+	case !end.After(c.NotAfter) && end.Before(i.Cert.NotAfter.Truncate(time.Second)) && end.Before(c.RenewUntil.Truncate(time.Second)):
+		// not yet: what the site has lasts longer than what it would get
+		return nil, fmt.Errorf("it is good until %s already, longer than the %v that this issuer gives: it is prolonged from %s on",
+			c.NotAfter.Format(time.RFC3339), i.Cert.Lifetime, c.NotAfter.Add(-i.Cert.Lifetime).Format(time.RFC3339))
+	case !end.After(c.NotAfter) && !end.Before(c.RenewUntil.Truncate(time.Second)):
+		return nil, fmt.Errorf("the root approved renewals until %s, and it is good until then already", c.RenewUntil.Format(time.RFC3339))
 	case !end.After(c.NotAfter):
 		return nil, fmt.Errorf("it is good until %s already, and the issuer can go no further", c.NotAfter.Format(time.RFC3339))
 	}

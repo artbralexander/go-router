@@ -244,6 +244,8 @@ func TestWGMeshDoctorRefusedCertificates(t *testing.T) {
 		{32, "approval over", false, cert(32, func(c *wgCert) {
 			c.NotBefore, c.NotAfter, c.RenewUntil = now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-time.Minute)
 		}), now, "renewal", "approved renewals until", "the root has to issue"},
+		{34, "too early", false, cert(34, func(c *wgCert) { c.NotAfter, c.RenewUntil = now.Add(3*time.Hour), now.Add(9*time.Hour) }), now, "renewal", "longer than the 1h0m0s that this issuer gives", "gets the renewal from that time on"},
+		{35, "nothing left", false, cert(35, func(c *wgCert) { c.NotAfter, c.RenewUntil = now.Add(time.Hour/2), now.Add(time.Hour/2) }), now, "renewal", "approved renewals until", "the root has to issue"},
 		{33, "wrong clock", false, cert(33, nil), now.Add(100 * 24 * time.Hour), "renewal", "its clock", "set the clock of the site"},
 	} {
 		if res := ask(c.n, c.join, c.raw, c.at); res != "not-renewed" && res != "not-joined" {

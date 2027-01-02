@@ -547,7 +547,9 @@ if [ "$CERTS" = 1 ]; then
   known() { cli "$1" 'show wireguard mesh sites' | grep "^  $(sid "$2") "; }
   out() { local i; for i in "$@"; do known "$i" 3 && return 1; done; noroute 2 red 3; }
   section renew "The anchor's issuer renews certificates, and nobody notices"
-  for i in 1 2 3; do wait_for 60 "site $i has a certificate of the issuer" issued $i; done
+  # The first certificates last 5 minutes, and an issuer prolongs only when it can give more than what
+  # is left: with 2 minutes, from the third minute on. However fast the mesh formed.
+  for i in 1 2 3; do wait_for 240 "site $i has a certificate of the issuer" issued $i; done
   check "the test command knows that site 2 renews its own" has 'ok +renewal: (renews itself from|is due now)' cli 2 "test wireguard mesh"
   check "and what the anchor's issuer does" has 'ok +issuer: renews certificates until' cli 1 "test wireguard mesh"
   flow_start 2 red 3; flow_start 2 blue 3

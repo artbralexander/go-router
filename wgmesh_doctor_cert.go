@@ -112,7 +112,7 @@ func (t *wgTester) noRenewal(own *wgCert) (found, do string) {
 	case strings.Contains(why, "no \"anchor\" line"):
 		return "there is no \"anchor\" line to ask, and this router has no issuer that works", "add the \"anchor\" line of an anchor that has an \"issuer\", or turn on one here (docs/wg-mesh.md, \"Certificates that renew themselves\")"
 	case strings.HasPrefix(why, "no answer"):
-		return "no anchor has answered the request", "one of the anchors in the \"anchor\" lines needs an \"issuer\" that works; a new certificate from the root is not needed. " + renewSelf
+		return "no anchor has answered the request", "one of the anchors in the \"anchor\" lines needs an \"issuer\" that works; a new certificate from the root is not needed. It may also be too early: an issuer answers only when it can give more time than the certificate still has. " + renewSelf
 	case strings.HasPrefix(why, "the answer is refused"):
 		return why, orStr(certAdvice(why), "look at the issuer of that anchor: "+renewSelf)
 	case why != "":
@@ -408,6 +408,8 @@ func renewAdvice(why string) string {
 		return "set the clock of the site"
 	case has("has not approved"), has("approved renewals until"):
 		return "the root has to issue a new certificate for the site: its approval (-renew-for) is over, or was never given"
+	case has("longer than the"):
+		return "nothing: the site asks again, and gets the renewal from that time on"
 	case has("can go no further"):
 		return "this anchor's issuer ends: " + newIssuer
 	case has("belongs to another root"):

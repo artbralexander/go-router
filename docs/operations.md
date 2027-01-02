@@ -48,7 +48,7 @@ only sees `no answer`; the reason is at the anchor.
 | `duplicate-key` | Another site has the same WireGuard key. |
 | `renewed` | The site's certificate was prolonged by this anchor's issuer. |
 | `joined` | A new site came with a join token, or asked again with the same keys. |
-| `not-renewed` | The certificate was not prolonged: no approval of the root (`-renew-for`), or it is over, revoked, a recorded request, or the issuer can go no further. `test wireguard mesh` has the reasons of the last hour. |
+| `not-renewed` | The certificate was not prolonged: no approval of the root (`-renew-for`), or it is over, revoked, a recorded request, the issuer can go no further, or it is too early: the certificate still lasts longer than what this issuer gives. `test wireguard mesh` has the reasons of the last hour. |
 | `not-joined` | The token is used, expired, revoked, for another issuer, or the record of used tokens cannot be read. `test wireguard mesh` says which, and what to do. |
 | `no-issuer` | A certificate was asked for, and this anchor has no `issuer` that works. |
 | `full` | `enrollment maximum-sites` are enrolled. One that was gone for a day gives way by itself. |
