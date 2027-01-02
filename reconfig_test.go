@@ -562,7 +562,7 @@ func TestLocalRouteTargetsDoNotRestartVRF(t *testing.T) {
 	for _, tc := range []struct {
 		name, lines string
 		restart     bool
-	}{{"plain", "", false}, {"with an RD", " rd 65000:1\n", true}, {"with a VNI", " vni 5000\n", true}} {
+	}{{"plain", "", false}, {"with an RD", " rd 65000:1\n", false}, {"with a VNI", " vni 5000\n", true}} {
 		old, new := parse(tc.lines), parse(tc.lines+" route-target import 65000:2\n")
 		r := &Router{st: newUnitState()}
 		if got := r.vrfUnit("A").restart(old, new) != ""; got != tc.restart {

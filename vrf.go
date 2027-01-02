@@ -304,9 +304,9 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	r.a.HasLocalPref, r.a.PrefixSID = false, nil
 	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
-	if v.p.vpn && !toVPN {
+	if v.p.vpn && (!toVPN || len(v.p.exportRT) == 0) {
 		m.global.RemoveLocal(v.vpnNLRI(n))
-	} else if v.p.vpn && len(v.p.exportRT) > 0 {
+	} else if v.p.vpn {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
 		m.srv6Export(v, n.Fam, a) // srv6_vrf.go
@@ -940,6 +940,17 @@ func (m *VRFs) remove(v *VRF) {
 	byName := maps.Clone(m.byName)
 	delete(byName, v.name)
 	m.byName = byName
+}
+
+// retarget gives a running VRF other route targets. The caller then offers all routes again
+// (releak), which changes what is exported and imported.
+func (m *VRFs) retarget(v *VRF, p *vrfParams) {
+	m.mu.Lock()
+	old := v.p.importRT
+	v.p = p // first: rtcVRF asks the neighbors for routes of new targets again
+	m.mu.Unlock()
+	m.global.rtcVRF(p.importRT, 1) // and a target that stays is never without a user
+	m.global.rtcVRF(old, -1)
 }
 
 // stop unhooks the leaker from the default instance.

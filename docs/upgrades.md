@@ -687,7 +687,7 @@ that one was withdrawn no default was left until the next redial.
   trigger `default-information originate`. See [home-router.md](home-router.md#pppoe).
 - A multi-WAN uplink with `ip next-hop interface` now gets its default route in the main table,
   as documented; before, the kernel only had one there with `ppp default-route`.
-- Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
+- Changing the route targets of a VRF without `vni` no longer restarts the VRF (with `rd`: since after 0.12.0), and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
 
 ### Err-disabled ports
