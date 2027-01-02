@@ -18,7 +18,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | Command | Shows |
 |---|---|
 | `show version` | System hardware and software status |
-| `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show boot` | System image slots, the running and default one, a trial, the router version if `reload live` replaced it, what `install previous` has chosen, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show reload live` | The last `reload live`: versions, duration, BGP sessions handed over, whether the new version was accepted ([live-upgrade.md](live-upgrade.md)) |
 | `show install patch` | Kernel live patches: kernel, state, whether they are loaded ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)) |
 | `show system mode` | Normal or maintenance mode, which protocols ask for other paths, and what still brings traffic here ([live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers)) |

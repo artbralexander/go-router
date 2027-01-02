@@ -769,7 +769,7 @@ func (u *upgrader) install(ctx context.Context, src string, opt installOptions, 
 	if err := writeFileSync(filepath.Join(bootDir, "version"), []byte(m.Version+"\n")); err != nil {
 		return err
 	}
-	if err := u.arm(run, slot); err != nil {
+	if _, err := u.arm(run, slot); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Installed. Version %s boots at the next \"reload\"; if it does not come up,\nthe router returns to the version running now.\n", printable(m.Version))
@@ -837,15 +837,16 @@ const migrateMarker = "etc/bgprouter-migrate"
 
 // arm makes slot boot once: it fetches this slot's configuration when it
 // starts, and becomes the default only if it proves healthy.
-func (u *upgrader) arm(run bootSlot, slot string) error {
-	err := u.withSlot(run.partition(slot), "rw", func(mnt string) error {
-		if err := u.restoreImage(mnt, slot); err != nil {
+// router is the version of the router in slot if that is not the one of its image.
+func (u *upgrader) arm(run bootSlot, slot string) (router string, err error) {
+	err = u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+		if router, err = u.restoreImage(mnt, slot); err != nil {
 			return err
 		}
 		return os.WriteFile(filepath.Join(mnt, migrateMarker), []byte(run.Slot+"\n"), 0o600)
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	trial := filepath.Join(u.boot, "trial")
 	err = writeFileSync(trial, []byte(slot+" "+readTrimmed(u.bootID)+"\n"))
@@ -857,11 +858,11 @@ func (u *upgrader) arm(run bootSlot, slot string) error {
 		if err == nil {
 			_ = os.Remove(filepath.Join(u.boot, "failed"))
 			_ = os.Remove(u.program() + ".back")
-			return nil
+			return router, nil
 		}
 		err = errors.Join(err, os.Remove(trial))
 	}
-	return errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+	return "", errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
 		return os.Remove(filepath.Join(mnt, migrateMarker))
 	}))
 }

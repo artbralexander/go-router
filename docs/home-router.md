@@ -80,6 +80,9 @@ one while IPv6CP is up:
   ends, and comes back after the redial.
 - For an interface that is a [multi-WAN](multi-wan.md) uplink with a next hop for the
   family, multi-WAN installs the default instead.
+- After `reload live` the session goes on, and so does its route: a default that a router process
+  before this one left is recognised by its route protocol (`static`), the session's own device and the
+  absence of a gateway, and is taken over. pppd and `ip route add` mark their routes differently (`boot`).
 - A kernel default route the router did not install (by the system's DHCP client, say) is
   left in place: the log says `PPPoE default route not installed`, and the session's
   default follows once the other is gone.

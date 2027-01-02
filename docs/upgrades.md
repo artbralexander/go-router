@@ -31,11 +31,22 @@ not boot there.
    says so. A kernel that panics reboots by itself after ten seconds, and one that cannot be
    loaded is skipped, also into the old version.
 
-While a trial is scheduled or in progress, the router refuses another `install`
-or `install previous`. Check `show boot` and let the trial finish first. The running
-slot must also be the default before the other slot can be changed. If the
-bootloader rejects a one-time boot, the router clears the new trial and migration
-markers and retains the previous failure report.
+Until the `reload`, the new version only waits. You can change your mind:
+
+- `install SOURCE` replaces it with another image. The one that waits is given up only after the
+  new image and its signature have been checked.
+- `install previous` cancels it: the next `reload` starts the running version again. The image stays
+  in its slot, and a second `install previous` has it boot after all.
+
+During the trial boot itself the router refuses both, because the other slot is what it returns to:
+wait until `show boot` no longer says `on trial`. They are also refused while `reload live` is on
+trial, and when the running slot is not the default. If the bootloader rejects a one-time boot, the
+router clears the new trial and migration markers and retains the previous failure report.
+
+**When the power fails** during any of this, the router starts a complete system: the running version,
+or the one that waited, on trial. The boot loader forgets a slot before it is written, and hears of
+it again only when it is complete. In the worst case `show boot` says that a version which you had
+just cancelled did not come up.
 
 A machine that hangs without panicking must be power cycled; it then starts the old
 version, because the trial is used up.
@@ -84,8 +95,8 @@ router# reload
 | `install SOURCE` | Write an image to the other slot and boot it once at the next reload. |
 | `install SOURCE unverified`, `install SOURCE older` | Install an image without a trusted signature, or one older than the running image ([details](#signed-images)). |
 | `show software authenticity`, `install key add\|revoke\|delete` | The keys whose signatures the router accepts. |
-| `install previous` | Go back to the version in the other slot, the same way. |
-| `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
+| `install previous` | Go back: to the version in the other slot, the same way; after `reload live` to the router software before it ([details](live-upgrade.md#afterwards-the-next-version-or-back)); or cancel an image that waits for its first boot. |
+| `show boot` | Which version is in each slot, which runs or is on trial, whether `reload live` has replaced the router software in the running slot, and why the last upgrade failed. |
 | `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
 | `reload live`, `reload fast` | Start only the new router software while traffic goes on; start the new kernel without firmware and boot loader ([live-upgrade.md](live-upgrade.md)). |
 | `install patch SOURCE` | Fix the running kernel without a restart ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)). |

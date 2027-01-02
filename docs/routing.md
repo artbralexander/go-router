@@ -802,7 +802,8 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   only refresh what the helpers hold). When the last instance is done, or
   `select-defer-time` expires, the router deletes the listed kernel routes that the new
   process did not write or delete itself (a delete names table, prefix and protocol, so a
-  route someone else replaced is left alone). Best-path selection is not deferred: a route
+  route someone else replaced is left alone), except those that [only wait for a
+  path](#routes-that-wait-for-a-path). Best-path selection is not deferred: a route
   learned again replaces the old one in place, so forwarding never has a gap.
 - **Helper.** Routes are kept for every family the peer listed (RFC 4724 4.2), unless a
   NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
@@ -823,6 +824,44 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   up any more, from either side, while the rest of the router stops. Such a session would
   announce the routes again and end without a NOTIFICATION, and the neighbor would keep
   forwarding to a router that is gone until the restart time is over.
+
+#### Routes that wait for a path
+
+After a restart, BGP often has its routes back before the router knows the way to their next hops:
+an LDP neighbor comes up later, or the IGP does. A VPN route cannot be written without the transport
+label. The kernel still has the old route, which usually works. So at convergence the router keeps
+each old route that a neighbor still announces and that only lacks its path
+([bgp_grhold.go](../bgp_grhold.go)). This holds for every restart that keeps routes, `reload live`
+included, and for every transport: LDP, segment routing, labeled unicast, RSVP-TE and SRv6.
+
+Such a route goes
+
+- when the new one is written: in place, without a gap;
+- at once, when its last announcement is withdrawn or the route changes its VPN label, labeled unicast
+  label or SID. Packets with the old one could end in another VRF;
+- when `select-defer-time` has passed since the start (default: `restart-time`, 120 s). A route
+  whose next hop never returns does not stay.
+
+Nothing needs to be configured. The log says `graceful restart: converged ... waiting_for_a_path=N`, later `no kept
+route waits for a path any more` with `given_up=N` for those deleted by the timer. `show ip bgp neighbors`
+shows how many wait.
+
+What the router cannot know:
+
+- Whether the old **transport** label is still valid, because that is what it waits for. A neighbor
+  that kept its labels forwards the traffic; one that has forgotten them drops it, as it would be dropped
+  without the route. A neighbor that has given the number to something else meanwhile
+  could send it astray, for `select-defer-time` at most. Routers avoid that: LDP implementations do not
+  reuse labels at once.
+- Whether a route is still good when its only remaining announcement has a next hop that the IGP no longer
+  reaches. It is kept until the timer too.
+
+The entries for labels that neighbors send to this router (`show mpls forwarding-table`) are a different
+matter: they are never removed at convergence. Entries of the previous process stay until they are written again, and at
+least three minutes or `select-defer-time` plus 10 seconds, whichever is longer.
+
+A router that runs LDP or segment routing also waits for these to start before it writes a route
+without a transport label. Before, such a route took the place of a working one for a moment.
 
 ### Long-lived graceful restart
 

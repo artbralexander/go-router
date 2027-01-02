@@ -93,9 +93,10 @@ func sameVersion(a, b string) bool {
 	return strings.TrimSuffix(a, "-dev") == strings.TrimSuffix(b, "-dev")
 }
 
-// otherRouter is the running router's version if its slot's image has another one.
+// otherRouter is the running router's version if a live upgrade has replaced the one of its
+// slot's image. Different names alone say nothing: an image can have any.
 func (u *upgrader) otherRouter(run bootSlot) string {
-	if v := u.slotVersion(run.Slot); v == "" || u.version == "" || sameVersion(v, u.version) {
+	if v := u.slotVersion(run.Slot); v == "" || sameVersion(v, u.version) || !fileExists(u.program()+".prev") {
 		return ""
 	}
 	return u.version
@@ -145,25 +146,27 @@ func (u *upgrader) keepImage() {
 }
 
 // restoreImage gives a slot that is to boot the router of its image again: "install
-// previous" goes back to that version, not to the one that replaced it live.
-func (u *upgrader) restoreImage(root, slot string) error {
+// previous" goes back to that version, not to the one that replaced it live. When it is
+// gone, the slot keeps the router it has, whose version is returned.
+func (u *upgrader) restoreImage(root, slot string) (other string, err error) {
 	p := slotProgram(root)
+	_ = os.Remove(p + ".back")
 	img := u.imageProgram(root, slot)
-	if img != "" && img != p {
+	if img == "" {
+		return orStr(u.probe(p), "(unknown)"), nil
+	}
+	if img != p {
 		_ = os.Remove(p + ".new")
 		if err := os.Link(img, p+".new"); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.Rename(p+".new", p); err != nil {
-			return err
+			return "", err
 		}
 	}
-	if img != "" {
-		_ = os.Remove(p + ".prev")
-		_ = os.Remove(p + ".image")
-	}
-	_ = os.Remove(p + ".back")
-	return nil
+	_ = os.Remove(p + ".prev")
+	_ = os.Remove(p + ".image")
+	return "", nil
 }
 
 // upgradedLive says whether the running slot has another router than that of its image, and
@@ -239,8 +242,12 @@ func (u *upgrader) bootPrevious(ctx context.Context, config string, out io.Write
 	if u.slotVersion(slot) == "" {
 		return errors.New("the other slot holds no system")
 	}
-	if err := u.arm(run, slot); err != nil {
+	router, err := u.arm(run, slot)
+	if err != nil {
 		return err
+	}
+	if router != "" {
+		fmt.Fprintf(out, "The router software of that image is gone: slot %s runs version %s of it, which replaced it live.\n", slot, printable(router))
 	}
 	fmt.Fprintf(out, "Version %s boots at the next \"reload\".\n", v)
 	return nil

@@ -916,7 +916,9 @@ namespace. It checks that a static default leaked into the VRF by route target d
 displace the session's default (IPv4 and IPv6, with pings) or redial the session, that the
 leaked one takes over when the session is lost and gives way after the redial, floating and
 preferred static defaults, a multi-WAN uplink over the session, `no ppp default-route`, a
-default route something else installed, and `no fib-install`.
+default route something else installed, `no fib-install`, and that after `reload live` both sessions
+go on with their defaults in the RIB. `TestPPPDefaultKernel` (root, iproute2) asks a kernel which
+defaults the client takes for its own.
 
 ```sh
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/pppoe-default.sh
@@ -2375,7 +2377,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | NIC ports missing after installing on hardware | `ip link` in the `linux` shell shows what the kernel found. If a card is missing, `lspci -k` shows whether a driver claimed it and `dmesg` whether it wants firmware: the image ships no firmware files (`linux-firmware-none`), which some Realtek, Broadcom and Intel cards need. |
 | A protocol or service is missing but the router is up | `show processes`: `retrying` or `failed` with the reason ([failure handling](#failure-handling)). |
 | The router restarted by itself | `/var/log/bgprouter.log` has the Go panic trace before the new start. |
-| A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
+| `install` or `install previous` is refused | `is on its first boot and not proven yet`: wait until `show boot` says `[running, default]`. `another live upgrade is on trial`: wait for `show reload live`. `trial boot pending or in progress` comes from 0.12 or older, also after an accepted `reload live`: see [what to type](live-upgrade.md#afterwards-the-next-version-or-back). If the running slot is not the default without a trial, inspect the boot log and `/boot/syslinux.cfg`. |
+| `show boot` says `with router version X, taken over live` | Normal after `reload live`: the kernel and the rest of the system are those of the slot's image until the next `reload`. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
 | A BGP neighbor connects from another address than the group's `update-source` | The address is of the other family, so it does not apply to this neighbor (log: `update-source is an address of the other family: ignored`). Name an interface that has both families, or set `update-source` on the neighbor. Before this release such a neighbor could not connect at all (`no suitable address found`): it came up only when the other side connected. |
@@ -2535,7 +2538,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A redistributed route is missing from OSPF or BGP | The `redistribute ... route-map` denied it: check `match source-protocol` (the RIB protocol: `connected`, `static`, `ospf`, ...) and `match tag`. A route that matches no entry is denied. |
 | A route leaked from another VRF is not advertised to the VRF's BGP neighbours | Only routes in the source VRF's BGP table go to the importing VRF's BGP: the source must learn them by BGP or originate them (`redistribute`, `network` in `address-family ipv4 vrf SOURCE`). The importing VRF needs a BGP address family. |
 | The Internet is unreachable, or leaves through the wrong VRF, after a `route-target import` | The other VRF's default route was leaked too: `show ip route vrf NAME` marks the selected default `V>*` with `(vrf SOURCE)`. Deny it with an [import map](vrf-vpn.md#local-route-leaking), or give the VRF a default of its own with a distance below 200. |
-| `PPPoE default route not installed` in the log | The kernel has a default route the router did not install (`ip route show default`, add `vrf NAME` for a VRF): from the system's network scripts or DHCP client. Remove it there; the session's default follows within a second. |
+| `PPPoE default route not installed` in the log | The kernel has a default route the router did not install (`ip route show default`, add `vrf NAME` for a VRF): from the system's network scripts or DHCP client. Remove it there; the session's default follows within a second. Up to 0.12 the line also came after every `reload live`, for the router's own route: harmless for traffic, but the RIB had no default until the session was dialed again. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
 | `cannot open session socket, retrying every second` from BFD | The session's source address or device is not there now; the message names both. For a neighbor in a VRF check that the `update-source` interface is in the same VRF (`show vrf`) and has the address. The router keeps trying, repeats the message at most every five minutes, and logs `session socket open again` when it works. |
@@ -2889,8 +2892,10 @@ The log tells the story: `graceful stop: BGP routes stay in the kernel` when the
 process stops, `graceful restart: restarting kernel_routes_kept=N planned=true` when the
 new one starts, and `graceful restart: converged reason="End-of-RIB from every neighbor"
 after=... stale_routes_deleted=N` when it has every neighbor's routes again and deleted the
-kernel routes nobody announced. `show ip bgp neighbors` shows the same under `Graceful
-restart:`. Things to know:
+kernel routes nobody announced. `waiting_for_a_path=N` counts routes that are still announced but
+have no way to their next hop yet; they [stay until they do](routing.md#routes-that-wait-for-a-path),
+and `no kept route waits for a path any more` ends that. `show ip bgp neighbors` shows the same under
+`Graceful restart:`. Things to know:
 
 - The new process must start within the neighbors' `restart-time` (ours, default 120 s);
   after that they flush our routes.
@@ -2910,6 +2915,7 @@ restart:`. Things to know:
 | Neighbors flushed our routes during a restart | `show ip bgp neighbors X` on the neighbor: does it list our graceful restart capability? FRR: `show bgp neighbors X graceful-restart` | Configure `bgp graceful-restart` here and helper mode on the neighbor (FRR has it by default). A neighbor that received a NOTIFICATION without the N bit ends graceful restart: check that the stop was a restart, not `rc-service bgprouter stop`. |
 | Routes were removed although the stop should have been graceful | `ls /run/bgprouter/` for a leftover `api.sock.full-stop` | The init script writes it for `stop`; `start` removes it. Remove it, or use `restart`. |
 | The router took long to converge after a restart | `This router restarted: waiting for End-of-RIB` in `show ip bgp neighbors`, and which neighbor has no `End-of-RIB received` | A neighbor down or slow: it ends with `select-defer-time`. Lower it, or shut the neighbor down. |
+| `no kept route waits for a path any more` with `given_up` above 0 | These routes had no label switched path or no route to their next hop until `select-defer-time`: `show mpls ldp neighbor`, `show ip route NEXTHOP`, and in the log `no label switched path to their next hop` | Bring LDP or the IGP back. If a neighbor is only slow, raise `bgp graceful-restart select-defer-time`. |
 | A route stays in the kernel although no neighbor announces it | `ip route show proto bgp`; `stale_routes_not_deleted` in the neighbor JSON's `router` | The sweep deletes only `proto bgp` routes in the main and VRF tables after convergence; run with `-debug` to see why the kernel refused one. |
 
 **Lab.** `bash lab/gr/verify.sh` (after `docker compose build gorouter`, in your private

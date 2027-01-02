@@ -242,13 +242,13 @@ func TestUpgradeRestoresImageOfOlderRelease(t *testing.T) {
 	if readTrimmed(p+".image") != "router 1.0" {
 		t.Fatal("the router of the image is not kept")
 	}
-	if err := r.restoreImage(r.root, "a"); err != nil || readTrimmed(p) != "router 1.0" || fileExists(p+".prev") {
+	if o, err := r.restoreImage(r.root, "a"); err != nil || o != "" || readTrimmed(p) != "router 1.0" || fileExists(p+".prev") {
 		t.Fatal(err)
 	}
 	// both gone: nothing is guessed
 	r.write(t, p, "router 3.0")
 	r.write(t, p+".prev", "router 2.0")
-	if err := r.restoreImage(r.root, "a"); err != nil || readTrimmed(p) != "router 3.0" || !fileExists(p+".prev") {
+	if o, err := r.restoreImage(r.root, "a"); err != nil || o != "3.0" || readTrimmed(p) != "router 3.0" || !fileExists(p+".prev") {
 		t.Fatal(err)
 	}
 }
