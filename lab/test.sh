@@ -47,7 +47,7 @@ anchor|3|lab|2400|the small anchor of a mesh: its image with one capability, sit
 ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|2400|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|3600|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|7200|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp), intrusion detection (Suricata); containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp utd)
+containers|3|lab|7200|labs in one router container: interfaces, VRF membership, own addresses over an MPLS VPN, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, application recognition, the LAN guard, switching (mirroring, storm control, private VLANs, CDP, UDLD), Ethernet OAM, MACsec, alerts, history graphs, IP SLA, TWAMP (perfSONAR), PTP (linuxptp), intrusion detection (Suricata); containers:NAME runs one (interfaces vrf vpnlocal routing monitoring svcvrf addrlist nbar languard switching macsec alerts history sla twamp ptp utd)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HSRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, fast reroute (LFA), WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|9000|AAA, port access control (802.1X, MAB), automation (Ansible), configuration management, diagnostics, PKI, ACME, RESTCONF, NETCONF, gNMI, subscriber sessions, system services, sFlow; management:NAME runs one (aaa acme dot1x automation cfgmgmt diag gnmi netconf pki restconf subscriber system sflow)
 interop|3|lab|10800|small FRR labs: addpath aspa babel bfdecho bfdvrf bgpextras bgpls bgp-keys bgp-lu bgp-unnumbered bgpsid condadv confed eigrp eigrpfreertr evpngw evpnirb evpnmcast evpnmh evpnrtr evpnsites flexalgo igpgoodbye igpinterop igpsecondary igpvrf isisopts lisp mlag multicast mvpnrtr nhlinklocal ospf6af ospf6auth ospf6nssa ospf6parity ospf6sr ospf6stub ospf2opts ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 rip rtrtr shamlink sr sr-forward srpolicy stayrtr te tertr vpnexport vrfgroup; interop:NAME runs one
@@ -435,14 +435,14 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist nbar languard switching ethernetoam macsec alerts history sla twamp ptp utd}; do
+  for l in ${2:-interfaces vrf vpnlocal routing monitoring svcvrf addrlist nbar languard switching ethernetoam macsec alerts history sla twamp ptp utd}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
       routing) list+=("docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/routing.sh") ;;
       # it installs net-snmp-tools, so it needs a network
       monitoring) list+=("docker run --rm -v '$PWD/lab/monitoring:/m' -w /m -e CGO_ENABLED=0 golang:1.24-alpine go build -o collector collector.go && docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/monitoring.sh") ;;
-      svcvrf) list+=("bash lab/svcvrf/verify.sh") ;;
+      svcvrf) list+=("SKIP_BUILD=1 bash lab/svcvrf/verify.sh") ;;
       addrlist) list+=("bash lab/addrlist/verify.sh") ;;
       nbar) list+=("SKIP_BUILD=1 bash lab/nbar/verify.sh") ;;
       languard) list+=("bash lab/languard/verify.sh") ;;

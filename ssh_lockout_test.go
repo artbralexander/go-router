@@ -57,7 +57,7 @@ func TestSSHLockoutNotes(t *testing.T) {
 
 // The operator sees the warning when he types the line, and not again at every later one.
 func TestCLISSHLockoutWarning(t *testing.T) {
-	e := newE2ERig(t, sshLockText)
+	e := newE2ERig(t, "router-id 192.0.2.1\n"+sshLockText)
 	t.Setenv("SSH_CONNECTION", "198.51.100.9 50000 198.51.100.1 22")
 	out := e.session(t, "ip ssh listen-address 192.0.2.1", "ip ssh port 2022", "ip ssh listen-address 198.51.100.1", "end")
 	if n := strings.Count(out, "% Warning: this SSH session came in on 198.51.100.1"); n != 1 {
