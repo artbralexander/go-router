@@ -241,7 +241,9 @@ func TestWGMeshDoctorRefusedCertificates(t *testing.T) {
 		{25, "early token", true, token(25, func(g *wgGrant) { g.NotBefore = now.Add(3 * time.Hour) }), now, "join token", "not valid before", "clock of this router is behind"},
 		{30, "revoked", false, cert(30, func(c *wgCert) { c.Serial = 23 }), now, "renewal", "revoked by \"trust revoke serial\"", "needs a new certificate"},
 		{31, "no approval", false, cert(31, func(c *wgCert) { c.RenewUntil = time.Time{} }), now, "renewal", "has not approved", "the root has to issue"},
-		{32, "approval over", false, cert(32, func(c *wgCert) { c.NotAfter, c.RenewUntil = now.Add(-time.Hour), now.Add(-time.Minute) }), now, "renewal", "approved renewals until", "the root has to issue"},
+		{32, "approval over", false, cert(32, func(c *wgCert) {
+			c.NotBefore, c.NotAfter, c.RenewUntil = now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-time.Minute)
+		}), now, "renewal", "approved renewals until", "the root has to issue"},
 		{33, "wrong clock", false, cert(33, nil), now.Add(100 * 24 * time.Hour), "renewal", "its clock", "set the clock of the site"},
 	} {
 		if res := ask(c.n, c.join, c.raw, c.at); res != "not-renewed" && res != "not-joined" {
@@ -365,7 +367,9 @@ func TestWGMeshIdleShowsNoSession(t *testing.T) {
 	if len(as) != 1 || as[0].Session || as[0].State != "idle" {
 		t.Errorf("%+v", as)
 	}
-	// taken back by the next list: it goes on by itself
+	// Taken back by the next list: it goes on by itself. The anchor needs the list as well: it may
+	// have the first one, and then lets nobody in who could bring it the second.
+	a.list(2, 77)
 	b.list(2, 77)
 	w.wait("the session again", func() bool {
 		as := b.m.enroll.status(time.Now()).Anchors
