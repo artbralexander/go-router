@@ -390,6 +390,43 @@ custom NAME` defines an application by server names (`composite server-name`) or
 `match protocol` uses applications in class-maps and in route-maps for policy routing. All of
 it, with its limits, is in [nbar.md](nbar.md). JSON: `nbar` (`custom`, `discovery`).
 
+### Intrusion detection
+
+```
+utd engine standard
+ logging syslog
+ home-network 198.51.100.0/24
+ memory-limit 1024
+ cpu-threads 2
+ threat-inspection
+  threat protection
+  policy balanced
+  whitelist
+  signature class policy-violation disable
+  signature id 64497 alert
+  signature generator-id 3 id 64498 disable
+  signature update OPEN
+   url https://rules.example.net/suricata-8/rules.tar.gz
+   refresh 86400
+  signature update LOCAL
+   file /etc/bgprouter/local.rules
+utd threat-inspection whitelist
+ generator id 1 signature id 64499 comment our monitoring does this
+utd
+ engine standard
+  fail close
+interface eth1
+ utd enable
+```
+
+`utd` inspects the forwarded traffic of the interfaces with `utd enable`, or of all with `all-interfaces` below `utd`, with
+Suricata: `threat detection` (the default) reports, `threat protection` drops. No signatures
+come with the router: `signature update NAME` names a `url` (with the settings of every list: `refresh`, `max-size`,
+`shrink-limit`, `authentication`, `trustpoint`, `vrf`, `source-interface`) or a `file`. `policy` (`connectivity`,
+`balanced`, `security`) chooses among them, `signature class` and `signature id` give single ones the action `alert`, `drop`
+or `disable`. While the engine does not run, traffic passes, or is dropped with `fail close`. Everything else, the memory it needs above
+all, is in [intrusion-detection.md](intrusion-detection.md). JSON: `utd`.
+
 ### RESTCONF and telemetry
 
 [restconf.md](restconf.md) explains both. `restconf` needs `ip http server` and `ip http

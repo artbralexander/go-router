@@ -563,6 +563,10 @@ func (r *Router) liveLosses() []string {
 	starts(maintainOther(c), "RIP, EIGRP or Babel")
 	starts(c.MPLS != nil && len(c.MPLS.Interfaces) > 0, "LDP")
 	starts(c.TE != nil, "RSVP-TE")
+	if c.utdOn() {
+		out = append(out, "the intrusion detection engine starts again: until it has loaded its signatures, "+
+			map[bool]string{true: "the traffic of inspected interfaces is dropped (fail close)", false: "traffic is not inspected"}[c.UTD.FailClose && c.UTD.threat().protects()])
+	}
 	stops := func(on bool, what string) {
 		if on {
 			out = append(out, what+" starts again: its traffic stops until it is back")

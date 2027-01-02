@@ -1045,7 +1045,8 @@ func firewallSpec(c *Config) any {
 		Err    string
 		QoS    any // what service policies keep from the flowtable (qos_offload.go)
 		NAT    any
-		NBAR   any // what recognition keeps from the flowtable (nbar_config.go)
+		NBAR   any               // what recognition keeps from the flowtable (nbar_config.go)
+		UTD    map[string]string // and intrusion detection (utd_config.go)
 	}{On: c.Firewall != nil}
 	if c.Firewall != nil {
 		var err error
@@ -1059,6 +1060,7 @@ func firewallSpec(c *Config) any {
 		if nbarActive(c) {
 			s.NBAR = nbarNoOffload(c)
 		}
+		s.UTD = utdNoOffload(c)
 	}
 	return s
 }
@@ -1505,6 +1507,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.nbarUnit())     // monitoring: application recognition (nbar_unit.go)
+	add(r.utdUnit())      // intrusion detection with Suricata (utd_unit.go)
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 	add(restconfUnit())   // management: RESTCONF, model-driven telemetry (telemetry_unit.go)

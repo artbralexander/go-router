@@ -158,6 +158,7 @@ An interface is excluded from the flowtable, with the reason, when:
 | One of its access lists has an `established` entry | Offloaded packets would not have their TCP flags checked. |
 | It has a `service-policy` that classifies, polices or marks | The rules of a service policy run in `prerouting` and `postrouting`, which offloaded packets skip: they would be forwarded without the class's queue, `police` or `set`. A policy that needs none of this does not exclude the interface: see [Next to a flowtable](qos.md#next-to-a-flowtable). |
 | It has `ip nbar protocol-discovery`, or a service-policy with `match protocol APPLICATION` | Offloaded packets would not be counted or classified ([nbar.md](nbar.md)). Policy routing by application does not exclude an interface: a connection is then offloaded once its application is known. |
+| It has `utd enable`, or `utd` has `all-interfaces` | The [intrusion detection](intrusion-detection.md) engine must see every packet of a connection. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
 
 Some connections stay on the normal path although both their interfaces are members, because
