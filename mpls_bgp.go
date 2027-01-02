@@ -213,7 +213,7 @@ func (r *Router) adoptLabels(c *Config) {
 	r.launch("mpls-kernel", "mpls label sweep", func(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
-		case <-time.After(mplsOldKept):
+		case <-time.After(c.labelsKept()):
 			if n := r.mfwd.sweep(); n > 0 {
 				slog.Info("labels of an earlier process deleted", "proto", "mpls", "labels", n)
 			}

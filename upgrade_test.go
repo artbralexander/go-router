@@ -218,12 +218,24 @@ func TestUpgradeInstall(t *testing.T) {
 		t.Errorf("%+v %v", st, err)
 	}
 
-	// A pending one-shot boot must not point to a half-written slot.
+	// It only waits for its first boot: another image may replace it. The boot loader
+	// forgets it before the slot is written, and a bad image changes nothing.
 	s.cmds = nil
-	if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil || len(s.cmds) != 0 {
-		t.Fatal("replaced pending image", err, s.cmds)
+	s.write(t, filepath.Join(s.flash(), "bad.upg"), string(testPackage(t, "3.0", true)))
+	if err := s.install(context.Background(), "flash:bad.upg", installOptions{}, io.Discard); err == nil || len(s.cmds) != 0 {
+		t.Fatal("a damaged image touched the waiting one", err, s.cmds)
 	}
 	if st, _ := s.status(); st.Next != "b" || st.Versions["b"] != "2.0" {
+		t.Fatal(st)
+	}
+	s.write(t, filepath.Join(s.flash(), "newer.upg"), string(testPackage(t, "3.0", false)))
+	if err := s.install(context.Background(), "flash:newer.upg", installOptions{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if all := strings.Join(s.cmds, "\n"); strings.Index(all, "extlinux --clear-once") < 0 || strings.Index(all, "extlinux --clear-once") > strings.Index(all, "mkfs") {
+		t.Fatal("the slot was written while the boot loader named it:", all)
+	}
+	if st, _ := s.status(); st.Next != "b" || st.Versions["b"] != "3.0" {
 		t.Fatal(st)
 	}
 
@@ -237,7 +249,7 @@ func TestUpgradeInstall(t *testing.T) {
 	if st, _ := s.status(); st.Next != "" || st.Versions["b"] != "" {
 		t.Errorf("after a failed install: %+v", st)
 	}
-	if _, err := s.bootPrevious(); err == nil {
+	if err := s.bootPrevious(context.Background(), "", io.Discard); err == nil {
 		t.Error("an empty slot was armed")
 	}
 }
@@ -253,7 +265,7 @@ func TestUpgradeProtectsFallback(t *testing.T) {
 		if err := s.install(context.Background(), "flash:new.upg", installOptions{}, io.Discard); err == nil {
 			t.Fatal("allowed install over fallback")
 		}
-		if _, err := s.bootPrevious(); err == nil || len(s.cmds) != 0 || s.slotVersion("a") != "1.0" {
+		if err := s.bootPrevious(context.Background(), "", io.Discard); err == nil || len(s.cmds) != 0 || s.slotVersion("a") != "1.0" {
 			t.Fatal("changed fallback", err, s.cmds)
 		}
 	}
@@ -272,7 +284,7 @@ func TestUpgradeArmFailure(t *testing.T) {
 	s.write(t, filepath.Join(s.boot, "b", "version"), "2")
 	s.write(t, filepath.Join(s.boot, "failed"), "previous failure")
 	s.fail = "extlinux"
-	if _, err := s.bootPrevious(); err == nil {
+	if err := s.bootPrevious(context.Background(), "", io.Discard); err == nil {
 		t.Fatal("bootloader failure ignored")
 	}
 	if st, err := s.status(); err != nil || st.Next != "" || st.Default != "a" || st.Failed != "previous failure" {
@@ -282,7 +294,7 @@ func TestUpgradeArmFailure(t *testing.T) {
 		t.Fatal("migration still armed", err)
 	}
 	s.fail = ""
-	if _, err := s.bootPrevious(); err != nil {
+	if err := s.bootPrevious(context.Background(), "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -293,7 +305,7 @@ func TestUpgradeTrialBoot(t *testing.T) {
 	arm := func(t *testing.T) *testSystem {
 		s := newTestSystem(t)
 		s.write(t, filepath.Join(s.boot, "b", "version"), "2.0\n")
-		if _, err := s.bootPrevious(); err != nil {
+		if err := s.bootPrevious(context.Background(), "", io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		s.cmds = nil

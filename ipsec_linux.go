@@ -264,7 +264,10 @@ func bypassIPsec(pc net.PacketConn, v6 bool) error {
 
 // cleanXFRM removes the SAs and policies an earlier run of the daemon left. Nobody
 // else's are touched: ours have interface IDs, or reqids and priorities, with our top byte.
-func cleanXFRM() (int, error) {
+func cleanXFRM() (int, error) { return cleanXFRMBut(nil) }
+
+// cleanXFRMBut leaves what a live upgrade handed over (ipsec_live.go).
+func cleanXFRMBut(keep *xfrmKept) (int, error) {
 	k, err := newLinuxXFRM()
 	if err != nil {
 		return 0, err
@@ -278,7 +281,7 @@ func cleanXFRM() (int, error) {
 	for _, m := range msgs {
 		e, err := parseXfrmSA(m.Data)
 		clear(m.Data)
-		if err == nil && e.own() {
+		if err == nil && e.own() && !keep.sa(e.Dst, e.SPI) {
 			if err := k.DelSA(e.Dst, e.SPI); err != nil {
 				return n, err
 			}
@@ -291,9 +294,14 @@ func cleanXFRM() (int, error) {
 	for _, m := range msgs {
 		del, ok := ownGREPolicy(m.Data)
 		if !ok {
-			del, ok = ownCMapPolicy(m.Data)
+			if del, ok = ownCMapPolicy(m.Data); ok && keep != nil && keep.maps {
+				continue
+			}
 		}
 		if ok {
+			if keep.policy(del) {
+				continue
+			}
 			if err := k.nl.request(xfrmDelPolicy, 0, del); err != nil && !errors.Is(err, syscall.ENOENT) {
 				return n, err
 			}
@@ -301,7 +309,7 @@ func cleanXFRM() (int, error) {
 			continue
 		}
 		id, dir, sel, err := parseXfrmPolicy(m.Data)
-		if err == nil && isIPsecIfID(id) {
+		if err == nil && isIPsecIfID(id) && !keep.policy(xfrmPolicyID(id, dir, sel)) {
 			if err := k.nl.request(xfrmDelPolicy, 0, xfrmPolicyID(id, dir, sel)); err != nil && !errors.Is(err, syscall.ENOENT) {
 				return n, err
 			}

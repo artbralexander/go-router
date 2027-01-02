@@ -27,6 +27,8 @@ var ldpAllRouters = netip.AddrFrom4([4]byte{224, 0, 0, 2})
 const (
 	ldpRetryMin = 2 * time.Second
 	ldpRetryMax = 30 * time.Second
+
+	ldpQueue = 4096 // messages that wait for a neighbor to read
 )
 
 // ldpHelloConn is a UDP socket on port 646, on one interface or (for targeted
@@ -57,6 +59,7 @@ type ldpAdj struct {
 	source    netip.Addr
 	transport netip.Addr
 	hold      time.Duration // 0: never expires
+	theirs    time.Duration // what the neighbor proposed
 	expires   time.Time
 	since     time.Time
 }
@@ -78,6 +81,7 @@ type ldpSession struct {
 	maxPDU    int
 	keepalive time.Duration
 	pwRemote  map[string]*pwRemote // pseudowire mappings received, by pwFEC.key(true)
+	live      ldpSessionLive       // ldp_live.go
 }
 
 type ldpIface struct {
@@ -89,7 +93,8 @@ type ldpIface struct {
 
 type ldpLocal struct {
 	label  uint32
-	egress bool // connected: we are the end of the path
+	egress bool   // connected: we are the end of the path
+	proto  string // of the route
 }
 
 type ldpDial struct {
@@ -148,6 +153,11 @@ type LDP struct {
 	// session protection (ldp_protect.go)
 	prot   atomic.Pointer[ldpProtConf]
 	protSt map[ldpID]*ldpProtState
+
+	// live upgrade (ldp_live.go)
+	handing   bool // another process goes on: nothing changes here any more
+	lastHello bool
+	live      *ldpLive // what the previous process left and is not confirmed yet
 }
 
 // ldpLabels is the snapshot the RIB reads without any lock: for each FEC the
@@ -170,7 +180,7 @@ func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp m
 		lfib:  map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
 	l.dpw.bulk = true
-	l.labels.Store(&ldpLabels{})
+	l.labels.Store(liveLDPBound()) // after a live upgrade those of the previous process (ldp_live.go)
 	if dp != nil {
 		mrib.SetLabeler(l.label)
 	}
@@ -230,9 +240,14 @@ func (l *LDP) setWaiting(why string) bool {
 
 // Run serves LDP until ctx ends.
 func (l *LDP) Run(ctx context.Context) error {
-	defer l.labelsp.FreeOwner(labelOwnerLDP) // after shutdown: nothing is bound any more
+	defer func() {
+		if !l.handing { // after shutdown: nothing is bound any more
+			l.labelsp.FreeOwner(labelOwnerLDP)
+		}
+	}()
 	ln, tc, ok := l.open(ctx)
 	if !ok {
+		l.endAdopted()
 		return nil
 	}
 	l.mu.Lock()
@@ -240,6 +255,11 @@ func (l *LDP) Run(ctx context.Context) error {
 	for _, n := range l.cfg.Neighbors {
 		if n.Password != "" {
 			l.setMD5(netip.MustParseAddr(n.Address), n.Password)
+		}
+	}
+	for k, a := range l.adjs { // of the previous process (ldp_live.go)
+		if pw := l.password(k.peer, a.transport); pw != "" {
+			l.setMD5(a.transport, pw)
 		}
 	}
 	l.mu.Unlock()
@@ -266,7 +286,12 @@ func (l *LDP) Run(ctx context.Context) error {
 			l.recompute()
 		case now := <-tick.C:
 			l.mu.Lock()
+			if l.handing {
+				l.mu.Unlock()
+				continue
+			}
 			l.timers(now)
+			l.liveTick(now)
 			if l.lateLFIB(); len(l.lfibFail) > 0 {
 				l.syncLFIB(l.lfibWant)
 			}
@@ -338,11 +363,8 @@ func (l *LDP) timers(now time.Time) {
 			l.log.Info("interface up", "if", name, "addr", addrs[0])
 		}
 		if !now.Before(i.next) {
-			h := ldpHello{HoldTime: uint16(orDefault(l.cfg.HelloHoldtime, 15)), Transport: l.transport}
-			if err := i.conn.Send(ldpAllRouters, ldpPDU(l.id, h.msg(l.nextID()))); err != nil {
-				l.log.Debug("hello send", "if", name, "err", err)
-			}
-			i.next = now.Add(min(interval, time.Duration(h.HoldTime)*time.Second/3+1))
+			hold := l.sendHello(name, i)
+			i.next = now.Add(min(interval, time.Duration(hold)*time.Second/3+1))
 		}
 	}
 	l.net.unwanted()
@@ -366,7 +388,8 @@ func (l *LDP) timers(now time.Time) {
 		}
 	}
 	l.connect(now)
-	if addrs := l.net.Addresses(); !slices.Equal(addrs, l.addrs) {
+	// none at all: after a takeover the kernel has not answered yet
+	if addrs := l.net.Addresses(); !slices.Equal(addrs, l.addrs) && (len(addrs) > 0 || l.live == nil) {
 		var added, removed []netip.Addr
 		for _, a := range addrs {
 			if !slices.Contains(l.addrs, a) {
@@ -393,6 +416,15 @@ func (l *LDP) timers(now time.Time) {
 	}
 }
 
+// sendHello sends a link hello and returns its hold time in seconds.
+func (l *LDP) sendHello(name string, i *ldpIface) uint16 {
+	h := ldpHello{HoldTime: l.helloHold(l.cfg.HelloHoldtime, 15), Transport: l.transport}
+	if err := i.conn.Send(ldpAllRouters, ldpPDU(l.id, h.msg(l.nextID()))); err != nil {
+		l.log.Debug("hello send", "if", name, "err", err)
+	}
+	return h.HoldTime
+}
+
 // sendTargeted sends hellos to configured targeted neighbors, and answers the
 // routers that asked for them.
 func (l *LDP) sendTargeted() {
@@ -414,7 +446,7 @@ func (l *LDP) sendTargeted() {
 		}
 	}
 	for dst, req := range to {
-		h := ldpHello{HoldTime: uint16(orDefault(l.cfg.TargetHoldtime, 45)), Targeted: true, Request: req, Transport: l.transport}
+		h := ldpHello{HoldTime: l.helloHold(l.cfg.TargetHoldtime, 45), Targeted: true, Request: req, Transport: l.transport}
 		if err := l.targeted.Send(dst, ldpPDU(l.id, h.msg(l.nextID()))); err != nil {
 			l.log.Debug("targeted hello send", "to", dst, "err", err)
 		}
@@ -462,6 +494,9 @@ func (l *LDP) receiveHellos(conn ldpHelloConn, iface string) {
 
 // hello creates or refreshes an adjacency. Caller holds mu.
 func (l *LDP) hello(iface string, id ldpID, src netip.Addr, h ldpHello, now time.Time) {
+	if l.handing {
+		return
+	}
 	if id.LSR == l.id.LSR || id.Space != 0 {
 		return // our own, or a per-interface label space we do not support
 	}
@@ -516,6 +551,7 @@ func (l *LDP) hello(iface string, id ldpID, src netip.Addr, h ldpHello, now time
 		}
 	}
 	a.source, a.transport, a.hold, a.expires = src, tr, hold, now.Add(hold)
+	a.theirs = time.Duration(theirs) * time.Second
 	if e := l.early[tr]; e != nil && e.id == id {
 		delete(l.early, tr)
 		close(e.done)
@@ -561,7 +597,7 @@ func ldpActive(ours, theirs netip.Addr) bool { return theirs.Less(ours) }
 
 // connect dials the peers we are the active side for. Caller holds mu.
 func (l *LDP) connect(now time.Time) {
-	if l.ctx == nil || l.ctx.Err() != nil {
+	if l.ctx == nil || l.ctx.Err() != nil || l.handing {
 		return
 	}
 	for _, a := range l.adjs {
@@ -593,7 +629,7 @@ func (l *LDP) connect(now time.Time) {
 			switch {
 			case err != nil:
 				l.log.Debug("connect", "neighbor", peer, "transport", tr, "err", err)
-			case l.ctx.Err() != nil || l.sessions[peer] != nil || l.adjacency(peer) == nil:
+			case l.ctx.Err() != nil || l.handing || l.sessions[peer] != nil || l.adjacency(peer) == nil:
 				conn.Close()
 			default:
 				s := l.newSession(peer, conn, true)
@@ -697,6 +733,11 @@ func (l *LDP) passive(conn net.Conn) {
 		a := l.adjacency(id)
 		return a != nil && a.transport == remote && l.ctx.Err() == nil
 	}
+	if l.handing {
+		l.mu.Unlock()
+		conn.Close() // it comes again
+		return
+	}
 	if !known() {
 		l.waitHello(id, remote) // releases mu meanwhile
 	}
@@ -705,6 +746,11 @@ func (l *LDP) passive(conn net.Conn) {
 		l.log.Info("rejecting session: no hello adjacency", "neighbor", id, "from", remote)
 		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 		_, _ = conn.Write(ldpPDU(l.id, ldpNotification(1, ldpStatusFatal|ldpStatusNoHello, msgs[0].ID, ldpMsgInit)))
+		conn.Close()
+		return
+	}
+	if l.handing {
+		l.mu.Unlock()
 		conn.Close()
 		return
 	}
@@ -750,26 +796,22 @@ func (l *LDP) holdtime() time.Duration {
 func (l *LDP) newSession(peer ldpID, conn net.Conn, active bool) *ldpSession {
 	now := time.Now()
 	s := &ldpSession{
-		peer: peer, conn: conn, active: active, out: make(chan []byte, 4096), state: "initialized",
+		peer: peer, conn: conn, active: active, out: make(chan []byte, ldpQueue), state: "initialized",
 		hold: l.holdtime(), keepalive: l.holdtime() / 3, lastRx: now, lastTx: now, since: now,
-		addrs: map[netip.Addr]bool{}, bindings: map[netip.Prefix]uint32{}, maxPDU: ldpMaxPDU,
+		addrs: map[netip.Addr]bool{}, bindings: map[netip.Prefix]uint32{}, maxPDU: ldpMaxPDU, live: newLDPSessionLive(conn),
 	}
 	l.sessions[peer] = s
+	l.startSession(s)
+	return s
+}
+
+// startSession starts the session's writer.
+func (l *LDP) startSession(s *ldpSession) {
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		for b := range s.out {
-			_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-			if _, err := conn.Write(b); err != nil {
-				conn.Close() // the reader notices and tears the session down
-				for range s.out {
-				}
-				return
-			}
-		}
-		conn.Close()
+		s.write() // ldp_live.go
 	}()
-	return s
 }
 
 // send queues messages for a session, packed into PDUs. Caller holds mu.
@@ -816,9 +858,15 @@ func (l *LDP) closeSession(s *ldpSession, status uint32, why string) {
 func (l *LDP) read(s *ldpSession) {
 	defer l.wg.Done()
 	for {
-		pdu, err := ldpReadPDU(s.conn)
+		in := &livePart{r: s.live.in}
+		pdu, err := ldpReadPDU(in)
 		if err != nil {
 			l.mu.Lock()
+			if l.handing {
+				l.mu.Unlock()
+				s.park(in.got)
+				return
+			}
 			l.closeSession(s, 0, "connection closed: "+err.Error())
 			l.mu.Unlock()
 			return
@@ -827,6 +875,11 @@ func (l *LDP) read(s *ldpSession) {
 		l.mu.Lock()
 		if s.closed {
 			l.mu.Unlock()
+			return
+		}
+		if l.handing {
+			l.mu.Unlock()
+			s.park(in.got) // the next process understands it
 			return
 		}
 		s.lastRx = time.Now()
@@ -1035,6 +1088,10 @@ func (l *LDP) ldpFECRoute(r *Route) bool {
 func (l *LDP) recompute() {
 	routes := l.mrib.ForwardingRoutes()
 	l.mu.Lock()
+	if l.handing {
+		l.mu.Unlock()
+		return
+	}
 	want := map[netip.Prefix]ForwardingRoute{}
 	for _, r := range routes {
 		if l.ldpFECRoute(&r.Route) {
@@ -1050,8 +1107,13 @@ func (l *LDP) recompute() {
 			}
 		}
 	}
+	held := l.liveHeld(want) // ldp_live.go
 	for p, loc := range l.local {
+		if _, wait := held[p]; wait {
+			continue
+		}
 		if r, ok := want[p]; ok && (r.Proto == "connected") == loc.egress {
+			loc.proto = r.Proto
 			continue
 		}
 		each(ldpLabelMsg(ldpMsgLabelWithdraw, 0, []ldpFEC{{Prefix: p}}, int64(loc.label)))
@@ -1064,11 +1126,9 @@ func (l *LDP) recompute() {
 		if l.local[p] != nil {
 			continue
 		}
-		loc := &ldpLocal{label: ldpImplicitNull, egress: want[p].Proto == "connected"}
+		loc := &ldpLocal{egress: want[p].Proto == "connected", proto: want[p].Proto}
 		if loc.egress {
-			if l.cfg.ExplicitNull {
-				loc.label = ldpExplicitNull
-			}
+			loc.label = l.egressLabel()
 		} else {
 			v, ok := l.allocate()
 			if !ok {
@@ -1088,6 +1148,45 @@ func (l *LDP) recompute() {
 		l.send(s, msgs...)
 	}
 
+	labels := l.remoteLabels()
+	lfib := map[uint32]lfibEntry{}
+	for p, loc := range l.local {
+		if loc.egress {
+			continue // the kernel already handles explicit null, and implicit null never arrives
+		}
+		if _, wait := held[p]; wait {
+			continue // the kernel has the previous process's entry
+		}
+		e := lfibEntry{Label: loc.label, FEC: p, Paths: l.srPaths(p, ldpFECPaths(p, want[p].Paths, labels))} // LDP to SR (sr_unit.go)
+		if len(e.Paths) > 0 {
+			lfib[loc.label] = e
+		}
+	}
+	l.syncLFIB(lfib)
+	l.liveSettled() // ldp_live.go
+	old := *l.labels.Load()
+	same := maps.EqualFunc(old, labels, func(a, b map[netip.Addr]uint32) bool { return maps.Equal(a, b) })
+	if !same {
+		l.labels.Store(&labels)
+	}
+	l.mu.Unlock()
+	if !same {
+		l.mrib.Relabel()  // without mu: the RIB must never wait on LDP
+		l.sr.ldpChanged() // SR to LDP (sr.go)
+	}
+}
+
+// egressLabel is what a neighbor gets for a prefix that ends here.
+func (l *LDP) egressLabel() uint32 {
+	if l.cfg.ExplicitNull {
+		return ldpExplicitNull
+	}
+	return ldpImplicitNull
+}
+
+// remoteLabels is the label that each neighbor address wants to receive, for each FEC.
+// Caller holds mu.
+func (l *LDP) remoteLabels() ldpLabels {
 	// which session owns each neighbor address: the addresses it advertised
 	// (RFC 5036 section 3.5.5), and the sources of its link hellos, which are
 	// its addresses on our links even if it left one out
@@ -1113,27 +1212,7 @@ func (l *LDP) recompute() {
 			labels[p][a] = v
 		}
 	}
-	lfib := map[uint32]lfibEntry{}
-	for p, loc := range l.local {
-		if loc.egress {
-			continue // the kernel already handles explicit null, and implicit null never arrives
-		}
-		e := lfibEntry{Label: loc.label, FEC: p, Paths: l.srPaths(p, ldpFECPaths(p, want[p].Paths, labels))} // LDP to SR (sr_unit.go)
-		if len(e.Paths) > 0 {
-			lfib[loc.label] = e
-		}
-	}
-	l.syncLFIB(lfib)
-	old := *l.labels.Load()
-	same := maps.EqualFunc(old, labels, func(a, b map[netip.Addr]uint32) bool { return maps.Equal(a, b) })
-	if !same {
-		l.labels.Store(&labels)
-	}
-	l.mu.Unlock()
-	if !same {
-		l.mrib.Relabel()  // without mu: the RIB must never wait on LDP
-		l.sr.ldpChanged() // SR to LDP (sr.go)
-	}
+	return labels
 }
 
 func ldpSortedPrefixes[V any](m map[netip.Prefix]V) []netip.Prefix {
@@ -1196,6 +1275,16 @@ func (l *LDP) lfibFailed(label uint32, e lfibEntry, err error) {
 
 func (l *LDP) shutdown() {
 	l.mu.Lock()
+	if l.handing { // another process has the sessions and the labels
+		for _, i := range l.ifaces {
+			i.conn.Close()
+		}
+		l.targeted.Close()
+		l.listener.Close()
+		l.mu.Unlock()
+		l.wg.Wait()
+		return
+	}
 	for _, s := range l.sessions {
 		l.closeSession(s, ldpStatusShutdown, "shutting down")
 	}

@@ -233,6 +233,7 @@ type babelNode struct {
 	next time.Time
 	up   bool
 	born time.Time
+	late int // so many sockets are still to come: the kernel has not answered
 }
 
 type babelWire struct {
@@ -326,10 +327,14 @@ func (c *babelFakeConn) Send(dst netip.AddrPort, b []byte) error {
 	return nil
 }
 
-func (n *babelNode) start() {
+func (n *babelNode) start() { n.startWith(nil) }
+
+// startWith starts a process that takes over from another, if live is not nil.
+func (n *babelNode) startWith(live *liveState) {
 	w := n.net
 	n.Babel = newBabel("", n.run, n.rib)
 	b := n.Babel
+	b.live = live
 	b.sync, b.log = true, discardLogger()
 	b.now = func() time.Time { return w.now }
 	b.rng = func(m int64) int64 { return w.rng.Int63n(m) }
@@ -346,6 +351,10 @@ func (n *babelNode) start() {
 		return out
 	}
 	b.open = func(d *babelLink) (babelConn, error) {
+		if n.late > 0 {
+			n.late--
+			return nil, errNotYet
+		}
 		return &babelFakeConn{n: n, ifn: d.Name, wire: n.on[d.Name], open: true}, nil
 	}
 	n.up, n.born = true, w.now
@@ -766,48 +775,6 @@ func TestBabelRetractionBeforeRequest(t *testing.T) {
 	}
 	if asked < 30 {
 		t.Errorf("%d requests", asked)
-	}
-}
-
-// TestBabelLeftover: only Babel's routes, and only those of the instance's table, are
-// removed after a crash.
-func TestBabelLeftover(t *testing.T) {
-	for _, c := range []struct {
-		proto, typ, prefix, nh string
-		table, of              uint32
-		want                   bool
-	}{
-		{"babel", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, true},
-		{"babel", "", "0.0.0.0/0", "10.0.0.2", rtTableMain, rtTableMain, true},
-		{"babel", "", "2001:db8::/32", "fe80::2", rtTableMain, rtTableMain, true},
-		{"babel", "", "10.1.0.0/16", "fe80::2", rtTableMain, rtTableMain, true},
-		{"babel", "unreachable", "10.1.0.0/16", "", rtTableMain, rtTableMain, true},
-		{"babel", "", "10.1.0.0/16", "10.0.0.2", 1001, 1001, true},
-		{"babel", "", "10.1.0.0/16", "10.0.0.2", 1001, rtTableMain, false},
-		{"babel", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, 1001, false},
-		{"static", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, false},
-		{"ospf", "", "10.1.0.0/16", "10.0.0.2", rtTableMain, rtTableMain, false},
-	} {
-		rt := &Route{Prefix: pfx(c.prefix), Proto: c.proto, Type: c.typ, Ifindex: 3}
-		if c.nh != "" {
-			rt.NextHop = ip(c.nh)
-		}
-		del, ok := babelLeftover(routeMsg(rtmNewRoute, rt, c.table), c.of)
-		if ok != c.want {
-			t.Errorf("%+v: %v", c, ok)
-		}
-		if ok {
-			d := slices.Clone(del)
-			d[5] = rtprotBGPNum
-			if k, good := parseGRRoute(d, []uint32{c.of}); !good || k.Prefix != rt.Prefix || del[5] != 42 || del[7] != 0 {
-				t.Errorf("%+v: deletes %v, protocol %d", c, k, del[5])
-			}
-		}
-	}
-	for n := range 12 {
-		if _, ok := babelLeftover(make([]byte, n), rtTableMain); ok {
-			t.Error("a short message")
-		}
 	}
 }
 

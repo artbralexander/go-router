@@ -128,19 +128,38 @@ type sshListener struct{ addr, vrf string }
 // not exist and listen addresses that are in none of the tables are left out until they
 // appear; sshd would log an error for them and never look again. sig changes when
 // sshd must be started again.
-func sshListeners(c *SSHConfig, index func(vrf string) int, canBind func(vrf, addr string) bool) (ls []sshListener, sig string) {
+//
+// Without a choice of VRFs, an address is listened on in the table that has it: an
+// unbound socket cannot use an address of a VRF. devs names the VRFs the kernel has.
+func sshListeners(c *SSHConfig, devs func() []string, index func(vrf string) int, canBind func(vrf, addr string) bool) (ls []sshListener, sig string) {
 	b := c.bind()
 	if len(b) == 0 {
+		var used, idx []string
 		for _, l := range c.Listen {
-			ls = append(ls, sshListener{addr: l})
+			if canBind("", l) {
+				ls = append(ls, sshListener{addr: l}) // also takes the packets of the VRFs
+				continue
+			}
+			if sshWildcard(c, l) {
+				continue // an unbound socket for every address has the port already
+			}
+			for _, v := range devs() {
+				if canBind(v, l) {
+					ls = append(ls, sshListener{l, v})
+					used = appendUnique(used, v)
+				}
+			}
 		}
-		return ls, ""
+		for _, v := range used {
+			idx = append(idx, fmt.Sprintf("%s=%d", v, index(v)))
+		}
+		return ls, strings.Join(idx, " ")
 	}
-	var devs []string // the VRFs that exist
+	var there []string // the VRFs that exist
 	var idx []string
 	for _, v := range b.named() {
 		if i := index(v); i != 0 {
-			devs = append(devs, v)
+			there = append(there, v)
 			idx = append(idx, fmt.Sprintf("%s=%d", v, i))
 		}
 	}
@@ -154,7 +173,7 @@ func sshListeners(c *SSHConfig, index func(vrf string) int, canBind func(vrf, ad
 			ls = append(ls, sshListener{addr: a}) // also takes the packets of the VRFs
 			continue
 		}
-		for _, v := range devs {
+		for _, v := range there {
 			if len(c.Listen) == 0 || canBind(v, a) {
 				ls = append(ls, sshListener{a, v})
 				bound = true
@@ -165,6 +184,22 @@ func sshListeners(c *SSHConfig, index func(vrf string) int, canBind func(vrf, ad
 		sig = strings.Join(idx, " ")
 	}
 	return ls, sig
+}
+
+// sshWildcard reports whether another listen address stands for every address of l's
+// family on the same port.
+func sshWildcard(c *SSHConfig, l string) bool {
+	port := func(l string) string {
+		if sshListenHost(l) != l {
+			return l[strings.LastIndexByte(l, ':')+1:]
+		}
+		return strconv.Itoa(c.port())
+	}
+	a, err := netip.ParseAddr(sshListenHost(l))
+	return err == nil && slices.ContainsFunc(c.Listen, func(o string) bool {
+		w, err := netip.ParseAddr(sshListenHost(o))
+		return err == nil && w.IsUnspecified() && w.Is4() == a.Is4() && port(o) == port(l)
+	})
 }
 
 // sshListenHost is the address of a listen address, which may have a port of its own.
@@ -198,7 +233,7 @@ func svcCanBind(vrf, addr string) bool {
 }
 
 // sshListenState is where sshd answers, for "show ip ssh".
-func sshListenState(c *SSHConfig, running bool, index func(string) int, canBind func(vrf, addr string) bool) []SvcListener {
+func sshListenState(c *SSHConfig, running bool, devs func() []string, index func(string) int, canBind func(vrf, addr string) bool) []SvcListener {
 	if c == nil {
 		return nil
 	}
@@ -208,6 +243,20 @@ func sshListenState(c *SSHConfig, running bool, index func(string) int, canBind 
 	}
 	b := c.bind()
 	if len(b) == 0 {
+		ls, _ := sshListeners(c, devs, index, canBind)
+		var missing []string
+		for _, a := range c.Listen {
+			if !sshWildcard(c, a) && !slices.ContainsFunc(ls, func(l sshListener) bool { return l.addr == a }) {
+				missing = append(missing, sshListenHost(a))
+			}
+		}
+		switch {
+		case len(missing) == 0:
+		case len(ls) == 0:
+			up = "waiting: no interface has " + strings.Join(missing, " or ")
+		default:
+			up += ", but no interface has " + strings.Join(missing, " or ")
+		}
 		return []SvcListener{{VRF: "all", State: up}}
 	}
 	var out []SvcListener
@@ -235,7 +284,7 @@ func (r *Router) startSSH(c *SSHConfig) {
 	if err := applySSH(c); err != nil {
 		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 	}
-	if c == nil || len(c.Users) == 0 || len(c.bind()) == 0 || len(c.bind().named()) == 0 && len(c.Listen) == 0 || r.super == nil || r.ctx == nil {
+	if c == nil || len(c.Users) == 0 || len(c.bind().named()) == 0 && len(c.Listen) == 0 || r.super == nil || r.ctx == nil {
 		return
 	}
 	last := sshPlan(c)
@@ -263,7 +312,7 @@ func (r *Router) startSSH(c *SSHConfig) {
 
 // sshPlan is what startSSH watches: "" when there is nowhere to listen.
 func sshPlan(c *SSHConfig) string {
-	ls, sig := sshListeners(c, vrfDeviceIndex, svcCanBind)
+	ls, sig := sshListeners(c, vrfDeviceNames, vrfDeviceIndex, svcCanBind)
 	if len(ls) == 0 {
 		return ""
 	}
@@ -272,7 +321,7 @@ func sshPlan(c *SSHConfig) string {
 
 // sshdConfig is sshd_config with every configured VRF in place.
 func sshdConfig(c *SSHConfig) string {
-	ls, _ := sshListeners(c, func(string) int { return 1 }, func(string, string) bool { return true })
+	ls, _ := sshListeners(c, func() []string { return nil }, func(string) int { return 1 }, func(string, string) bool { return true })
 	return sshdConfigFor(c, ls, "")
 }
 

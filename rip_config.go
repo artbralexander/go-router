@@ -688,7 +688,8 @@ func (r *Router) ripUnits(vrf string) []*unit {
 	if vrf != "" {
 		h = &r.vrfIGPOf(vrf).dv
 	}
-	mk := func(name string, field **RIP, ng bool) *unit {
+	mk := func(proto string, field **RIP, ng bool) *unit {
+		name := proto
 		if vrf != "" {
 			name += " vrf " + vrf
 		}
@@ -702,7 +703,9 @@ func (r *Router) ripUnits(vrf string) []*unit {
 						return nil, err
 					}
 				}
-				return newRIP(vrf, ripRunOf(c, vrf, ng), rib), nil
+				p := newRIP(vrf, ripRunOf(c, vrf, ng), rib)
+				p.live = dvLiveState(c, proto, vrf) // dv_live.go
+				return p, nil
 			},
 			func(p *RIP, b *BFD) { p.mu.Lock(); p.bfd = b; p.mu.Unlock() },
 			func(run *ripRun) []string { return run.policyRefs() })

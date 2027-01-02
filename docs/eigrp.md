@@ -133,6 +133,20 @@ lost, the other one still uses the old routes until it hears the new INIT or its
 expires, and packets can loop between them for that time. Every EIGRP router has this window;
 BFD on the interface makes it short.
 
+### Live upgrade
+
+[`reload live`](live-upgrade.md#routing-protocols-other-than-bgp) hands over the neighbors with their
+sequence numbers and unacknowledged packets, the topology with its feasible distances and open
+queries, and what each neighbor was told ([eigrp_live.go](../eigrp_live.go)). The adjacencies stay up. If the
+AS, the router ID, the metric weights or the stub setting are no longer the same, the instance
+starts anew. This is not nonstop forwarding as IOS has it, where the neighbors take part.
+
+### After a crash
+
+After a crash the next process removes the EIGRP routes that the dead one has left in the kernel
+and learns its routes again: nobody would withdraw those whose network has gone meanwhile. That
+includes routes of another program with the same kernel protocol number (192) in the table.
+
 ### Stuck in active
 
 A neighbor that does not reply within half the active time is asked whether it still works on

@@ -693,21 +693,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	s.localAddr = conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	s.remoteAddr = conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	s.offSource = !outbound && p.otherSource(s.localAddr)
-	if zone := s.localAddr.Zone(); zone != "" {
-		s.local4, s.local6, s.ifindex = localAddrsOn(zone) // the same address may be on other links
-		s.local6LL = s.localAddr.WithZone("")
-	} else {
-		s.local4, s.local6, s.local6LL, s.ifindex = localAddrsFor(s.localAddr)
-	}
-	if !s.local4.IsValid() && s.localAddr.Is4() {
-		s.local4 = s.localAddr
-	}
-	if !s.local6.IsValid() && s.localAddr.Is6() && !s.localAddr.IsLinkLocalUnicast() {
-		s.local6 = s.localAddr
-	}
-	if p.nh6.IsValid() {
-		s.local6 = p.nh6
-	}
+	s.setAddrs() // bgp_link.go
 	p.mu.Lock()
 	if p.sessions == nil {
 		p.sessions = map[*session]struct{}{}
@@ -881,7 +867,7 @@ type session struct {
 	collided             bool       // lost a connection collision: must not come up any more; guarded by peer.mu
 	local4               netip.Addr // our IPv4 address on the interface toward the peer
 	local6               netip.Addr // our global IPv6 address on that interface
-	local6LL             netip.Addr // our link-local IPv6 address on that interface
+	local6LL             netip.Addr // our link-local IPv6 address there, when the neighbor is on that link (bgp_link.go)
 	ifindex              int
 	state                string // guarded by peer.mu
 	remoteID             netip.Addr
@@ -1201,6 +1187,9 @@ func (s *session) run() error {
 	s.extNHVPN = open.ExtNextHopVPN && offersExtNextHopVPN(o.Caps[capExtNextHop])
 	if s.peer.unnum != nil && !s.extNH && s.families[famIPv4] && !s.local4.IsValid() {
 		b.log.Warn("the neighbor does not offer extended next hops (RFC 8950) and the link has no IPv4 address: no IPv4 routes are sent to it", "peer", s.peer.name())
+	}
+	if s.families[famIPv6] && !s.local6.IsValid() && !s.local6LL.IsValid() && !s.peer.cfg.overlay() {
+		b.log.Warn("no IPv6 address for the next hop of IPv6 routes: routes with this router as next hop are not sent to the neighbor; give the session's interface a global IPv6 address, or set next-hop-ipv6", "peer", s.peer.name(), "local", s.localAddr)
 	}
 	if live == nil {
 		if err := s.waitBFD(); err != nil {

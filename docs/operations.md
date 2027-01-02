@@ -127,7 +127,12 @@ Limits:
   is worse than a restarted one. The daemon restart covers them.
 - After a crash, routes the dead process installed stay in the kernel and keep
   forwarding. The new process replaces the ones it learns again; a route that
-  disappeared in between remains until the next reboot.
+  disappeared in between remains until the next reboot. Not so with RIP, EIGRP and Babel:
+  when they start, they remove what the dead process left (`removed the routes of an earlier
+  process` in the log), and have their routes back when the neighbors have answered, usually
+  after some seconds. That includes routes of any other program with the same kernel protocol number (42,
+  189, 190, 192) in the same table, unless `no fib-install` keeps this router from
+  installing routes at all.
 - A restart after a crash loses changes not saved with `write memory`.
 - An upgrade on trial is rejected while any component is `retrying` or `failed`.
 
@@ -655,9 +660,9 @@ bash lab/firewall/vm.sh                                            # in your pri
 is built) runs go-router between two FRR routers with ripd and ripngd: `core` in the default
 table with MD5 authentication and BFD, `ce` in VRF `red` with a plain text password. It
 checks routes, metrics and tags in both directions, separation of the tables, traffic,
-withdrawals, filters and summaries changed on the running router, key changes, version 1
-and removal. `KEEP=1` leaves the lab up. RIP's own troubleshooting table is in
-[rip.md](rip.md#troubleshooting).
+withdrawals, filters and summaries changed on the running router, key changes, a killed
+daemon whose old routes must go, version 1 and removal. `KEEP=1` leaves the lab up. RIP's own
+troubleshooting table is in [rip.md](rip.md#troubleshooting).
 
 ## EIGRP lab
 
@@ -666,8 +671,8 @@ image is built) runs go-router between an FRR router with eigrpd (`eth0`, IPv4, 
 metrics) and a second bgprouter (`eth1`: classic with MD5, IPv6 and named mode with
 HMAC-SHA-256 in VRF `red`), because eigrpd lacks most of the protocol; see
 [eigrp.md](eigrp.md#interoperability). It checks routes in both directions, traffic, queries
-after a loss, summaries, variance, stub, authentication and removal. `KEEP=1` leaves the lab
-up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
+after a loss, summaries, variance, stub, authentication, a killed daemon and removal.
+`KEEP=1` leaves the lab up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
 
 `bash lab/eigrpfreertr/verify.sh` (about 3 minutes, and a few more for the first build) puts
 freeRtr, built from a pinned commit of its source, between a bgprouter in classic mode and one
@@ -911,7 +916,9 @@ namespace. It checks that a static default leaked into the VRF by route target d
 displace the session's default (IPv4 and IPv6, with pings) or redial the session, that the
 leaked one takes over when the session is lost and gives way after the redial, floating and
 preferred static defaults, a multi-WAN uplink over the session, `no ppp default-route`, a
-default route something else installed, and `no fib-install`.
+default route something else installed, `no fib-install`, and that after `reload live` both sessions
+go on with their defaults in the RIB. `TestPPPDefaultKernel` (root, iproute2) asks a kernel which
+defaults the client takes for its own.
 
 ```sh
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/pppoe-default.sh
@@ -1083,14 +1090,27 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 
 `lab/liveupgrade/vm.sh` boots the VM image under QEMU between two hosts that ping through it every
 10 ms, and counts the loss during a kernel live patch, a broken version (the old one must come back),
-`reload live`, `reload fast`, `reload`, and a kernel that crashes. It needs the images and a patch:
+`reload live`, another image installed and started live before the first has booted, the way back with
+`install previous`, `reload fast`, `reload`, and a kernel that crashes. It needs the images and a patch:
 
 ```sh
 bash vm/livepatch.sh version lab/liveupgrade/patch "a test"
 bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/version.klp
 ```
 
-It takes about 6 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
+It takes about 9 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
+
+### Live upgrade and routing protocols
+
+`bash lab/livedv/verify.sh` (about 8 minutes, in your private Docker daemon after the lab image is built;
+suite `interop:livedv`) runs `reload live` on a router with OSPF, OSPFv3, IS-IS, EIGRP, Babel, RIP and RIPng,
+most of them also in VRF `red`, between FRR, babeld, BIRD and another bgprouter. Hosts send a ping every
+10 ms to a loopback behind each neighbor; none may be lost, and no neighbor may delete its route
+back. It then takes a network away while no protocol runs, and lets a trial fail so that the old version
+comes back. `HOLD=1` keeps the container (`qa-livedv`).
+
+The unit tests `TestLive...RandomNetworks` replace routers of random networks at random moments in
+virtual time and look for loops after every packet.
 
 ## Lifecycle soak
 
@@ -1412,6 +1432,12 @@ second router with the running configuration in a namespace of its own and compa
 addresses, every routing table, ip rules and interface sysctls. A failure prints the
 difference: `boot` lines are missing here, `here` lines should not be there.
 
+`lab/vpnlocal/inside.sh` (same command with `/lab/vpnlocal/inside.sh`, or `bash lab/test.sh
+containers:vpnlocal`) has two PEs with a host behind each. It reaches a PE's own addresses in
+the VRF, of an interface and of a loopback, IPv4 and IPv6, from the host behind the other PE
+over the VPN label: pings, TCP connections and TCP resets. It needs a kernel with MPLS and is
+skipped without one.
+
 Log lines of the interfaces area: `interface left the VRF if=IF vrf=NAME`, a WARN `cannot
 take the interface out of the VRF` (tried again with the next change), `interface has no
 link-local address and the kernel makes none: adding it`, `link state changed interface=IF state=up|down flaps=N`
@@ -1553,8 +1579,9 @@ Sections: `basic` (both roles, IPv4 and IPv6, show commands), `suites` (every en
 and group in both roles against strongSwan), `mtu`, `nat` (either end behind one), `rekey`
 (under traffic, no packet may be lost), `failures` (peer killed, wrong key), `change`
 (configuration changes with and without effect on the SAs), `cert`, `vrf` (two bgprouters,
-IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed, full stop,
-with a default route that would take the traffic out in clear). The router's outside link is
+IPv6 outside in a front-door VRF, BGP inside), `stop` (daemon stopped, killed, full stop,
+with a default route that would take the traffic out in clear) and `live` (`reload live` under pings
+every 10 ms, of which none may be lost, among rekeyings, and killed half way). The router's outside link is
 recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
 
 ```sh
@@ -1565,7 +1592,8 @@ runs `cmap.sh`: [crypto maps](ipsec.md#crypto-maps) against strongSwan and betwe
 Sections: `basic` (on demand, IPv4 and IPv6, rekeying), `nat`, `selectors` (a peer that
 narrows, deny lines, ports), `change` (configuration changes, policies flushed by hand, an
 interface made anew, clear traffic from the peer), `stop` (restarts and kills), `failover`,
-`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface) and `vrf`.
+`dynamic` (also behind a NAT), `pair`, `tunnels` (beside a tunnel interface), `vrf` and `live`
+(`reload live` without a lost ping, with a static and a dynamic entry).
 Traffic runs through all of it, and the recorded Internet may hold none of it in clear.
 
 ```sh
@@ -1590,20 +1618,22 @@ between spokes come and go, routers killed and restarted), `dmvpn-nat` (two spok
 one address), `frr` (FRR's nhrpd with strongSwan as a spoke), `revoke` (an HTTP server with
 the CA's list, OpenSSL's OCSP responder), `access` (strongSwan clients behind one NAT: EAP,
 certificates, addresses, spoofing, lockout, rekeying), `mobike` (a client
-changes between two networks, with and without NAT, under traffic) and `radius` (FreeRADIUS: MSCHAPv2,
+changes between two networks, with and without NAT, under traffic), `live` (`reload live` of a hub, a spoke
+and a VPN server without a lost ping) and `radius` (FreeRADIUS: MSCHAPv2,
 EAP-TLS, Session-Timeout, users' own addresses and pools, accounting records with a dead server
 and at the router's stop, CoA and Disconnect). No router may have sent GRE or an inner packet in clear.
 
-Three Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
+Four Go tests need root and a kernel with XFRM, and skip elsewhere: `TestIPsecGREKernel`,
 `TestCMapKernel` (two gateways with crypto maps under constant traffic through start, policy
-changes, crash, restart, loss of the peer and of the link: no packet may leave in clear) and
-`TestMobikeKernel` (an SA that moves keeps its counters). `GRE_KERNEL=1` makes a missing
+changes, `reload live`, crash, restart, loss of the peer and of the link: no packet may leave in clear,
+and no ESP sequence number twice), `TestMobikeKernel` (an SA that moves keeps its counters) and
+`TestLiveIPsecPoliciesKernel` (a live upgrade finds the policies it keeps). `GRE_KERNEL=1` makes a missing
 requirement a failure:
 
 ```sh
 docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
   'apt-get -qq update; apt-get -qqy install nftables iproute2 iputils-ping
-   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel" .'
+   GRE_KERNEL=1 go test -count=1 -run "TestIPsecGREKernel|TestCMapKernel|TestMobikeKernel|TestLiveIPsecPoliciesKernel" .'
 ```
 
 ## MPLS forwarding backends
@@ -1644,6 +1674,11 @@ with OSPFv2.
 - `bash lab/srpolicy/verify.sh` (`bash lab/test.sh interop:srpolicy`): segment routing policies
   in BGP, with ExaBGP as the controller that sends them, and behind the route reflector to read
   what is passed on, with labels and with SRv6 SIDs. Control plane only, so any kernel will do.
+- `bash lab/ldplive/verify.sh` (`bash lab/test.sh interop:ldplive`): [`reload live` with LDP](mpls.md#live-upgrade):
+  bgprouter as PE and as transit router between FRR routers, pinged every 10 ms through a VPN and through
+  the label switched path. No packet may be lost, FRR's LDP sessions must keep their uptime, and labels and
+  kernel entries must be the same afterwards. `RETURN=0` leaves out the return to the old version.
+  It needs MPLS in the kernel, and about 9 minutes.
 - `bash lab/sr-forward/verify.sh [BACKEND...]` (`bash lab/test.sh interop:sr-forward`), in
   containers, for the backends `linux`, `ebpf-xdp` and `ebpf-tc`, and `bash lab/vpp/verify.sh sr`
   for VPP: a bgprouter between FRR routers swaps, pops and pushes SID labels, single and
@@ -1740,6 +1775,14 @@ after a failure, and the pings lost during a graceful restart and `reload live`.
 same VM. `bash lab/srv6/vm.sh --keep` reuses the root file system; the output is in
 `vm/stage/srv6/out.txt`. `bash lab/vpp/verify.sh srv6` checks SRv6 on a router with
 [VPP](vpp.md).
+
+## IPv6 next hop lab
+
+`bash lab/nhlinklocal/verify.sh` (in the private daemon, after `docker compose build`; about
+a minute; suite `interop:nhlinklocal`) has an iBGP session between loopbacks and a directly
+connected one with FRR. Routes of our own (`network`) and with `next-hop-self` must reach the
+first with the global address alone and be used there, and the second with the link-local
+address as well.
 
 ## BGP unnumbered lab
 
@@ -2141,6 +2184,10 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | After a VRF was removed or the VRFs were reordered, the hosts of other VRFs have no internet through NAT, or `set vrf` leads to the wrong VRF, until the router restarts | A fault of versions up to 0.3.0 for VRFs without `table N`: compare `ip rule show pref 990` and `nft list table ip bgprouter_nat` (`ct ... zone`) with the tables of `ip -d link show type vrf`. On such a version restart the daemon, or type `table N` in every VRF. Later versions keep a VRF's number ([vrf-vpn.md](vrf-vpn.md#table-numbers)); there the three must always agree |
 | Web logins or SSH CLI sessions refused after `aaa new-model`; `show aaa servers` shows timeouts or `last error` | Servers unreachable (VRF, source interface, the server does not know the router), a wrong key, or a RADIUS server that sends no Message-Authenticator (BlastRADIUS: upgrade it). Lists ending in `local` fall back only when no server answers. See [aaa.md](aaa.md#troubleshooting). |
 | Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
+| A static route of one VRF is missing in another that imports its route target | `show vrf leaks` counts `static routes of A are not leaked to B`. Add `redistribute static` to `address-family ipv4 vrf A`, or `export static` to `vrf definition A`. See [vrf-vpn.md](vrf-vpn.md#local-route-leaking). |
+| The log says `no IPv6 address for the next hop of IPv6 routes` | The session exchanges IPv6 routes, but the interface with our end of it has no global IPv6 address, and the neighbor is not on that link, where the link-local address would do. Give that interface (often the loopback of `update-source`) an IPv6 address, or set `neighbor X next-hop-ipv6`. |
+| An FRR neighbor between loopbacks shows our IPv6 routes as rejected, with a next hop `fe80::...` | Releases up to 0.12.0 sent the link-local address of the loopback along. Upgrade; until then `set ipv6 next-hop global X` in the outbound route-map. See [routing.md](routing.md#neighbor-options). |
+| SSH does not answer on an `ip ssh listen-address` | `show ip ssh` names the ones that no interface has; those are left out. Each is used in the table (VRF) of the interface that has it, and joined as soon as it appears. Releases up to 0.12.0 listened in the global table only unless `ip ssh server vrf` was set, and sshd did not start at all when one of several addresses was missing. |
 | SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. Add `ip ssh server vrf default` to keep the global table. |
 | A service (SSH, DNS, NTP, web, SNMP, TFTP) does not answer in one VRF | Its show command (`show ip ssh`, `show dns`, `show ntp status`, `show ip http server status`, `show snmp`, `show tftp-server`) lists the VRFs it answers in. `waiting: no such VRF`: the name is misspelled or the VRF is not configured. If the VRF is not listed, add the `... vrf NAME` line; `nft list table inet bgprouter_svcvrf` counts what was dropped for that reason. See [system.md](system.md#services-in-vrfs). |
 | Internal names resolve to public answers for clients of a VRF; the log says `a name of a split DNS view was asked from another vrf`, `show dns` counts `view vrf mismatch` | The split-DNS entry serves the clients of its view's own VRF only. Add `restrict source vrf NAME` (or `any`) to the entry, or define the view in the clients' VRF. See [dns.md](dns.md#split-dns-views-ios-xe). |
@@ -2349,7 +2396,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | NIC ports missing after installing on hardware | `ip link` in the `linux` shell shows what the kernel found. If a card is missing, `lspci -k` shows whether a driver claimed it and `dmesg` whether it wants firmware: the image ships no firmware files (`linux-firmware-none`), which some Realtek, Broadcom and Intel cards need. |
 | A protocol or service is missing but the router is up | `show processes`: `retrying` or `failed` with the reason ([failure handling](#failure-handling)). |
 | The router restarted by itself | `/var/log/bgprouter.log` has the Go panic trace before the new start. |
-| A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
+| `install` or `install previous` is refused | `is on its first boot and not proven yet`: wait until `show boot` says `[running, default]`. `another live upgrade is on trial`: wait for `show reload live`. `trial boot pending or in progress` comes from 0.12 or older, also after an accepted `reload live`: see [what to type](live-upgrade.md#afterwards-the-next-version-or-back). If the running slot is not the default without a trial, inspect the boot log and `/boot/syslinux.cfg`. |
+| `show boot` says `with router version X, taken over live` | Normal after `reload live`: the kernel and the rest of the system are those of the slot's image until the next `reload`. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
 | A BGP neighbor connects from another address than the group's `update-source` | The address is of the other family, so it does not apply to this neighbor (log: `update-source is an address of the other family: ignored`). Name an interface that has both families, or set `update-source` on the neighbor. Before this release such a neighbor could not connect at all (`no suitable address found`): it came up only when the other side connected. |
@@ -2383,8 +2431,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `reload live` says `the version cannot take over from a running one` or `has another form of the handover` | One of the two versions is from before live upgrades, or they hand over differently. Use `reload`. |
 | `show reload live` says `returned from a version that failed` | The new version crashed, hung (`it hangs while it starts`), could not start (`it did not start`), or a component that worked before did not work within two minutes; the old one runs again, and the reason follows. |
 | `reload live` warns that a BFD neighbor `does not confirm a longer detection time` | It did not answer a Poll Sequence, so it may see the router as down for a moment and drop what depends on BFD. Use longer timers there, or no BFD, during the upgrade ([live-upgrade.md](live-upgrade.md#bfd)). |
+| `live upgrade: ipsec does not go on` or `an ike sa ends` in the log | After `reload live` the IPsec tunnels, or that one, are negotiated again; the traffic is held meanwhile. Expected when settings changed or the other version cannot take IPsec over ([ipsec.md](ipsec.md#live-upgrade)). `ipsec is stuck`: the old process did not let go of its SAs within 5 seconds, because it waited for the kernel: look for errors before it |
 | `live upgrade: session not handed over` or `the session of the previous process does not go on` in the log | That BGP session started again; the reason follows. `the neighbor did not take its updates in time`: it reads slowly, try again when it is idle. |
-| `reload live` cost traffic | The command's warnings name what starts again. Check also that OSPF and IS-IS have `nsf ietf` and that their neighbors help (`show ip ospf neighbor`). |
+| `reload live` cost traffic | The command's warnings name what starts again. Check also that the neighbors of OSPF and IS-IS help a graceful restart (`show ip ospf neighbor`; [live-upgrade.md](live-upgrade.md#routing-protocols-other-than-bgp)). |
+| `live upgrade: starting anew` in the log | That RIP, EIGRP or Babel instance could not go on from the handover; the reason follows. Its neighbors saw a restart. |
+| `live upgrade: LDP session not handed over` or `LDP session does not go on` in the log | That LDP session started again; the reason follows ([mpls.md](mpls.md#live-upgrade)). |
+| `reload live` warns that an LDP neighbor `waits only` some seconds | Its hello or session hold time is below 6 seconds. Raise it there for the upgrade. |
 | `install patch` says `the patch is for kernel ...` | A live patch fits one kernel build. Make it from that kernel's `linux-lts-dev` package. |
 | A live patch is not loaded after a restart | `show install patch` has the reason: another kernel, a restart during its trial, or three starts that did not last. Install it again to try once more. |
 | `system mode maintenance` is set and traffic still arrives | `show system mode` lists what brings it: static routes, protocols without such a signal, or an HSRP group whose other router lacks `standby N preempt`. |
@@ -2505,7 +2557,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A redistributed route is missing from OSPF or BGP | The `redistribute ... route-map` denied it: check `match source-protocol` (the RIB protocol: `connected`, `static`, `ospf`, ...) and `match tag`. A route that matches no entry is denied. |
 | A route leaked from another VRF is not advertised to the VRF's BGP neighbours | Only routes in the source VRF's BGP table go to the importing VRF's BGP: the source must learn them by BGP or originate them (`redistribute`, `network` in `address-family ipv4 vrf SOURCE`). The importing VRF needs a BGP address family. |
 | The Internet is unreachable, or leaves through the wrong VRF, after a `route-target import` | The other VRF's default route was leaked too: `show ip route vrf NAME` marks the selected default `V>*` with `(vrf SOURCE)`. Deny it with an [import map](vrf-vpn.md#local-route-leaking), or give the VRF a default of its own with a distance below 200. |
-| `PPPoE default route not installed` in the log | The kernel has a default route the router did not install (`ip route show default`, add `vrf NAME` for a VRF): from the system's network scripts or DHCP client. Remove it there; the session's default follows within a second. |
+| `PPPoE default route not installed` in the log | The kernel has a default route the router did not install (`ip route show default`, add `vrf NAME` for a VRF): from the system's network scripts or DHCP client. Remove it there; the session's default follows within a second. Up to 0.12 the line also came after every `reload live`, for the router's own route: harmless for traffic, but the RIB had no default until the session was dialed again. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
 | `cannot open session socket, retrying every second` from BFD | The session's source address or device is not there now; the message names both. For a neighbor in a VRF check that the `update-source` interface is in the same VRF (`show vrf`) and has the address. The router keeps trying, repeats the message at most every five minutes, and logs `session socket open again` when it works. |
@@ -2859,8 +2911,10 @@ The log tells the story: `graceful stop: BGP routes stay in the kernel` when the
 process stops, `graceful restart: restarting kernel_routes_kept=N planned=true` when the
 new one starts, and `graceful restart: converged reason="End-of-RIB from every neighbor"
 after=... stale_routes_deleted=N` when it has every neighbor's routes again and deleted the
-kernel routes nobody announced. `show ip bgp neighbors` shows the same under `Graceful
-restart:`. Things to know:
+kernel routes nobody announced. `waiting_for_a_path=N` counts routes that are still announced but
+have no way to their next hop yet; they [stay until they do](routing.md#routes-that-wait-for-a-path),
+and `no kept route waits for a path any more` ends that. `show ip bgp neighbors` shows the same under
+`Graceful restart:`. Things to know:
 
 - The new process must start within the neighbors' `restart-time` (ours, default 120 s);
   after that they flush our routes.
@@ -2880,6 +2934,7 @@ restart:`. Things to know:
 | Neighbors flushed our routes during a restart | `show ip bgp neighbors X` on the neighbor: does it list our graceful restart capability? FRR: `show bgp neighbors X graceful-restart` | Configure `bgp graceful-restart` here and helper mode on the neighbor (FRR has it by default). A neighbor that received a NOTIFICATION without the N bit ends graceful restart: check that the stop was a restart, not `rc-service bgprouter stop`. |
 | Routes were removed although the stop should have been graceful | `ls /run/bgprouter/` for a leftover `api.sock.full-stop` | The init script writes it for `stop`; `start` removes it. Remove it, or use `restart`. |
 | The router took long to converge after a restart | `This router restarted: waiting for End-of-RIB` in `show ip bgp neighbors`, and which neighbor has no `End-of-RIB received` | A neighbor down or slow: it ends with `select-defer-time`. Lower it, or shut the neighbor down. |
+| `no kept route waits for a path any more` with `given_up` above 0 | These routes had no label switched path or no route to their next hop until `select-defer-time`: `show mpls ldp neighbor`, `show ip route NEXTHOP`, and in the log `no label switched path to their next hop` | Bring LDP or the IGP back. If a neighbor is only slow, raise `bgp graceful-restart select-defer-time`. |
 | A route stays in the kernel although no neighbor announces it | `ip route show proto bgp`; `stale_routes_not_deleted` in the neighbor JSON's `router` | The sweep deletes only `proto bgp` routes in the main and VRF tables after convergence; run with `-debug` to see why the kernel refused one. |
 
 **Lab.** `bash lab/gr/verify.sh` (after `docker compose build gorouter`, in your private
@@ -3047,6 +3102,7 @@ Things to know:
 | Symptom | Check | Action |
 |---|---|---|
 | Neighbors dropped the router during a planned restart | Did the old process log `grace LSAs sent`? On FRR: `show ip ospf graceful-restart helper detail`, and `debug ospf graceful-restart` | Configure helper mode on the neighbor (FRR: `graceful-restart helper enable`). A FRR helper with `strict-lsa-checking` (its default) gives up when the topology changes during the restart. |
+| A helper logs `bfd down, dropping neighbor` during a planned restart | Did `helper mode ended` come with it, and why? | `neighbor down`: the neighbor says that its BFD does not depend on its control plane (C bit), so the loss means that it does not forward. Any other reason: it had not begun again by then. |
 | `graceful restart: done reason="grace period expired"` | Which neighbor did not reach Full in `show ip ospf neighbor` | The neighbor was slow or down; raise `nsf ietf restart-interval`, or check its log. |
 | The restart was not graceful although `nsf ietf` is configured | `ls /run/bgprouter/` for `api.sock.full-stop`; the start time against the grace period | `rc-service bgprouter stop` is a full stop; a start after the grace period is a normal start. |
 | An old OSPF route stays in the kernel after a restart | `ip route show proto ospf`; `stale_routes_not_deleted` in `/api/ospf` | The sweep deletes only routes with protocol `ospf` in the main table; run with `-debug` to see why the kernel refused one. |

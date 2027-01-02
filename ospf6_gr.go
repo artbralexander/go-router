@@ -14,10 +14,7 @@ import (
 // adjacency of its pre-restart router LSA is full again.
 
 func (o *OSPF6) grBegin() {
-	if o.vrf != "" { // the boot marker is the default instance's (igp_vrf.go)
-		return
-	}
-	o.gr.begin(igpGRTakeBoot(o.name()), o.log)
+	o.gr.begin(igpGRTakeBoot(igpBootKey(o.name(), o.vrf)), o.log)
 }
 
 func (o *OSPF6) graceKey(i *ospf6Iface) lsa6Key {
@@ -108,7 +105,7 @@ func (o *OSPF6) ifaceByID(id uint32) *ospf6Iface {
 
 // grReformed: every adjacency of the pre-restart router LSAs is full again.
 func (o *OSPF6) grReformed(now time.Time) bool {
-	if o.anyExchanging() || o.grLinkWaits(now) {
+	if o.anyExchanging() || o.grLinkWaits(now) || o.sham.away(o.gr.shams) {
 		return false
 	}
 	for _, a := range o.areaList() {

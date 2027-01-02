@@ -5,6 +5,6 @@
 #   bash lab/svcvrf/verify.sh
 set -eu
 export MSYS_NO_PATHCONV=1
-docker build -q -t bgplab-gorouter . >/dev/null
+[ -n "${SKIP_BUILD:-}" ] || docker build -q -t bgplab-gorouter . >/dev/null
 docker build -q -t bgplab-svcvrf lab/svcvrf >/dev/null
 exec docker run --rm --privileged --network none -v "$PWD/lab:/lab:ro" bgplab-svcvrf bash /lab/svcvrf/inside.sh

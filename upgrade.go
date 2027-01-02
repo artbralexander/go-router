@@ -79,6 +79,8 @@ type upgrader struct {
 	efi     string // /sys/firmware/efi, present when booted by UEFI
 	kexec   string // /proc/sys/kernel/kexec_load_disabled
 	run     func(stdin io.Reader, name string, args ...string) error
+	version string                      // of the router that runs; see upgrade_slots.go
+	probe   func(program string) string // the version that a program of ours names
 
 	mu sync.Mutex // one change at a time
 }
@@ -87,7 +89,7 @@ var system = &upgrader{
 	boot: "/boot", root: "/", work: "/run/bgprouter-slot", cmdline: "/proc/cmdline",
 	bootID: "/proc/sys/kernel/random/boot_id", sys: "/sys/block", run: runSystem,
 	mounts: "/proc/self/mountinfo", efi: "/sys/firmware/efi",
-	kexec: "/proc/sys/kernel/kexec_load_disabled",
+	kexec: "/proc/sys/kernel/kexec_load_disabled", version: version, probe: programVersion,
 }
 
 func runSystem(stdin io.Reader, name string, args ...string) error {
@@ -287,6 +289,13 @@ type BootStatus struct {
 	Versions map[string]string `json:"versions"`
 	Next     string            `json:"next"`   // slot on trial at the next reload
 	Failed   string            `json:"failed"` // why the last trial was abandoned
+	// Trial is set while the running slot is on its first boot and not the default yet.
+	Trial bool `json:"trial,omitempty"`
+	// Router is the version of the router itself when it is not that of its slot's image:
+	// "reload live" replaces only the router.
+	Router string `json:"router,omitempty"`
+	// Back is the version of the router that "install previous" has chosen for the next start.
+	Back string `json:"back,omitempty"`
 }
 
 // trial is the slot armed for one boot, and the boot it was armed in.
@@ -307,6 +316,12 @@ func (u *upgrader) status() (BootStatus, error) {
 		Versions: map[string]string{"a": u.slotVersion("a"), "b": u.slotVersion("b")}}
 	if slot, _ := u.trial(); slot != run.Slot {
 		s.Next = slot
+	} else {
+		s.Trial = true
+	}
+	s.Router = u.otherRouter(run)
+	if b := u.program() + ".back"; fileExists(b) {
+		s.Back = orStr(u.probe(b), "unknown")
 	}
 	return s, nil
 }
@@ -670,7 +685,8 @@ func (u *upgrader) install(ctx context.Context, src string, opt installOptions, 
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if err := u.checkSlotChange(run); err != nil {
+	waits, err := u.checkSlotChange(run)
+	if err != nil {
 		return err
 	}
 	name, ok := strings.CutPrefix(src, "flash:")
@@ -714,7 +730,14 @@ func (u *upgrader) install(ctx context.Context, src string, opt installOptions, 
 	}
 	fmt.Fprintf(out, "Installing version %s into slot %s (%s)...\n", printable(m.Version), slot, dev)
 
-	// the slot is unusable until this finishes
+	// The slot is unusable until this finishes. So the boot loader must have forgotten it
+	// before, for the case that the power fails; until here the version in it still waits.
+	if waits {
+		fmt.Fprintf(out, "Version %s, which waited in slot %s for its first boot, is replaced.\n", orStr(printable(u.slotVersion(slot)), "(unknown)"), slot)
+		if err := u.disarm(); err != nil {
+			return err
+		}
+	}
 	bootDir := filepath.Join(u.boot, slot)
 	if err := os.Remove(filepath.Join(bootDir, "version")); err != nil && !os.IsNotExist(err) {
 		return err
@@ -746,7 +769,7 @@ func (u *upgrader) install(ctx context.Context, src string, opt installOptions, 
 	if err := writeFileSync(filepath.Join(bootDir, "version"), []byte(m.Version+"\n")); err != nil {
 		return err
 	}
-	if err := u.arm(run, slot); err != nil {
+	if _, err := u.arm(run, slot); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Installed. Version %s boots at the next \"reload\"; if it does not come up,\nthe router returns to the version running now.\n", printable(m.Version))
@@ -814,24 +837,32 @@ const migrateMarker = "etc/bgprouter-migrate"
 
 // arm makes slot boot once: it fetches this slot's configuration when it
 // starts, and becomes the default only if it proves healthy.
-func (u *upgrader) arm(run bootSlot, slot string) error {
-	err := u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+// router is the version of the router in slot if that is not the one of its image.
+func (u *upgrader) arm(run bootSlot, slot string) (router string, err error) {
+	err = u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+		if router, err = u.restoreImage(mnt, slot); err != nil {
+			return err
+		}
 		return os.WriteFile(filepath.Join(mnt, migrateMarker), []byte(run.Slot+"\n"), 0o600)
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	trial := filepath.Join(u.boot, "trial")
 	err = writeFileSync(trial, []byte(slot+" "+readTrimmed(u.bootID)+"\n"))
 	if err == nil {
-		err = u.bootOnce(slot)
+		// the marker first: a slot that boots without it is not on trial
+		if err = u.run(nil, "sync"); err == nil {
+			err = u.bootOnce(slot)
+		}
 		if err == nil {
 			_ = os.Remove(filepath.Join(u.boot, "failed"))
-			return nil
+			_ = os.Remove(u.program() + ".back")
+			return router, nil
 		}
 		err = errors.Join(err, os.Remove(trial))
 	}
-	return errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+	return "", errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
 		return os.Remove(filepath.Join(mnt, migrateMarker))
 	}))
 }
@@ -846,40 +877,6 @@ func (u *upgrader) bootOnce(slot string) error {
 	return u.run(nil, "extlinux", "--once="+slot, u.boot)
 }
 
-// Both the running slot and the bootloader's fallback must be safe before
-// changing the other slot. bootCheck runs in a separate process and removes
-// the trial marker only after committing the new default or recording failure.
-func (u *upgrader) checkSlotChange(run bootSlot) error {
-	if _, err := os.Stat(filepath.Join(u.boot, "trial")); err == nil {
-		return errors.New("trial boot pending or in progress; check show boot before changing slots")
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if u.defaultSlot() != run.Slot {
-		return errors.New("cannot confirm the running slot is the boot default; check show boot")
-	}
-	return nil
-}
-
-// bootPrevious arms the other slot, to go back to the version that ran before.
-func (u *upgrader) bootPrevious() (string, error) {
-	run, err := u.running()
-	if err != nil {
-		return "", err
-	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if err := u.checkSlotChange(run); err != nil {
-		return "", err
-	}
-	slot := otherSlot(run.Slot)
-	v := u.slotVersion(slot)
-	if v == "" {
-		return "", errors.New("the other slot holds no system")
-	}
-	return v, u.arm(run, slot)
-}
-
 // ---------------------------------------------------------------- at boot
 
 // persistent is what follows the router from one slot to the other.
@@ -888,6 +885,7 @@ var persistent = []string{"etc/bgprouter", "var/lib/bgprouter", "etc/ssh", "etc/
 // migrate runs before the daemon on the first boot of a slot and copies the
 // configuration, keys and passwords from the slot that was running before.
 func (u *upgrader) migrate() error {
+	u.startBack()
 	marker := filepath.Join(u.root, migrateMarker)
 	from := readTrimmed(marker)
 	if from == "" {
@@ -998,7 +996,7 @@ func (u *upgrader) bootCheck(healthy func() error, timeout, pause time.Duration)
 	}
 	trial := filepath.Join(u.boot, "trial")
 	if slot != run.Slot {
-		msg := fmt.Sprintf("version %s in slot %s did not come up; still running version %s", u.slotVersion(slot), slot, u.slotVersion(run.Slot))
+		msg := fmt.Sprintf("version %s in slot %s did not come up; still running version %s", u.slotVersion(slot), slot, u.runs(run))
 		if err := writeFileSync(filepath.Join(u.boot, "failed"), []byte(msg+"\n")); err != nil {
 			return err
 		}
@@ -1021,6 +1019,10 @@ func (u *upgrader) bootCheck(healthy func() error, timeout, pause time.Duration)
 		}
 	}
 	if err := u.setDefault(run.Slot); err != nil {
+		return err
+	}
+	// without the marker, the old default would start again and nobody would know why
+	if err := u.run(nil, "sync"); err != nil {
 		return err
 	}
 	return os.Remove(trial)

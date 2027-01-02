@@ -143,6 +143,7 @@ type RIP struct {
 	kick chan struct{}
 
 	started               bool
+	live                  *liveState // rip_live.go
 	nextUpdate, nextFlash time.Time
 	lastScan              time.Time
 	flash                 bool // a triggered update is due
@@ -216,9 +217,13 @@ func (r *RIP) Run(ctx context.Context) error {
 }
 
 func (r *RIP) begin() {
+	over := r.takeOver() // rip_live.go
 	r.started = true
 	r.watchIfaces()
 	r.updateLocal()
+	if over {
+		return
+	}
 	r.nextUpdate = r.now().Add(time.Duration(r.rng(int64(time.Second))) + time.Second)
 }
 
@@ -241,8 +246,11 @@ func (r *RIP) shutdown() {
 		delete(r.nbrs, k)
 	}
 	clear(r.table)
+	l := r.live
+	r.live = nil
 	r.mu.Unlock()
 	r.mrib.Flush(r.cfg.proto())
+	l.done(r.mrib) // dv_live.go
 }
 
 func (n *ripNbr) stopBFD() {
@@ -488,6 +496,9 @@ func (r *RIP) recvLoop(i *ripIf, c ripConn) {
 // ---- timers
 
 func (r *RIP) tick() {
+	if !r.started {
+		return // handed over (rip_live.go)
+	}
 	now := r.now()
 	if now.Sub(r.lastScan) >= ripScanEvery {
 		r.watchIfaces()
@@ -534,6 +545,7 @@ func (r *RIP) tick() {
 		r.nextUpdate = now.Add(t.update - time.Duration(r.rng(int64(t.update/6)+1)))
 	}
 	r.flashNow()
+	r.liveTick(now) // rip_live.go
 }
 
 func lastHeard(e *ripEntry) time.Time {
@@ -873,6 +885,10 @@ func (r *RIP) heard(i *ripIf, from netip.Addr, n *ripNbr, m *ripMsg) {
 	i.rxUpdates++
 	n.heard, n.version = r.now(), m.Version
 	n.badRtes += uint64(m.Bad)
+	r.watchBFD(i, from, n)
+}
+
+func (r *RIP) watchBFD(i *ripIf, from netip.Addr, n *ripNbr) {
 	if r.bfd == nil || n.bfdStop != nil || !r.cfg.bfdOn(i.conf) {
 		if n.bfdStop != nil && !r.cfg.bfdOn(i.conf) {
 			n.stopBFD()
@@ -890,7 +906,9 @@ func (r *RIP) heard(i *ripIf, from netip.Addr, n *ripNbr, m *ripMsg) {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.nbrLost(ifn, from)
+		if r.started { // else another process goes on (rip_live.go)
+			r.nbrLost(ifn, from)
+		}
 	})
 }
 

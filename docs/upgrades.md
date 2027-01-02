@@ -31,11 +31,22 @@ not boot there.
    says so. A kernel that panics reboots by itself after ten seconds, and one that cannot be
    loaded is skipped, also into the old version.
 
-While a trial is scheduled or in progress, the router refuses another `install`
-or `install previous`. Check `show boot` and let the trial finish first. The running
-slot must also be the default before the other slot can be changed. If the
-bootloader rejects a one-time boot, the router clears the new trial and migration
-markers and retains the previous failure report.
+Until the `reload`, the new version only waits. You can change your mind:
+
+- `install SOURCE` replaces it with another image. The one that waits is given up only after the
+  new image and its signature have been checked.
+- `install previous` cancels it: the next `reload` starts the running version again. The image stays
+  in its slot, and a second `install previous` has it boot after all.
+
+During the trial boot itself the router refuses both, because the other slot is what it returns to:
+wait until `show boot` no longer says `on trial`. They are also refused while `reload live` is on
+trial, and when the running slot is not the default. If the bootloader rejects a one-time boot, the
+router clears the new trial and migration markers and retains the previous failure report.
+
+**When the power fails** during any of this, the router starts a complete system: the running version,
+or the one that waited, on trial. The boot loader forgets a slot before it is written, and hears of
+it again only when it is complete. In the worst case `show boot` says that a version which you had
+just cancelled did not come up.
 
 A machine that hangs without panicking must be power cycled; it then starts the old
 version, because the trial is used up.
@@ -84,8 +95,8 @@ router# reload
 | `install SOURCE` | Write an image to the other slot and boot it once at the next reload. |
 | `install SOURCE unverified`, `install SOURCE older` | Install an image without a trusted signature, or one older than the running image ([details](#signed-images)). |
 | `show software authenticity`, `install key add\|revoke\|delete` | The keys whose signatures the router accepts. |
-| `install previous` | Go back to the version in the other slot, the same way. |
-| `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
+| `install previous` | Go back: to the version in the other slot, the same way; after `reload live` to the router software before it ([details](live-upgrade.md#afterwards-the-next-version-or-back)); or cancel an image that waits for its first boot. |
+| `show boot` | Which version is in each slot, which runs or is on trial, whether `reload live` has replaced the router software in the running slot, and why the last upgrade failed. |
 | `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
 | `reload live`, `reload fast` | Start only the new router software while traffic goes on; start the new kernel without firmware and boot loader ([live-upgrade.md](live-upgrade.md)). |
 | `install patch SOURCE` | Fix the running kernel without a restart ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)). |
@@ -687,7 +698,7 @@ that one was withdrawn no default was left until the next redial.
   trigger `default-information originate`. See [home-router.md](home-router.md#pppoe).
 - A multi-WAN uplink with `ip next-hop interface` now gets its default route in the main table,
   as documented; before, the kernel only had one there with `ppp default-route`.
-- Changing the route targets of a VRF without `rd` or `vni` no longer restarts the VRF, and a
+- Changing the route targets of a VRF without `vni` no longer restarts the VRF (with `rd`: since after 0.12.0), and a
   VRF that is rebuilt redials only the PPPoE sessions that use it, not all of them.
 
 ### Err-disabled ports
@@ -966,3 +977,19 @@ Also changed for neighbors in a VRF:
   `inherit_peer_policy` of a neighbor in a VRF were accepted and ignored; now they apply if the template exists
   and fits, and are named in the same warning if not.
 - Under `input-policy drop`, the BFD rules of a neighbor in a VRF no longer follow a peer group of the default instance.
+
+### Static routes leaked between VRFs
+
+**Changed after 0.12.0.** A VRF's static routes reach the VRFs that import its route targets only when
+its BGP has them (`redistribute static`, `network`) or with the new line `export static` in the VRF's
+definition. Before, all of them did, and a static default could take the place of the importing VRF's own.
+
+A configuration saved by an older release keeps its meaning: when it is loaded, every VRF whose static
+routes another VRF would lose gets `export static`, and the log names them
+(`configuration of an older release: static routes go on leaking to other VRFs`). The next save writes the
+line. Look at those VRFs, and enter `no export static` where the leak was not wanted; an import map that
+only kept the default route out can go then. The same happens with a file or an archived revision that is
+loaded as a whole (`configure replace`, rollback) and with JSON without `export_static`. Lines typed or
+merged into the running configuration follow the new rule. The running configuration shows
+`no export static` where static routes are held back, so a configuration saved by this release is never
+taken for an older one. A release up to 0.12.0 does not know the line: remove it before going back.

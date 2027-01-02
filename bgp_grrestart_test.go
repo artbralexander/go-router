@@ -47,7 +47,7 @@ func TestGRRestartOpenFromState(t *testing.T) {
 	c := &Config{BGP: &BGPConfig{GracefulRestart: true, RestartTime: 90}}
 	// restarted with kernel routes kept: R and F
 	g := newGRRestart(c, true, []grKey{{254, pfx("10.9.0.0/16")}}, nil)
-	defer g.stop()
+	defer g.stop(false)
 	b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 	b.cfg.GracefulRestart, b.cfg.RestartTime = true, 90
 	g.join(b)
@@ -60,14 +60,14 @@ func TestGRRestartOpenFromState(t *testing.T) {
 	// VPP: the dataplane restarted with us, so no forwarding bit until converged
 	c.VPP = &VPPConfig{}
 	g2 := newGRRestart(c, true, []grKey{{254, pfx("10.9.0.0/16")}}, nil)
-	defer g2.stop()
+	defer g2.stop(false)
 	if g2.forwarding() {
 		t.Fatal("forwarding bit on VPP before convergence")
 	}
 	// a fresh start: no R bit, no F bit until converged
 	c.VPP = nil
 	g3 := newGRRestart(c, false, nil, nil)
-	defer g3.stop()
+	defer g3.stop(false)
 	b3, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 	b3.cfg.GracefulRestart = true
 	g3.join(b3)
@@ -111,7 +111,7 @@ func TestGRRestartSweepOnlyUnwritten(t *testing.T) {
 	c := &Config{BGP: &BGPConfig{GracefulRestart: true}}
 	kept := []grKey{{254, pfx("10.1.0.0/16")}, {254, pfx("10.2.0.0/16")}, {1001, pfx("10.1.0.0/16")}, {254, pfx("2001:db8::/32")}}
 	g := newGRRestart(c, true, kept, k.fn)
-	defer g.stop()
+	defer g.stop(false)
 	grNote.Store(g)
 	b1, _, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 	b2, se2, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
@@ -151,7 +151,7 @@ func TestGRRestartSweepOnlyUnwritten(t *testing.T) {
 
 func TestGRRestartDefersEndOfRIB(t *testing.T) {
 	g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, nil, nil)
-	defer g.stop()
+	defer g.stop(false)
 	b, se, si := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 	b.cfg.GracefulRestart = true
 	b.peers = map[netip.Addr]*Peer{se.peer.addr: se.peer, si.peer.addr: si.peer}
@@ -186,7 +186,7 @@ func TestGRRestartDefersEndOfRIB(t *testing.T) {
 
 func TestGRRestartNeighborsNotWaitedFor(t *testing.T) {
 	g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, nil, nil)
-	defer g.stop()
+	defer g.stop(false)
 	b, se, si := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 	b.cfg.GracefulRestart = true
 	si.peer.cfg.Shutdown = true // shut down: never comes up
@@ -206,7 +206,7 @@ func TestGRRestartNeighborsNotWaitedFor(t *testing.T) {
 func TestGRRestartSelectDeferTimer(t *testing.T) {
 	k := &recordDeletes{}
 	g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, []grKey{{254, pfx("10.7.0.0/16")}}, k.fn)
-	defer g.stop()
+	defer g.stop(false)
 	if g.selDefer != 120*time.Second {
 		t.Fatalf("default select-defer-time %v, want the restart time", g.selDefer)
 	}
@@ -238,7 +238,7 @@ func TestGRRestartNothingToDo(t *testing.T) {
 		t.Fatal("restart state without BGP")
 	}
 	g := newGRRestart(&Config{BGP: &BGPConfig{}}, false, nil, nil)
-	defer g.stop()
+	defer g.stop(false)
 	g.seal()
 	if st := g.status(); !st.Converged || st.Restarted {
 		t.Fatalf("status %+v", st)
@@ -246,7 +246,7 @@ func TestGRRestartNothingToDo(t *testing.T) {
 	var nilG *grRestart
 	nilG.join(nil)
 	nilG.seal()
-	nilG.stop()
+	nilG.stop(false)
 	if !nilG.forwarding() || nilG.status() != nil {
 		t.Fatal("nil restart state")
 	}
@@ -469,7 +469,7 @@ func TestGRRestartNoNeighbors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			k := &recordDeletes{}
 			g := newGRRestart(&Config{BGP: &BGPConfig{GracefulRestart: true}}, true, []grKey{{254, pfx("10.7.0.0/16")}}, k.fn)
-			defer g.stop()
+			defer g.stop(false)
 			b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
 			b.cfg.GracefulRestart = true
 			b.peers = map[netip.Addr]*Peer{}

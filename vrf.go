@@ -12,6 +12,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ============================================================================
@@ -83,6 +84,8 @@ type leakEvent struct {
 	// backup: best is the path behind the best one of the same VPN route (bgp_pic.go)
 	backup bool
 	host   netip.Addr // a host has come to this VTEP or left it
+	// done is closed when every event before this one has been processed (settle)
+	done chan struct{}
 }
 
 type rmacKey struct {
@@ -170,6 +173,16 @@ func (m *VRFs) enqueue(ev leakEvent) {
 	}
 }
 
+// settle waits, but not for ever, until the VRFs have every route BGP gave them so far.
+func (m *VRFs) settle() {
+	done := make(chan struct{})
+	m.enqueue(leakEvent{done: done})
+	select {
+	case <-done:
+	case <-time.After(grSettleWait):
+	}
+}
+
 // Run processes leak events until ctx ends.
 func (m *VRFs) Run(ctx context.Context) error {
 	for {
@@ -196,7 +209,9 @@ func (m *VRFs) drain() {
 		local := false
 		for _, ev := range q {
 			local = local || ev.vrf != nil
-			if ev.host.IsValid() {
+			if ev.done != nil {
+				close(ev.done)
+			} else if ev.host.IsValid() {
 				m.importHost(ev.host)
 			} else if ev.vrf != nil {
 				if m.lookup(ev.vrf.name) != ev.vrf {
@@ -304,9 +319,9 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	r.a.HasLocalPref, r.a.PrefixSID = false, nil
 	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
-	if v.p.vpn && !toVPN {
+	if v.p.vpn && (!toVPN || len(v.p.exportRT) == 0) {
 		m.global.RemoveLocal(v.vpnNLRI(n))
-	} else if v.p.vpn && len(v.p.exportRT) > 0 {
+	} else if v.p.vpn {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
 		m.srv6Export(v, n.Fam, a) // srv6_vrf.go
@@ -940,6 +955,17 @@ func (m *VRFs) remove(v *VRF) {
 	byName := maps.Clone(m.byName)
 	delete(byName, v.name)
 	m.byName = byName
+}
+
+// retarget gives a running VRF other route targets. The caller then offers all routes again
+// (releak), which changes what is exported and imported.
+func (m *VRFs) retarget(v *VRF, p *vrfParams) {
+	m.mu.Lock()
+	old := v.p.importRT
+	v.p = p // first: rtcVRF asks the neighbors for routes of new targets again
+	m.mu.Unlock()
+	m.global.rtcVRF(p.importRT, 1) // and a target that stays is never without a user
+	m.global.rtcVRF(old, -1)
 }
 
 // stop unhooks the leaker from the default instance.

@@ -101,14 +101,6 @@ func TestExtendedNextHopConfig(t *testing.T) {
 	}
 }
 
-func TestLocalAddrsSkipLoopbackNextHop(t *testing.T) {
-	// only meaningful where the host's loopback also carries ::1
-	v4, _, _, idx := localAddrsFor(ip("::1"))
-	if idx != 0 && v4.IsLoopback() {
-		t.Fatalf("127.0.0.0/8 offered as the IPv4 next hop: %s", v4)
-	}
-}
-
 func TestReflectedNextHopDropsLinkLocal(t *testing.T) {
 	b, se, si := policyBGP(t, nil, NeighborConfig{})
 	from := &session{peer: &Peer{addr: ip("2001:db8::9"), cfg: NeighborConfig{RemoteAS: 65001}}}

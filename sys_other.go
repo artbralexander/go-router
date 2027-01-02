@@ -76,6 +76,9 @@ func ipsecSetShield(ipsecShield, bool) error                           { return 
 func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
 func ipsecAcquires(context.Context, func(uint32, cmapPkt)) error       { return errNotLinux }
 func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
+func cleanXFRMBut(*xfrmKept) (int, error)                              { return 0, errNotLinux }
+func liveUDPFDOf(net.PacketConn) (int, error)                          { return -1, errNotLinux }
+func liveUDPOf(int, bool, string) (net.PacketConn, error)              { return nil, errNotLinux }
 func xfrmInUse() bool                                                  { return false }
 
 var errNotLinux = errors.New("only supported on Linux")
@@ -217,6 +220,7 @@ func applySSH(c *SSHConfig) error {
 }
 
 func applySSHListen(*SSHConfig) error { return errNotLinux }
+func vrfDeviceNames() []string        { return nil }
 func sshRunning() bool                { return false }
 
 func openSNAPConn(snapIface) (snapConn, error) { return nil, errNotLinux }
@@ -379,11 +383,13 @@ func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, e
 
 func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
-func babelDropLeftovers(uint32) {} // babel_linux.go
-
 // graceful restart, restarting side (bgp_gr_linux.go)
-func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
-func igpKernelRoutes(string) ([]grKey, error)   { return nil, errNotLinux }
+func grKernelRoutes([]uint32) ([]grKey, map[grKey]*grOld, error) {
+	return nil, nil, errNotLinux
+}
+func igpKernelRoutes(uint32) func(string) ([]grKey, error) {
+	return func(string) ([]grKey, error) { return nil, errNotLinux }
+}
 func igpKernelDeleter(string) func(grKey) error { return func(grKey) error { return errNotLinux } }
 func grKernelDeleter() (func(grKey) error, func()) {
 	return func(grKey) error { return errNotLinux }, func() {}

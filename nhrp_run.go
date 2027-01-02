@@ -154,6 +154,7 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		if g.greProtected() {
 			wake = e.protect(ctx, r) // nhrp_secure.go
 		}
+		e.resumeNHRP(ctx) // ipsec_live.go
 		nhrpEngines.Lock()
 		nhrpEngines.m[name] = e
 		nhrpEngines.Unlock()

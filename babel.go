@@ -186,7 +186,8 @@ type Babel struct {
 	kick chan struct{}
 
 	started              bool
-	quiet                bool // just started, see startQuiet
+	live                 *liveState // babel_live.go
+	quiet                bool       // just started, see startQuiet
 	quietUntil, quietEnd time.Time
 	lastScan, nextCoarse time.Time
 	rescan               time.Time                 // before the next regular scan: the kernel has not answered yet
@@ -284,9 +285,13 @@ func (r *Babel) wake() {
 }
 
 func (r *Babel) begin() {
-	r.epoch = r.now().Add(-time.Hour)
-	r.setID()
-	r.started, r.quiet, r.quietUntil = true, true, time.Time{}
+	r.quietUntil = time.Time{}
+	if !r.takeOver() { // babel_live.go
+		r.epoch = r.now().Add(-time.Hour)
+		r.setID()
+		r.quiet = true
+	}
+	r.started = true
 	r.watchIfaces()
 	r.updateLocal()
 }
@@ -333,6 +338,7 @@ func (r *Babel) work() time.Time {
 	if !now.Before(r.nextCoarse) {
 		r.nextCoarse = now.Add(babelCoarse)
 		r.coarse(now)
+		r.liveTick(now) // babel_live.go
 	}
 	next := r.nextCoarse
 	if !r.rescan.IsZero() && r.rescan.Before(next) {
@@ -400,8 +406,11 @@ func (r *Babel) shutdown() {
 	clear(r.src)
 	clear(r.reqs)
 	clear(r.acks)
+	l := r.live
+	r.live = nil
 	r.mu.Unlock()
 	r.mrib.Flush("babel")
+	l.done(r.mrib) // dv_live.go
 }
 
 func (r *Babel) reconfigure(cfg *babelRun) {

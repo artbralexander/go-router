@@ -230,8 +230,8 @@ vrf definition cust1
  import map FROM-SHARED                 ! optional: filter and set attributes
 ```
 
-- What is leaked: every route selected in A's table (connected, static, OSPF, IS-IS, BGP
-  from A's CEs, discard routes). Routes A itself imported (VPN, EVPN, WireGuard, or
+- What is leaked: the routes selected in A's table (connected, OSPF, IS-IS, BGP from A's
+  CEs, and static ones as the next point says). Routes A itself imported (VPN, EVPN, WireGuard, or
   leaked from another VRF) are not passed on: each leaked route carries its source VRF
   (the origin-VRF marker), so nothing goes A -> B -> A or A -> B -> C, and `redistribute`
   in both VRFs cannot make a loop (leaked routes are protocol `leak`, which no
@@ -248,12 +248,21 @@ vrf definition cust1
   the leaked RIB route; every BGP set clause (`set local-preference`, `set community`,
   `set large-community`, `set extcommunity`, `set comm-list ... delete`, `set as-path
   prepend`, `set origin`, ...) changes the path B's BGP gets.
-- **A default route is leaked like any other**, and so are all static routes: no
-  `redistribute static` is needed, unlike on IOS (below). An importer without a default of
-  its own then sends everything it has no route for through A. A default of B's own stays in
-  use: static, eBGP, an IGP's, or a [PPPoE client's](home-router.md#pppoe) (distance 19). A
-  DHCP default (distance 254) does not: the leaked one, distance 200, displaces it. Where only
-  some routes are wanted, always set an import map:
+- **Static routes stay in their VRF unless something says otherwise**, as on IOS, where route
+  targets act on the VRF's BGP table. A static route of A is leaked when A's BGP has it
+  (`redistribute static`, if need be with a route-map, or `network`, in `address-family
+  ipv4|ipv6 vrf A`), or with `export static` in `vrf definition A`, which leaks all of them
+  and needs no BGP. Where the choice matters, the running configuration shows
+  `no export static`, and `show vrf leaks` counts the routes that were held back. Up to
+  0.12.0 every static route was leaked; a configuration saved by such a release is loaded
+  with `export static` ([upgrades.md](upgrades.md#static-routes-leaked-between-vrfs)).
+- **Be careful with a default route** that does leak. An importer without a default of its own
+  then sends everything it has no route for through A. A default of B's own stays in use:
+  static, eBGP, an IGP's, or a [PPPoE client's](home-router.md#pppoe) (distance 19). A DHCP
+  default (distance 254) does not: the leaked one, distance 200, displaces it. On IOS a
+  default needs `default-information originate` besides `redistribute static`; here
+  `redistribute static` takes it along. To keep it out, set an import map (enter it before the
+  route target; on the exporting side `export map` does the same for every importer):
 
   ```
   ip prefix-list DEFAULT seq 5 permit 0.0.0.0/0
@@ -267,14 +276,7 @@ vrf definition cust1
    import map NO-DEFAULT
    route-target import 65000:200
   ```
-
-  Enter the map before the route target. On the exporting side, `export map` does the same
-  for every importer.
 - A PPPoE client's default route is not leaked.
-- On IOS, route targets act on the VRF's BGP table: a static route is leaked only with
-  `redistribute static` in `address-family ipv4 vrf A`, and a default only with
-  `default-information originate` as well. Here the routing table is the source, so
-  that leaking works without BGP.
 - Return traffic needs the reverse leak (B's routes in A), as in the example.
 - Changes follow A's table at once (within about 200 ms) and every 2 seconds. Removing the
   route targets, or a VRF, takes the leaked routes away.
@@ -633,7 +635,8 @@ Limits:
 
 - Graceful restart (the restarting side) and `mpls ldp sync` run in
   the default instance only, and a VRF instance that sets them is refused. The helper
-  side of graceful restart works in a VRF.
+  side of graceful restart works in a VRF, and [`reload live`](live-upgrade.md#routing-protocols-other-than-bgp)
+  restarts these instances gracefully without configuration.
 - A route that BGP gets from OSPF at one PE and gives back to OSPF at another arrives as an
   external (type 5) unless the instance has a [domain ID](#ospf-as-pe-ce-protocol). Without
   one, use tags (`set tag`, `match tag`) in the redistribution route-maps to stop loops where

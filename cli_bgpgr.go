@@ -69,6 +69,10 @@ func (c *cliCtx) showNeighborGR(g *BGPNeighborGR) {
 		if r.Converged {
 			fmt.Fprintf(c.out, "    This router restarted: converged after %s (%s), %d stale kernel routes deleted\n",
 				r.ConvergedAfter, r.Reason, r.Swept)
+			if r.WaitingForPath > 0 {
+				fmt.Fprintf(c.out, "    %d kernel routes from before wait for a path to their next hop, at most until select-defer-time (%d s after the start)\n",
+					r.WaitingForPath, r.SelectDeferSeconds)
+			}
 		} else {
 			fmt.Fprintf(c.out, "    This router restarted: waiting for End-of-RIB (%d instances, select-defer-time %d s), %d kernel routes from before not yet refreshed\n",
 				r.Waiting, r.SelectDeferSeconds, r.StaleKernelRoutes)

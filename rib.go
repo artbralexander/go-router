@@ -206,6 +206,8 @@ type MainRIB struct {
 	nreplaced atomic.Int32              // its length, to be read without mu
 
 	fibTrack // bgp_fibpending.go
+
+	lived liveHeldRoutes // live_redist.go
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -611,7 +613,8 @@ func (m *MainRIB) RedistSet(self string, protos []string) map[netip.Prefix]Route
 				out[p] = *r
 			}
 		}
-		if proto == "static" { // a RADIUS server's Framed-Route is a static route, as on IOS
+		m.heldInto(out, self, proto) // live_redist.go
+		if proto == "static" {       // a RADIUS server's Framed-Route is a static route, as on IOS
 			for p, r := range m.selSet[protoPPP] {
 				x := *r
 				x.Proto = "static"

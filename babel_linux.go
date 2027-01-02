@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"net"
 	"net/netip"
 	"syscall"
@@ -75,34 +74,3 @@ func (c *linuxBabelConn) Recv(b []byte) (int, netip.AddrPort, bool, time.Time, e
 }
 
 func (c *linuxBabelConn) Close() error { return c.c.Close() }
-
-// babelDropLeftovers deletes the Babel routes of a process that crashed (babelLeftover).
-func babelDropLeftovers(table uint32) {
-	nl, err := newNLSock()
-	if err != nil {
-		slog.Warn("babel: routes of an earlier process not looked for", "err", err)
-		return
-	}
-	defer nl.Close()
-	msgs, err := nl.dump(syscall.RTM_GETROUTE, make([]byte, 12)) // struct rtmsg, every family
-	if err != nil {
-		slog.Warn("babel: routes of an earlier process not looked for", "err", err)
-		return
-	}
-	gone, failed := 0, 0
-	for _, m := range msgs {
-		if m.Header.Type != syscall.RTM_NEWROUTE {
-			continue
-		}
-		if del, ok := babelLeftover(m.Data, table); ok {
-			if err := nl.request(syscall.RTM_DELROUTE, 0, del); err != nil {
-				failed++
-			} else {
-				gone++
-			}
-		}
-	}
-	if gone+failed > 0 {
-		slog.Info("babel: removed the routes of an earlier process", "table", table, "routes", gone, "failed", failed)
-	}
-}

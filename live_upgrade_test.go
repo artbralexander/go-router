@@ -250,6 +250,10 @@ func TestLiveLosses(t *testing.T) {
 		{"ds-lite", "interface Tunnel1\n tunnel source eth0\n tunnel destination 2001:db8::1\n tunnel mode ds-lite\n", "DS-Lite"},
 		{"pppoe with lists", pppAAAText, "PPPoE server with AAA"},
 		{"pppoe without", "ip local pool S 10.8.0.10 10.8.0.12\npppoe server eth1 10.8.0.1 pool S\n", ""},
+		{"distance vector protocols", "interface eth0\n ip address 192.0.2.1 255.255.255.0\n babel enable\nrouter rip\n network 192.0.2.0\n" +
+			"router eigrp 1\n network 192.0.2.0\nrouter babel\n redistribute connected\n", ""},
+		{"protocols in a vrf", "vrf definition red\ninterface eth0\n vrf forwarding red\n ip address 192.0.2.1 255.255.255.0\n ip ospf 2 area 0\n" +
+			"router ospf 2 vrf red\nrouter rip\n address-family ipv4 vrf red\n  network 192.0.2.0\n", ""},
 	} {
 		c := pppAAAParse(t, x.conf)
 		r := &Router{cfg: c}
@@ -293,5 +297,19 @@ func TestLiveHealthJudgesNewFailuresOnly(t *testing.T) {
 	r.super.set("evpn", compFailed, errors.New("new"))
 	if err := r.healthSince(before); err == nil || !strings.Contains(err.Error(), "evpn") || strings.Contains(err.Error(), "wan") {
 		t.Errorf("new failure: %v", err)
+	}
+}
+
+func TestLiveLossesOfParts(t *testing.T) {
+	c := mustIOS(t, "router-id 192.0.2.1\nvrf definition red\ninterface eth0\n ip address 192.0.2.1 255.255.255.0\n mpls ip\ninterface eth1\n vrf forwarding red\n"+
+		" ip address 198.51.100.1 255.255.255.0\n ip ospf 2 area 0\nrouter ospf 2 vrf red\n router-id 198.51.100.1\nrouter rip\n network 192.0.2.0\n")
+	got := strings.Join(partLosses(c, nil), "\n")
+	for _, want := range []string{"LDP:", "RIP, EIGRP or Babel:", "OSPF or IS-IS in a VRF:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no warning about %q in\n%s", want, got)
+		}
+	}
+	if got := partLosses(c, liveParts); len(got) > 0 {
+		t.Errorf("this version understands itself: %q", got)
 	}
 }

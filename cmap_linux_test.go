@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -42,6 +43,7 @@ type cmapKEnd struct {
 	clear    atomic.Int64
 	esp, got atomic.Int64
 	sample   atomic.Pointer[string]
+	reused   atomic.Int64 // ESP sequence numbers sent twice with one SA
 }
 
 type lockedBuffer struct {
@@ -86,15 +88,22 @@ func (d *cmapKEnd) setEngine(e *ikeEngine) {
 
 // start is what the daemon does: the shield is there first, then what an earlier run left
 // goes, then come the policies.
-func (d *cmapKEnd) start(text string) {
+func (d *cmapKEnd) start(text string) { d.startWith(text, nil) }
+
+// startWith may have the handover of the process before ("reload live").
+func (d *cmapKEnd) startWith(text string, h *liveIKE) {
 	d.t.Helper()
 	d.shield = &cmapShield{load: d.nft}
 	maps, conns := d.compile(text)
 	if err := d.shield.set(maps, []netip.Addr{d.addr}); err != nil {
 		d.t.Fatal(err)
 	}
+	var keep *xfrmKept
+	if h != nil {
+		keep = h.keptXFRM()
+	}
 	inGRENetns(d.t, d.ns, func() (err error) {
-		if _, err = cleanXFRM(); err == nil {
+		if _, err = cleanXFRMBut(keep); err == nil {
 			d.k, err = newLinuxXFRM()
 		}
 		return err
@@ -113,9 +122,42 @@ func (d *cmapKEnd) start(text string) {
 			}()
 		},
 		Log: slog.New(slog.NewTextHandler(&d.log, nil))})
-	e.Configure(conns, ikeGlobals{CookieAt: 100, FragSize: 1200})
-	e.ConfigureMaps(maps)
+	g := ikeGlobals{CookieAt: 100, FragSize: 1200}
+	if h == nil {
+		e.Configure(conns, g)
+		e.ConfigureMaps(maps)
+	} else {
+		if err := k.seedCryptoMaps(); err != nil {
+			d.t.Fatal(err)
+		}
+		e.mu.Lock()
+		e.takeOver(h, conns, g, maps)
+		e.mu.Unlock()
+	}
 	d.setEngine(e)
+}
+
+// live replaces the process by one that gets its handover.
+func (d *cmapKEnd) live(text string) {
+	d.t.Helper()
+	e := d.engine()
+	d.setEngine(nil)
+	e.mu.Lock() // for good
+	b, err := json.Marshal(e.handOver())
+	h := &liveIKE{}
+	if err == nil {
+		err = json.Unmarshal(b, h)
+	}
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.startWith(text, h)
+}
+
+// spis are the SAs that the kernel has.
+func (d *cmapKEnd) spis() string {
+	out, _ := exec.Command("sh", "-c", "ip -n "+d.ns+" xfrm state | grep -o 'spi 0x[0-9a-f]*' | grep -v 0x00000000 | sort").Output()
+	return string(out)
 }
 
 func (d *cmapKEnd) nft(script string) error {
@@ -174,6 +216,7 @@ func (d *cmapKEnd) watch(ctx context.Context, wg *sync.WaitGroup) {
 			defer wg.Done()
 			defer syscall.Close(fd)
 			b := make([]byte, 2048)
+			seqs := map[[8]byte]bool{}
 			for ctx.Err() == nil {
 				n, from, _ := syscall.Recvfrom(fd, b, 0)
 				if ll, ok := from.(*syscall.SockaddrLinklayer); n < 40 || !ok || ll.Pkttype != syscall.PACKET_OUTGOING {
@@ -194,6 +237,17 @@ func (d *cmapKEnd) watch(ctx context.Context, wg *sync.WaitGroup) {
 					d.sample.CompareAndSwap(nil, &s)
 				case proto == protoESP:
 					d.esp.Add(1)
+					at := 40
+					if b[0]>>4 == 4 {
+						if at = 20; binary.BigEndian.Uint16(b[6:])&0x1fff != 0 {
+							continue // a later fragment
+						}
+					}
+					if id := [8]byte(b[at:]); seqs[id] {
+						d.reused.Add(1)
+					} else {
+						seqs[id] = true
+					}
 				}
 			}
 		}()
@@ -369,6 +423,9 @@ func testCMapKernel(t *testing.T, v6 bool) {
 			if n := d.clear.Load(); n != 0 {
 				t.Fatalf("%s: %d packets left %s in clear, the first %s\n%s", stage, n, d.ns, *d.sample.Load(), dump())
 			}
+			if n := d.reused.Load(); n != 0 {
+				t.Fatalf("%s: %s sent %d sequence numbers twice", stage, d.ns, n)
+			}
 		}
 		t.Logf("%s: nothing in clear; ESP %d and %d, delivered %d and %d", stage, a.esp.Load(), b.esp.Load(), b.got.Load(), a.got.Load())
 	}
@@ -442,6 +499,42 @@ func testCMapKernel(t *testing.T, v6 bool) {
 	flows("policy change of one end")
 	b.configure(text(1, false))
 	flows("policy change of the other")
+
+	for i := range 6 { // "reload live", of either end: the same SAs go on
+		d, n := ends[i%2], i%2
+		was := ""
+		for range 20 { // what the steps before left ends
+			now := d.spis()
+			if now == was {
+				break
+			}
+			was = now
+			time.Sleep(2 * time.Second)
+		}
+		d.live(text(n, false))
+		if now := d.spis(); was == "" || now != was {
+			t.Fatalf("live %d: the SAs were\n%s\nand are\n%s\n%s", i, was, now, dump())
+		}
+		flows("reload live")
+	}
+	a.engine().Clear("", false) // and can be replaced
+	flows("clear crypto after it")
+	a.live(text(0, true))
+	flows("reload live into another policy")
+	a.live(text(0, false))
+	flows("and back")
+	b.live(text(1, false))
+
+	// a handover that does not fit: nothing in clear, and a new negotiation
+	e0 := a.engine()
+	a.setEngine(nil)
+	e0.mu.Lock()
+	h0 := e0.handOver()
+	for i := range h0.Conns {
+		h0.Conns[i].Key = []byte("other")
+	}
+	a.startWith(text(0, false), h0)
+	flows("reload live with a handover that does not fit")
 
 	a.setEngine(nil) // a crash: the kernel goes on with what it has
 	time.Sleep(300 * time.Millisecond)

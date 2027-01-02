@@ -5,7 +5,7 @@ Which one fits depends on what changes:
 
 | What changes | Command | Traffic |
 |---|---|---|
-| The router software | [`reload live`](#new-router-software-reload-live) | goes on: the lab loses no packet |
+| The router software | [`reload live`](#new-router-software-reload-live) | goes on, except for [what starts again](#new-router-software-reload-live); the lab loses no packet |
 | A fix inside the running kernel | [`install patch`](#kernel-fixes-live-patches) | goes on |
 | The kernel or anything else of the image, with a second router beside this one | [`system mode maintenance`](#a-new-kernel-with-two-routers), then `reload` | moved to the other router first |
 | The same with one router | [`reload fast`](#a-new-kernel-with-one-router-reload-fast) | stops while the new kernel starts |
@@ -61,20 +61,30 @@ CLI and web sessions end and can log in again at once.
 | GRE, WireGuard and VXLAN tunnels, EVPN | untouched |
 | BGP sessions, also with neighbors from `bgp listen range` | handed over; the neighbor sees no reset |
 | BFD sessions | handed over; the neighbors are [asked for patience](#bfd) first |
-| OSPF, OSPFv3 and IS-IS in the default table | restart gracefully; needs `nsf ietf` here and a neighbor that helps ([routing.md](routing.md#igp-graceful-restart)) |
+| OSPF, OSPFv3 and IS-IS, also in VRFs and with sham links | restart gracefully, with or without `nsf ietf` here; needs a neighbor that [helps](#routing-protocols-other-than-bgp) |
+| EIGRP, Babel, RIP and RIPng, also in VRFs | go on where they were; the neighbors [notice nothing](#routing-protocols-other-than-bgp) |
+| LDP sessions and every MPLS label this router gave out | [handed over](mpls.md#live-upgrade); labelled traffic goes on |
 | VRRP master, active HSRP router | keeps its addresses, without an election |
-| PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit |
+| IPsec: protected tunnels, GRE, DMVPN, crypto maps, VPN clients | handed over with their keys; no peer notices ([ipsec.md](ipsec.md#live-upgrade)) |
+| PPPoE client and server sessions | go on, except on a server whose users AAA method lists admit; the client's [default route](home-router.md#pppoe) too |
+| VPN and labeled routes whose way to the next hop comes back late (an LDP, OSPF or IS-IS neighbor that started again) | the old route [forwards until then](routing.md#routes-that-wait-for-a-path) |
 
 **What starts again.** The command warns before it begins when the configuration has one of these:
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
-- IGPs in VRFs, RIP, EIGRP, Babel, LDP and RSVP-TE.
-- IPsec: tunnels are negotiated again. Their traffic waits, and is never sent in clear.
+- RSVP-TE.
+- The engine of [intrusion detection](intrusion-detection.md). Until it has loaded its signatures,
+  inspected traffic passes without inspection, or is dropped with `fail close`.
+- LDP, RIP, EIGRP, Babel and the IGPs in VRFs, when the other version is 0.12 or older: also on the
+  way back to one.
+- IPsec, when the other version cannot take it over (the command says so) or the previous one hung:
+  the tunnels are negotiated again. Their traffic waits, and is never sent in clear. [GETVPN](getvpn.md)
+  always begins again.
 - L2TP version 2 sessions, and all sessions of a PPPoE server with
   [AAA method lists](aaa.md#ppp-users): the users dial again.
 - NAT64, 464XLAT, MAP, DS-Lite and 6rd. Their interfaces are made again. Connections through
   stateful NAT64 must be opened again.
-- Pseudowires and VPLS, EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
+- Pseudowires and VPLS (their LDP sessions and labels stay, the devices are made again), EVPN over MPLS or SRv6, EVPN multihoming, vPC, MACsec, LISP, segment routing
   over IPv6 with OSPFv3 (with IS-IS it goes on, [policies](segment-routing.md#policies-over-srv6) included), spanning tree, ring protection, port access control, subscriber sessions and multicast
   routing. These are not measured yet; expect a gap of some seconds.
 - BGP sessions with a neighbor that does not support route refresh, with outbound route filters,
@@ -100,6 +110,50 @@ When the new version cannot read the handover, it starts as after a crash: it cl
 sessions it inherited, uses the saved configuration and is not on trial. The log says `the handover
 is not readable`, and the next start of the router runs the installed version.
 
+### Afterwards: the next version, or back
+
+`reload live` replaces only the router software in the running slot. `show boot` then shows both:
+
+```
+router# show boot
+Slot a: 0.13.0  [running, default]  with router version 0.14.0, taken over live
+Slot b: 0.14.0  [boots once at the next reload]
+```
+
+The next `reload`, or a power failure, starts slot b, with the new kernel and system, on trial. If
+that fails, slot a comes back with the router software it has now. You need not do it soon:
+
+- **The next version:** `install` it and `reload live` again, as often as you like. It replaces the one
+  that waits in slot b.
+- **Back to the version before:** `install previous`, then `reload live` (no outage) or `reload`. Slot b
+  no longer boots. The version before reads the running configuration first. If it does not understand
+  a line, the command says so and changes nothing: remove that line, save, and try again.
+- **Back after the `reload`:** `install previous` starts slot a again, with the router software of its
+  own image.
+
+**On 0.12 and older** `install` and `install previous` refuse this state with `trial boot pending or in
+progress`. The next version cannot be installed until the one that waits has booted or is given up:
+
+- With an outage: `reload`, wait until `show boot` says `[running, default]` for the new slot, then
+  `install SOURCE` and `reload live`.
+- Without one, from the Linux shell of the router as root. The first line is for a router started by
+  BIOS, the second for UEFI (`ls /sys/firmware/efi` exists). Then continue in the CLI at once:
+
+  ```sh
+  extlinux --clear-once /boot && rm /boot/trial
+  { printf '# GRUB Environment Block\n'; head -c 999 /dev/zero | tr '\0' '#'; } > /boot/grubenv && sync && rm /boot/trial
+  ```
+
+  ```
+  router# install SOURCE
+  router# reload live
+  ```
+
+On the new version there is nothing to repair. It takes the image that waits, also one that an older
+version has installed, for what it is. An older version did not note which router software belongs to
+the image of the running slot; the new one finds out from the version numbers, and when it cannot (two
+or more live upgrades under old versions), `install previous` after a `reload` starts that slot with the router software it has.
+
 ### BFD
 
 A BFD neighbor with the default timers takes this router for dead after 900 ms, which is less than
@@ -118,6 +172,44 @@ BFD off, before `reload live`.
 OSPF exchanges its databases again after the upgrade. A neighbor that ends its BFD session for
 that and begins a new one, as bgprouter did before 0.4.0, makes the adjacency go down for some
 seconds. Upgrade such neighbors first, or take BFD off the OSPF interface.
+
+Versions up to 0.12.0 sometimes do not take over one of several BFD sessions that were handed to
+them. About six seconds after the switch the neighbor then sees that session go down, and with it
+possibly the others to the same address: static routes and BGP lose traffic for some seconds, OSPF
+for up to a hello interval more. The version that starts decides this, so an upgrade from 0.12.0 to a
+newer one is not affected, but going back to 0.12.0 during the trial, or restarting it with
+`reload live`, is.
+
+### Routing protocols other than BGP
+
+**OSPF, OSPFv3 and IS-IS** ask their neighbors to keep the routes while they start, as in a
+[graceful restart](routing.md#igp-graceful-restart). `reload live` always does this; `nsf ietf` is only
+needed for other restarts, and VRFs do not have it. The neighbor must help: bgprouter does by
+default, FRR needs `graceful-restart helper enable` under `router ospf` and `router ospf6`, and
+`capability opaque` under `router ospf`: without that it never sees the request and drops its
+routes for a moment. FRR also stops helping when a network changes meanwhile, unless it has `no
+graceful-restart helper strict-lsa-checking` (`router ospf`) and `graceful-restart helper
+lsa-check-disable` (`router ospf6`). FRR's IS-IS cannot help, so its routes through this router are
+lost for some seconds.
+
+**EIGRP, Babel, RIP and RIPng** have no such request. The old process hands over what it knows:
+neighbors, sequence numbers, learned routes with the time they have left, and what it told whom. The new
+one continues there, and the neighbors see one hello or update that comes a little late. Nothing
+needs to be configured. What to know:
+
+- The hold time of a neighbor must be longer than the router needs to start, one to two seconds on
+  most machines. All defaults are. With BFD see [above](#bfd).
+- A route that disappears meanwhile, or that a neighbor did not confirm, leaves the kernel after the
+  same time as without the upgrade.
+- The log says `live upgrade: routes confirmed` for each instance, 5 seconds to a minute after the start.
+- `live upgrade: starting anew`, with the reason, means that an instance could not use the handover, for
+  example because its router ID is another one. Its neighbors see a restart. Its old routes forward
+  for up to 30 seconds more; Babel's are removed at once, because they could make a loop.
+- When an older version comes back or is started that does not know this handover, these protocols start
+  again as they did before. The same happens after a version that hung.
+
+Routes that one protocol redistributes from another stay announced until the other one has
+them again, for 4 minutes at most.
 
 ## Kernel fixes: live patches
 
@@ -218,5 +310,7 @@ maintenance window; `reload` always works.
 
 - `bash lab/scenarios/run.sh live-upgrade` replaces the software while hosts send a ping every 10 ms
   over each kind of path. `reload live` must lose none.
+- `bash lab/livedv/verify.sh` does the same with FRR, babeld and BIRD as neighbors, for every protocol
+  that is handed over or helped, and with a return to the old version.
 - `bash lab/liveupgrade/vm.sh` does it in the VM image, with a live patch, `reload fast` and `reload`,
   and prints the longest outage of each. See [operations.md](operations.md#live-upgrade-lab).

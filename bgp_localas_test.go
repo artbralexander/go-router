@@ -180,3 +180,47 @@ func TestLocalASLive(t *testing.T) {
 		t.Errorf("B: status %+v", st)
 	}
 }
+
+// The help once said the opposite of what the keywords do.
+func TestLocalASHelp(t *testing.T) {
+	for word, want := range map[string]string{
+		"no-prepend": "Do not prepend local-as to updates from ebgp peers",
+		"replace-as": "Replace the real AS with the local-as in updates to this neighbor",
+	} {
+		found := false
+		var walk func(ns []*cliNode, seen map[*cliNode]bool)
+		walk = func(ns []*cliNode, seen map[*cliNode]bool) {
+			for _, n := range ns {
+				if seen[n] {
+					continue
+				}
+				seen[n] = true
+				if n.word == word {
+					found = true
+					if n.help != want {
+						t.Errorf("%s: %q", word, n.help)
+					}
+				}
+				walk(n.children, seen)
+			}
+		}
+		var find func(ns []*cliNode, seen map[*cliNode]bool) // other commands have a replace-as too
+		find = func(ns []*cliNode, seen map[*cliNode]bool) {
+			for _, n := range ns {
+				if seen[n] {
+					continue
+				}
+				seen[n] = true
+				if n.word == "local-as" {
+					walk(n.children, map[*cliNode]bool{})
+				} else {
+					find(n.children, seen)
+				}
+			}
+		}
+		find(iosGrammar()[modeBGP].children, map[*cliNode]bool{})
+		if !found {
+			t.Errorf("no %s", word)
+		}
+	}
+}

@@ -132,6 +132,8 @@ type ospf6Nbr struct {
 	// graceful restart helper mode (RFC 5187): the neighbor stays in our LSAs while silent
 	helper      bool
 	helperUntil time.Time
+	helping     atomic.Bool // helper, for BFD's callback, which must not wait for the lock
+	bfdLost     bool        // BFD went down meanwhile, and no exchange has begun since
 	bfdStop     func()
 	bfdAddr     netip.Addr // the address bfdStop is about
 	ifc         *ospf6Iface
@@ -807,6 +809,9 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 		n.guard.done()
 	}
 	o.log.Log(context.Background(), o.cfg.adjLog(old, st), "neighbor state", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if st < nbrFull {
+		n.bfdLost = false
+	}
 	if st < nbrExStart {
 		o.bfdSync(n) // also of a neighbor that did not get to Full again
 	}
@@ -842,13 +847,23 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 	}
 	index, addr := n.ifc.ifc.Index, o.nextHopOf(n)
 	n.bfdAddr = n.addr
-	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, dev, multi, "", func(up bool) {
-		o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
-		if up {
+	peer, local, bfd := n.addr, n.ifc.ifc.LL, o.bfd
+	n.bfdStop = bfd.Watch(peer, local, dev, multi, "", func(up bool) {
+		// A neighbor that restarts gracefully takes its BFD session down with it (ospf_grace.go)
+		helping := n.helping.Load()
+		excused := helping && !up && !bfd.failedWithout(peer, local, dev, multi)
+		if !excused {
+			o.mrib.FailNeighbor(index, addr, !up) // fast-reroute, before SPF (rib_pic.go)
+		}
+		if up && !helping {
 			return
 		}
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		if up || excused && n.helper {
+			n.bfdLost = !up && n.state == nbrFull
+			return
+		}
 		if n.state > nbrDown {
 			o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
 			o.nbrDown(n)
@@ -857,6 +872,8 @@ func (o *OSPF6) bfdSync(n *ospf6Nbr) {
 }
 
 func (o *OSPF6) nbrDown(n *ospf6Nbr) {
+	n.bfdLost = false
+	o.exitHelper6(n, "neighbor down") // or its hellos would be ignored until the grace period ends
 	o.setNbrState(n, nbrDown)
 	o.clearLists(n)
 }

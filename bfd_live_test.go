@@ -180,6 +180,100 @@ func TestLiveBFDAdopted(t *testing.T) {
 	}
 }
 
+// Sessions with neighbouring discriminators, as one process gives them out, all go on,
+// whatever number the new process begins with and whoever asks for a new session first.
+func TestLiveBFDDiscriminators(t *testing.T) {
+	defer setLiveBFD(nil)
+	for _, next := range []uint32{0, 1, 5, 6, 7, 8, 9} { // 0: as newBFD chooses
+		for range 20 { // the order of a map
+			var l []liveBFDSession
+			for i := range uint32(4) {
+				l = append(l, liveBFDSession{Peer: fmt.Sprintf("192.0.2.%d", i+2), Iface: "eth0", My: 5 + i, Remote: 77 + i, Mult: 3,
+					MinRx: 300000, Tx: 300000, AdvTx: 300000, Client: true})
+			}
+			setLiveBFD(l)
+			b, _ := liveBFDNode()
+			if next > 0 {
+				b.nextDisc = next
+			} else {
+				b.Watch(ip("192.0.2.99"), netip.Addr{}, "eth0", false, "", func(bool) {})
+			}
+			b.mu.Lock()
+			b.adoptLive(time.Now())
+			b.mu.Unlock()
+			for i := range uint32(4) {
+				if s := b.byDisc[5+i]; s == nil || s.state != bfdUp || s.remoteDisc != 77+i {
+					t.Fatalf("beginning with %d: session %d: %+v", next, 5+i, s)
+				}
+			}
+		}
+	}
+}
+
+// The peer of a live upgrade lost both of its sessions when one of them was not taken over: its
+// OSPF dropped the session that the new process had begun again, and the next packet without a
+// discriminator of ours ended BGP's, the only one left. A peer that is not known to have another
+// session has begun this one again, which must be noticed at once.
+func TestBFDOtherSessionEnded(t *testing.T) {
+	const fromOther, unknown = 78, 79
+	for name, c := range map[string]struct {
+		state uint8
+		lost  bool          // the other session timed out before it was dropped
+		ago   time.Duration // since it was dropped
+		my    uint32
+		want  uint8
+	}{
+		"the other one":               {state: bfdUp, my: fromOther, want: bfdUp},
+		"the other one, lost before":  {state: bfdUp, lost: true, my: fromOther, want: bfdUp},
+		"the other one, coming up":    {state: bfdInit, my: fromOther, want: bfdInit},
+		"this one, begun again":       {state: bfdUp, my: unknown, want: bfdDown},
+		"dropped long ago":            {state: bfdUp, ago: 2 * bfdEndedKeep, my: fromOther, want: bfdDown},
+		"this one waits for its peer": {state: bfdDown, my: fromOther, want: bfdInit},
+	} {
+		b, _ := liveBFDNode()
+		b.cfg = &BFDConfig{}
+		now := time.Now()
+		peer := ip("192.0.2.2")
+		b.Watch(peer, netip.Addr{}, "", false, "", func(bool) {})
+		drop := b.Watch(peer, netip.Addr{}, "eth0", false, "", func(bool) {})
+		s, other := b.sessions[bfdKey{peer: peer}], b.sessions[bfdKey{peer: peer, iface: "eth0"}]
+		send := func(my, your uint32, st uint8) {
+			b.receive((&bfdPacket{Version: 1, State: st, DetectMult: 3, MyDisc: my, YourDisc: your,
+				DesiredMinTx: 300000, RequiredMinRx: 300000}).encode(), peer, false, 255)
+		}
+		send(fromOther, other.myDisc, bfdInit)
+		if c.state != bfdDown {
+			send(77, s.myDisc, bfdDown)
+		}
+		if c.state == bfdUp {
+			send(77, s.myDisc, bfdUp)
+		}
+		if other.state != bfdUp || s.state != c.state {
+			t.Fatalf("%s: begins with %s and %s", name, bfdStateName(s.state), bfdStateName(other.state))
+		}
+		if c.lost { // only the other one
+			s.detectAt, s.txAt = time.Time{}, now.Add(time.Hour)
+			b.tick(now.Add(time.Minute))
+			if other.state != bfdDown || other.remoteDisc != 0 {
+				t.Fatalf("%s: the other one is %s", name, bfdStateName(other.state))
+			}
+		}
+		drop()
+		for k, at := range b.ended {
+			b.ended[k] = at.Add(-c.ago)
+		}
+		for range 3 {
+			send(c.my, 0, bfdDown)
+			if s.state != c.want || c.want == c.state && s.remoteDisc != 77 {
+				t.Errorf("%s: %s with the peer's session %d, want %s", name, bfdStateName(s.state), s.remoteDisc, bfdStateName(c.want))
+			}
+			if c.want != c.state {
+				break // the handshake goes on
+			}
+		}
+	}
+}
+
 // A static route that joins a session which is up already is used, and goes with it.
 func TestStaticBFDAlreadyUp(t *testing.T) {
 	b, _ := liveBFDNode()

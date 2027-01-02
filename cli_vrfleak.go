@@ -40,6 +40,11 @@ func (c *cliCtx) showVRFLeaks(vrf string) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
+	for _, p := range pairs {
+		if p.StaticsHeld > 0 && (vrf == "" || p.To == vrf) {
+			fmt.Fprintf(c.out, "%d static routes of %s are not leaked to %s: redistribute them in its BGP, or enter \"export static\" in \"vrf definition %s\"\n", p.StaticsHeld, p.From, p.To, p.From)
+		}
+	}
 	fmt.Fprintln(c.out)
 	w = c.tab()
 	fmt.Fprintln(w, "VRF\tNetwork\tFrom\tProto\tNext Hop\tMetric\tTag\tBGP\tPath")

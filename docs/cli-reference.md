@@ -18,7 +18,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | Command | Shows |
 |---|---|
 | `show version` | System hardware and software status |
-| `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show boot` | System image slots, the running and default one, a trial, the router version if `reload live` replaced it, what `install previous` has chosen, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show reload live` | The last `reload live`: versions, duration, BGP sessions handed over, whether the new version was accepted ([live-upgrade.md](live-upgrade.md)) |
 | `show install patch` | Kernel live patches: kernel, state, whether they are loaded ([live-upgrade.md](live-upgrade.md#kernel-fixes-live-patches)) |
 | `show system mode` | Normal or maintenance mode, which protocols ask for other paths, and what still brings traffic here ([live-upgrade.md](live-upgrade.md#a-new-kernel-with-two-routers)) |
@@ -1516,7 +1516,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ip-sla/twamp` | `show ip sla twamp ...` and `show ip sla twamp-light session`: the server (`enabled`, `why`), `connections`, `sessions`, `light`, dropped packets |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
-| `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
+| `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, `routes`, the number of leaked routes in the importing VRF, and `statics_held`, the static routes of `from` that stay there because its BGP does not have them and `export static` is not set ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
 | `/api/vrf-leak/routes` | `[?vrf=NAME]`: the leaked routes (of one importing VRF): `prefix`, `from`, `to`, `proto` (in the source), `next_hop`, `interface`, `metric`, `tag`, `bgp` (imported into the importing VRF's BGP) and, then, `as_path`, `communities`, `ext_communities`, `large_communities` as the importing VRF's BGP got them |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table (each entry with `owner` `ldp`, `vrf` or `bgp`, and for BGP `rd` and `not_installed`), `label_allocation`, `kernel` and `kernel_reason`, `label_space` (every label and its owner) and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local LDP label. Answers without LDP when BGP uses labels or `mpls bgp forwarding` is set (404 without any MPLS) |

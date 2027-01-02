@@ -2103,6 +2103,7 @@ vrf definition NAME
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
+ [no] export static                ! leak static routes to local VRFs also when BGP does not have them (vrf-vpn.md)
  address-family ipv4 | ipv6        ! multicast VPN (mvpn.md), all off by default
   mdt auto-discovery ingress-replication
   mdt default ingress-replication
@@ -3972,7 +3973,8 @@ A crash, `rc-service bgprouter stop` and a start after the time has passed are n
 [for OSPF](#ospf-graceful-restart).
 
 **The neighbors must be helpers.** bgprouter is one by default (`nsf ietf helper disable` turns it
-off); IOS calls it "NSF-aware" and needs no configuration. FRR's isisd does not support it: it drops the
+off); IOS calls it "NSF-aware" and needs no configuration. BFD sessions that end with the restart
+are treated [as in OSPF](#ospf-graceful-restart). FRR's isisd does not support it: it drops the
 adjacency as soon as the new process says hello, and traffic through it is interrupted.
 
 The SA bit is not sent: a router that starts without a restart can attract traffic before it
@@ -4198,12 +4200,21 @@ Helper mode ends when the Grace-LSA is flushed or its period runs out, and, with
 be flooded to the restarting neighbor changes. `helper planned-only` helps only restarts whose
 grace LSA says software restart or upgrade, `helper supported-grace-time S` only those that
 ask for at most S seconds, and `helper enable A.B.C.D` (FRR) helps one router while
-`helper disable` turns helping off for the others. `show ip ospf neighbor` JSON carries
+`helper disable` turns helping off for the others. It also ends with the adjacency, whatever
+ended that (the interface, `clear ip ospf neighbor`). `show ip ospf neighbor` JSON carries
 `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR `capability opaque` and
 `graceful-restart prepare ip ospf`) and `lab/gr/igp.sh` (both directions, with ping loss).
 
 OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
 neighbor keeps the adjacency and routes for the grace period.
+
+**With BFD** on the interface the session usually ends with the process that restarts. The helper
+then keeps the adjacency all the same (RFC 5882 section 4.3), does not start fast reroute, and
+drops the neighbor only if it has not begun again when helper mode ends. A neighbor that sets the
+C bit in its BFD packets runs BFD apart from its control plane, in hardware for example: when such
+a session goes down, the neighbor does not forward any more, and the helper drops it at once. This
+router looks only at the neighbor's bit; its own BFD runs in the daemon and never sets it. A crash
+is not announced, so there BFD ends the adjacency as always.
 
 IS-IS has its own graceful restart, `nsf ietf` under `router isis`: see
 [IS-IS graceful restart](#is-is-graceful-restart).
@@ -6146,7 +6157,7 @@ line with the router CLI as its login shell, and restarts the service.
 ```
 ip ssh server                       ! enables SSH (without it the other "ip ssh" lines do nothing)
 ip ssh port 2222                    ! default 22
-ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
+ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses; works in the VRF of its interface
 ip ssh authentication-retries 3     ! 1-6
 ip ssh time-out 120                 ! seconds to log in, 1-600
 no ip ssh password-authentication   ! public keys only

@@ -929,6 +929,7 @@ func (b *BGP) recompute(n nlri) {
 	if d == nil {
 		return
 	}
+	b.grTouch(n) // bgp_grhold.go
 	usable := d.paths
 	if b.damp != nil || b.nhTrack {
 		usable = make([]*bgpPath, 0, len(d.paths))
@@ -1442,7 +1443,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if isVPN(fam) && !a.NextHop.IsValid() {
 		return nil // never send a VPN route without a next hop
 	}
-	if fam.is6p() && !nhSelf && best.src != nil && best.src.ifindex != s.ifindex {
+	if fam.is6p() && !nhSelf && best.src != nil && !s.sameLink(best.src) {
 		// a link-local address means nothing on another link
 		if a.LinkLocal = (netip.Addr{}); !a.NextHop.IsValid() {
 			if a.NextHop, a.LinkLocal = s.local6, s.local6LL; !a.NextHop.IsValid() {

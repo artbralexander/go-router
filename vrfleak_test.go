@@ -46,7 +46,7 @@ func TestVRFLeaking(t *testing.T) {
 	ribs := map[string]*MainRIB{"a": a, "b": b}
 	l := newVRFLeaker(func(n string) *MainRIB { return ribs[n] })
 	cfg := func(extra string) *Config {
-		c, err := parseIOS("router-id 1.1.1.1\nvrf definition a\n route-target both 65000:1\nvrf definition b\n route-target both 65000:1\n" + extra)
+		c, err := parseIOS("router-id 1.1.1.1\nvrf definition a\n export static\n route-target both 65000:1\nvrf definition b\n route-target both 65000:1\n" + extra)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestVRFLeaking(t *testing.T) {
 	}
 	a.Set(&Route{Prefix: netip.MustParsePrefix("10.11.0.0/16"), Proto: "static", NextHop: netip.MustParseAddr("10.1.0.7"), Distance: 1})
 	// an export map filters and sets the metric
-	c, err := parseIOS("router-id 1.1.1.1\nvrf definition a\n route-target both 65000:1\n export map EXP\nvrf definition b\n route-target both 65000:1\n" +
+	c, err := parseIOS("router-id 1.1.1.1\nvrf definition a\n route-target both 65000:1\n export static\n export map EXP\nvrf definition b\n route-target both 65000:1\n" +
 		"ip prefix-list ELEVEN seq 5 permit 10.11.0.0/16\nroute-map EXP permit 10\n match ip address prefix-list ELEVEN\n set metric 77\n")
 	if err != nil {
 		t.Fatal(err)

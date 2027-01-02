@@ -259,7 +259,13 @@ tftp-server vrf voice
   VRF works, or keep a console.
 - Show commands say where each service answers: `show ip ssh`, `show dns`, `show ntp status`,
   `show ip http server status`, `show snmp`, `show tftp-server` (for example `Answering in: mgmt, lab (waiting: no such VRF)`).
-- **Listen addresses:** `ip ssh listen-address A` is used in each chosen VRF that has A. The
+- **Listen addresses:** `ip ssh listen-address A` is used in each chosen VRF that has A;
+  without `ip ssh server vrf`, in whatever table the interface with A belongs to, so several
+  addresses in several VRFs need no more than their lines. An address that no interface has
+  yet is left out and joined when it appears; if none exists, sshd does not run, and the log
+  says so. `configure terminal` warns about an address that is not in the configuration, and
+  when SSH will no longer answer on the address your own session uses. Nothing is refused:
+  use `configure terminal revert timer MINUTES` for such a change. The
   web UI has a single listen address: with `ip http vrf default` it must be `0.0.0.0`, `[::]`
   or an address of the global table; with VRFs only, one that every chosen VRF has.
 

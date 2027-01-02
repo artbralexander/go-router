@@ -108,6 +108,47 @@ func TestDNSViewsForVRFClients(t *testing.T) {
 	}
 }
 
+const dnsLabView = `router-id 192.0.2.1
+vrf definition A
+!
+interface Loopback5
+ vrf forwarding A
+ ip address 192.0.2.53 255.255.255.255
+!
+ip access-list standard LAB
+ permit 198.51.100.0 0.0.0.255
+!
+ip name-server 203.0.113.53
+ip dns server
+ip dns listen interface Loopback5
+ip dns view LAB
+ dns forwarder vrf A 192.0.2.54
+!
+ip dns view-list split
+ view LAB 10
+  restrict source access-group LAB
+  restrict source vrf A
+!
+ip dns server view-group split
+`
+
+// The production case: a view for some clients (an access list), whose forwarder is in VRF A,
+// and a listener on VRF A's loopback. The clients must go on getting the view, never the
+// public servers.
+func TestDNSViewByClientListOnVRFLoopback(t *testing.T) {
+	p := dnsPlanOf(t, dnsLabView)
+	for src, want := range map[string]string{"198.51.100.10": "LAB", "192.0.2.99": "A:default"} {
+		if got := p.selectView(dnsClient{Addr: netip.MustParseAddr(src), VRF: "A"}, "www.example.net").key; got != want {
+			t.Errorf("client %s: view %s, want %s", src, got, want)
+		}
+	}
+	// without the VRF line the view serves the global table only, as on IOS, and says so
+	p = dnsPlanOf(t, renderIOS(mustParse(t, strings.Replace(dnsLabView, "  restrict source vrf A\n", "", 1))))
+	if w := p.viewListWarnings([]string{"", "A"}); len(w) != 1 || !strings.Contains(w[0], "restrict source vrf A") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
 // A view whose forwarder does not answer must not send its names anywhere else.
 func TestDNSViewFailureIsServfail(t *testing.T) {
 	pub, asked := fakeUpstream(t)
