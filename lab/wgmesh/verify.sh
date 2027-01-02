@@ -548,6 +548,8 @@ if [ "$CERTS" = 1 ]; then
   out() { local i; for i in "$@"; do known "$i" 3 && return 1; done; noroute 2 red 3; }
   section renew "The anchor's issuer renews certificates, and nobody notices"
   for i in 1 2 3; do wait_for 60 "site $i has a certificate of the issuer" issued $i; done
+  check "the test command knows that site 2 renews its own" has 'ok +renewal: (renews itself from|is due now)' cli 2 "test wireguard mesh"
+  check "and what the anchor's issuer does" has 'ok +issuer: renews certificates until' cli 1 "test wireguard mesh"
   flow_start 2 red 3; flow_start 2 blue 3
   d="$(downs 1 2) $(downs 1 3)"; r2=$(renewals 2) r3=$(renewals 3)
   sleep 200 # each certificate lasts 120 seconds
@@ -595,6 +597,7 @@ if [ "$CERTS" = 1 ]; then
   docker restart -t 4 "$tag-1" >/dev/null
   wait_for 60 "the anchor has restarted" est 1 5
   check "also after a restart of the anchor" has 'no answer' join evil /tmp/keys
+  check "the test command at the anchor says why" has 'join token: .*the token has been used already' cli 1 "test wireguard mesh site $(sid 5)"
   same "peers, sites and routes" "$before" "$(state)"
   # shown nowhere, and not kept
   leaked() { local i; for i in 1 5; do docker logs "$tag-$i" 2>&1; cli $i 'show running-config' 'show wireguard mesh'; run $i sh -c 'cat /run/site/*.json /run/site/keys/*'; done | grep -F -- "${token#bgpmesh1.}"; }
@@ -622,6 +625,7 @@ if [ "$CERTS" = 1 ]; then
   wait_for 60 "the anchor has list 2 again after a restart" lists 2 1
   sleep 15
   check "and site 3 is still out" out 1 2 5
+  check "the test command compares the lists" has 'ok +revocation list: list 2 is in force here and at 2 other sites' cli 2 "test wireguard mesh"
   check "site 2 still reaches site 5" png 2 red 5
   three=$(revoke -remove 3)
   check "list 3 takes it back; at the anchor" has 'list 3 with 1 serial' import 1 "$three"

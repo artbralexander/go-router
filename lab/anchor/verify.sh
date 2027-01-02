@@ -329,6 +329,7 @@ if section issuer "the image as an issuer: a site joins with a token, and certif
   wait_for 90 "a new container of the anchor" est s18 7
   check "the token is not good for other keys, there either" has 'no answer' join -dir /tmp/other
   check "the anchor says why" has 'not-joined' cli issuer "show wireguard mesh"
+  check "its test command, too, with what to do" has 'join token: refused: .*the token has been used already' docker exec "$tag-issuer" bgprouter anchor test
   leaks() { { logs s18; logs issuer; cli s18 "show running-config" "show wireguard mesh"; cli issuer "show running-config" "show wireguard mesh"; } | grep -cF "${token:9:40}"; }
   same "the token is in no log and no output" 0 "$(leaks)"
   drop s18; drop issuer
