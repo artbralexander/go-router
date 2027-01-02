@@ -254,6 +254,7 @@ func (g *grRestart) finish(reason string) {
 	g.done, g.reason, g.finished = true, reason, time.Now()
 	if g.expired {
 		gone = grSorted(g.stale)
+		defer g.relabel()
 	}
 	g.drop(gone)
 	if g.restarted {

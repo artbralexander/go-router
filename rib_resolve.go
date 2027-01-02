@@ -444,7 +444,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) (want *Route, bgp bool)
 			mixed = mixed || len(rs.hops) > 1
 			for _, x := range rs.hops {
 				via, ok := m.labelHop(x)
-				if !ok || !first && x.vni != vni {
+				if !ok || !first && x.vni != vni || m.grKeepsLU(p, r, x) {
 					continue // a route goes to VTEPs or to hosts, not to both
 				}
 				vni, first = x.vni, false

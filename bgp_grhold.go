@@ -134,6 +134,42 @@ func (m *MainRIB) awaitsPath(p netip.Prefix, old *grOld) (waits, none bool) {
 	return old.serves(r), false
 }
 
+// grKeepsLU reports whether a labeled unicast route has to wait, because the kernel has the
+// one of the previous process, which leads to the same label, and no transport label is known
+// for the path x. Without a route to keep, it is written with its own label only, which is
+// enough when the next hop is the neighbor itself. Caller holds mu.
+func (m *MainRIB) grKeepsLU(p netip.Prefix, r *Route, x resHop) bool {
+	g := grNote.Load()
+	if g == nil || !r.lu || len(r.Labels) == 0 || m.labeler == nil || !x.fec.IsValid() || x.end != "" || len(x.under) > 0 {
+		return false
+	}
+	if _, te := m.teTunnel(x.Ifindex); te {
+		return false
+	}
+	if _, bound := m.labeler(x.fec, srNH(x.PathNH)); bound {
+		return false
+	}
+	f, ok := m.fib.(interface{ kernelTable() (uint32, uint32) })
+	if !ok {
+		return false
+	}
+	table, _ := f.kernelTable()
+	k := grKey{table, p}
+	return g.isStale(k) && g.old[k].serves(r)
+}
+
+// relabel has the RIBs write what waited only for the sake of a route that is gone now.
+func (g *grRestart) relabel() {
+	g.tmu.Lock()
+	insts := slices.Clone(g.insts)
+	g.tmu.Unlock()
+	go func() { // the RIBs ask for mu with their own lock held
+		for _, in := range insts {
+			in.b.mrib.Relabel()
+		}
+	}()
+}
+
 // awaitsNextHop reports whether a neighbor announces p with a next hop that cannot be
 // reached (yet).
 func (b *BGP) awaitsNextHop(p netip.Prefix) bool {
@@ -282,4 +318,7 @@ func (g *grRestart) endHold(reason string) {
 	g.log.Info("graceful restart: no kept route waits for a path any more", "reason", reason,
 		"after", time.Since(g.started).Round(time.Millisecond), "stale_routes_deleted", g.swept, "given_up", n)
 	g.release()
+	if n > 0 {
+		g.relabel()
+	}
 }

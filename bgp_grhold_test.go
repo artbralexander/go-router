@@ -301,10 +301,19 @@ func TestGRHoldNextHopLate(t *testing.T) {
 func TestGRHoldOtherTransports(t *testing.T) {
 	r := newGRHoldRig(t, nil)
 	lu, sid := pfx("10.8.0.0/16"), ip("2001:db8:f::1")
-	r.global.mrib.Set(&Route{Prefix: lu, NextHop: ip("2.2.2.2"), Proto: "bgp", Distance: 200, lu: true, Labels: []uint32{55}})
-	for l, want := range map[uint32]bool{55: true, 56: false} {
-		if waits, _ := r.global.mrib.awaitsPath(lu, &grOld{labels: []uint32{l}}); waits != want {
+	for _, l := range []uint32{55, 56} { // the label that the old route leads to
+		r := newGRHoldRig(t, nil)
+		k := grKey{rtTableMain, lu}
+		r.g.stale[k] = true
+		r.g.old = map[grKey]*grOld{k: {labels: []uint32{l}}}
+		r.global.mrib.Set(&Route{Prefix: lu, NextHop: ip("2.2.2.2"), Proto: "bgp", Distance: 200, lu: true, Labels: []uint32{55}})
+		waits, _ := r.global.mrib.awaitsPath(lu, r.g.old[k])
+		if want := l == 55; waits != want || r.g.isStale(k) != want || r.k.get(k) != nil == want {
 			t.Errorf("labeled unicast, old label %d: waits %v", l, waits)
+		}
+		if l == 55 { // given up: written as without a restart
+			r.g.expire()
+			waitFor(t, 5*time.Second, "the route", func() bool { x := r.k.get(k); return x != nil && slices.Equal(x.Labels, []uint32{55}) })
 		}
 	}
 	r.v.mrib.Set(&Route{Prefix: lu, NextHop: ip("2001:db8::2"), Proto: "bgp", Distance: 200, Encap: "srv6", SID: sid})
