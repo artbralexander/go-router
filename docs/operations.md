@@ -1090,14 +1090,15 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 
 `lab/liveupgrade/vm.sh` boots the VM image under QEMU between two hosts that ping through it every
 10 ms, and counts the loss during a kernel live patch, a broken version (the old one must come back),
-`reload live`, `reload fast`, `reload`, and a kernel that crashes. It needs the images and a patch:
+`reload live`, another image installed and started live before the first has booted, the way back with
+`install previous`, `reload fast`, `reload`, and a kernel that crashes. It needs the images and a patch:
 
 ```sh
 bash vm/livepatch.sh version lab/liveupgrade/patch "a test"
 bash lab/liveupgrade/vm.sh vm/out/bgprouter.raw vm/out/bgprouter.upg vm/out/version.klp
 ```
 
-It takes about 6 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
+It takes about 9 minutes with KVM. See [live-upgrade.md](live-upgrade.md).
 
 ### Live upgrade and routing protocols
 
