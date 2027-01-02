@@ -336,6 +336,11 @@ func TestWGMeshAnchorStopsNoGap(t *testing.T) {
 		}()
 		a.halt(true)
 		time.Sleep(10 * time.Second) // longer than BFD and the paths need to look again
+		// back, and gone again as soon as both sites have their session with it
+		a.boot()
+		w.wait("the sessions with the anchor", func() bool { return len(b.sessions()) == 2 && len(c.sessions()) == 2 })
+		a.halt(true)
+		time.Sleep(5 * time.Second)
 		close(stop)
 		if n := <-gaps; n > 0 {
 			return fmt.Errorf("a route or a tunnel was missing at %d looks", n)

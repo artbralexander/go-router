@@ -17,17 +17,21 @@ import (
 
 func TestRejectCategory(t *testing.T) {
 	for why, want := range map[string]string{
-		"not a host route":                                           "not-host-route",
-		"first AS is not the neighbor's":                             "first-as",
-		"older than the newest version seen":                         "old-version",
-		"site 10.0.0.1: certificate revoked":                         "revoked",
-		"site 10.0.0.1: certificate has expired":                     "expired",
-		"site 10.0.0.1: bad or missing signature":                    "bad-signature",
-		"site 10.0.0.1: advertised from AS 1, certificate says AS 2": "asn-mismatch",
-		"next key does not follow the current epoch":                 "next-key",
-		"tunnel encapsulation attribute: truncated (5 bytes)":        "bad-attribute",
-		"the revocation list has a bad signature":                    "revocation-list",
-		"something we never wrote":                                   "other",
+		"not a host route":                                                      "not-host-route",
+		"first AS is not the neighbor's":                                        "first-as",
+		"older than the newest version seen":                                    "old-version",
+		"site 10.0.0.1: certificate revoked":                                    "revoked",
+		"site 10.0.0.1: certificate has expired":                                "expired",
+		"site 10.0.0.1: bad or missing signature":                               "bad-signature",
+		"site 10.0.0.1: advertised from AS 1, certificate says AS 2":            "asn-mismatch",
+		"next key does not follow the current epoch":                            "next-key",
+		"tunnel encapsulation attribute: truncated (5 bytes)":                   "bad-attribute",
+		"the revocation list has a bad signature":                               "revocation-list",
+		"site 10.0.0.1: its issuer (serial 7) is revoked by list 3 of the root": "issuer-revoked",
+		"site 10.0.0.1: revoked by list 3 of the root":                          "revoked",
+		"site 10.0.0.1: expired 2027-01-01, and no issuer has renewed it":       "expired",
+		"site 10.0.0.1: its issuer belongs to another mesh":                     "bad-issuer",
+		"something we never wrote":                                              "other",
 	} {
 		if got := rejectCategory(why); got != want {
 			t.Errorf("%q: %s, want %s", why, got, want)
