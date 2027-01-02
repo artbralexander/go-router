@@ -1506,10 +1506,10 @@ the defaults. The commit is the last one of the router's code in the run.
 | `DUAL=1`, the preferred path blocked in both directions | fac536ff | 8 to 16 | 3.5 s |
 | `DUAL=1`, blocked in one direction | fac536ff | 13 and 22 | 4.7 s |
 | `DUAL=1`, return to the preferred path | fac536ff | 0 | 0.2 s |
-| `RESTART=1`, the anchor restarts | bd701575 | 9 and 10 | 2.3 s |
-| `RESTART=1`, the anchor is killed and starts after 5 seconds | bd701575 | 36 | 7.6 s |
-| `RESTART=1`, a site's enrollment is cleared | bd701575 | 3 | 0.8 s |
-| `RESTART=1`, the anchor loses `wg-enroll.json` | be3f8dda, 20 restarts | 9 to 20 | 4.3 s |
+| `RESTART=1`, the anchor restarts | bd701575, be3f8dda | 9 and 10 | 2.3 s |
+| `RESTART=1`, the anchor is killed and starts after 5 seconds | bd701575, be3f8dda | 36 to 40 | 8.4 s |
+| `RESTART=1`, a site's enrollment is cleared | bd701575, be3f8dda | 3 to 7 | 1.6 s |
+| `RESTART=1`, the anchor loses `wg-enroll.json` | be3f8dda, 21 restarts | 9 to 20 | 4.3 s |
 | `RESTART=1 DIRECT=1`, all four | bd701575 | 0 | 0.2 s |
 | `ANCHOR=1`, `ANCHOR=before` | cc1bfbe4 | 0 of about 320 | 0.2 s |
 | `ROTATE=1`, also with `SHARED=1` | cc1bfbe4 | 1 to 7 | 1.2 s |
