@@ -237,16 +237,14 @@ func TestGRHoldExpires(t *testing.T) {
 	if grNote.Load() == r.g || r.g.holds() {
 		t.Error("still waiting")
 	}
-	// and nothing is kept when the time is over before the End-of-RIB
+	// and nothing is kept when the time is over about when the End-of-RIB comes
 	r = newGRHoldRig(t, map[string]*Route{"10.1.0.0/16": grLeft(200)})
 	r.announce("10.1.0.0/16", 200)
 	r.m.drain()
 	r.g.seal()
 	r.g.timer.Reset(time.Millisecond)
-	waitFor(t, 2*time.Second, "the sweep", func() bool { return r.g.status().Converged })
-	if r.has("10.1.0.0/16") || r.g.holds() {
-		t.Error("kept after select-defer-time")
-	}
+	// the timer fires before, during or just after the convergence
+	waitFor(t, 2*time.Second, "the sweep", func() bool { return r.g.status().Converged && !r.has("10.1.0.0/16") && !r.g.holds() })
 }
 
 // The End-of-RIB comes before the VRFs have taken the routes that came with it.

@@ -323,7 +323,7 @@ func TestInstallPreviousAfterLive(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	var out bytes.Buffer
-	if err := r.bootPrevious(context.Background(), "hostname r1\n", &out); err != nil || !strings.Contains(out.String(), "goes back to version "+version) {
+	if err := r.bootPrevious(context.Background(), "hostname r1\nrouter-id 192.0.2.1\n", &out); err != nil || !strings.Contains(out.String(), "goes back to version "+version) {
 		t.Fatal(err, out.String())
 	}
 	if st, _ := r.status(); st.Next != "" || st.Back == "" {
