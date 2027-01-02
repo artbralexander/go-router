@@ -982,7 +982,7 @@ What begins again:
 - a negotiation that has only just begun, and a VPN client that is typing its password or whose
   certificate is being checked: it must try again;
 - a tunnel whose settings the new version reads differently, and every tunnel when the other
-  version cannot take IPsec over (0.11 and older): `reload live` warns about that before it begins;
+  version cannot take IPsec over (0.12 and older): `reload live` warns about that before it begins;
 - all of it, when the new version hangs at its start and the previous one comes back without its help,
   or when the process is killed in between;
 - [GETVPN](getvpn.md) and [L2TP over IPsec](l2tp.md#with-ipsec).

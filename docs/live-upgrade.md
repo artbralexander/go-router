@@ -73,7 +73,9 @@ CLI and web sessions end and can log in again at once.
 
 - VPP. It ends with the router software, so its ports lose traffic until it is back.
 - RSVP-TE.
-- LDP, RIP, EIGRP, Babel and the IGPs in VRFs, when the other version is 0.11 or older: also on the
+- The engine of [intrusion detection](intrusion-detection.md). Until it has loaded its signatures,
+  inspected traffic passes without inspection, or is dropped with `fail close`.
+- LDP, RIP, EIGRP, Babel and the IGPs in VRFs, when the other version is 0.12 or older: also on the
   way back to one.
 - IPsec, when the other version cannot take it over (the command says so) or the previous one hung:
   the tunnels are negotiated again. Their traffic waits, and is never sent in clear. [GETVPN](getvpn.md)
@@ -171,11 +173,11 @@ OSPF exchanges its databases again after the upgrade. A neighbor that ends its B
 that and begins a new one, as bgprouter did before 0.4.0, makes the adjacency go down for some
 seconds. Upgrade such neighbors first, or take BFD off the OSPF interface.
 
-Versions up to 0.11.1 sometimes do not take over one of several BFD sessions that were handed to
+Versions up to 0.12.0 sometimes do not take over one of several BFD sessions that were handed to
 them. About six seconds after the switch the neighbor then sees that session go down, and with it
 possibly the others to the same address: static routes and BGP lose traffic for some seconds, OSPF
-for up to a hello interval more. The version that starts decides this, so an upgrade from 0.11.1 to a
-newer one is not affected, but going back to 0.11.1 during the trial, or restarting it with
+for up to a hello interval more. The version that starts decides this, so an upgrade from 0.12.0 to a
+newer one is not affected, but going back to 0.12.0 during the trial, or restarting it with
 `reload live`, is.
 
 ### Routing protocols other than BGP
