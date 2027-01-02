@@ -205,12 +205,14 @@ func TestWGMeshDamagedFiles(t *testing.T) {
 		if x == b {
 			b.net()
 		}
-		w.wait("traffic without the files of "+x.name, bothWays(b, c))
+		// first the files: right after the restart the routes of before may still be there
 		for _, f := range []string{"wg-mesh-state.json", "wg-site-cache.json", "wg-enroll.json"} {
-			if _, err := os.Stat(filepath.Join(x.dir, f+".damaged")); err != nil {
-				t.Error(err)
-			}
+			w.wait(f+" of "+x.name+" put aside", func() bool {
+				_, err := os.Stat(filepath.Join(x.dir, f+".damaged"))
+				return err == nil
+			})
 		}
+		w.wait("traffic without the files of "+x.name, bothWays(b, c))
 	}
 
 	a.halt(true)
