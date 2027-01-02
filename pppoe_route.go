@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -71,8 +72,9 @@ type pppDefaultRoute struct {
 	// elsewhere: something else in the configuration installs this family's default
 	// route over the session (multi-WAN)
 	elsewhere func(v6 bool) bool
-	// claim adds the route to the kernel table unless a default route is there; false
-	// means one is, which the router did not install
+	// claim adds the route to the kernel table unless a default route is there, or takes
+	// over the one an earlier process of the router left; false means that there is one
+	// that the router did not install
 	claim func(r *Route, table uint32) bool
 	wakes *wakeSet
 
@@ -119,6 +121,62 @@ func (d *pppDefaultRoute) withdraw(m *MainRIB, i int) {
 		m.Delete(protoPPPoE, pppDefaults[i])
 		d.offered[i] = nil
 	}
+}
+
+// pppDefaultIs says what the route in a RTM_NEWROUTE dump is to r, a default route of a
+// session: a route of another table, prefix or metric does not count (other); any other one
+// is in its way, and is ours when it is what this router writes, to the last detail: protocol
+// static, straight to the session's own device, without gateway, encapsulation or further
+// paths. After a live upgrade the session goes on, and with it the route of the previous
+// process, which nobody owns any more. What pppd, DHCP, a router advertisement or
+// "ip route add" leave has another protocol number, a gateway, or another device. An
+// administrator who types the very same route by hand loses nothing when the router takes
+// it: packets go the same way, and the kernel drops it with the device in either case.
+func pppDefaultIs(d []byte, r *Route, table uint32) (ours, other bool) {
+	family, metric := byte(afINET), uint32(0)
+	if r.Prefix.Addr().Is6() {
+		family, metric = afINET6, 1024 // what the kernel makes of none
+	}
+	if len(d) < 12 || d[0] != family || d[1] != 0 || d[3] != 0 {
+		return false, true
+	}
+	t, prio := uint32(d[4]), uint32(0)
+	attrs := parseAttrs(d[12:])
+	if v := attrs[rtaTable]; len(v) == 4 {
+		t = binary.NativeEndian.Uint32(v)
+	}
+	if v := attrs[rtaPriority]; len(v) == 4 {
+		prio = binary.NativeEndian.Uint32(v)
+	}
+	if t != table || prio != metric {
+		return false, true
+	}
+	oif := attrs[rtaOif]
+	ours = d[5] == routeProto(r.Proto) && d[7] == rtnUnicast && len(oif) == 4 && int(binary.NativeEndian.Uint32(oif)) == r.Ifindex
+	for _, a := range []uint16{rtaGateway, rtaVia, rtaMultipath, rtaEncap} {
+		ours = ours && attrs[a] == nil
+	}
+	return ours, false
+}
+
+// pppDefaultLeft reports whether what stands in the way of r is what this router left there:
+// its default route of the same session, or one of BGP that waits for the end of a restart.
+func pppDefaultLeft(dump [][]byte, r *Route, table uint32) bool {
+	left := false
+	for _, d := range dump {
+		ours, other := pppDefaultIs(d, r, table)
+		if other {
+			continue
+		}
+		if k, ok := parseGRRoute(d, []uint32{table}); ok && grNote.Load().isStale(k) {
+			ours = true
+		}
+		if !ours {
+			return false
+		}
+		left = true
+	}
+	return left
 }
 
 // wakeSet wakes goroutines that otherwise look at their subject once a second.

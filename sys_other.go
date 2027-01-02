@@ -383,7 +383,9 @@ func (kernelAccess) newCLATFast(int, clatSnap) (clatFast, error) { return nil, e
 func openNHRPIO(string, int, bool) (nhrpIO, error) { return nil, errNotLinux }
 
 // graceful restart, restarting side (bgp_gr_linux.go)
-func grKernelRoutes([]uint32) ([]grKey, error) { return nil, errNotLinux }
+func grKernelRoutes([]uint32) ([]grKey, map[grKey]*grOld, error) {
+	return nil, nil, errNotLinux
+}
 func igpKernelRoutes(uint32) func(string) ([]grKey, error) {
 	return func(string) ([]grKey, error) { return nil, errNotLinux }
 }

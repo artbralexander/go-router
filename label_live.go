@@ -113,4 +113,4 @@ func (a *labelSpace) dropLive() {
 
 // liveLabelsKept is how long they stay aside: as long as the kernel keeps the entries that
 // nobody has written again (mplsFwd.sweep), and a moment more.
-const liveLabelsKept = mplsOldKept + 10*time.Second
+func liveLabelsKept(c *Config) time.Duration { return c.labelsKept() + 10*time.Second }

@@ -22,8 +22,9 @@ import (
 // kernel's BGP routes (protocol bgp in the main table and the VRF tables), sets the
 // Restart State bit and the forwarding bits in its OPENs, keeps its End-of-RIB
 // markers back until every neighbor has sent its own or select-defer-time passes,
-// and then deletes the kernel routes it did not write again (the sweep). Routes it
-// writes in the meantime replace the old ones in place, so forwarding never stops.
+// and then deletes the kernel routes it did not write again (the sweep), except those that
+// only wait for the way to their next hop (bgp_grhold.go). Routes it writes in the meantime
+// replace the old ones in place, so forwarding never stops.
 //
 // The same sweep runs after a crash (kill -9 leaves the routes too), and without
 // graceful restart configured, so that a route the new process no longer learns does
@@ -65,6 +66,17 @@ type grRestart struct {
 	swept     int    // stale kernel routes deleted
 	failed    int    // deletions the kernel refused
 	log       *slog.Logger
+
+	// routes that wait for a path after that (bgp_grhold.go)
+	vrfs      atomic.Pointer[VRFs] // what BGP gives them takes a moment to get there
+	old       map[grKey]*grOld     // what the kept routes lead to; not changed after the start
+	finishing bool
+	over      chan struct{} // closed when no route waits any more; nil while none does
+	holding   atomic.Bool   // over is set
+	kick      chan struct{} // look at touched, or whether any route is left
+	tmu       sync.Mutex    // for insts and touched; no other lock is taken under it
+	insts     []grInst
+	touched   map[grKey]bool
 }
 
 // grMarkerPath is the file a graceful stop leaves for the next process.
@@ -98,7 +110,7 @@ func newGRRestart(c *Config, marker bool, kernel []grKey, del func(grKey) error)
 		return nil
 	}
 	g := &grRestart{restarted: marker || len(kernel) > 0, stale: map[grKey]bool{}, waiting: map[*BGP]bool{},
-		del: del, started: time.Now(), selDefer: grSelectDefer(c.BGP), log: slog.With("proto", "bgp")}
+		del: del, kick: make(chan struct{}, 1), started: time.Now(), selDefer: grSelectDefer(c.BGP), log: slog.With("proto", "bgp")}
 	for _, k := range kernel {
 		g.stale[k] = true
 	}
@@ -117,6 +129,7 @@ func (g *grRestart) join(b *BGP) {
 	if g == nil {
 		return
 	}
+	g.note(b)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.done {
@@ -182,6 +195,9 @@ func (g *grRestart) waits() bool {
 func (g *grRestart) expire() {
 	g.mu.Lock()
 	g.expired = true
+	if g.over != nil {
+		g.endHold("select-defer-time expired")
+	}
 	bs := make([]*BGP, 0, len(g.waiting))
 	for b := range g.waiting {
 		bs = append(bs, b)
@@ -195,39 +211,69 @@ func (g *grRestart) expire() {
 	g.finish("select-defer-time expired")
 }
 
-// stop cancels the timer of a router that stops before converging.
-func (g *grRestart) stop() {
+// stop ends the restart of a router that stops. full: for good, so the routes of the
+// previous process that are still there go too; otherwise the next process finds them.
+func (g *grRestart) stop(full bool) {
 	if g == nil {
 		return
 	}
 	g.timer.Stop()
-	grNote.CompareAndSwap(g, nil)
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if !g.done {
 		g.done, g.reason = true, "stopped"
-		if g.onDone != nil {
-			g.onDone()
-			g.onDone = nil
-		}
 	}
-	g.mu.Unlock()
+	if full {
+		g.drop(grSorted(g.stale))
+	}
+	g.release()
 }
 
 // finish deletes the kernel routes of the previous process that this one did not
-// write again.
+// write again, but for those that only wait for a path.
 func (g *grRestart) finish(reason string) {
 	if igpGRDefer(func() { g.finish(reason) }) {
 		return // an IGP is still restarting: its routes are not in the RIB yet (igp_gr.go)
 	}
 	g.mu.Lock()
+	if g.done || g.finishing {
+		g.mu.Unlock()
+		return
+	}
+	g.finishing = true
+	g.mu.Unlock()
+	if m := g.vrfs.Load(); m != nil {
+		m.settle()
+	}
+	gone := slices.DeleteFunc(g.staleKeys(), g.wanted)
+	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.done {
+	if g.done { // stopped
 		return
 	}
 	g.done, g.reason, g.finished = true, reason, time.Now()
-	g.timer.Stop()
-	keys := make([]grKey, 0, len(g.stale))
-	for k := range g.stale {
+	if g.expired {
+		gone = grSorted(g.stale)
+	}
+	g.drop(gone)
+	if g.restarted {
+		g.log.Info("graceful restart: converged", "reason", reason, "after", g.finished.Sub(g.started).Round(time.Millisecond),
+			"stale_routes_deleted", g.swept, "waiting_for_a_path", len(g.stale))
+	}
+	if len(g.stale) == 0 {
+		g.release()
+		return
+	}
+	// until select-defer-time: the timer still runs
+	g.over = make(chan struct{})
+	g.holding.Store(true)
+	go g.hold(g.over)
+	g.recheck() // what changed since wanted looked
+}
+
+func grSorted(m map[grKey]bool) []grKey {
+	keys := make([]grKey, 0, len(m))
+	for k := range m {
 		keys = append(keys, k)
 	}
 	slices.SortFunc(keys, func(a, b grKey) int {
@@ -236,7 +282,17 @@ func (g *grRestart) finish(reason string) {
 		}
 		return a.Prefix.Addr().Compare(b.Prefix.Addr())
 	})
+	return keys
+}
+
+// drop deletes those of keys that have not been written in the meantime. Caller holds mu,
+// so a route is not written between the question and the deletion.
+func (g *grRestart) drop(keys []grKey) {
 	for _, k := range keys {
+		if !g.stale[k] {
+			continue
+		}
+		delete(g.stale, k)
 		if g.del != nil {
 			if err := g.del(k); err != nil {
 				g.failed++
@@ -246,15 +302,22 @@ func (g *grRestart) finish(reason string) {
 		}
 		g.swept++
 	}
+}
+
+// release ends the restart: no route of the previous process is followed any more. Caller
+// holds mu.
+func (g *grRestart) release() {
+	g.timer.Stop()
 	g.stale = nil
+	g.holding.Store(false)
+	if g.over != nil {
+		close(g.over)
+		g.over = nil
+	}
 	grNote.CompareAndSwap(g, nil)
 	if g.onDone != nil {
 		g.onDone()
 		g.onDone = nil
-	}
-	if g.restarted {
-		g.log.Info("graceful restart: converged", "reason", reason, "after", g.finished.Sub(g.started).Round(time.Millisecond),
-			"stale_routes_deleted", g.swept)
 	}
 }
 
@@ -263,6 +326,9 @@ func (g *grRestart) written(k grKey) {
 	g.mu.Lock()
 	if g.stale != nil {
 		delete(g.stale, k)
+		if g.over != nil && len(g.stale) == 0 {
+			g.signal()
+		}
 	}
 	g.mu.Unlock()
 }
@@ -294,6 +360,7 @@ type grStatus struct {
 	SelectDeferSeconds int    `json:"select_defer_time"`
 	Waiting            int    `json:"instances_waiting"`
 	StaleKernelRoutes  int    `json:"stale_kernel_routes"`
+	WaitingForPath     int    `json:"routes_waiting_for_path,omitempty"` // of these, after the restart (bgp_grhold.go)
 	Swept              int    `json:"stale_routes_deleted"`
 	SweepFailed        int    `json:"stale_routes_not_deleted,omitempty"`
 	Reason             string `json:"reason,omitempty"`
@@ -309,6 +376,9 @@ func (g *grRestart) status() *grStatus {
 	st := &grStatus{Restarted: g.restarted, Converged: g.done, ForwardingKept: g.preserved,
 		SelectDeferSeconds: int(g.selDefer / time.Second), Waiting: len(g.waiting), StaleKernelRoutes: len(g.stale),
 		Swept: g.swept, SweepFailed: g.failed, Reason: g.reason}
+	if g.over != nil {
+		st.WaitingForPath = len(g.stale)
+	}
 	if g.done {
 		st.ConvergedAfter = g.finished.Sub(g.started).Round(time.Millisecond).String()
 	}

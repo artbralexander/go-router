@@ -565,7 +565,8 @@ func pppPDDiscard(prefix netip.Prefix, add bool, vrf string) error {
 // killPPPD ends one session (clear pppoe session, pppoe_server.go).
 func killPPPD(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
 
-// claimRoute adds r to a kernel table unless the table has a route for its prefix: false.
+// claimRoute adds r, a default route of a session, to a kernel table unless the table has one
+// that is not ours: false.
 func claimRoute(r *Route, table uint32) bool {
 	nl, err := newNLSock()
 	if err != nil {
@@ -573,5 +574,22 @@ func claimRoute(r *Route, table uint32) bool {
 	}
 	defer nl.Close()
 	err = nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, routeMsg(syscall.RTM_NEWROUTE, r, table))
-	return !errors.Is(err, syscall.EEXIST) // anything else: the RIB tries, and retries
+	if !errors.Is(err, syscall.EEXIST) {
+		return true // anything else: the RIB tries, and retries
+	}
+	family := byte(afINET)
+	if r.Prefix.Addr().Is6() {
+		family = afINET6
+	}
+	msgs, err := nl.dump(syscall.RTM_GETROUTE, append([]byte{family}, make([]byte, 11)...))
+	if err != nil {
+		return false
+	}
+	var dump [][]byte
+	for _, m := range msgs {
+		if m.Header.Type == syscall.RTM_NEWROUTE {
+			dump = append(dump, m.Data)
+		}
+	}
+	return pppDefaultLeft(dump, r, table)
 }
