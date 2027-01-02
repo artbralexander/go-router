@@ -294,7 +294,7 @@ func (s *csStore) readStartup() {
 	}
 	if raw := string(b); raw != s.startRaw || s.startup == nil {
 		s.startRaw, s.startup = raw, map[string]string{}
-		if c, err := configFromBytes(b); err == nil {
+		if c, err := configFromFile(b); err == nil {
 			s.startup = newCSSnap(c).hash
 		}
 	}

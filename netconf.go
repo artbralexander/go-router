@@ -650,7 +650,7 @@ func (rt *ncRuntime) config(r *Router, ds string) (*Config, error) {
 		if err != nil {
 			return nil, yErr(500, "operation-failed", "", "the startup configuration cannot be read: %v", err)
 		}
-		c, err := configFromBytes(b)
+		c, err := configFromFile(b)
 		if err != nil {
 			return nil, yErr(500, "operation-failed", "", "the startup configuration does not load: %v", err)
 		}

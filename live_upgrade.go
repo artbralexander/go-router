@@ -193,7 +193,7 @@ func (h *liveHandover) liveConfig() *Config {
 	if h == nil || h.Config == "" {
 		return nil
 	}
-	c, err := parseIOS(h.Config)
+	c, err := configFromFile([]byte(h.Config))
 	if err != nil {
 		slog.Error("live upgrade: the unsaved configuration is not usable, the saved one runs", "err", err)
 		return nil
@@ -330,7 +330,7 @@ func runLiveCheck(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = parseIOS(string(b))
+	_, err = configFromFile(b)
 	return err
 }
 

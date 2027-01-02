@@ -966,3 +966,19 @@ Also changed for neighbors in a VRF:
   `inherit_peer_policy` of a neighbor in a VRF were accepted and ignored; now they apply if the template exists
   and fits, and are named in the same warning if not.
 - Under `input-policy drop`, the BFD rules of a neighbor in a VRF no longer follow a peer group of the default instance.
+
+### Static routes leaked between VRFs
+
+**Changed after 0.12.0.** A VRF's static routes reach the VRFs that import its route targets only when
+its BGP has them (`redistribute static`, `network`) or with the new line `export static` in the VRF's
+definition. Before, all of them did, and a static default could take the place of the importing VRF's own.
+
+A configuration saved by an older release keeps its meaning: when it is loaded, every VRF whose static
+routes another VRF would lose gets `export static`, and the log names them
+(`configuration of an older release: static routes go on leaking to other VRFs`). The next save writes the
+line. Look at those VRFs, and enter `no export static` where the leak was not wanted; an import map that
+only kept the default route out can go then. The same happens with a file or an archived revision that is
+loaded as a whole (`configure replace`, rollback) and with JSON without `export_static`. Lines typed or
+merged into the running configuration follow the new rule. The running configuration shows
+`no export static` where static routes are held back, so a configuration saved by this release is never
+taken for an older one. A release up to 0.12.0 does not know the line: remove it before going back.

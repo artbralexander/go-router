@@ -2103,6 +2103,7 @@ vrf definition NAME
  mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
  import map ROUTE-MAP
  export map ROUTE-MAP
+ [no] export static                ! leak static routes to local VRFs also when BGP does not have them (vrf-vpn.md)
  address-family ipv4 | ipv6        ! multicast VPN (mvpn.md), all off by default
   mdt auto-discovery ingress-replication
   mdt default ingress-replication

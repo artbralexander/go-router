@@ -719,7 +719,7 @@ func loadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := configFromBytes(data)
+	c, err := configFromFile(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -736,7 +736,8 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	c.settleUsers()    // web_users.go
 	c.settleSSHUsers() // ssh_users.go
-	c.numberVRFs(nil)  // by position; the running router puts in its own (vrf_number.go)
+	c.settleStaticLeaks()
+	c.numberVRFs(nil) // by position; the running router puts in its own (vrf_number.go)
 	var err error
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
