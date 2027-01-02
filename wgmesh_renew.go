@@ -264,7 +264,8 @@ func (e *wgEnroll) certAsk(from enrollFrom, msg []byte, now time.Time) (string, 
 	}
 	ids := append([]enrollIdentity{{Priv: c.Priv, Pub: c.Pub}}, c.Also...)
 	i := slices.IndexFunc(ids, func(x enrollIdentity) bool { return enrollCheap(wgCertRequest, x.Pub, msg) })
-	if i < 0 {
+	if i < 0 { // for the operator's test
+		e.refusals.add(enrollRefusal(from.Addr, "other-key", "the request is sealed to another key than this anchor's", now))
 		return "malformed", ""
 	}
 	if !e.allowed(from.Addr.Addr(), now) {

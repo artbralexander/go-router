@@ -80,6 +80,7 @@ type wgTester struct {
 	now    time.Time
 	id     netip.Addr
 	target netip.Addr
+	own    *wgCert // once it is found to be good
 	r      wgTestReport
 
 	// of the running mesh, read once
@@ -167,10 +168,13 @@ func (t *wgTester) chain(ctx context.Context) {
 	if !t.running() {
 		return
 	}
+	t.renewal(t.own)
+	t.lists()
 	t.ownFirewall()
 	t.underlay()
 	anchor := t.c.WGMesh.role() == wgRoleAnchor
 	if anchor {
+		t.issuer()
 		t.enrollPort()
 	}
 	if len(t.c.WGMesh.Anchors) > 0 {
@@ -189,6 +193,10 @@ func (t *wgTester) configuration() bool {
 	const step = "configuration"
 	m := t.c.WGMesh
 	if m == nil {
+		if found, do := t.joined(); found != "" {
+			t.add(step, wgTestFailed, found, do, "running configuration", "key store")
+			return false
+		}
 		t.add(step, wgTestFailed, "there is no \"wireguard mesh\" in the configuration", "configure it: docs/wg-mesh.md, \"Configure the routers\"")
 		return false
 	}
@@ -311,20 +319,17 @@ func (t *wgTester) certificate() bool {
 		own = c
 	}
 	root := slices.IndexFunc(t.trust.Roots, func(r ed25519.PublicKey) bool { return rootKeyID(r) == own.RootID })
-	how := fmt.Sprintf("certificate %d of site %s, signed by the root %x, valid from %s to %s", own.Serial, own.SiteID, own.RootID, own.NotBefore.UTC().Format(time.RFC3339), own.NotAfter.UTC().Format(time.RFC3339))
+	how := fmt.Sprintf("certificate %d of site %s, signed by the root %x, valid from %s to %s", own.Serial, own.SiteID, own.RootID, own.issued().UTC().Format(time.RFC3339), own.NotAfter.UTC().Format(time.RFC3339))
+	if own.chain != nil {
+		how += fmt.Sprintf(", prolonged by the issuer %d", own.chain.Issuer.Serial)
+	}
 	says := "the clock says " + t.now.UTC().Format(time.RFC3339)
 	renew := "issue a new certificate with the root key (docs/wg-mesh.md, \"Provision each site\") and import it with \"crypto key import\""
+	if !t.ownCertificate(own, renew, how, says) {
+		return false
+	}
 	var want string
 	switch {
-	case t.now.Before(own.NotBefore):
-		t.add(step, wgTestFailed, fmt.Sprintf("the certificate is not valid yet: it starts in %s", own.NotBefore.Sub(t.now).Round(time.Second)), "if the clock is behind, set it; otherwise wait, or issue the certificate again", how, says)
-		return false
-	case !t.now.Before(own.NotAfter):
-		t.add(step, wgTestFailed, fmt.Sprintf("the certificate expired %s", t.ago(own.NotAfter)), renew+". If the clock is ahead, set it instead", how, says)
-		return false
-	case t.trust.Revoked[own.Serial]:
-		t.add(step, wgTestFailed, "the certificate is revoked in this router's own configuration", renew+", or remove the \"trust revoke serial\" line if it is a mistake", how)
-		return false
 	case own.SiteID != t.id:
 		want = fmt.Sprintf("the certificate is for the site %s, and this is the site %s", own.SiteID, t.id)
 	case (own.Role == certRoleAnchor) != (m.role() == wgRoleAnchor):
@@ -348,7 +353,7 @@ func (t *wgTester) certificate() bool {
 		t.add(step, wgTestFailed, want, "make the configuration and the certificate say the same: "+renew, how)
 		return false
 	}
-	if left := own.NotAfter.Sub(t.now); left < certWarnWindow && m.SharedSecretKey == "" {
+	if left := own.NotAfter.Sub(t.now); left < certWarnWindow && renewable(own) != "" && m.SharedSecretKey == "" {
 		t.add(step, wgTestWarning, fmt.Sprintf("the certificate is valid, but only for %s more", left.Round(time.Minute)), renew, how)
 	} else {
 		t.ok(step, "valid until "+own.NotAfter.UTC().Format(time.RFC3339), how)
@@ -362,6 +367,7 @@ func (t *wgTester) certificate() bool {
 		return false
 	}
 	t.ok(rootStep, fmt.Sprintf("the certificate is signed by the trusted root %x", own.RootID))
+	t.own = own
 	return true
 }
 
@@ -380,9 +386,9 @@ func (t *wgTester) readOwn(m *WGMeshConfig) (c *wgCert, found, do string) {
 	if err != nil {
 		return nil, fmt.Sprintf("the signing key %q cannot be read: %v", m.SigningKey, err), again
 	}
-	raw, err := t.keys.certificate(m.Certificate)
+	raw, err := t.keys.siteCertificate(m.Certificate, &t.trust, t.now) // with its renewals
 	if err != nil {
-		return nil, fmt.Sprintf("the certificate %q cannot be read: %v", m.Certificate, err), "import the certificate that the root has issued for this site"
+		return nil, fmt.Sprintf("the certificate %q cannot be read: %v", m.Certificate, err), "import the certificate that the root has issued for this site. If it joins with a token, run \"bgprouter mesh join\" again with the same one"
 	}
 	c, _, _, err = parseCert(raw)
 	if err != nil {
@@ -395,8 +401,10 @@ func (t *wgTester) readOwn(m *WGMeshConfig) (c *wgCert, found, do string) {
 	if !slices.Equal(c.SignKey[:], sign[32:]) {
 		return nil, fmt.Sprintf("the certificate is for another signing key than %q", m.SigningKey), reissue
 	}
-	if _, err := t.trust.verifyCert(raw, t.now); err != nil && strings.Contains(err.Error(), "bad signature") {
+	if _, err := t.trust.authentic(raw); err != nil && strings.Contains(err.Error(), "bad signature") {
 		return nil, "the signature of the certificate is wrong: it was changed after it was issued", "import it again, or issue a new one"
+	} else if err != nil && t.trust.root(c.RootID) != nil {
+		return nil, err.Error(), orStr(certAdvice(err.Error()), "issue a new one")
 	}
 	return c, "", ""
 }
@@ -416,6 +424,9 @@ func (t *wgTester) running() bool {
 		return false
 	}
 	for _, p := range t.view.problems {
+		if t.m.issuerSt.Load() != nil && (strings.HasPrefix(p, "issuer: ") || strings.HasPrefix(p, "record of used tokens: ")) {
+			continue // issuer() says it
+		}
 		t.add(step, wgTestWarning, "a part does not work, the rest goes on: "+p, t.advice(p), "the kernel or the file system refused it in the last pass")
 	}
 	if len(t.view.problems) == 0 {
@@ -441,6 +452,7 @@ func (t *wgTester) advice(p string) string {
 		{"address already in use", "another program has the UDP port: stop it, or choose another \"listen-port\""},
 		{"executable file not found", "install the program that it names"},
 		{"no usable endpoint address", "the \"source-interface\" has no public address of the family: see \"show interfaces\""},
+		{"revocation list:", "import the newest list here with \"bgprouter mesh crl import\" (docs/wg-mesh.md, \"Revoke a certificate\"), or wait until a neighbor sends it"},
 		{"cannot store", "the router must be able to write beside its configuration"},
 	} {
 		if strings.Contains(strings.ToLower(p), a.has) {
@@ -662,18 +674,19 @@ func (t *wgTester) enrollPort() {
 	if t.target.IsValid() {
 		return // site() says it
 	}
+	t.certRefused("")
 	rows := t.m.enroll.refusals.list("enrollment")
 	rows = slices.DeleteFunc(rows, func(r wgRefusal) bool { return t.now.Sub(r.At) > time.Hour })
 	for _, r := range rows[:min(len(rows), 5)] {
-		t.add("enrollment", wgTestWarning, "refused: "+r.Reason, enrollAdvice(r.Result), fmt.Sprintf("a request from %s, %s, %s", r.From, t.ago(r.At), plural(r.Count, "time", "times")))
+		t.add("enrollment", wgTestWarning, "refused: "+r.Reason, enrollAdvice(r.Result, r.Reason), fmt.Sprintf("a request from %s, %s, %s", r.From, t.ago(r.At), plural(r.Count, "time", "times")))
 	}
 }
 
 // enrollAdvice says what to do about a refused enrollment, on the anchor's side.
-func enrollAdvice(result string) string {
+func enrollAdvice(result, why string) string {
 	switch result {
 	case "certificate":
-		return "on the site: \"test wireguard mesh\" checks its certificate. Issue it again if this is its real state"
+		return orStr(certAdvice(why), "on the site: \"test wireguard mesh\" checks its certificate. Issue it again if this is its real state")
 	case "replayed":
 		return "if the site's clock was wrong before or went back: \"clear wireguard mesh enrollment SITE\" here. Otherwise somebody sends recorded requests, which do no harm"
 	case "clock":
@@ -757,6 +770,9 @@ func (t *wgTester) anchor(ctx context.Context, a wgAnchorStatus, c enrollAnchorC
 				do = "create the VRF, or correct the \"vrf\" line of the mesh"
 			}
 		}
+		if x := certAdvice(a.Reason); x != "" {
+			do = "it is about the anchor's certificate: " + strings.ReplaceAll(x, "the site", "the anchor")
+		}
 		t.add(step, wgTestFailed, "enrollment fails: "+a.Reason, do, state)
 	case errors.Is(ask, syscall.ECONNREFUSED):
 		t.add(step, wgTestFailed, fmt.Sprintf("the host %s answers that its UDP port %d is closed: no anchor listens there", at.Addr(), at.Port()), "start the anchor, or correct address and port in the \"anchor\" line", "ICMP port unreachable, in answer to one datagram", state)
@@ -793,7 +809,7 @@ func (t *wgTester) silent(ctx context.Context, step string, at netip.AddrPort, o
 	how = append(how, fmt.Sprintf("one datagram to UDP port %d had no answer either: an anchor does not answer what is not a valid request, so this does not tell whether the port is open", at.Port()))
 	alive, text := t.echo(ctx, at.Addr())
 	how = append(how, text)
-	can := fmt.Sprintf("either a firewall drops UDP %d, the anchor is not running, or it got the requests and refuses them (certificate, clock, another key in the \"anchor\" line)", at.Port())
+	can := fmt.Sprintf("either a firewall drops UDP %d, the anchor is not running, or it got the requests and refuses them (certificate, perhaps revoked by a list that this router does not have, clock, another key in the \"anchor\" line)", at.Port())
 	if !alive {
 		can = fmt.Sprintf("either the host is down or the address is wrong, a firewall drops UDP %d and ping, or the anchor refuses the requests", at.Port())
 	}
@@ -966,21 +982,8 @@ func (t *wgTester) refused(site string) (out []wgTestCheck) {
 // advertAdvice says what to do about a refused advertisement.
 func advertAdvice(why string) string {
 	switch rejectCategory(why) {
-	case "expired":
-		if strings.Contains(why, "not valid before") {
-			return "the site's certificate starts later: is the clock of this router behind?"
-		}
-		return "issue a new certificate for the site. If it is good for another year, this router's clock is ahead"
-	case "certificate":
-		if strings.Contains(why, "unknown root") {
-			return "the site belongs to another mesh, or one of the two routers has another \"trust root-key\""
-		}
-		if strings.Contains(why, "not valid before") {
-			return "the site's certificate starts later: is the clock of this router behind?"
-		}
-		return "issue the certificate of the site again, for its site ID and its keys of now"
-	case "revoked":
-		return "the serial is revoked here (\"trust revoke serial\"). The site needs a new certificate if it is to come back"
+	case "expired", "revoked", "issuer-revoked", "bad-issuer", "certificate":
+		return orStr(certAdvice(why), "issue the certificate of the site again, for its site ID and its keys of now")
 	case "bad-signature":
 		return "the site signs with another key than its certificate names, or the advertisement was changed on the way"
 	case "asn-mismatch", "as-path", "first-as":
@@ -1007,7 +1010,9 @@ func (t *wgTester) site(ctx context.Context, id netip.Addr, send bool) {
 	e, enrolled := t.m.enroll.peers()[id]
 	there := "\"test wireguard mesh site " + t.id.String() + "\" on the other site tells its side"
 	if t.c.WGMesh.role() == wgRoleAnchor && send {
-		t.enrollment(id, enrolled)
+		if !t.certRefused(name) && !t.joining(id, enrolled) {
+			t.enrollment(id, enrolled)
+		}
 	}
 	r := t.view.sites[id]
 	if r == nil {
@@ -1019,15 +1024,8 @@ func (t *wgTester) site(ctx context.Context, id netip.Addr, send bool) {
 	} else {
 		t.ok("advertisement", fmt.Sprintf("received from %s %s", r.from, t.ago(r.at)), fmt.Sprintf("key %s, epoch %d, AS %d", keyFingerprint(r.site.PublicKey[:]), r.site.Epoch, r.asn))
 	}
-	cert := fmt.Sprintf("certificate %d, role %s, valid from %s to %s", r.cert.Serial, certRoleName(r.cert.Role), r.cert.NotBefore.UTC().Format(time.RFC3339), r.cert.NotAfter.UTC().Format(time.RFC3339))
-	switch {
-	case !t.trust.holds(r.cert, t.now):
-		t.add("certificate", wgTestFailed, "the certificate of the site is no longer valid here", "issue a new one for the site", cert)
+	if !t.siteCertificate(r.cert) {
 		return
-	case r.cert.NotAfter.Sub(t.now) < certWarnWindow:
-		t.add("certificate", wgTestWarning, fmt.Sprintf("valid, but only for %s more", r.cert.NotAfter.Sub(t.now).Round(time.Minute)), "issue a new one for the site in time", cert)
-	default:
-		t.ok("certificate", "valid, and signed by the root", cert)
 	}
 
 	var ctl *wgPathStatus
@@ -1111,14 +1109,14 @@ func (t *wgTester) enrollment(id netip.Addr, enrolled bool) {
 	rows := slices.DeleteFunc(t.m.enroll.refusals.list("enrollment"), func(r wgRefusal) bool { return r.Site != id.String() })
 	if enrolled {
 		if len(rows) > 0 && t.now.Sub(rows[0].At) < 10*time.Minute {
-			t.add(step, wgTestWarning, "the site is enrolled, but a later request was refused: "+rows[0].Reason, enrollAdvice(rows[0].Result), how, fmt.Sprintf("from %s, %s", rows[0].From, t.ago(rows[0].At)))
+			t.add(step, wgTestWarning, "the site is enrolled, but a later request was refused: "+rows[0].Reason, enrollAdvice(rows[0].Result, rows[0].Reason), how, fmt.Sprintf("from %s, %s", rows[0].From, t.ago(rows[0].At)))
 			return
 		}
 		t.ok(step, "the site is enrolled here", how)
 		return
 	}
 	if len(rows) > 0 {
-		t.add(step, wgTestFailed, "the site asks to enroll and is refused: "+rows[0].Reason, enrollAdvice(rows[0].Result), fmt.Sprintf("%s from %s, the last %s", plural(rows[0].Count, "request", "requests"), rows[0].From, t.ago(rows[0].At)))
+		t.add(step, wgTestFailed, "the site asks to enroll and is refused: "+rows[0].Reason, enrollAdvice(rows[0].Result, rows[0].Reason), fmt.Sprintf("%s from %s, the last %s", plural(rows[0].Count, "request", "requests"), rows[0].From, t.ago(rows[0].At)))
 		return
 	}
 	// those that do not say who they are
