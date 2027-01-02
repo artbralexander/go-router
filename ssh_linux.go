@@ -212,12 +212,12 @@ var sshApplied string
 // applySSHListen writes sshd's files and starts it again when its configuration
 // changed. Established sessions stay: they have processes of their own.
 func applySSHListen(c *SSHConfig) error {
-	ls, sig := sshListeners(c, vrfDeviceIndex, svcCanBind)
+	ls, sig := sshListeners(c, vrfDeviceNames, vrfDeviceIndex, svcCanBind)
 	text := sshdConfigFor(c, ls, sig)
 	if err := writeSSHFiles("/", c, text); err != nil {
 		return err
 	}
-	if len(ls) == 0 && len(c.bind()) > 0 {
+	if len(ls) == 0 && (len(c.bind()) > 0 || len(c.Listen) > 0) {
 		// without a ListenAddress sshd would listen everywhere
 		sshApplied = ""
 		_ = sshService("stop")

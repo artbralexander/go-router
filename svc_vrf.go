@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -234,17 +235,26 @@ func (c *cliCtx) vrfNames() []string {
 
 // sessionNotes are the warnings about a configuration being edited.
 func sessionNotes(tree []*cfgLine) []string {
-	return slices.Concat(svcVRFNotes(tree), sshUserNotes(tree), vrfGroupNotes(tree))
+	return slices.Concat(svcVRFNotes(tree), sshListenNotes(tree), sshUserNotes(tree), vrfGroupNotes(tree))
 }
 
 // sessionNote tells the operator at once when lines bind services to VRFs that are not
 // configured, or define SSH users that cannot be kept. before holds the notes already given.
 func (s *cfgSession) sessionNote(before []string) {
-	for _, n := range sessionNotes(s.tree) {
+	for _, n := range s.notes() {
 		if !slices.Contains(before, n) {
 			fmt.Fprintf(s.c.out, "%% Warning: %s\n", n)
 		}
 	}
+}
+
+// notes are the sessionNotes, with what only this session's operator has to know.
+func (s *cfgSession) notes() []string {
+	out := sessionNotes(s.tree)
+	if !s.offline && s.c.hosted == nil { // the daemon's environment says nothing about the user
+		out = append(out, sshLockoutNote(s.tree, os.Getenv("SSH_CONNECTION"))...)
+	}
+	return out
 }
 
 // svcVRFLines are the commands that choose a service's VRFs.

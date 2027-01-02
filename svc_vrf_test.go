@@ -174,8 +174,9 @@ func TestSvcVRFCompletion(t *testing.T) {
 func TestSSHListeners(t *testing.T) {
 	index := func(v string) int { return map[string]int{"A": 7, "B": 9}[v] }
 	in := func(v, a string) bool {
-		return slices.Contains(map[string][]string{"": {"192.0.2.1"}, "A": {"198.51.100.1", "192.0.2.1"}}[v], sshListenHost(a))
+		return slices.Contains(map[string][]string{"": {"192.0.2.1", "0.0.0.0"}, "A": {"198.51.100.1", "192.0.2.1"}, "B": {"203.0.113.1"}}[v], sshListenHost(a))
 	}
+	devs := func() []string { return []string{"A", "B"} }
 	for _, tc := range []struct {
 		name   string
 		c      SSHConfig
@@ -184,7 +185,10 @@ func TestSSHListeners(t *testing.T) {
 		listen string
 	}{
 		{"unbound", SSHConfig{}, "[]", "", "all listening"},
-		{"unbound addresses are not looked up", SSHConfig{Listen: []string{"10.9.9.9"}}, "[{10.9.9.9 }]", "", "all listening"},
+		{"no VRF chosen: an address is used in the table that has it", SSHConfig{Listen: []string{"203.0.113.1", "198.51.100.1:2222", "192.0.2.1"}}, "[{203.0.113.1 B} {198.51.100.1:2222 A} {192.0.2.1 }]", "B=9 A=7", "all listening"},
+		{"one address is nowhere yet", SSHConfig{Listen: []string{"192.0.2.1", "10.9.9.9"}}, "[{192.0.2.1 }]", "", "all listening, but no interface has 10.9.9.9"},
+		{"none is anywhere", SSHConfig{Listen: []string{"10.9.9.9"}}, "[]", "", "all waiting: no interface has 10.9.9.9"},
+		{"every address, and one in a VRF", SSHConfig{Listen: []string{"0.0.0.0", "198.51.100.1", "198.51.100.1:2222"}}, "[{0.0.0.0 } {198.51.100.1:2222 A}]", "A=7", "all listening"},
 		{"two", SSHConfig{VRFs: []string{"A", "B"}}, "[{0.0.0.0 A} {0.0.0.0 B} {:: A} {:: B}]", "A=7 B=9", "A listening|B listening"},
 		{"one is missing", SSHConfig{VRFs: []string{"A", "X"}}, "[{0.0.0.0 A} {:: A}]", "A=7", "A listening|X waiting: no such VRF"},
 		{"all missing", SSHConfig{VRF: "X"}, "[]", "", "X waiting: no such VRF"},
@@ -193,12 +197,12 @@ func TestSSHListeners(t *testing.T) {
 			"A listening|B waiting: none of the listen addresses is in this table"},
 		{"shared address", SSHConfig{VRFs: []string{"default", "A"}, Listen: []string{"192.0.2.1", "198.51.100.1"}}, "[{192.0.2.1 } {198.51.100.1 A}]", "A=7", "default listening|A listening"},
 	} {
-		ls, sig := sshListeners(&tc.c, index, in)
+		ls, sig := sshListeners(&tc.c, devs, index, in)
 		if fmt.Sprint(ls) != tc.want || sig != tc.sig {
 			t.Errorf("%s: %v %q, want %s %q", tc.name, ls, sig, tc.want, tc.sig)
 		}
 		var st []string
-		for _, l := range sshListenState(&tc.c, true, index, in) {
+		for _, l := range sshListenState(&tc.c, true, devs, index, in) {
 			st = append(st, l.VRF+" "+l.State)
 		}
 		if got := strings.Join(st, "|"); got != tc.listen {

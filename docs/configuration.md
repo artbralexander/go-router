@@ -6146,7 +6146,7 @@ line with the router CLI as its login shell, and restarts the service.
 ```
 ip ssh server                       ! enables SSH (without it the other "ip ssh" lines do nothing)
 ip ssh port 2222                    ! default 22
-ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
+ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses; works in the VRF of its interface
 ip ssh authentication-retries 3     ! 1-6
 ip ssh time-out 120                 ! seconds to log in, 1-600
 no ip ssh password-authentication   ! public keys only

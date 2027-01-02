@@ -1031,7 +1031,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		c := r.config().SSH
 		st := sshStatus(c, sshRunning())
-		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
+		st.Listeners = sshListenState(c, st.Running, vrfDeviceNames, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
 	r.registerPIMAPI(mux)  // multicast (pim_unit.go)

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -171,6 +172,25 @@ func (c *vrfMasterCache) vrfOf(ifindex int) (int, string) {
 	v := c.vrf[ifindex]
 	return v, c.name[v]
 }
+
+// devices are the names of the VRF devices the kernel has, as of at most a second ago.
+func (c *vrfMasterCache) devices() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.at) > time.Second {
+		c.read()
+	}
+	var out []string
+	for idx, n := range c.name {
+		if c.vrf[idx] == idx && n != "" {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func vrfDeviceNames() []string { return svcMasters.devices() }
 
 func (c *vrfMasterCache) read() {
 	data, err := syscall.NetlinkRIB(syscall.RTM_GETLINK, syscall.AF_UNSPEC)

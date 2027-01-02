@@ -177,6 +177,32 @@ start
 reach "ssh udp ntp" "cb cc" "ca"
 kill $pid; wait $pid 2>/dev/null; pkill -x sshd
 
+section "SSH listen addresses in several tables, without a VRF line"
+base >/tmp/r.conf
+start
+wait_for 30 "sshd runs" sh -c 'ss -ltn | grep -q ":22 "'
+out=$(cfg "ip ssh listen-address 192.0.2.1" "ip ssh listen-address 198.51.100.1" "ip ssh listen-address 2001:db8:3::1" "ip ssh listen-address 10.88.0.1")
+check "the address no interface has is named" sh -c 'echo "$1" | grep -q "listen-address 10.88.0.1: no interface in this configuration"' _ "$out"
+wait_for 12 "ssh answers in the global table" probe ssh cg 192.0.2.1
+wait_for 12 "ssh answers on an address of VRF A" probe ssh ca 198.51.100.1
+wait_for 12 "ssh answers on an IPv6 address of VRF B" probe ssh cb 2001:db8:3::1
+refuse "not on an address that is not listed" probe ssh cb 10.77.0.1
+check "show ip ssh names the missing address" sh -c "$BIN cli -c 'show ip ssh' | grep -q 'no interface has 10.88.0.1'"
+cfg "vrf definition C" "interface c0" "vrf forwarding C" "ip address 10.88.0.1 255.255.255.0" >/dev/null
+wait_for 15 "the VRF and its address appear: ssh answers there" probe ssh cc 10.88.0.1
+wait_for 12 "and still in A" probe ssh ca 198.51.100.1
+# the change that locks the operator out, taken back by the timer's rollback
+out=$(printf '%s\n' "configure terminal revert timer 5" "no ip ssh listen-address 198.51.100.1" end | SSH_CONNECTION="198.51.100.4 50000 198.51.100.1 22" $BIN cli)
+check "the operator who locks himself out is warned" sh -c 'echo "$1" | grep -q "came in on 198.51.100.1, where no new one will be accepted"' _ "$out"
+wait_for 12 "the address does not answer any more" sh -c '! ip netns exec ca nc -z -w 2 198.51.100.1 22'
+cli -c "configure revert now" >/dev/null
+wait_for 12 "after the rollback it answers again" probe ssh ca 198.51.100.1
+cli -c "write memory" >/dev/null
+kill $pid; wait $pid 2>/dev/null; pkill -x sshd; sleep 1
+start
+for x in "cg 192.0.2.1" "ca 198.51.100.1" "cb 2001:db8:3::1" "cc 10.88.0.1"; do wait_for 30 "after a restart ssh answers ${x#* }" probe ssh $x; done
+kill $pid; wait $pid 2>/dev/null; pkill -x sshd
+
 section "DNS: one address in several tables, listen interface per table"
 base | grep -v '^username web\|^ntp\|^snmp\|^tftp\|^ip http' >/tmp/r.conf
 cat >>/tmp/r.conf <<'EOC'
