@@ -110,8 +110,10 @@ func TestWGMeshDoctorOwnCertificate(t *testing.T) {
 	}
 
 	// the clock: an issuer signed it later than now
-	x := alone(t, func(x *meshNode) { x.joinedCert(nil) })
-	x.doctor(doctor{now: -30 * time.Minute, ntp: &NTPStatus{Synchronized: true}}, "").first(t, own, "failed", "issued in the future", "compare the clocks")
+	x := alone(t, func(x *meshNode) {
+		x.joinedCert(func(g *wgGrant) { g.NotBefore = time.Now().Add(-48 * time.Hour) })
+	})
+	x.doctor(doctor{now: -30 * time.Hour, ntp: &NTPStatus{Synchronized: true}}, "").first(t, own, "failed", "issued in the future", "compare the clocks")
 }
 
 func (r wgTestReport) advises(t *testing.T, step, state, do string) {
@@ -236,7 +238,7 @@ func TestWGMeshDoctorRefusedCertificates(t *testing.T) {
 		{22, "older than the record", true, token(22, func(g *wgGrant) { g.NotBefore = now.Add(-9 * time.Hour) }), now, "join token", "older than", "nobody knows whether it was used"},
 		{23, "revoked token", true, token(23, func(g *wgGrant) { g.Serial = 23 }), now, "join token", "is revoked", "another serial"},
 		{24, "anchor's AS", true, token(24, func(g *wgGrant) { g.ASN = 4200000001 }), now, "join token", "AS of this anchor", "an AS of its own"},
-		{25, "early token", true, token(25, func(g *wgGrant) { g.NotBefore = now.Add(time.Hour) }), now, "join token", "not valid before", "clock of this router is behind"},
+		{25, "early token", true, token(25, func(g *wgGrant) { g.NotBefore = now.Add(3 * time.Hour) }), now, "join token", "not valid before", "clock of this router is behind"},
 		{30, "revoked", false, cert(30, func(c *wgCert) { c.Serial = 23 }), now, "renewal", "revoked by \"trust revoke serial\"", "needs a new certificate"},
 		{31, "no approval", false, cert(31, func(c *wgCert) { c.RenewUntil = time.Time{} }), now, "renewal", "has not approved", "the root has to issue"},
 		{32, "approval over", false, cert(32, func(c *wgCert) { c.NotAfter, c.RenewUntil = now.Add(-time.Hour), now.Add(-time.Minute) }), now, "renewal", "approved renewals until", "the root has to issue"},
