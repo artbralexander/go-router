@@ -137,13 +137,9 @@ func withSystemAPI(next http.Handler, r *Router) http.Handler {
 	local("POST /api/system/delete", func(w http.ResponseWriter, req *http.Request) {
 		progress(w, func(io.Writer) error { return system.remove(req.URL.Query().Get("name")) })
 	})
-	local("POST /api/system/boot-previous", func(w http.ResponseWriter, _ *http.Request) {
+	local("POST /api/system/boot-previous", func(w http.ResponseWriter, req *http.Request) {
 		progress(w, func(out io.Writer) error {
-			v, err := system.bootPrevious()
-			if err == nil {
-				fmt.Fprintf(out, "Version %s boots at the next \"reload\".\n", v)
-			}
-			return err
+			return system.bootPrevious(req.Context(), renderIOS(r.config()), out)
 		})
 	})
 	local("GET /api/system/live", func(w http.ResponseWriter, _ *http.Request) { js(w, liveStatus(), nil) })
