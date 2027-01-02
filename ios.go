@@ -130,6 +130,7 @@ type iosB struct {
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	roleView int          // current "parser view" (ios_roles.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	utdSrc   string       // intrusion detection: current "signature update" (utd_config.go)
 	evpnEVI  int          // EVPN over MPLS: current instance (evpn_mpls_config.go)
 	evpnSvc  string       // and its service (evpn_vpws.go)
 	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
@@ -1943,6 +1944,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addPTPGrammar(g)                                                       // PTP (ios_ptp.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addNBARGrammar(g)                                                      // application recognition (nbar_config.go)
+	addUTDGrammar(g)                                                       // intrusion detection (utd_config.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
@@ -2473,6 +2475,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderSFlow(w, sep, c)
 	renderPTP(w, sep, c)  // ios_ptp.go
 	renderNBAR(w, sep, c) // application recognition (nbar_config.go)
+	renderUTD(w, sep, c)  // intrusion detection (utd_config.go)
 	renderCallHome(w, c)  // monitoring: alerts (ios_callhome.go)
 	// monitoring: history graphs (ios_history.go)
 	renderHistory(w, sep, c)
@@ -2592,6 +2595,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderQoSInterfaces(c.QoS, add) // QoS area (ios_qos.go)
 	renderNBARInterfaces(c, add)    // ip nbar protocol-discovery (nbar_config.go)
+	renderUTDInterfaces(c, add)     // utd enable (utd_config.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "client" {
 			for _, line := range p.clientLines() {

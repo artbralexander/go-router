@@ -77,6 +77,7 @@ type metricsInput struct {
 	AddressLists []AddressListStatus
 	// NBAR is the traffic by application, as read in the last half minute
 	NBAR []NBARInterface
+	UTD  *UTDStatus // intrusion detection
 	// DNSBlock are the DNS blocklists and filters, nil without the forwarder
 	DNSBlock *DNSBlockStatus
 	PTP      *PTPStatus // ptp_unit.go
@@ -248,6 +249,7 @@ func renderMetrics(in metricsInput) string {
 			}
 		}
 	}
+	p.utd(in.UTD) // utd_unit.go
 	return p.b.String()
 }
 
@@ -318,6 +320,10 @@ func (r *Router) metricsInput() metricsInput {
 	}
 	in.AddressLists = addressListStatus(c)
 	in.NBAR = nbar.traffic()
+	if c.UTD != nil {
+		s := utdRT.status(c)
+		in.UTD = &s
+	}
 	if d := r.dnsServer(); d != nil {
 		b := blockStatus(c, d, 0)
 		in.DNSBlock = &b

@@ -27,7 +27,6 @@ like multi-WAN with its labs.
 
 | Feature | IOS | Size | Needs first |
 |---|---|---|---|
-| [Intrusion detection](#intrusion-detection) with Suricata | `utd` | L | third-party software |
 | [Application hosting](#application-hosting) | `iox`, `app-hosting` | L | a decision, third-party software |
 | [Captive portal](#captive-portal-for-guest-networks) for guest networks | `ip admission`, `parameter-map type consent` | M | a decision |
 | Multicast underlay for EVPN instead of ingress replication (type 3 with a PIM tunnel) | `mcast-group` (NX-OS) | M | - |
@@ -37,15 +36,6 @@ like multi-WAN with its labs.
 | TI-LFA with SRv6; with MPLS labels [it is done](routing.md#ti-lfa) | `fast-reroute ti-lfa` | M | - |
 | EVPN over SRv6 in [SR policies](segment-routing.md#policies-over-srv6); VPNs and unicast are done | `set extcommunity color` | M | - |
 | SRv6 locators announced by an IGP in a VRF; the default instance announces them | - | M | - |
-
-### Intrusion detection
-
-Finds attacks in the traffic that passes the router, by connecting to Suricata, with no engine
-of our own. Off by default.
-
-- **IOS XE:** `utd`, with Snort.
-- **Package:** Alpine 3.25 has 8.0.8, with NFQUEUE and AF_PACKET. Its package needs Python only for `suricata-update` and helper scripts. The libraries from apk and only the binary and its configuration out of the package add 32 MiB to the image (9 MiB compressed), and it runs.
-- **Memory while idle, on 2 cores:** 315 MB without rules, 477 MB with 22,216 rules of ET Open (severity Major or Critical, confidence High), 603 MB with 35,571 (Major or Critical), 709 MB with all 53,291; loading takes 40 to 101 s. Lower memory limits are not measured, nor is throughput.
 
 ### Captive portal for guest networks
 
@@ -119,6 +109,7 @@ Not scheduled. The linked documents have the reasons and the ways around them.
 | [GETVPN](getvpn.md#limits) | GDOI, cooperative key servers, anti-replay, GCM; a test with another implementation |
 | [Subscriber sessions](subscribers.md#differences-from-ios-and-limits) | L4 redirect, services activated by name and accounting per service, sessions shared by two routers, policies with several classes per session, access lists sent by the server, DHCPv6 as the beginning of a session, forwarding in VPP |
 | [Application recognition](nbar.md) | NBAR2 protocol packs and attributes |
+| [Intrusion detection](intrusion-detection.md) | Web filtering and TLS decryption (`utd web-filter`, `utd tls-decryption`); inspection of bridged traffic and of the router's own; the VRF in events |
 | [Port mapping](port-mapping.md#not-supported) | copying mappings to the other router of an HA pair, PCP's PEER opcode and FILTER option, UPnP DeviceProtection |
 | [Carrier-grade NAT](cgnat.md#what-linux-cannot-do) | not possible with the Linux kernel: `step-size` above 1, endpoint-independent filtering in VRFs |
 | [IPv4 over IPv6](ipv4-over-ipv6.md) | `nat64 provisioning` (rules from a provider's HTTP server), an eBPF fast path for MAP border relays, the AFTR side of DS-Lite |

@@ -701,6 +701,7 @@ scrape_configs:
 | `bgprouter_dns_filter_queries_total`, `_blocked_total`, `_paused` | `filter`: DNS filters |
 | `bgprouter_flow_tracked_connections`, `_lost_events_total`, `_export_{packets,records,errors}_total` | `exporter`, when flow export runs |
 | `bgprouter_application_bytes_total`, `bgprouter_application_packets_total` | `interface`, `application`, `direction` (`in`, `out`): interfaces with `ip nbar protocol-discovery` ([nbar.md](nbar.md)), read every 30 seconds |
+| `bgprouter_utd_up`, `_restarts_total`, `_memory_bytes`, `_signatures`, `_alerts_total`, `_drops_total`, `_traffic_bytes_total`, `_inspected_bytes_total`, `_missed_bytes_total` | [Intrusion detection](intrusion-detection.md), when configured. Alert when `_up` is 0 for longer than the signatures take to load |
 
 Interface counters are the raw kernel (or VPP) counters, never reset by `clear counters`.
 

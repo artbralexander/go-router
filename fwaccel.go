@@ -128,6 +128,9 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 			if why == "" {
 				why = f.nbarIfs[ai.Name] // nbar_config.go
 			}
+			if why == "" {
+				why = f.utdIfs[ai.Name] // utd_config.go
+			}
 			if why != "" {
 				exclude(ai.Name, "flowtable", why)
 			} else {

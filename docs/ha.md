@@ -327,7 +327,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 |---|---|---|
 | `access-lists` | yes | IP, IPv6 and MAC access lists, time ranges |
 | `object-groups` | yes | Object groups and address lists |
-| `firewall` | yes | `firewall`, zones, zone pairs, inspect class, policy and parameter maps, `ip conntrack exclude` |
+| `firewall` | yes | `firewall`, zones, zone pairs, inspect class, policy and parameter maps, `ip conntrack exclude`, `utd` |
 | `nat` | yes | `ip nat`, `nat source`, `nat66`, `nat64` statements and pools |
 | `qos` | yes | Class maps and policy maps |
 | `policy` | yes | Route maps, prefix lists, community and AS path lists, local policy routing |

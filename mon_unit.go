@@ -447,6 +447,7 @@ func (a *allowList) monitoring() {
 // export reads the kernel's connection tracking, which VPP's forwarding bypasses.
 func monitoringVPPModes(c *Config, set func(name, why string)) {
 	nbarVPPModes(c, set)  // application recognition (nbar_config.go)
+	utdVPPModes(c, set)   // intrusion detection (utd_config.go)
 	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	spanVPPModes(c, set)  // port mirroring (span.go)
 	stormVPPModes(c, set) // storm control (storm.go)
